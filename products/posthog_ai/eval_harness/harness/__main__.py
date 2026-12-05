@@ -23,6 +23,11 @@ logger = logging.getLogger("products.posthog_ai.eval_harness")
 USAGE_ERROR_EXIT_CODE = 2
 
 
+def use_harness_flags_service() -> None:
+    os.environ["FEATURE_FLAGS_SERVICE_URL"] = f"http://127.0.0.1:{FLAGS_SERVICE_PORT}"
+    os.environ["INTERNAL_REQUEST_TOKEN"] = secrets.token_urlsafe(32)
+
+
 def _run(
     options: HarnessOptions, *, transcript: RunTranscript | None = None, dashboard: EvalDashboard | None = None
 ) -> int:
@@ -48,8 +53,7 @@ def _run(
     # would otherwise silently point eval reads at the dev persons DB.
     os.environ["PERSONHOG_ADDR"] = f"127.0.0.1:{PERSONHOG_ROUTER_PORT}"
 
-    os.environ["FEATURE_FLAGS_SERVICE_URL"] = f"http://127.0.0.1:{FLAGS_SERVICE_PORT}"
-    os.environ["INTERNAL_REQUEST_TOKEN"] = secrets.token_urlsafe(32)
+    use_harness_flags_service()
 
     # HyperCache selects its cache alias at import time. Bootstrap enables
     # gateway projections only after the selected suites start the gateway Redis.

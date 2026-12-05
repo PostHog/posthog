@@ -55,6 +55,8 @@ logger = logging.getLogger(__name__)
 
 LONG_LIVED_SUBPROCESSES = LongLivedSubprocessManager()
 FLAGS_SERVICE_EMPTY_BUCKET = "posthog-ai-eval-empty"
+FLAGS_SERVICE_READY_TIMEOUT_SECONDS = 60
+GEOIP_DOWNLOAD_TIMEOUT_SECONDS = 10 * 60
 _ZIP_FIXED_TIME = (2020, 1, 1, 0, 0, 0)
 
 EVAL_AI_PRODUCT = "posthog_ai"
@@ -199,11 +201,31 @@ def start_ai_gateway(capture_url: str | None = None) -> Callable[[], None]:
 def _wait_for_ai_gateway_ready(timeout_seconds: float = 120) -> None:
     # The gateway listens before its model catalog is built. Until a provider listing
     # succeeds, /readyz answers 503 and /v1/models is empty. A bad provider key never gets past this.
+    _wait_for_http_ready(
+        "ai-gateway",
+        f"http://localhost:{AI_GATEWAY_PORT}/readyz",
+        timeout_seconds=timeout_seconds,
+        hint="Check the provider API keys.",
+    )
+
+
+def _wait_for_http_ready(
+    name: str,
+    url: str,
+    *,
+    timeout_seconds: float,
+    hint: str = "",
+    process: subprocess.Popen | None = None,
+) -> None:
     deadline = time.monotonic() + timeout_seconds
     body = ""
     while time.monotonic() < deadline:
+        if process is not None and process.poll() is not None:
+            raise SubprocessStartupError(
+                f"{name} exited with code {process.returncode} before it became ready. Last {url}: {body}"
+            )
         try:
-            response = requests.get(f"http://localhost:{AI_GATEWAY_PORT}/readyz", timeout=5)
+            response = requests.get(url, timeout=5)
         except requests.RequestException as e:
             body = str(e)
         else:
@@ -211,8 +233,9 @@ def _wait_for_ai_gateway_ready(timeout_seconds: float = 120) -> None:
                 return
             body = response.text[:500]
         time.sleep(1)
+    hint_text = f" {hint}" if hint else ""
     raise SubprocessStartupError(
-        f"ai-gateway did not become ready in {timeout_seconds:.0f}s. Check the provider API keys. Last /readyz: {body}"
+        f"{name} did not become ready in {timeout_seconds:.0f}s.{hint_text} Last {url}: {body}"
     )
 
 
@@ -453,12 +476,21 @@ def ensure_flags_service_binary() -> None:
         label="the feature-flags service",
         reason="Flag test evaluation calls the feature-flags service, which the harness builds from rust/.",
     )
-    download = subprocess.run(
-        [str(Path(settings.BASE_DIR) / "bin" / "download-mmdb")],
-        cwd=settings.BASE_DIR,
-        capture_output=True,
-        text=True,
-    )
+
+
+def ensure_geoip_database() -> None:
+    try:
+        download = subprocess.run(
+            [str(Path(settings.BASE_DIR) / "bin" / "download-mmdb")],
+            cwd=settings.BASE_DIR,
+            capture_output=True,
+            text=True,
+            timeout=GEOIP_DOWNLOAD_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise PreflightError(
+            f"Downloading the GeoIP database the feature-flags service loads took over {e.timeout:.0f}s."
+        ) from e
     if download.returncode != 0:
         tail = "\n".join((download.stdout + download.stderr).splitlines()[-10:])
         raise PreflightError(f"Failed to download the GeoIP database the feature-flags service loads:\n{tail}")
@@ -575,7 +607,7 @@ def start_flags_service() -> Callable[[], None]:
         )
 
     rust_dir = Path(settings.BASE_DIR) / "rust"
-    database_url = _default_database_url()
+    database_url = _default_test_database_url()
     env = {key: value for key, value in os.environ.items() if not key.startswith("AWS_")}
     env.update(
         {
@@ -587,8 +619,12 @@ def start_flags_service() -> Callable[[], None]:
             "REDIS_URL": FLAGS_SERVICE_REDIS_URL,
             "REDIS_READER_URL": FLAGS_SERVICE_REDIS_URL,
             "FLAGS_REDIS_URL": FLAGS_SERVICE_REDIS_URL,
+            "FLAGS_REDIS_READER_URL": FLAGS_SERVICE_REDIS_URL,
+            "CACHE_TTL_SECONDS": "1",
             "OBJECT_STORAGE_ENDPOINT": settings.OBJECT_STORAGE_ENDPOINT,
             "OBJECT_STORAGE_BUCKET": FLAGS_SERVICE_EMPTY_BUCKET,
+            "HYPERCACHE_S3_TIMEOUT_MS": "500",
+            "AWS_MAX_ATTEMPTS": "1",
             "AWS_ACCESS_KEY_ID": settings.OBJECT_STORAGE_ACCESS_KEY_ID or "",
             "AWS_SECRET_ACCESS_KEY": settings.OBJECT_STORAGE_SECRET_ACCESS_KEY or "",
             "AWS_EC2_METADATA_DISABLED": "true",
@@ -599,7 +635,7 @@ def start_flags_service() -> Callable[[], None]:
     )
 
     logger.info("Starting the feature-flags service on port %d", FLAGS_SERVICE_PORT)
-    _, stop = LONG_LIVED_SUBPROCESSES.start(
+    process, stop = LONG_LIVED_SUBPROCESSES.start(
         name="feature-flags",
         port=FLAGS_SERVICE_PORT,
         cmd=[str(_cargo_target_dir(rust_dir) / "debug" / "feature-flags")],
@@ -607,10 +643,21 @@ def start_flags_service() -> Callable[[], None]:
         env=env,
         log_prefix="feature-flags",
     )
+    try:
+        _wait_for_http_ready(
+            "feature-flags service",
+            f"http://127.0.0.1:{FLAGS_SERVICE_PORT}/_readiness",
+            timeout_seconds=FLAGS_SERVICE_READY_TIMEOUT_SECONDS,
+            process=process,
+        )
+    except Exception:
+        stop()
+        raise
+    logger.info("feature-flags service ready on port %d", FLAGS_SERVICE_PORT)
     return stop
 
 
-def _default_database_url() -> str:
+def _default_test_database_url() -> str:
     database = connections["default"].settings_dict
     user = quote_plus(database.get("USER") or "")
     password = f":{quote_plus(database['PASSWORD'])}" if database.get("PASSWORD") else ""

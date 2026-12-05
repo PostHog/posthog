@@ -71,6 +71,7 @@ from .services import (
     build_local_skills,
     ensure_ai_gateway_binary,
     ensure_flags_service_binary,
+    ensure_geoip_database,
     ensure_personhog_binaries,
     maintain_ai_gateway_mint_key,
     provision_ai_gateway_mint_key,
@@ -268,6 +269,8 @@ class SandboxedEvalHarness:
                 if Infra.FLAGS_SERVICE in required:
                     reporter.setup_started("build feature-flags service")
                     ensure_flags_service_binary()
+                    reporter.setup_started("download GeoIP database")
+                    ensure_geoip_database()
                 if Infra.AI_GATEWAY in required:
                     reporter.setup_started("build ai-gateway")
                     ensure_ai_gateway_binary()

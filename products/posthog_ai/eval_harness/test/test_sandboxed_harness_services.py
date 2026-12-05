@@ -282,6 +282,8 @@ def test_flags_service_reads_only_the_eval_databases(tmp_path: Path) -> None:
             {
                 "PERSONS_DB_WRITER_URL": "postgres://posthog@db:5432/test_posthog_ai_eval_persons",
                 "FLAGS_REDIS_URL": "redis://redis7:6379/1",
+                "FLAGS_REDIS_READER_URL": "redis://redis7:6379/1",
+                "CACHE_TTL_SECONDS": "300",
                 "AWS_PROFILE": "a-real-profile",
                 "AWS_SESSION_TOKEN": "a-real-session",
             },
@@ -293,6 +295,7 @@ def test_flags_service_reads_only_the_eval_databases(tmp_path: Path) -> None:
             "products.posthog_ai.eval_harness.harness.services.LONG_LIVED_SUBPROCESSES.start",
             return_value=(MagicMock(), stop),
         ) as start,
+        patch("products.posthog_ai.eval_harness.harness.services._wait_for_http_ready") as wait_for_ready,
     ):
         result = services.start_flags_service()
 
@@ -303,12 +306,51 @@ def test_flags_service_reads_only_the_eval_databases(tmp_path: Path) -> None:
     assert env["WRITE_DATABASE_URL"] == env["READ_DATABASE_URL"]
     assert env["PERSONS_READ_DATABASE_URL"] == "postgres://posthog@db:5432/test_posthog_ai_eval_persons"
     assert env["PERSONS_WRITE_DATABASE_URL"] == env["PERSONS_READ_DATABASE_URL"]
-    assert {env["REDIS_URL"], env["REDIS_READER_URL"], env["FLAGS_REDIS_URL"]} == {FLAGS_SERVICE_REDIS_URL}
+    assert {
+        env["REDIS_URL"],
+        env["REDIS_READER_URL"],
+        env["FLAGS_REDIS_URL"],
+        env["FLAGS_REDIS_READER_URL"],
+    } == {FLAGS_SERVICE_REDIS_URL}
+    assert env["CACHE_TTL_SECONDS"] == "1"
+    assert env["HYPERCACHE_S3_TIMEOUT_MS"] == "500"
+    assert env["AWS_MAX_ATTEMPTS"] == "1"
     assert env["OBJECT_STORAGE_BUCKET"] != settings.OBJECT_STORAGE_BUCKET
     assert "AWS_PROFILE" not in env
     assert "AWS_SESSION_TOKEN" not in env
     assert env["INTERNAL_REQUEST_TOKEN"] == "run-token"
+    assert wait_for_ready.call_args.args[1] == f"http://127.0.0.1:{FLAGS_SERVICE_PORT}/_readiness"
     assert result is stop
+    stop.assert_not_called()
+
+
+@pytest.mark.parametrize("process_exited", [True, False], ids=["exits_during_setup", "never_ready"])
+def test_flags_service_that_never_gets_ready_is_stopped(
+    tmp_path: Path, requests_mock: requests_mock.Mocker, process_exited: bool
+) -> None:
+    stop = MagicMock()
+    process = MagicMock(returncode=1)
+    process.poll.return_value = 1 if process_exited else None
+    requests_mock.get(f"http://127.0.0.1:{FLAGS_SERVICE_PORT}/_readiness", status_code=503, text="not ready")
+
+    with (
+        patch.dict(os.environ, {"PERSONS_DB_WRITER_URL": "postgres://posthog@db:5432/test_posthog_ai_eval_persons"}),
+        patch("products.posthog_ai.eval_harness.harness.services.settings.BASE_DIR", tmp_path),
+        patch(
+            "products.posthog_ai.eval_harness.harness.services.connections",
+            {"default": SimpleNamespace(settings_dict={"NAME": "test_posthog_ai_eval"})},
+        ),
+        patch(
+            "products.posthog_ai.eval_harness.harness.services.LONG_LIVED_SUBPROCESSES.start",
+            return_value=(process, stop),
+        ),
+        patch("products.posthog_ai.eval_harness.harness.services.FLAGS_SERVICE_READY_TIMEOUT_SECONDS", 0.05),
+        patch("products.posthog_ai.eval_harness.harness.services.time.sleep"),
+        pytest.raises(SubprocessStartupError, match="exited with code 1" if process_exited else "did not become ready"),
+    ):
+        services.start_flags_service()
+
+    stop.assert_called_once()
 
 
 @pytest.mark.parametrize("failures,retries,recovers", [(1, 2, True), (3, 2, False), (1, 0, False)])

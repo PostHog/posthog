@@ -16,7 +16,7 @@ Braintrust remains the local eval engine. PostHog owns remote result reporting, 
 The `EvalAsync` call itself lives behind an `EvalEngine` seam (`../engines/`): `_BaseEvalRun.run()` hands a neutral `ExperimentSpec` to the engine resolved by `engines/registry.resolve_engine()` (shared via `EvalContext.engine`) and gets back a neutral `ExperimentResult` (`engines/types.py`), so a future PostHog-native engine can slot in behind the same interface — implementing the `EvalEngine` protocol and passing the conformance suite — without touching the run base or any suite.
 
 Not every suite is sandboxed anymore: each suite declares a `SUITE_KIND` (`requirements.py`), the kind maps to a set of `Infra` requirements, and the harness boots only the union of what the selected suites need.
-A run of one-shot suites never pays for — or fails preflight on — the sandbox provider, Temporal, the live server, the AI gateway, or the MCP server.
+A run of one-shot suites never pays for — or fails preflight on — the sandbox provider, Temporal, the live server, the feature-flags service, the AI gateway, or the MCP server.
 
 ## Modules
 
@@ -52,11 +52,11 @@ The sequence as written is the sandboxed (full) path; a one-shot-only run perfor
 The bootstrap is deliberately synchronous and runs before any event loop exists, because it is ORM-heavy and Django's async-safety guard rejects sync ORM calls from an async context:
 
 1. `__main__` creates the run transcript, then loads the repo-root `.env` (never overriding what the shell — or hogli's own env loading, under `hogli evals` — already exported), then `setup_django()` sets `DEBUG` / `TEST` / `IN_EVAL_TESTING`, forces `SELF_CAPTURE=0`, and runs `django.setup()` and `setup_test_environment()`. Eval telemetry still uses the explicit regional client configured by the harness.
-   The env preflight (required variables, one-line fix per missing one) and provider preflight then run, followed by the personhog and feature-flags binary builds (`cargo build`, incremental after the first run, plus the GeoIP database the flags service loads) and the AI gateway build (`go build` in the `PostHog/ai-gateway` clone) — a missing key or toolchain fails here, before any database work.
+   The env preflight (required variables, one-line fix per missing one) and provider preflight then run, followed by the personhog binary build (`cargo build`, incremental after the first run), on sandboxed runs the feature-flags build and its GeoIP database download, and the AI gateway build (`go build` in the `PostHog/ai-gateway` clone) — a missing key or toolchain fails here, before any database work.
 2. `EvalDatabase.setup()` creates the `default` test database and drives PostHog's own eval database setup (persons database, ClickHouse).
    Teardown keeps all three databases, so the next run reuses them and skips the migrations and ClickHouse table creation. `--create-db` rebuilds them at the start of a run. A run that finds no `default` test database rebuilds the persons and ClickHouse databases too, because their old rows would collide with the ids of the new teams.
 3. `personhog-replica` (`:15051`) and `personhog-router` (`:15052`) start against the test persons database — before anything can query, so a dead router never poisons the negative group-types cache.
-   The feature-flags service (`:13001`) starts against the test databases, which Django's flag test evaluation calls. It reads its caches from Redis DB 6 and a bucket that doesn't exist, so every flag read falls through to the test database. Eval team ids overlap with dev team ids, so a dev cache would serve a dev team's flags.
+   On sandboxed runs, the feature-flags service (`:13001`) then starts against the test databases, and the harness waits for its `/_readiness` endpoint. Django's flag test evaluation calls it. It reads its caches from Redis DB 6 and a bucket that doesn't exist, so every flag read falls through to the test database. Eval team ids overlap with dev team ids, so a dev cache would serve a dev team's flags.
 4. `EvalLiveServer` serves PostHog's ASGI application on `0.0.0.0:18000`, including the sandbox event-ingest route.
 5. The Go AI gateway (`:18080`) starts in resolver mode, on the gateway compose Postgres (database `ai_gateway_evals`) and Valkey (DB 5).
 6. The master Hedgebox team is seeded. This happens before the skill build, because HogQL examples in skill templates render against a Team, and a fresh test database has none until this step.
