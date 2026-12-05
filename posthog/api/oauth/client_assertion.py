@@ -236,6 +236,13 @@ def load_jwks(jwks_uri: str, *, force_refresh: bool = False, max_keys: int = JWK
     return PyJWKSet.from_dict(parsed)
 
 
+def refresh_jwks(jwks_uri: str, *, max_keys: int = JWKS_MAX_KEYS) -> None:
+    """Fetch the key set now and cache it, so a key its publisher removed stops verifying at once. A failure is
+    raised and leaves the cached set alone, because other callers may still rely on it."""
+    parsed = _fetch_jwks_document(jwks_uri, max_keys=max_keys)
+    cache.set(_jwks_cache_key(jwks_uri, max_keys), parsed, timeout=JWKS_CACHE_TTL_SECONDS)
+
+
 def _fetch_jwks_document(jwks_uri: str, *, max_keys: int = JWKS_MAX_KEYS) -> dict:
     """Fetch and validate the JWKS, raising ClientAssertionError on any rejection so the
     caller has a single place to record the negative cache entry."""
@@ -258,6 +265,10 @@ def _fetch_jwks_document(jwks_uri: str, *, max_keys: int = JWKS_MAX_KEYS) -> dic
         raise ClientAssertionError(f"JWKS must not contain more than {max_keys} keys")
     if isinstance(keys, list) and any(isinstance(key, dict) and key.get("kty") == "oct" for key in keys):
         raise ClientAssertionError('JWKS contains a symmetric key (kty "oct"). Publish only RSA or EC public keys.')
+    # Refused before parsing, because the cached set is parsed on every load, and parsing an RSA private key
+    # without its primes recovers them, which takes seconds for a large key.
+    if isinstance(keys, list) and any(isinstance(key, dict) and "d" in key for key in keys):
+        raise ClientAssertionError("JWKS contains a private key. Publish only RSA or EC public keys.")
 
     try:
         PyJWKSet.from_dict(parsed)

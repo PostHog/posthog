@@ -173,7 +173,7 @@ class TestClientAssertion(BaseTest):
         jwk = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(private_key))
         jwk.update({"kid": KID, "alg": "ES256"})
         self.jwks = {"keys": [jwk]}
-        with self.assertRaisesMessage(ClientAssertionError, "must be an RSA or EC public key"):
+        with self.assertRaisesMessage(ClientAssertionError, "JWKS contains a private key"):
             self._verify(self._assertion(key=private_key, algorithm="ES256"))
 
     def test_unsigned_assertion_is_rejected(self):

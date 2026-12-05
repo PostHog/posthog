@@ -404,8 +404,14 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
             clash = clash.exclude(pk=self.instance.pk)
         if clash.exists():
             raise serializers.ValidationError(DUPLICATE_POLICY_MESSAGE)
-        # Last, because it fetches from the issuer.
-        if is_custom and (self.instance is None or identity["issuer"] != self.instance.issuer):
+        # Last, because it fetches from the issuer. Enabling a policy fetches too, so keys the issuer removed while
+        # the policy was off stop verifying.
+        reads_issuer = (
+            self.instance is None
+            or identity["issuer"] != self.instance.issuer
+            or (attrs.get("enabled") is True and not self.instance.enabled)
+        )
+        if is_custom and reads_issuer:
             try:
                 check_custom_issuer(cast(str, identity["issuer"]))
             except CustomIssuerError as e:

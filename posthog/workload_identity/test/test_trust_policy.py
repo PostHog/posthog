@@ -14,6 +14,7 @@ from django.utils import timezone
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.api.oauth.client_assertion import load_jwks
 from posthog.email import WORKFLOWS_TEMPLATE_ID_MAP
 from posthog.models import Organization, OrganizationMembership, Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
@@ -24,7 +25,7 @@ from posthog.models.workload_trust_policy import WorkloadTrustPolicy, WorkloadTr
 from posthog.tasks.email import send_workload_trust_policy_changed
 from posthog.tasks.test.utils_email_tests import mock_email_messages
 from posthog.workload_identity.custom_issuer import discover_jwks_uri
-from posthog.workload_identity.providers import ConditionCompanions, WorkloadClaim
+from posthog.workload_identity.providers import CUSTOM_OIDC, ConditionCompanions, WorkloadClaim
 from posthog.workload_identity.subjects import (
     ResolvedWorkloadSubject,
     WorkloadSubjectLookupUnavailable,
@@ -869,6 +870,18 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
         self.client.post(self.url, _custom_payload(subject="app:invoices"), format="json")
 
         assert discover_jwks_uri(_CUSTOM_ISSUER) == f"{_CUSTOM_ISSUER}/keys"
+
+    def test_enabling_a_policy_drops_keys_the_issuer_removed(self) -> None:
+        created = self.client.post(self.url, _custom_payload(), format="json").json()
+        self.client.patch(f"{self.url}{created['id']}/", {"enabled": False}, format="json")
+        rotated = {"keys": [{"kty": "EC", "crv": "P-256", "x": _EC_X, "y": _EC_Y, "kid": "k2"}]}
+
+        with patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(rotated, None)):
+            response = self.client.patch(f"{self.url}{created['id']}/", {"enabled": True}, format="json")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        cached = load_jwks(f"{_CUSTOM_ISSUER}/keys", max_keys=CUSTOM_OIDC.jwks_max_keys)
+        assert [key.key_id for key in cached.keys] == ["k2"]
 
     def test_a_registry_policy_cannot_become_a_custom_issuer_policy(self) -> None:
         policy = WorkloadTrustPolicy.objects.for_team(self.team.id).create(
