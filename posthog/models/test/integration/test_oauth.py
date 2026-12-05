@@ -1071,23 +1071,32 @@ class TestOauthIntegrationModel(BaseTest):
         assert integration.config.get("refresh_terminal") is True
         assert terminal_counter._value.get() == counter_before
 
+    @parameterized.expand(
+        [
+            ("live_streak_resets", {"refresh_failure_count": 4, "refresh_invalid_grant_count": 4}, False),
+            (
+                "terminal_row_keeps_its_streak",
+                {"refresh_failure_count": 5, "refresh_invalid_grant_count": 5, "refresh_terminal": True},
+                True,
+            ),
+        ]
+    )
     @patch("posthog.models.integration.oauth.reload_integrations_on_workers")
     @patch("posthog.models.integration.oauth.requests.post")
-    def test_non_invalid_grant_failure_resets_grant_streak(self, mock_post, mock_reload):
+    def test_non_invalid_grant_failure_resets_grant_streak(
+        self, _name, prior_config, expected_terminal, mock_post, mock_reload
+    ):
         mock_post.return_value.status_code = 503
         mock_post.return_value.json.return_value = {"error": "server_error"}
 
-        integration = self.create_integration(
-            kind="hubspot",
-            config={"expires_in": 1000, "refresh_failure_count": 4, "refresh_invalid_grant_count": 4},
-        )
+        integration = self.create_integration(kind="hubspot", config={"expires_in": 1000, **prior_config})
 
         with self.settings(**self.mock_settings):
             OauthIntegration(integration).refresh_access_token()
 
         integration.refresh_from_db()
-        assert "refresh_invalid_grant_count" not in integration.config
-        assert "refresh_terminal" not in integration.config
+        assert ("refresh_invalid_grant_count" in integration.config) is expected_terminal
+        assert bool(integration.config.get("refresh_terminal")) is expected_terminal
 
     @patch("posthog.models.integration.oauth.reload_integrations_on_workers")
     @patch("posthog.models.integration.oauth.requests.post")
