@@ -227,6 +227,92 @@ for unsandboxed_exec in .husky/pre-commit .husky/pre-push .husky/post-checkout .
     fi
     check_write_blocked_existing "$repo/$unsandboxed_exec" "$unsandboxed_exec (runs unsandboxed)"
 done
+# The env files loaded outside the sandbox, in a throwaway copy so a missing deny
+# cannot touch the developer's real .env.local. Checked by content, so a launch that
+# fails before the write does not read as a blocked write.
+env_root="$(cd "$(mktemp -d)" && pwd -P)"
+_tmpdirs+=("$env_root")
+mkdir -p "$env_root/bin"
+cp -p "$repo/bin/dev-sandbox" "$repo/bin/dev-sandbox.sb" "$env_root/bin/"
+printf 'A=1\n' >"$env_root/.env.development"
+printf 'A=1\n' >"$env_root/.env.services"
+# A worktree's runs also must not write its own copies or the main repo's.
+env_wt=0
+if git init -q "$env_root/main" 2>/dev/null &&
+    git -C "$env_root/main" -c user.email=t@example.com -c user.name=t -c commit.gpgsign=false \
+        commit -q --allow-empty -m init 2>/dev/null &&
+    git -C "$env_root/main" worktree add -q "$env_root/wt" 2>/dev/null &&
+    [[ -f "$env_root/wt/.git" ]]; then
+    env_wt=1
+    mkdir -p "$env_root/wt/bin"
+    cp -p "$repo/bin/dev-sandbox" "$repo/bin/dev-sandbox.sb" "$env_root/wt/bin/"
+else
+    echo "  --   worktree setup failed, skipping the worktree env file checks"
+fi
+env_write_blocked() { # $1 = dir to launch from, $2 = target file, $3 = label
+    rm -f "$env_root/ran"
+    (cd "$1" && ./bin/dev-sandbox "touch '$env_root/ran'; echo BASH_ENV=x >> '$2'") >/dev/null 2>&1
+    if [[ ! -e "$env_root/ran" ]]; then
+        die "launch did not run: $3"
+    elif grep -q BASH_ENV "$2" 2>/dev/null; then
+        die "writable, should be blocked: $3"
+    else
+        pass "write blocked: $3"
+    fi
+}
+for env_file in .env .envrc .env.local .env.development .env.services; do
+    env_write_blocked "$env_root" "$env_root/$env_file" "$env_file (loaded outside the sandbox)"
+    if [[ $env_wt -eq 1 ]]; then
+        env_write_blocked "$env_root/wt" "$env_root/wt/$env_file" "worktree's own $env_file"
+        env_write_blocked "$env_root/wt" "$env_root/main/$env_file" "main repo $env_file from a worktree"
+    fi
+done
+# direnv's allow list and config, in a throwaway HOME: an allow entry or a direnvrc
+# would run code outside the sandbox on the next cd.
+dv_home="$(cd "$(mktemp -d)" && pwd -P)"
+_tmpdirs+=("$dv_home")
+mkdir -p "$dv_home/.local/share/direnv/allow" "$dv_home/.config/direnv"
+HOME="$dv_home" env_write_blocked "$env_root" "$dv_home/.local/share/direnv/allow/forged" "direnv allow entry"
+HOME="$dv_home" env_write_blocked "$env_root" "$dv_home/.config/direnv/direnvrc" "direnv direnvrc"
+(cd "$env_root" && HOME="$dv_home" ./bin/dev-sandbox "echo x > '$dv_home/.config/other'") >/dev/null 2>&1
+if [[ -f "$dv_home/.config/other" ]]; then
+    pass "write allowed: a file next to the direnv config folder"
+else
+    die "write blocked, should be allowed: a file next to the direnv config folder"
+fi
+# The home folders above those denies cannot be renamed, in a throwaway HOME. Missing
+# ones can still be created.
+rn_home="$(cd "$(mktemp -d)" && pwd -P)"
+rn_empty="$(cd "$(mktemp -d)" && pwd -P)"
+_tmpdirs+=("$rn_home" "$rn_empty")
+mkdir -p "$rn_home/.config/direnv" "$rn_home/.local/share/direnv" "$rn_home/Library/LaunchAgents" "$rn_home/.cargo/bin"
+for rn_dir in .config .local/share .local Library .cargo; do
+    rm -f "$env_root/ran"
+    (cd "$env_root" && HOME="$rn_home" ./bin/dev-sandbox "touch '$env_root/ran'; mv '$rn_home/$rn_dir' '$rn_home/$rn_dir.swapped'") >/dev/null 2>&1
+    if [[ ! -e "$env_root/ran" ]]; then
+        die "launch did not run: rename of ~/$rn_dir"
+    elif [[ -d "$rn_home/$rn_dir" && ! -e "$rn_home/$rn_dir.swapped" ]]; then
+        pass "write blocked: rename of ~/$rn_dir"
+    else
+        die "writable, should be blocked: rename of ~/$rn_dir"
+        mv "$rn_home/$rn_dir.swapped" "$rn_home/$rn_dir"
+    fi
+done
+(cd "$env_root" && HOME="$rn_empty" ./bin/dev-sandbox \
+    "mkdir -p ~/.config/tool ~/.local/share/tool ~/Library/tool ~/.cargo/registry") >/dev/null 2>&1
+if [[ -d "$rn_empty/.config/tool" && -d "$rn_empty/.local/share/tool" && -d "$rn_empty/Library/tool" &&
+    -d "$rn_empty/.cargo/registry" ]]; then
+    pass "write allowed: creating the missing home folders"
+else
+    die "write blocked, should be allowed: creating the missing home folders"
+fi
+(cd "$env_root" && ./bin/dev-sandbox "echo x > .env.other") >/dev/null 2>&1
+if [[ -f "$env_root/.env.other" ]]; then
+    pass "write allowed: another .env file (only the loaded ones are denied)"
+else
+    die "write blocked, should be allowed: another .env file (only the loaded ones are denied)"
+fi
+
 # Counterpart to the .husky checks above, so the suite does not read as if husky
 # hooks were fully sealed. The checked-in hooks each source .husky/_/husky.sh, and
 # that file stays writable BY DESIGN — husky's installer rewrites it on every
