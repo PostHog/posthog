@@ -42126,6 +42126,65 @@ function wrappy (fn, cb) {
 
 /***/ }),
 
+/***/ 1659:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.captureEvent = captureEvent;
+const crypto_1 = __nccwpck_require__(6982);
+const CAPTURE_URL = 'https://us.i.posthog.com/i/v1/analytics/events';
+const SDK_INFO = 'posthog-paths-filter/1.0.0';
+// One attempt with no retry, because telemetry must never hold or fail the change-detection job.
+async function captureEvent(apiKey, event, timeoutMs) {
+    const uuid = (0, crypto_1.randomUUID)();
+    const now = new Date().toISOString();
+    const response = await fetch(CAPTURE_URL, {
+        method: 'POST',
+        headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+            'User-Agent': SDK_INFO,
+            'PostHog-Sdk-Info': SDK_INFO,
+            'PostHog-Attempt': '1',
+            'PostHog-Request-Id': (0, crypto_1.randomUUID)(),
+            'PostHog-Request-Timestamp': now
+        },
+        body: JSON.stringify({
+            created_at: now,
+            batch: [{ event: event.event, uuid, distinct_id: event.distinctId, timestamp: now, properties: event.properties }]
+        }),
+        signal: AbortSignal.timeout(timeoutMs)
+    });
+    if (!response.ok) {
+        throw new Error(`capture ${response.status}`);
+    }
+    const rejected = await notStored(response, uuid);
+    if (rejected) {
+        throw new Error(`capture ${rejected}`);
+    }
+}
+// A body that cannot be read counts as stored, because the 2xx status already says capture accepted the request.
+async function notStored(response, uuid) {
+    var _a, _b;
+    let outcome;
+    try {
+        const body = (await response.json());
+        outcome = (_a = body.results) === null || _a === void 0 ? void 0 : _a[uuid];
+    }
+    catch {
+        return null;
+    }
+    if ((outcome === null || outcome === void 0 ? void 0 : outcome.result) === 'drop' || (outcome === null || outcome === void 0 ? void 0 : outcome.result) === 'retry') {
+        return `${outcome.result} (${(_b = outcome.details) !== null && _b !== void 0 ? _b : 'no details'})`;
+    }
+    return null;
+}
+
+
+/***/ }),
+
 /***/ 3765:
 /***/ ((__unused_webpack_module, exports) => {
 
@@ -43044,6 +43103,7 @@ exports.githubApi = githubApi;
 exports.publish = publish;
 const core = __importStar(__nccwpck_require__(7484));
 const github = __importStar(__nccwpck_require__(3228));
+const capture_1 = __nccwpck_require__(1659);
 const file_1 = __nccwpck_require__(3765);
 const BUDGET_MS = 20000;
 const CAPTURE_TIMEOUT_MS = 2000;
@@ -43053,7 +43113,6 @@ const FINGERPRINT_PATHS = 5;
 const MAX_SOURCE_AGE_MS = 24 * 60 * 60 * 1000;
 const DETAIL_SAMPLE = 5;
 const NULL_SHA = '0000000000000000000000000000000000000000';
-const POSTHOG_HOST = 'https://us.i.posthog.com';
 const EVENT_NAME = 'posthog-ci-reuse-decision';
 const MERGE_QUEUE_BRANCH_PREFIX = 'trunk-merge/';
 const PASSING_CONCLUSIONS = ['success', 'skipped'];
@@ -43547,38 +43606,29 @@ function githubApi(token, signal) {
 async function capture(apiKey, decision) {
     const repo = process.env.GITHUB_REPOSITORY || null;
     const pr = decision.pr;
-    const response = await fetch(`${POSTHOG_HOST}/capture/`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-            api_key: apiKey,
-            event: EVENT_NAME,
-            distinct_id: repo || 'paths-filter-reuse',
-            properties: {
-                repo,
-                reused: decision.reuse,
-                reason: decision.reason,
-                detail: decision.detail,
-                filters: decision.keys,
-                previous_sha: decision.previousSha,
-                earlier_heads: decision.earlierHeads,
-                heads_behind: decision.headsBehind,
-                pr_number: pr.number,
-                head_sha: pr.head.sha,
-                head_ref: pr.head.ref,
-                draft: pr.draft,
-                duration_ms: decision.durationMs,
-                workflow: process.env.GITHUB_WORKFLOW || null,
-                job: process.env.GITHUB_JOB || null,
-                run_id: process.env.GITHUB_RUN_ID || null,
-                run_attempt: process.env.GITHUB_RUN_ATTEMPT || null
-            }
-        }),
-        signal: AbortSignal.timeout(CAPTURE_TIMEOUT_MS)
-    });
-    if (!response.ok) {
-        throw new Error(`capture ${response.status}`);
-    }
+    await (0, capture_1.captureEvent)(apiKey, {
+        event: EVENT_NAME,
+        distinctId: repo || 'paths-filter-reuse',
+        properties: {
+            repo,
+            reused: decision.reuse,
+            reason: decision.reason,
+            detail: decision.detail,
+            filters: decision.keys,
+            previous_sha: decision.previousSha,
+            earlier_heads: decision.earlierHeads,
+            heads_behind: decision.headsBehind,
+            pr_number: pr.number,
+            head_sha: pr.head.sha,
+            head_ref: pr.head.ref,
+            draft: pr.draft,
+            duration_ms: decision.durationMs,
+            workflow: process.env.GITHUB_WORKFLOW || null,
+            job: process.env.GITHUB_JOB || null,
+            run_id: process.env.GITHUB_RUN_ID || null,
+            run_attempt: process.env.GITHUB_RUN_ATTEMPT || null
+        }
+    }, CAPTURE_TIMEOUT_MS);
 }
 async function publish(decision) {
     var _a;
@@ -43652,13 +43702,13 @@ const child_process_1 = __nccwpck_require__(5317);
 const os = __importStar(__nccwpck_require__(857));
 const path = __importStar(__nccwpck_require__(6928));
 const core = __importStar(__nccwpck_require__(7484));
+const capture_1 = __nccwpck_require__(1659);
 const filter_1 = __nccwpck_require__(9037);
 const git_1 = __nccwpck_require__(1243);
 // Compares the API's changed-file list against the same list derived from the pull
 // request's merge commit, and reports disagreement without acting on it. The API
 // result stays authoritative, so a wrong local answer can only produce a log line.
 const MERGE_REF_FETCH_DEPTH = 2;
-const POSTHOG_HOST = 'https://us.i.posthog.com';
 const EVENT_NAME = 'paths_filter_shadow_compared';
 // A change-detection job is on the critical path of every workflow, so the comparison
 // and its capture share one wall-clock budget rather than holding the job to its
@@ -43854,20 +43904,7 @@ async function capture(apiKey, input, result, durationMs) {
         run_id: process.env.GITHUB_RUN_ID || null,
         run_attempt: process.env.GITHUB_RUN_ATTEMPT || null
     };
-    const res = await fetch(`${POSTHOG_HOST}/capture/`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-            api_key: apiKey,
-            event: EVENT_NAME,
-            distinct_id: repo || 'paths-filter-shadow',
-            properties
-        }),
-        signal: AbortSignal.timeout(Math.max(CAPTURE_FLOOR_MS, BUDGET_MS - durationMs))
-    });
-    if (!res.ok) {
-        throw new Error(`capture ${res.status}`);
-    }
+    await (0, capture_1.captureEvent)(apiKey, { event: EVENT_NAME, distinctId: repo || 'paths-filter-shadow', properties }, Math.max(CAPTURE_FLOOR_MS, BUDGET_MS - durationMs));
 }
 function summarize(result) {
     if (result.verdict === 'unavailable') {

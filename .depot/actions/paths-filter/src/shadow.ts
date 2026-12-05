@@ -5,6 +5,7 @@ import * as path from 'path'
 import * as core from '@actions/core'
 import {PullRequest} from '@octokit/webhooks-types'
 
+import {captureEvent} from './capture'
 import {File} from './file'
 import {Filter, FilterResults, firedKeys} from './filter'
 import {parseGitDiffOutput} from './git'
@@ -14,7 +15,6 @@ import {parseGitDiffOutput} from './git'
 // result stays authoritative, so a wrong local answer can only produce a log line.
 
 const MERGE_REF_FETCH_DEPTH = 2
-const POSTHOG_HOST = 'https://us.i.posthog.com'
 const EVENT_NAME = 'paths_filter_shadow_compared'
 
 // A change-detection job is on the critical path of every workflow, so the comparison
@@ -275,20 +275,11 @@ async function capture(apiKey: string, input: ShadowInput, result: ShadowResult,
     run_id: process.env.GITHUB_RUN_ID || null,
     run_attempt: process.env.GITHUB_RUN_ATTEMPT || null
   }
-  const res = await fetch(`${POSTHOG_HOST}/capture/`, {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({
-      api_key: apiKey,
-      event: EVENT_NAME,
-      distinct_id: repo || 'paths-filter-shadow',
-      properties
-    }),
-    signal: AbortSignal.timeout(Math.max(CAPTURE_FLOOR_MS, BUDGET_MS - durationMs))
-  })
-  if (!res.ok) {
-    throw new Error(`capture ${res.status}`)
-  }
+  await captureEvent(
+    apiKey,
+    {event: EVENT_NAME, distinctId: repo || 'paths-filter-shadow', properties},
+    Math.max(CAPTURE_FLOOR_MS, BUDGET_MS - durationMs)
+  )
 }
 
 function summarize(result: ShadowResult): string {
