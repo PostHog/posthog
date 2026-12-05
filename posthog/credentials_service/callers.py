@@ -32,3 +32,4 @@ class CredentialsCaller(StrEnum):
     # Shared integration plumbing (OAuth connect, token refresh, account listing) that runs on
     # behalf of many products. The call sites cannot tell which product asked, so they say so.
     INTEGRATIONS = "integrations"
+    INTEGRATIONS_SHADOW = "integrations-shadow"
