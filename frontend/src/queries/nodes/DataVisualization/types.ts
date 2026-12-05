@@ -14,6 +14,8 @@ export interface FormattingTemplate {
     id: string
     label: string
     hog: string
+    /** `hog` compiled. A rule on this template runs this, not the bytecode stored on the rule. */
+    bytecode: unknown[]
     availableColumnTypes: ColumnScalar[]
     hideInput?: boolean
 }
@@ -25,42 +27,49 @@ export const FORMATTING_TEMPLATES: FormattingTemplate[] = [
         id: 'equals',
         label: 'Is equal to',
         hog: 'return value == input',
+        bytecode: ['_H', 1, 32, 'input', 1, 1, 32, 'value', 1, 1, 11, 38],
         availableColumnTypes: ['INTEGER', 'FLOAT', 'DATETIME', 'DATE', 'BOOLEAN', 'DECIMAL', 'STRING'],
     },
     {
         id: 'not_equals',
         label: 'Is not equal to',
         hog: 'return value != input',
+        bytecode: ['_H', 1, 32, 'input', 1, 1, 32, 'value', 1, 1, 12, 38],
         availableColumnTypes: ['INTEGER', 'FLOAT', 'DATETIME', 'DATE', 'BOOLEAN', 'DECIMAL', 'STRING'],
     },
     {
         id: 'greater_than',
         label: 'Is greater than',
         hog: 'return value > input',
+        bytecode: ['_H', 1, 32, 'input', 1, 1, 32, 'value', 1, 1, 13, 38],
         availableColumnTypes: ['INTEGER', 'FLOAT', 'DATETIME', 'DATE', 'BOOLEAN', 'DECIMAL'],
     },
     {
         id: 'greater_than_equal',
         label: 'Is greater than or equal to',
         hog: 'return value >= input',
+        bytecode: ['_H', 1, 32, 'input', 1, 1, 32, 'value', 1, 1, 14, 38],
         availableColumnTypes: ['INTEGER', 'FLOAT', 'DATETIME', 'DATE', 'BOOLEAN', 'DECIMAL'],
     },
     {
         id: 'less_than',
         label: 'Is less than',
         hog: 'return value < input',
+        bytecode: ['_H', 1, 32, 'input', 1, 1, 32, 'value', 1, 1, 15, 38],
         availableColumnTypes: ['INTEGER', 'FLOAT', 'DATETIME', 'DATE', 'BOOLEAN', 'DECIMAL'],
     },
     {
         id: 'less_than_equal',
         label: 'Is less than or equal to',
         hog: 'return value <= input',
+        bytecode: ['_H', 1, 32, 'input', 1, 1, 32, 'value', 1, 1, 16, 38],
         availableColumnTypes: ['INTEGER', 'FLOAT', 'DATETIME', 'DATE', 'BOOLEAN', 'DECIMAL'],
     },
     {
         id: 'is_null',
         label: 'Is null',
         hog: 'return value == null',
+        bytecode: ['_H', 1, 31, 32, 'value', 1, 1, 11, 38],
         availableColumnTypes: ['INTEGER', 'FLOAT', 'DATETIME', 'DATE', 'BOOLEAN', 'DECIMAL', 'STRING'],
         hideInput: true,
     },
@@ -68,6 +77,7 @@ export const FORMATTING_TEMPLATES: FormattingTemplate[] = [
         id: 'is_not_null',
         label: 'Is not null',
         hog: 'return value != null',
+        bytecode: ['_H', 1, 31, 32, 'value', 1, 1, 12, 38],
         availableColumnTypes: ['INTEGER', 'FLOAT', 'DATETIME', 'DATE', 'BOOLEAN', 'DECIMAL', 'STRING'],
         hideInput: true,
     },
