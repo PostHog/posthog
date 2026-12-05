@@ -1,6 +1,9 @@
 import { MOCK_TEAM_ID } from 'lib/api.mock'
 
+import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
+
+import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
 import { defaultDataTableColumns } from '~/queries/nodes/DataTable/utils'
@@ -108,5 +111,33 @@ describe('tableViewLogic', () => {
 
         expect(logic.values.currentView).toBeNull()
         expect(setQuery).not.toHaveBeenCalled()
+    })
+
+    it.each<[string, boolean]>([
+        ['reapplies the picked view when a link back to the list resets the query', true],
+        ['leaves the default columns alone when the user resets them without navigating', false],
+    ])('%s', async (_label, navigates) => {
+        persistSelection(SHARED_VIEW)
+        const { logic, setQuery } = mountLogic(defaultSelect)
+        await expectLogic(logic, () => {
+            logic.actions.loadViews()
+        }).toFinishAllListeners()
+        const props = { contextKey: PEOPLE_LIST_CONTEXT_KEY, setQuery }
+        tableViewLogic({
+            ...props,
+            query: { ...PEOPLE_LIST_DEFAULT_QUERY.source, select: SHARED_VIEW.columns } as ActorsQuery,
+        })
+        setQuery.mockClear()
+
+        if (navigates) {
+            router.actions.push(urls.persons())
+        }
+        tableViewLogic({
+            ...props,
+            query: { ...PEOPLE_LIST_DEFAULT_QUERY.source, select: defaultSelect } as ActorsQuery,
+        })
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(setQuery.mock.calls.map(([query]) => query.select)).toEqual(navigates ? [SHARED_VIEW.columns] : [])
     })
 })
