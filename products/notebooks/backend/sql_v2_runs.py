@@ -30,6 +30,9 @@ from posthog.query_status_access import credential_denied_read_scopes
 from posthog.scopes.catalog import translate_renamed_scopes
 from posthog.scopes.checks import scopes_not_covered
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action
 from products.notebooks.backend.models import KernelRuntime, Notebook, NotebookNodeRun
 from products.notebooks.backend.sql_v2 import _find_running_runtime
 from products.notebooks.backend.sql_v2_concurrency import release_run_slots, renew_run_slots
@@ -145,8 +148,8 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[
 
     The dispatch snapshot is joined with the key's scopes as they are now, because a run and its data-plane
     token outlive the request by hours, and a key revoked or narrowed since then must not keep its authority.
-    Raises `PermissionDenied` when the key could no longer start the run at all, so the run reads nothing,
-    ungated tables included.
+    Raises `PermissionDenied` when the key, or the run's user, could no longer start the run at all, so the
+    run reads nothing, ungated tables included.
     """
     if not run_id:
         return frozenset()
@@ -202,6 +205,10 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[
         or (not members_can_use_keys and _organization_bars_member_key(organization_id, user_id))
     ):
         raise PermissionDenied("The API key that started this run is no longer valid for it.")
+    if user_id is not None and not authorization.check(
+        resource=Resource.project(team_id), action=Action.VIEW, subject=Subject(user_id=user_id)
+    ):
+        raise PermissionDenied("The user who started this run no longer has access to this project.")
     denied = set(snapshot or ())
     if key_id is not None:
         denied |= credential_denied_read_scopes(key_scopes)

@@ -935,6 +935,7 @@ class TestSQLV2Run(APIBaseTest):
                 None,
                 403,
             ),
+            ("owner_removed_from_org", ["notebook:write", "query:read", "tracing:read"], "remove_member", None, 403),
         ]
     )
     @patch("products.notebooks.backend.sql_v2_data_plane.get_query_status", return_value=_TRACE_STATUS)
@@ -970,6 +971,8 @@ class TestSQLV2Run(APIBaseTest):
         elif key_change == "drop_query":
             api_key.scopes = ["notebook:write", "tracing:read"]
             api_key.save(update_fields=["scopes"])
+        elif key_change == "remove_member":
+            self.organization_membership.delete()
         elif key_change == "org_bars_keys":
             self.organization.available_product_features = [
                 {
