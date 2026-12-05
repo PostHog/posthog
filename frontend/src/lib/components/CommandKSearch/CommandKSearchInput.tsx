@@ -15,8 +15,17 @@ import { rowDomId } from './CommandKSearchRow'
 export const COMMAND_K_LISTBOX_ID = 'command-k-listbox'
 
 export function CommandKSearchInput(): JSX.Element {
-    const { text, cursor, chips, chipSelection, highlightedRow, highlightIsFilterRow, tabAsksAi, isPaletteEmpty } =
-        useValues(commandKSearchLogic)
+    const {
+        text,
+        cursor,
+        chips,
+        chipSelection,
+        highlightedRow,
+        highlightIsFilterRow,
+        tabAsksAi,
+        isPaletteEmpty,
+        hasTabs,
+    } = useValues(commandKSearchLogic)
     const { todayRailEnabled } = useValues(todayShellLogic)
     const { inputChanged, setCursor, applyKeyIntent, selectChip, clearQuery, askAi, closeCommand } =
         useActions(commandKSearchLogic)
@@ -43,6 +52,8 @@ export function CommandKSearchInput(): JSX.Element {
         const input = event.currentTarget
         const intent = keyIntent(event.key, event, {
             atStart: input.selectionStart === 0 && input.selectionEnd === 0,
+            atEnd: input.selectionStart === input.value.length && input.selectionEnd === input.value.length,
+            hasTabs,
             chipCount: chips.length,
             chipSelection,
             tabHasAction: tabAsksAi || highlightIsFilterRow,

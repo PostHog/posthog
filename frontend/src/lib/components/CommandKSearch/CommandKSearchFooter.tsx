@@ -7,7 +7,7 @@ import { todayShellLogic } from '~/layout/today/todayShellLogic'
 import { commandKSearchLogic } from './commandKSearchLogic'
 
 export function CommandKSearchFooter(): JSX.Element {
-    const { highlightIsFilterRow, chips, chipSelection, tabAsksAi } = useValues(commandKSearchLogic)
+    const { highlightIsFilterRow, chips, chipSelection, tabAsksAi, hasTabs } = useValues(commandKSearchLogic)
     const { todayRailEnabled } = useValues(todayShellLogic)
 
     return (
@@ -21,6 +21,12 @@ export function CommandKSearchFooter(): JSX.Element {
                 <Kbd>↑</Kbd>
                 <Kbd>↓</Kbd> navigate
             </span>
+            {hasTabs && (
+                <span className="flex items-center gap-1">
+                    <Kbd>←</Kbd>
+                    <Kbd>→</Kbd> switch tab
+                </span>
+            )}
             <span className="flex items-center gap-1">
                 <Kbd>↵</Kbd> open
             </span>
