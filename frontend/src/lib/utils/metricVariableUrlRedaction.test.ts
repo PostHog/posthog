@@ -33,6 +33,26 @@ describe('redactMetricVariableUrl', () => {
         ['an encoded notebook app link', '/login?next=%2Fnotebooks%2Fabc%23appView%3Dvalue', '/login'],
         ['a relative link', `/insights/abc?filters_override=${filters}`, '/insights/abc'],
         ['an element chain', `a:attr__href="/insights/abc?filters_override=${filters}"`, ''],
+        [
+            'an absolute login link',
+            'https://us.posthog.com/login?next=%2Freset%2Fsecret#step',
+            'https://us.posthog.com/login',
+        ],
+        ['a relative login link', '/login?next=%2Freset%2Fsecret#step', '/login'],
+        ['a login subpath', '/login/reset?token=secret', '/login/reset'],
+        ['a login element chain', 'a:attr__href="/login?next=%2Freset%2Fsecret"', ''],
+        ['an uppercase login link', '/LOGIN?next=%2Freset%2Fsecret', '/LOGIN'],
+        ['a protocol-relative login link', '//us.posthog.com/login?next=secret', '//us.posthog.com/login'],
+        ['a login link inside text', 'Continue at https://us.posthog.com/login?next=secret to proceed', ''],
+        ['a password reset link', 'https://us.posthog.com/reset/user-uuid/secret', 'https://us.posthog.com/reset'],
+        ['a two-factor reset link', '/reset_2fa/user-uuid/secret?next=x', '/reset_2fa'],
+        ['an email verification link', '/verify_email/user-uuid/secret', '/verify_email'],
+        ['a reset link element chain', 'a:attr__href="/reset/user-uuid/secret"', ''],
+        ['an invite link', 'https://us.posthog.com/signup/invite-id', 'https://us.posthog.com/signup'],
+        ['an invite link with a query', '/signup/invite-id?next=x', '/signup'],
+        ['an invite request', 'https://us.posthog.com/api/signup/invite-id/', 'https://us.posthog.com/api/signup'],
+        ['a reset validation request', '/api/reset/user-uuid/?token=secret', '/api/reset/user-uuid/'],
+        ['a two-factor reset validation request', '/api/reset_2fa/user-uuid?token=secret', '/api/reset_2fa/user-uuid'],
     ])('keeps only the path of %s', (_name, text, expected) => {
         expect(redactMetricVariableUrl(text)).toBe(expected)
     })
@@ -102,5 +122,39 @@ describe('redactMetricVariableUrl', () => {
         const url = 'https://us.posthog.com/dashboard/1?query_filters=%7B%22date_from%22%3A%22-7d%22%7D'
 
         expect(redactMetricVariableUrl(url)).toBe(url)
+    })
+
+    it.each([
+        ['a lookalike path', '/login-help?next=visible'],
+        ['a nested login path', '/api/login?next=visible'],
+        ['a login path in a query', 'https://us.posthog.com/dashboard?next=/login?visible'],
+        ['many quoted login paths without a query', '"/login/'.repeat(100_000)],
+        ['many bracketed login paths without a query', '(/login/'.repeat(100_000)],
+        ['a verify email page without a token', '/verify_email/user-uuid'],
+        ['a reset path that is not the first segment', '/dashboard/reset/a/b'],
+        ['many quoted reset paths without a token', '"/reset/'.repeat(100_000)],
+        ['the signup page', '/signup'],
+        ['the signup page with a trailing slash', '/signup/'],
+        ['a signup precheck request', '/api/signup/precheck'],
+        ['a signup precheck request with a slash', '/api/signup/precheck/'],
+        ['a resend invite request', '/api/signup/resend-invite'],
+        ['a reset request without a token', '/api/reset/'],
+        ['many quoted signup paths without an id', '"/signup/'.repeat(100_000)],
+    ])('leaves a non-login URL unchanged: %s', (_name, url) => {
+        expect(redactMetricVariableUrl(url)).toBe(url)
+    })
+
+    it('redacts login URLs in every event property', () => {
+        const url = 'https://us.posthog.com/login?next=%2Freset%2Fsecret'
+        const sharedLink = { attr__href: '/login?token=secret' }
+        const event = redactMetricVariableUrls({
+            event: 'login form ready',
+            properties: { $current_url: url, $session_entry_url: url, $elements: [sharedLink, sharedLink] },
+            $set: { login_url: url },
+            $set_once: { first_login_url: url },
+        } as any)
+
+        expect(JSON.stringify(event)).not.toContain('secret')
+        expect(event!.properties.$current_url).toBe('https://us.posthog.com/login')
     })
 })
