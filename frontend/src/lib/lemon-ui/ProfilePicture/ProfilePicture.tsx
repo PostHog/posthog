@@ -18,6 +18,7 @@ import { HedgehogConfig, MinimalHedgehogConfig, UserBasicType } from '~/types'
 import { IconRobot } from '../icons'
 import { Lettermark, LettermarkColor } from '../Lettermark/Lettermark'
 import { serviceAccountHedgehogConfig } from './serviceAccountHedgehog'
+import { serviceAccountLogo } from './serviceAccountLogo'
 
 // This file ships on every logged-in page, and quill must load only where a page turns it on.
 const QuillProfilePicture = lazy(() =>
@@ -59,18 +60,34 @@ export const ProfilePicture = React.forwardRef<HTMLSpanElement, ProfilePicturePr
 
     const combinedNameAndEmail = name && email ? `${name} <${email}>` : name || email
 
+    const isServiceAccount = user?.type === UserTypeEnumApi.ServiceAccount
+    const logo = useMemo(
+        () => (isServiceAccount && !user?.hedgehog_config?.use_as_profile ? serviceAccountLogo(name || '') : null),
+        [isServiceAccount, user?.hedgehog_config, name]
+    )
     const hedgehogConfig = useMemo(() => {
         if (user?.hedgehog_config?.use_as_profile) {
             return user.hedgehog_config
         }
-        if (user?.type === UserTypeEnumApi.ServiceAccount) {
-            return serviceAccountHedgehogConfig(user.email || name || '')
+        if (isServiceAccount && !logo) {
+            return serviceAccountHedgehogConfig(user?.email || name || '')
         }
-    }, [user?.hedgehog_config, user?.type, user?.email, name])
-    const hedgehogProfile = !!hedgehogConfig
+    }, [user?.hedgehog_config, isServiceAccount, logo, user?.email, name])
+    const customAvatar = logo ? (
+        <span className="flex items-center justify-center w-full h-full rounded-full border bg-surface-primary">
+            <img
+                src={logo.src}
+                alt=""
+                className={clsx('w-3/5 h-3/5 object-contain', logo.invertInDark && 'dark:invert')}
+            />
+        </span>
+    ) : hedgehogConfig ? (
+        <HedgehogModeProfile config={hedgehogConfig} size="100%" />
+    ) : undefined
+    const hasCustomAvatar = !!customAvatar
 
     const gravatarUrl = useMemo(() => {
-        if (hedgehogProfile || inStorybookTestRunner()) {
+        if (hasCustomAvatar || inStorybookTestRunner()) {
             return // There are no guarantees on how long it takes to fetch a Gravatar, so we skip this in snapshots
         }
         // Check if Gravatar exists
@@ -78,7 +95,7 @@ export const ProfilePicture = React.forwardRef<HTMLSpanElement, ProfilePicturePr
         if (identifier) {
             return buildGravatarUrl(identifier, refreshKey)
         }
-    }, [email, hedgehogProfile, name, refreshKey])
+    }, [email, hasCustomAvatar, name, refreshKey])
 
     useEffect(() => {
         const controller = new AbortController()
@@ -111,9 +128,7 @@ export const ProfilePicture = React.forwardRef<HTMLSpanElement, ProfilePicturePr
                     ref={ref}
                     nameAndEmail={combinedNameAndEmail}
                     gravatarUrl={gravatarUrl}
-                    hedgehogAvatar={
-                        hedgehogConfig ? <HedgehogModeProfile config={hedgehogConfig} size="100%" /> : undefined
-                    }
+                    customAvatar={customAvatar}
                     size={size}
                     type={type}
                     title={title}
@@ -126,24 +141,22 @@ export const ProfilePicture = React.forwardRef<HTMLSpanElement, ProfilePicturePr
 
     const pictureComponent = (
         <span className={clsx('ProfilePicture ph-no-capture', size, className)} ref={ref}>
-            {hedgehogConfig ? (
-                <HedgehogModeProfile config={hedgehogConfig} size="100%" />
-            ) : (
-                gravatarLoaded !== true && (
-                    <>
-                        {type === 'bot' ? (
-                            <IconRobot className="p-0.5" />
-                        ) : (
-                            <Lettermark
-                                name={combinedNameAndEmail}
-                                index={index}
-                                rounded
-                                color={type === 'system' ? LettermarkColor.Gray : undefined}
-                            />
-                        )}
-                    </>
-                )
-            )}
+            {customAvatar
+                ? customAvatar
+                : gravatarLoaded !== true && (
+                      <>
+                          {type === 'bot' ? (
+                              <IconRobot className="p-0.5" />
+                          ) : (
+                              <Lettermark
+                                  name={combinedNameAndEmail}
+                                  index={index}
+                                  rounded
+                                  color={type === 'system' ? LettermarkColor.Gray : undefined}
+                              />
+                          )}
+                      </>
+                  )}
             {gravatarUrl && gravatarLoaded !== false ? (
                 <img
                     ref={imgRef}
