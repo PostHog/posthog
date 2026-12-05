@@ -840,6 +840,7 @@ class OrganizationMembershipContext(ActivityContextBase):
     user_id: str
     user_email: str
     user_name: str
+    user_type: str
     level: str
 
 
@@ -873,6 +874,7 @@ def handle_organization_membership_change(
         user_id=str(member_user.id),
         user_email=member_user.email,
         user_name=member_name,
+        user_type=member_user.type,
         level=str(OrganizationMembership.Level(membership.level).label),
     )
 
