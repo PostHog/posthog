@@ -1192,6 +1192,8 @@ def _answer_log(steps: list[tuple[str, str]]) -> str:
         if kind == "text":
             updates.append({"sessionUpdate": "agent_message", "content": {"type": "text", "text": value}})
             continue
+        tool_name: str
+        raw_input: dict[str, Any]
         if kind == "ask":
             tool_name, raw_input = (
                 "AskUserQuestion",
