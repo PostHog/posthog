@@ -83,9 +83,12 @@ const REGIONS: { value: Region; label: string }[] = [
     { value: Region.EU, label: 'European Union' },
 ]
 
+// pinned: autocapture `data-attr` value
+const CONNECTION_SWITCH_DATA_ATTR = 'auth-connection-switch-region'
+
 export function RegionField(): JSX.Element | null {
     const { preflight } = useValues(preflightLogic)
-    const { pendingConnection } = useValues(pendingOAuthConnectionLogic)
+    const { pendingConnection, regionSwitchUrl } = useValues(pendingOAuthConnectionLogic)
     const [devRegion, setDevRegion] = useState<Region>(Region.US)
     const [modalOpen, setModalOpen] = useState(false)
 
@@ -99,6 +102,10 @@ export function RegionField(): JSX.Element | null {
         if (region === activeRegion) {
             return
         }
+        if (regionSwitchUrl) {
+            window.location.href = regionSwitchUrl
+            return
+        }
         if (preflight?.cloud) {
             const { pathname, search, hash } = router.values.currentLocation
             window.location.href = `https://${CLOUD_HOSTNAMES[region]}${pathname}${search}${hash}`
@@ -109,9 +116,10 @@ export function RegionField(): JSX.Element | null {
 
     // An OAuth client is registered in one region only, so an account created elsewhere could
     // never finish the connection that brought the person here.
-    const pinnedReason = pendingConnection
-        ? `This connection started in the ${REGIONS.find((r) => r.value === activeRegion)?.label ?? activeRegion} region. To use another region, start again from ${pendingConnection.clientName}.`
-        : undefined
+    const pinnedReason =
+        pendingConnection && !regionSwitchUrl
+            ? `This connection started in the ${REGIONS.find((r) => r.value === activeRegion)?.label ?? activeRegion} region. To use another region, start again from ${pendingConnection.clientName}.`
+            : undefined
 
     const options: LemonSelectOptions<Region> = REGIONS.map((region) => ({
         value: region.value,
@@ -121,6 +129,7 @@ export function RegionField(): JSX.Element | null {
                 <span>{region.label}</span>
             </span>
         ),
+        'data-attr': regionSwitchUrl && region.value !== activeRegion ? CONNECTION_SWITCH_DATA_ATTR : undefined,
     }))
 
     return (
