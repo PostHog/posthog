@@ -39,7 +39,10 @@ def block(text: str, opening: str, closing: str, path: Path) -> str:
     end = text.find(closing, start + len(opening))
     if start < 0 or end < 0:
         raise UnreadableSource(f"`{opening.strip()}` is missing from {relative(path)}")
-    return text[start + len(opening) : end]
+    found = text[start + len(opening) : end]
+    if "/*" in found:
+        raise UnreadableSource(f"`{opening.strip()}` in {relative(path)} holds a block comment")
+    return found
 
 
 def union_types(opening: str) -> set[str]:
@@ -70,7 +73,7 @@ def catalog_channels() -> set[str]:
 def scenes() -> set[str]:
     keys = set()
     for line in block(MANIFEST.read_text(), "\n    scenes: {\n", "\n    },\n", MANIFEST).splitlines():
-        if line.lstrip().startswith(("//", "/*")):
+        if line.lstrip().startswith("//"):
             raise UnreadableSource(f"the scenes of {relative(MANIFEST)} hold a comment; move it above `scenes: {{`")
         if line.startswith(" " * 8) and not line.startswith(" " * 9):
             matched = SCENE_LINE.match(line)
