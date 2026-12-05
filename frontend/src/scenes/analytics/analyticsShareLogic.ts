@@ -6,7 +6,9 @@ import posthog from 'posthog-js'
 import { toast } from '@posthog/quill'
 
 import api from 'lib/api'
+import { ConcurrencyController } from 'lib/utils/concurrencyController'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
+import { pluralize } from 'lib/utils/strings'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
@@ -58,6 +60,7 @@ export function shareTargetKey(target: Pick<ShareToSpaceTarget, 'type' | 'ref'>)
 export interface analyticsShareLogicValues {
     browseCrumbs: ShareDestination[]
     browsePath: string | null
+    bulkTargets: ShareToSpaceTarget[]
     creatingFolder: boolean
     currentFolder: string | null
     entry: FileSystemEntry | null
@@ -118,6 +121,9 @@ export interface analyticsShareLogicActions {
         key: string
         space: string | null
     }
+    itemsMoved: (moved: ShareToSpaceTarget[]) => {
+        moved: ShareToSpaceTarget[]
+    }
     loadFolderContents: (_: void) => void
     loadFolderContentsFailure: (
         error: string,
@@ -175,6 +181,16 @@ export interface analyticsShareLogicActions {
     ) => {
         destination: ShareDestination | null
         target: ShareToSpaceTarget
+    }
+    moveItems: (
+        targets: ShareToSpaceTarget[],
+        destination: ShareDestination
+    ) => {
+        destination: ShareDestination
+        targets: ShareToSpaceTarget[]
+    }
+    openBulkShareToSpace: (targets: ShareToSpaceTarget[]) => {
+        targets: ShareToSpaceTarget[]
     }
     openShareToSpace: (target: ShareToSpaceTarget) => {
         target: ShareToSpaceTarget
@@ -281,12 +297,34 @@ async function listChildFolders(parent: string, depth: number, breakpoint: () =>
     }
 }
 
+/** Moves one item into a destination, or to personal with null. Returns whether it was in a collection before. */
+async function moveTarget(
+    target: ShareToSpaceTarget,
+    destination: ShareDestination | null,
+    dialogEntry: FileSystemEntry | null
+): Promise<{ wasShared: boolean }> {
+    const entry = dialogEntry ?? (await findEntry(target))
+    if (!entry) {
+        throw new Error('This item has no row in the project file system yet.')
+    }
+    if (target.type === 'canvas' && destination) {
+        await assertCanvasShareable(target.ref)
+    }
+    const wasShared = analyticsSpaceOfPath(entry.path) !== null
+    const folder = destination ? destination.path : `${UNFILED_FOLDER}/${ANALYTICS_TYPE_INFO[target.type].pluralLabel}`
+    await api.fileSystem.move(entry.id, `${folder}/${escapePath(target.name)}`)
+    return { wasShared }
+}
+
 async function findEntry(target: ShareToSpaceTarget): Promise<FileSystemEntry | null> {
     const found = await api.fileSystem.list({ ref: target.ref, ...fileSystemTypeParams(target.type) })
     return found.results[0] ?? null
 }
 
 /** Moves an item into a space, or back to personal, so the people in that space find it from the Analytics pane. */
+// A bulk move costs one lookup and one write per item, so they go a few at a time.
+const BULK_MOVE_CONCURRENCY = 10
+
 export const analyticsShareLogic = kea<analyticsShareLogicType>([
     path(['scenes', 'analytics', 'analyticsShareLogic']),
     connect(() => ({
@@ -301,12 +339,17 @@ export const analyticsShareLogic = kea<analyticsShareLogicType>([
     })),
     actions({
         openShareToSpace: (target: ShareToSpaceTarget) => ({ target }),
+        /** Opens the dialog for several items at once, from the Analytics list's bulk bar. */
+        openBulkShareToSpace: (targets: ShareToSpaceTarget[]) => ({ targets }),
         closeShareToSpace: true,
         entryLoaded: (entry: FileSystemEntry | null) => ({ entry }),
         shareToSpaceDone: true,
         loadItemSpace: (target: ShareToSpaceTarget) => ({ target }),
         /** Moves an item straight into a collection or folder, or to personal with null, with no dialog. */
         moveItem: (target: ShareToSpaceTarget, destination: ShareDestination | null) => ({ target, destination }),
+        moveItems: (targets: ShareToSpaceTarget[], destination: ShareDestination) => ({ targets, destination }),
+        /** The items a bulk move reached, so the list can clear their rows from the selection. */
+        itemsMoved: (moved: ShareToSpaceTarget[]) => ({ moved }),
         itemSpaceLoaded: (key: string, space: string | null) => ({ key, space }),
         /** Opens a collection or folder in the dialog. Null shows every collection. */
         browseTo: (path: string | null) => ({ path }),
@@ -391,27 +434,53 @@ export const analyticsShareLogic = kea<analyticsShareLogicType>([
             null as ShareToSpaceTarget | null,
             {
                 openShareToSpace: (_, { target }) => target,
+                openBulkShareToSpace: () => null,
                 closeShareToSpace: () => null,
                 shareToSpaceDone: () => null,
+            },
+        ],
+        // One open is for one item or for several, never both, so each open clears the other.
+        bulkTargets: [
+            [] as ShareToSpaceTarget[],
+            {
+                openBulkShareToSpace: (_, { targets }) => targets,
+                openShareToSpace: () => [],
+                closeShareToSpace: () => [],
+                shareToSpaceDone: () => [],
             },
         ],
         entry: [
             null as FileSystemEntry | null,
             {
                 openShareToSpace: () => null,
+                openBulkShareToSpace: () => null,
                 entryLoaded: (_, { entry }) => entry,
                 closeShareToSpace: () => null,
             },
         ],
         entryLoading: [
             false,
-            { openShareToSpace: () => true, entryLoaded: () => false, closeShareToSpace: () => false },
+            {
+                openShareToSpace: () => true,
+                // A bulk open looks up no entry, so the picker must not wait for one.
+                openBulkShareToSpace: () => false,
+                entryLoaded: () => false,
+                closeShareToSpace: () => false,
+            },
         ],
-        sharing: [false, { moveItem: () => true, shareToSpaceDone: () => false, closeShareToSpace: () => false }],
+        sharing: [
+            false,
+            {
+                moveItem: () => true,
+                moveItems: () => true,
+                shareToSpaceDone: () => false,
+            },
+        ],
         browsePath: [
             null as string | null,
             {
                 openShareToSpace: () => null,
+                openBulkShareToSpace: () => null,
                 browseTo: (_, { path }) => path,
             },
         ],
@@ -419,6 +488,7 @@ export const analyticsShareLogic = kea<analyticsShareLogicType>([
             '',
             {
                 openShareToSpace: () => '',
+                openBulkShareToSpace: () => '',
                 browseTo: () => '',
                 setPickerSearch: (_, { search }) => search,
             },
@@ -430,6 +500,7 @@ export const analyticsShareLogic = kea<analyticsShareLogicType>([
             {
                 setNewFolderOpen: (_, { open }) => open,
                 openShareToSpace: () => false,
+                openBulkShareToSpace: () => false,
                 browseTo: () => false,
                 setPickerSearch: () => false,
             },
@@ -441,6 +512,7 @@ export const analyticsShareLogic = kea<analyticsShareLogicType>([
                 setNewFolderName: (_, { name }) => name,
                 setNewFolderOpen: () => '',
                 openShareToSpace: () => '',
+                openBulkShareToSpace: () => '',
                 browseTo: () => '',
                 setPickerSearch: () => '',
             },
@@ -587,7 +659,7 @@ export const analyticsShareLogic = kea<analyticsShareLogicType>([
             },
         ],
     }),
-    listeners(({ actions, values }) => ({
+    listeners(({ actions, values, cache }) => ({
         openShareToSpace: async ({ target }, breakpoint) => {
             // The collections and their counts change behind this dialog, so each open reads them again.
             actions.loadSpaces()
@@ -602,6 +674,10 @@ export const analyticsShareLogic = kea<analyticsShareLogicType>([
                 }
                 actions.entryLoaded(null)
             }
+        },
+        openBulkShareToSpace: () => {
+            // The collections and their counts change behind this dialog, so each open reads them again.
+            actions.loadSpaces()
         },
         loadItemSpace: async ({ target }) => {
             // A failed lookup records nothing, so the item is not mistaken for one in no collection.
@@ -618,7 +694,12 @@ export const analyticsShareLogic = kea<analyticsShareLogicType>([
         },
         moveHere: () => {
             const destination = values.browseCrumbs.at(-1)
-            if (values.target && destination && !values.moveDisabledReason) {
+            if (!destination || values.moveDisabledReason) {
+                return
+            }
+            if (values.bulkTargets.length) {
+                actions.moveItems(values.bulkTargets, destination)
+            } else if (values.target) {
                 actions.moveItem(values.target, destination)
             }
         },
@@ -644,7 +725,7 @@ export const analyticsShareLogic = kea<analyticsShareLogicType>([
                     actions.loadSpaces()
                 }
                 // The user may have closed the dialog or opened another folder while the folder was created.
-                if (values.target && values.browsePath === parent) {
+                if ((values.target || values.bulkTargets.length) && values.browsePath === parent) {
                     actions.browseTo(entry.path)
                 }
             } catch {
@@ -660,18 +741,7 @@ export const analyticsShareLogic = kea<analyticsShareLogicType>([
             try {
                 const dialogEntry =
                     values.target && shareTargetKey(values.target) === shareTargetKey(target) ? values.entry : null
-                const entry = dialogEntry ?? (await findEntry(target))
-                if (!entry) {
-                    throw new Error('This item has no row in the project file system yet.')
-                }
-                if (target.type === 'canvas' && destination) {
-                    await assertCanvasShareable(target.ref)
-                }
-                const wasShared = analyticsSpaceOfPath(entry.path) !== null
-                const folder = destination
-                    ? destination.path
-                    : `${UNFILED_FOLDER}/${ANALYTICS_TYPE_INFO[target.type].pluralLabel}`
-                await api.fileSystem.move(entry.id, `${folder}/${escapePath(target.name)}`)
+                const { wasShared } = await moveTarget(target, destination, dialogEntry)
                 toast.success({
                     title: destination
                         ? wasShared
@@ -696,6 +766,66 @@ export const analyticsShareLogic = kea<analyticsShareLogicType>([
             } catch (error) {
                 toast.error({ title: error instanceof Error ? error.message : 'Couldn’t move this item.' })
             }
+            actions.shareToSpaceDone()
+        },
+        moveItems: async ({ targets, destination }) => {
+            if (cache.movesInFlight) {
+                return
+            }
+            const moved: ShareToSpaceTarget[] = []
+            let firstError: string | null = null
+            cache.movesInFlight = true
+            // Each move costs a lookup and a write, so they run a few at a time rather than one after another.
+            const moves = new ConcurrencyController(BULK_MOVE_CONCURRENCY)
+            try {
+                // One item that can't move, such as a private canvas, must not stop the rest.
+                await Promise.all(
+                    targets.map((target) =>
+                        moves.run({
+                            fn: async () => {
+                                try {
+                                    await moveTarget(target, destination, null)
+                                    moved.push(target)
+                                    actions.itemSpaceLoaded(
+                                        shareTargetKey(target),
+                                        analyticsSpaceOfPath(destination.path)
+                                    )
+                                } catch (error) {
+                                    firstError ??= error instanceof Error ? error.message : 'Couldn’t move this item.'
+                                }
+                            },
+                        })
+                    )
+                )
+            } finally {
+                cache.movesInFlight = false
+            }
+            const failed = targets.length - moved.length
+            if (!failed) {
+                toast.success({ title: `Added ${pluralize(moved.length, 'item')} to ${destination.name}` })
+            } else if (moved.length) {
+                toast.warning({
+                    title: `Added ${moved.length} of ${pluralize(targets.length, 'item')} to ${destination.name}`,
+                    description: firstError ?? undefined,
+                })
+            } else {
+                toast.error({
+                    title: `Couldn’t add ${pluralize(targets.length, 'item')} to ${destination.name}`,
+                    description: firstError ?? undefined,
+                })
+            }
+            if (moved.length) {
+                actions.itemsMoved(moved)
+                if (removeProjectIdIfPresent(router.values.location.pathname) === urls.analyticsSpaces()) {
+                    actions.refreshSpaces()
+                }
+            }
+            // pinned: analytics event name and properties. Renaming them breaks dashboards.
+            posthog.capture('analytics items moved', {
+                item_count: targets.length,
+                moved_count: moved.length,
+                into_folder: splitPath(destination.path).length > 1,
+            })
             actions.shareToSpaceDone()
         },
     })),
