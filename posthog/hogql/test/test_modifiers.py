@@ -11,6 +11,7 @@ from parameterized import parameterized
 
 from posthog.schema import HogQLQueryModifiers, MaterializationMode, PersonsArgMaxVersion, PersonsOnEventsMode
 
+from posthog.hogql.errors import QueryError
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.test.utils import json_dynamic_read_sql
@@ -143,6 +144,39 @@ class TestModifiers(BaseTest):
             )
 
         assert modifiers.sessionTableVersion == expected
+
+    @parameterized.expand(
+        [
+            ("lazy_join_on_a_v2_only_field", "SELECT session.$vitals_lcp FROM events", None, False),
+            ("sessions_table_v2_only_field", "SELECT $page_screen_autocapture_count_up_to FROM sessions", None, False),
+            ("no_v2_only_field", "SELECT session.$entry_pathname FROM events", None, True),
+            ("team_stores_v3", "SELECT session.$vitals_lcp FROM events", "v3", None),
+        ]
+    )
+    def test_query_on_a_v2_only_session_field_falls_back_to_v2_for_new_orgs(
+        self, _name: str, query: str, team_version: str | None, reads_v3: bool | None
+    ) -> None:
+        self.organization.created_at = datetime(2026, 12, 1, tzinfo=UTC)
+        self.organization.save()
+        self.team.created_at = datetime(2026, 12, 1, tzinfo=UTC)
+        self.team.modifiers = {"sessionTableVersion": team_version} if team_version else None
+        self.team.save()
+
+        with (
+            patch("posthog.hogql.modifiers.is_cloud", return_value=True),
+            patch(
+                "posthog.ph_client.feature_enabled_or_false",
+                side_effect=lambda key, *args, **kwargs: key == "sessions-v3-new-orgs",
+            ),
+            override_settings(CLOUD_DEPLOYMENT="US"),
+        ):
+            if reads_v3 is None:
+                with self.assertRaises(QueryError):
+                    execute_hogql_query(query, team=self.team)
+                return
+            response = execute_hogql_query(query, team=self.team)
+
+        assert ("raw_sessions_v3" in (response.clickhouse or "")) is reads_v3
 
     @override_settings(PERSON_ON_EVENTS_OVERRIDE=False, PERSON_ON_EVENTS_V2_OVERRIDE=False)
     def test_team_modifiers_override(self):

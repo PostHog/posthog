@@ -22,11 +22,7 @@ from posthog.schema import (
 
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
-from posthog.hogql.database.schema.sessions_v2 import LAZY_SESSIONS_FIELDS as SESSIONS_V2_FIELDS
-from posthog.hogql.database.schema.sessions_v3 import (
-    LAZY_SESSIONS_FIELDS as SESSIONS_V3_FIELDS,
-    SESSIONS_V3_COVERAGE_START_BY_REGION,
-)
+from posthog.hogql.database.schema.sessions_v3 import SESSIONS_V2_ONLY_FIELDS, SESSIONS_V3_COVERAGE_START_BY_REGION
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_select
 from posthog.hogql.property import property_to_expr
@@ -78,8 +74,6 @@ REPLAY_SESSIONS_V3_FLAG = "replay-sessions-v3-recent"
 
 # A "last 30 days" range starts at midnight in the team's timezone, up to a day before now minus 30 days.
 REPLAY_SESSIONS_V3_MAX_RANGE = timedelta(days=31)
-
-_SESSIONS_V2_ONLY_FIELDS = frozenset(SESSIONS_V2_FIELDS) - frozenset(SESSIONS_V3_FIELDS)
 
 
 def _sessions_v3_coverage_start() -> datetime | None:
@@ -361,7 +355,7 @@ class SessionRecordingListFromQuery(SessionRecordingsListingBaseQuery):
         filters = json.dumps(
             [self._query.model_dump(mode="json", exclude={"session_ids"}), self._test_account_filters], default=str
         )
-        return any(name in filters for name in _SESSIONS_V2_ONLY_FIELDS)
+        return any(name in filters for name in SESSIONS_V2_ONLY_FIELDS)
 
     @tracer.start_as_current_span("SessionRecordingListFromQuery.run")
     def run(self) -> SessionRecordingQueryResult:

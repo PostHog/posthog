@@ -209,6 +209,11 @@ def _default_session_table_version(version: SessionTableVersion | None, team: "T
     return SessionTableVersion.V3 if _team_defaults_to_sessions_v3(team) else SessionTableVersion.AUTO
 
 
+def sessions_v3_is_team_default(team: "Team") -> bool:
+    stored = team.modifiers.get("sessionTableVersion") if isinstance(team.modifiers, dict) else None
+    return stored in (None, SessionTableVersion.AUTO.value) and _team_defaults_to_sessions_v3(team)
+
+
 def _team_defaults_to_sessions_v3(team: "Team") -> bool:
     # raw_sessions_v3 is complete only from the region's coverage start, so only an organization created on or
     # after that day is sure to find all of its sessions in v3. The check uses the organization's creation date,
