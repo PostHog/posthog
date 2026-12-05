@@ -338,19 +338,33 @@ class TestWorkloadTokenExchange(APIBaseTest):
 
         assert response.json()["error_code"] == "workload_token_invalid"
 
-    def test_exchange_refuses_a_short_rsa_signing_key(self) -> None:
-        short_key = rsa.generate_private_key(public_exponent=65537, key_size=1024)
-        short_key_pem = short_key.private_bytes(
-            serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()
-        ).decode()
-        public_jwk = json.loads(jwk_from_pem(short_key_pem).export_public())
-        keys = {"keys": [{**public_jwk, "kid": _PROVIDER_KEY_ID, "alg": "RS256", "use": "sig"}]}
+    @parameterized.expand(
+        [
+            ("short_rsa_key", 1024, {"use": "sig"}, "at least 2048 bits"),
+            ("encryption_key", 2048, {"use": "enc"}, "isn't published for signing"),
+            ("key_ops_without_verify", 2048, {"key_ops": ["encrypt"]}, "isn't published for signing"),
+        ]
+    )
+    def test_exchange_refuses_an_unusable_signing_key(
+        self, _name: str, key_size: int, jwk_fields: dict[str, Any], message: str
+    ) -> None:
+        key_pem = (
+            _PROVIDER_KEY_PEM
+            if key_size == 2048
+            else rsa.generate_private_key(public_exponent=65537, key_size=key_size)
+            .private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()
+            )
+            .decode()
+        )
+        public_jwk = json.loads(jwk_from_pem(key_pem).export_public())
+        keys = {"keys": [{**public_jwk, "kid": _PROVIDER_KEY_ID, "alg": "RS256", **jwk_fields}]}
 
         with patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(keys, None)):
-            response = self._exchange(_oidc_token(signing_key=short_key_pem))
+            response = self._exchange(_oidc_token(signing_key=key_pem))
 
         assert response.json()["error_code"] == "workload_token_invalid", response.json()
-        assert "at least 2048 bits" in response.json()["error_description"]
+        assert message in response.json()["error_description"]
 
     def test_exchange_matches_only_policies_of_the_named_project(self) -> None:
         other_team = Team.objects.create(organization=self.organization, name="Other")
@@ -361,8 +375,14 @@ class TestWorkloadTokenExchange(APIBaseTest):
 
         assert response.json()["error_code"] == "workload_no_matching_policy"
 
-    def test_an_environment_id_reads_like_a_project_without_a_policy(self) -> None:
-        environment = Team.objects.create(organization=self.organization, project=self.project, name="Staging")
+    @parameterized.expand([("legacy_environment", False), ("child_environment", True)])
+    def test_an_environment_id_reads_like_a_project_without_a_policy(self, _name: str, has_parent: bool) -> None:
+        environment = Team.objects.create(
+            organization=self.organization,
+            project=self.project,
+            parent_team=self.team if has_parent else None,
+            name="Staging",
+        )
 
         response = self._exchange(resource=f"{_SITE_URL}/api/projects/{environment.id}")
 
@@ -756,6 +776,7 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
             ("discovery_names_another_issuer", {"discovery_issuer": "https://idp.other.example.com"}),
             ("signed_by_another_key", {"key_pem": _POSTHOG_KEY_PEM}),
             ("unknown_key_id", {"kid": "not-a-published-key"}),
+            ("issuer_with_a_trailing_slash", {"kid": "not-a-published-key", "iss": f"{_CUSTOM_ISSUER}/"}),
         ]
     )
     def test_before_its_signature_checks_out_a_token_reads_like_one_from_an_untrusted_issuer(

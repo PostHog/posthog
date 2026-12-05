@@ -225,6 +225,8 @@ def _team_id_from_resource(resource: str) -> int:
 
 
 def _issuer_not_allowed(issuer: str) -> WorkloadExchangeError:
+    # Normalized, so a trailing slash can't tell an issuer a policy trusts from one no policy names.
+    issuer = normalize_issuer(issuer)
     supported = [provider.name for provider in get_supported_workload_providers()]
     return WorkloadExchangeError(
         WorkloadExchangeErrorCode.ISSUER_NOT_ALLOWED,
@@ -331,6 +333,12 @@ def _signing_key(provider: WorkloadProvider, subject_token: str) -> PyJWK:
     ):
         raise WorkloadExchangeError(
             WorkloadExchangeErrorCode.TOKEN_INVALID, "The OIDC token's signing key isn't an RSA or EC key."
+        )
+    # PyJWT reads neither field, so a key the issuer marked for encryption would otherwise verify signatures.
+    jwk_data = key._jwk_data
+    if jwk_data.get("use", "sig") != "sig" or "verify" not in jwk_data.get("key_ops", ["verify"]):
+        raise WorkloadExchangeError(
+            WorkloadExchangeErrorCode.TOKEN_INVALID, "The OIDC token's signing key isn't published for signing."
         )
     # PyJWT accepts any RSA key size unless told otherwise.
     if isinstance(key.key, RSAPublicKey) and key.key.key_size < MIN_RSA_KEY_BITS:
@@ -507,7 +515,8 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
             oauth_error="invalid_request",
         )
     team_id = _team_id_from_resource(resource)
-    team = Team.objects.select_related("organization").filter(pk=team_id).first()
+    # A child environment's id would match its project's policies, because policy lookups resolve it to the project.
+    team = Team.objects.select_related("organization").filter(pk=team_id, project_id=team_id).first()
     provider = _provider_for(subject_token, team)
     workload, oidc_expires_at = _verify_subject_token(subject_token, provider)
 
