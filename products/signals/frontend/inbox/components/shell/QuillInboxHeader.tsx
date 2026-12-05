@@ -3,14 +3,18 @@ import '../tabs/QuillInboxList.scss'
 import { useValues } from 'kea'
 import { router } from 'kea-router'
 
-import { Heading, Tabs, TabsList, TabsTrigger, Text } from '@posthog/quill'
+import { Button, Heading, Tabs, TabsList, TabsTrigger, Text } from '@posthog/quill'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import 'scenes/project-homepage/today/Today.scss'
 import { urls } from 'scenes/urls'
 
 import { todayShellLogic } from '~/layout/today/todayShellLogic'
 
+import { SPACES_LABEL, useSelfDrivingSpacesEnabled } from '../../../spaces/selfDrivingSpaces'
+import { SpacesHeaderActions } from '../../../spaces/SpacesHeaderActions'
+import { inboxSpacesUrl } from '../../../spaces/spaceUrls'
 import { inboxSceneLogic } from '../../inboxSceneLogic'
 import { forYouCountLogic } from '../../logics/forYouCountLogic'
 import { reportListLogic, sectionListLogicProps } from '../../logics/reportListLogic'
@@ -28,7 +32,11 @@ export function QuillInboxHeader(): JSX.Element {
     const openCount = needsDecision === null || monitoring === null ? null : needsDecision + monitoring
     const { forYouCount } = useValues(forYouCountLogic)
     const monitoringEnabled = useFeatureFlag('SIGNALS_REPORT_MONITORING')
-    const tabKeys = INBOX_TAB_KEYS.filter((key) => key !== 'monitoring' || monitoringEnabled)
+    const spacesEnabled = useSelfDrivingSpacesEnabled()
+    const tabKeys: InboxTabKey[] = [
+        ...INBOX_TAB_KEYS.filter((key) => key !== 'monitoring' || monitoringEnabled),
+        ...(spacesEnabled ? (['spaces'] as const) : []),
+    ]
     const subtitle =
         activeTab !== 'reports' || openCount === null
             ? INBOX_TAB_DESCRIPTION[activeTab]
@@ -67,6 +75,17 @@ export function QuillInboxHeader(): JSX.Element {
                         </Tabs>
                     )}
                     <div className="ml-auto flex shrink-0 items-center gap-1.5 pb-1.5">
+                        {activeTab === 'spaces' && spacesEnabled && <SpacesHeaderActions />}
+                        {(scoutsInAutomate || homePaneHidesTabs) && spacesEnabled && activeTab !== 'spaces' && (
+                            <Button
+                                variant="outline"
+                                nativeButton={false}
+                                render={<LinkPrimitive to={inboxSpacesUrl()} />}
+                                data-attr="inbox-header-spaces-link"
+                            >
+                                {SPACES_LABEL}
+                            </Button>
+                        )}
                         {activeTab === 'scouts' && <ScoutsRosterActions />}
                         {activeTab === 'reports' && (
                             <>

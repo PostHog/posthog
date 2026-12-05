@@ -231,6 +231,7 @@ export const FEATURE_FLAGS = {
     SELF_DRIVING_GITHUB_OPTIONAL: 'self-driving-github-optional',
     SELF_DRIVING_QUILL_UI: 'self-driving-quill-ui', // owner: #team-self-driving multivariate=control,test, the Quill inbox list, report page and triage for people on today-rail-nav; gate on === 'test' through isSelfDrivingQuillUi
     SELF_DRIVING_QUOTA_ENFORCEMENT: 'self-driving-quota-enforcement', // owner: #team-self-driving, gates self-driving PR-limit enforcement (also checked server-side)
+    SELF_DRIVING_SPACES: 'self-driving-spaces', // owner: #team-self-driving, gates collection-backed Self-driving spaces on the Quill inbox and in MCP; combine with isSelfDrivingQuillUi via isSelfDrivingSpacesEnabled
     SELF_DRIVING_UBP: 'self-driving-ubp', // owner: #team-self-driving
     SELF_DRIVING_USAGE_DISPLAY: 'self-driving-usage-display', // owner: #team-self-driving, gates monetary usage in the Self-driving UI
     SELF_SERVICE_DATA_DELETION: 'self-service-data-deletion', // owner: @orian, gates the data deletion settings section and new request page (also checked server-side)

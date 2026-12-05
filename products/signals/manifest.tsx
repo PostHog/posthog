@@ -32,6 +32,9 @@ export const manifest: ProductManifest = {
         inboxFindings: (): string => '/inbox/scouts/findings',
         // Project-wide list of scout and signal-pipeline runs, reached from the roster footer.
         inboxRuns: (): string => '/inbox/scouts/runs',
+        inboxSpaces: (): string => '/inbox/spaces',
+        inboxSpace: (spaceId: string | ':spaceId', section?: string | ':section'): string =>
+            section && section !== 'overview' ? `/inbox/spaces/${spaceId}/${section}` : `/inbox/spaces/${spaceId}`,
         inboxScoutTrials: (): string => '/inbox/scout-trials',
     },
     scenes: {
@@ -59,6 +62,10 @@ export const manifest: ProductManifest = {
         '/inbox/activate': ['InboxActivate', 'inboxActivate'],
         '/inbox/activate/without-github': ['InboxActivate', 'inboxActivate'],
         '/inbox/scout-trials': ['ScoutTrials', 'scoutTrials'],
+        // Registered before generic `:tab` / `:reportId` routes so spaces URLs never parse as report ids.
+        '/inbox/spaces': ['Inbox', 'inbox'],
+        '/inbox/spaces/:spaceId': ['Inbox', 'inbox'],
+        '/inbox/spaces/:spaceId/:section': ['Inbox', 'inbox'],
         '/inbox/:tab': ['Inbox', 'inbox'],
         // Static panel routes, registered before `:skillName` / `:reportId` so they aren't read as ids.
         '/inbox/scouts/scratchpad': ['Inbox', 'inbox'],

@@ -25,6 +25,8 @@ import {
     SignalSourceTypeApi as SignalSourceType,
 } from 'products/signals/frontend/generated/api.schemas'
 
+import { SPACES_LABEL } from '../spaces/selfDrivingSpaces'
+
 // The canonical signal taxonomy, generated from the backend enums via OpenAPI/Orval.
 // Re-exported under the domain names so consumers don't carry the `Api` suffix around.
 export { SignalSourceProduct, SignalSourceType }
@@ -344,6 +346,7 @@ export type InboxTabKey =
     | 'monitoring'
     | 'scouts'
     | 'sources'
+    | 'spaces'
     | 'settings'
     | 'pulls'
     | 'not-actionable'
@@ -359,6 +362,7 @@ export const INBOX_TAB_LABEL: Record<InboxTabKey, string> = {
     monitoring: 'Monitoring',
     scouts: 'Scouts',
     sources: 'Sources',
+    spaces: SPACES_LABEL,
     settings: 'Settings',
     pulls: 'Pull requests',
     'not-actionable': 'Not actionable',
@@ -373,6 +377,7 @@ export const INBOX_TAB_DESCRIPTION: Record<InboxTabKey, string> = {
     monitoring: 'Fixes PostHog is checking after they merged, and how the recent ones turned out.',
     scouts: 'Scouts run on a schedule and investigate the areas you choose.',
     sources: 'Sources send signals for self-driving to investigate.',
+    spaces: 'Areas of your product that Self-driving looks after, backed by collections.',
     settings: 'Configure autonomy, agent instructions, code access, and notifications.',
     pulls: 'Pull requests agents opened to resolve reports. Review and merge them on GitHub.',
     'not-actionable':

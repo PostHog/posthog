@@ -33,6 +33,8 @@ describe('inbox report urls', () => {
             [urls.inboxFindings(), 'Findings'],
             [urls.inboxRuns(), 'Runs'],
             [urls.inboxScratchpad(), 'Scratchpad'],
+            [urls.inbox('spaces'), 'Back'],
+            ['/inbox/spaces/11111111-1111-4111-8111-111111111111/reports', 'Back'],
             ['/customers', 'Back'],
         ])('labels %s as %s', (backUrl, label) => {
             expect(inboxReportBackLabel(backUrl)).toBe(label)
