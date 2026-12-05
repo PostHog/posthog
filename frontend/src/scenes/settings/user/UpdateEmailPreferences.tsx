@@ -18,7 +18,7 @@ import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { userLogic } from 'scenes/userLogic'
 
-import { AvailableFeature, NotificationSettings, OrganizationBasicType } from '~/types'
+import { AvailableFeature, NotificationSettings, OrganizationBasicType, TeamBasicType } from '~/types'
 
 import { LOCKED_BY_ORGANIZATION, lockedDisabledReason, lockedValueFor } from '../shared/notificationLocks'
 import {
@@ -65,6 +65,32 @@ enum NotificationBlock {
 }
 
 const NOTIFICATION_BLOCK_ORDER = Object.values(NotificationBlock)
+
+function isMessagingFailureProjectDisabled(
+    teams: TeamBasicType[],
+    disabled: Record<string, boolean> | undefined,
+    projectId: number
+): boolean {
+    if (disabled?.[projectId]) {
+        return true
+    }
+    return teams.some((team) => team.project_id === projectId && !!disabled?.[team.id])
+}
+
+function messagingFailureClearIds(
+    teams: TeamBasicType[],
+    disabled: Record<string, boolean> | undefined,
+    projectIds: number[]
+): number[] {
+    const wanted = new Set(projectIds)
+    const ids = new Set(projectIds)
+    for (const team of teams) {
+        if (wanted.has(team.project_id) && disabled?.[team.id]) {
+            ids.add(team.id)
+        }
+    }
+    return Array.from(ids)
+}
 
 type BooleanNotificationSettings = Omit<
     NotificationSettings,
@@ -732,9 +758,37 @@ export function UpdateEmailPreferences(): JSX.Element {
                     setting="messaging_failures_disabled"
                     inverse
                     projectsOnly
-                    isTeamDisabled={(teamId) => !!user?.notification_settings.messaging_failures_disabled?.[teamId]}
-                    onToggleTeam={updateMessagingFailuresForTeam}
-                    onToggleAllTeams={updateMessagingFailuresForAllTeams}
+                    isTeamDisabled={(teamId) =>
+                        isMessagingFailureProjectDisabled(
+                            currentOrganization?.teams ?? [],
+                            user?.notification_settings.messaging_failures_disabled,
+                            teamId
+                        )
+                    }
+                    onToggleTeam={(teamId, enabled) =>
+                        enabled
+                            ? updateMessagingFailuresForAllTeams(
+                                  messagingFailureClearIds(
+                                      currentOrganization?.teams ?? [],
+                                      user?.notification_settings.messaging_failures_disabled,
+                                      [teamId]
+                                  ),
+                                  true
+                              )
+                            : updateMessagingFailuresForTeam(teamId, false)
+                    }
+                    onToggleAllTeams={(teamIds, enabled) =>
+                        updateMessagingFailuresForAllTeams(
+                            enabled
+                                ? messagingFailureClearIds(
+                                      currentOrganization?.teams ?? [],
+                                      user?.notification_settings.messaging_failures_disabled,
+                                      teamIds
+                                  )
+                                : teamIds,
+                            enabled
+                        )
+                    }
                 />
             </NotificationCard>
         ),

@@ -55,4 +55,28 @@ describe('messaging failure email preferences', () => {
             expect(patched).toEqual([{ notification_settings: { messaging_failures_disabled: { '5': true } } }])
         )
     })
+
+    it('shows a project muted when a secondary environment id is muted and clears both on enable', async () => {
+        userLogic.actions.loadUserSuccess({
+            notification_settings: { messaging_failures_disabled: { '8': true } },
+            organizations: [],
+        } as any)
+        organizationLogic.actions.loadCurrentOrganizationSuccess({
+            id: 'org-1',
+            name: 'Org',
+            teams: [{ id: 8, project_id: 5, name: 'Shop staging' }],
+            projects: [{ id: 5, name: 'Shop' }],
+        } as any)
+        const { container } = render(<UpdateEmailPreferences />)
+
+        const checkbox = container.querySelector('[data-attr="messaging_failures_5"] input') as HTMLInputElement
+        expect(checkbox).not.toBeChecked()
+        await userEvent.click(checkbox)
+
+        await waitFor(() =>
+            expect(patched).toEqual([
+                { notification_settings: { messaging_failures_disabled: { '5': false, '8': false } } },
+            ])
+        )
+    })
 })
