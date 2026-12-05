@@ -3,7 +3,7 @@ name: creating-feature-flags
 metadata:
   audience: customer
   feature_flag: feature-flags-mcp-launch
-description: "Guides agents through creating a PostHog feature flag: reading whether the person is new to flags, picking the flag type and where it evaluates, creating it off with the rollout they want, checking who it reaches, and reporting what is set and what comes next. Also covers kill switches.\nTRIGGER when: the user asks to create a feature flag, a kill switch or a percentage rollout in PostHog, OR when you are about to call create-feature-flag.\nDO NOT TRIGGER when: the user asks to add checks for a flag that already exists (use instrument-feature-flags), to clean up stale flags, or to change an existing flag. When instrument-feature-flags needs a new flag, use this skill for that step."
+description: "Guides agents through creating a PostHog feature flag: reading whether the person is new to flags, picking the flag type and where it evaluates, creating it off with the rollout they want, checking who it reaches, and reporting what is set and what comes next. Also covers kill switches.\nTRIGGER when: the user asks to create a feature flag, a kill switch or a percentage rollout in PostHog, OR when you are about to call create-feature-flag.\nDO NOT TRIGGER when: the user asks to add checks for a flag that already exists (use instrument-feature-flags), to clean up stale flags, or to change an existing flag, or when the flag is for an experiment (use creating-experiments, and configuring-experiment-rollout for its rollout). When instrument-feature-flags needs a new flag, use this skill for that step."
 ---
 
 # Creating feature flags
@@ -12,9 +12,10 @@ This skill covers the PostHog side of a new flag. `instrument-feature-flags` add
 
 ## Flag or experiment?
 
-Load `creating-experiments` when the person is unsure which version works better, or wants to see a change move a metric.
-Create a flag when they have decided what to ship and only want to control who gets it, such as a gradual release, a beta or a kill switch. Say why in one line.
-This replaces the experiment question in the `create-feature-flag` description, so don't ask it when the person has decided.
+Create the flag the person asked for, and say in one line why a flag fits.
+When they sound unsure which version works better, or want to see a change move a metric, still create the flag, and offer an experiment as a next step.
+Load `creating-experiments` only when they ask for an experiment or an A/B test, or take that offer.
+This replaces the experiment question in the `create-feature-flag` description, so don't ask it before you create the flag.
 
 ## Step 1: Read who you're working with
 
@@ -24,7 +25,8 @@ Find out whether the person has made flags before, without asking them.
 2. Count their flags with `execute-sql`: `SELECT count() FROM system.feature_flags WHERE created_by_id = <id> AND deleted = 0`.
 
 No flags means they're new to flags in this project. What they say overrides the count, for example "I've never used flags".
-For someone new, define each term in one short line where it first comes up, not in a block up front: an on/off flag, a variant, a rollout, a release condition, and where a flag evaluates.
+For someone new, define each term in a few words where it first comes up, such as "10% of users (the rollout: the share of matching people who get the flag)". Don't collect the definitions in a block up front.
+The terms are an on/off flag, a variant, a rollout, a release condition, and where a flag evaluates.
 
 ## Questions before creating
 
@@ -64,21 +66,25 @@ Without the code, pick with [references/runtime-without-code.md](references/runt
 
 Check the key is free with `feature-flag-get-definition-by-key`. `found: false` means it's free, archived flags included.
 If a flag already has the key, tell the person and suggest another key, or ask whether they meant that flag.
-Follow [references/best-practices.md](references/best-practices.md) for the key name and the conditions.
+Follow [references/best-practices.md](references/best-practices.md) for the key name, the conditions and persistence.
 Show who each release condition reaches with `feature-flags-user-blast-radius-create`. It reads the condition, not the flag, so it works before the flag exists.
 It ignores the rollout percentage, so multiply the count by it, for example "1,200 people match, so about 120 get it at 10%".
 Then create the flag with `active: false` and the conditions and rollout the person asked for.
 When they named no rollout for a new release, start at 5 to 10% and list it under "Best guess, please check". When they asked for everyone, set that and mention the 5 to 10% practice in the report.
 A flag that's off serves nobody, whatever its rollout, so turning it on is the launch, and the person decides when.
 
-The exception is a feature that's already live, such as a kill switch. Its flag starts on for the people who have the feature today, usually everyone, so wrapping the code in it takes nothing away.
+There are two exceptions:
+
+- A feature that's already live, such as a kill switch. Its flag starts on for the people who have the feature today, usually everyone, so wrapping the code in it takes nothing away.
+- A person who asks for the flag to be on. Create it on, and say in the report who it serves now.
 
 ## Step 5: Check it works
 
 For a flag that's off or set to `client`, the reach you showed in Step 4 is the check.
 `feature-flags-test-evaluation-create` shows what one person gets and why. Use it right away for a flag that starts on, or once the person turns the flag on. It returns `flag_not_found` for a flag that's off, and for a `client` flag, because it runs from PostHog's servers.
+Right after a flag is created or turned on, it can also return `flag_not_found` until PostHog's flag cache catches up. For a flag that's on and not `client`, try once more a few seconds later before you report it.
 
-Never call the live `/flags` API to check a flag. Those requests count toward the person's usage and add test traffic to the flag.
+Never call the live `/flags` or `/decide` API yourself, with curl, a script or a test, even to check the app's code. Those requests count toward the person's usage and add test traffic to the flag.
 
 ## Step 6: Report
 

@@ -1,8 +1,9 @@
 # Picking where a flag evaluates without the code
 
-Read which of the project's SDKs send flag calls from `experiment-setup-context`.
+Without the code, pick `all`. A flag set to `client` or `server` never reaches the other side, so a wrong narrow pick turns the feature off there with no error.
 
-- Use that tool only if it's in your tool list or `search setup-context` returns it. Don't `info` or `call` it to check.
+`experiment-setup-context` lists which of the project's SDKs send flag calls. Use it only to say whether the person could narrow the flag later.
+
+- Use that tool only if it's in your tool list or `search experiment-setup-context` returns it. Don't `info` or `call` it to check.
 - Don't mention the tool, or that it's missing, to the person.
-- It counts multivariate flag calls only, so an empty `libs` list says nothing about where this flag gets checked.
-- Without the tool, or with no SDKs in `libs`, pick `all`.
+- It counts multivariate flag calls only, so it can't show where an on/off flag gets checked.
