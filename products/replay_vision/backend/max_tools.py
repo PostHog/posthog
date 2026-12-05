@@ -1680,8 +1680,7 @@ class CreateReplayVisionScannerTool(ReplayVisionGatesMixin, MaxTool):
         config: RunnableConfig | None = None,
         context_manager: AssistantContextManager | None = None,
     ) -> Self:
-        # The API refuses the experiment scanner type under the flag, so a tool that still named it
-        # would have the model build a scanner every create fails to save.
+        # The API refuses the experiment type under the flag, so the tool must not offer it.
         scoped = await database_sync_to_async(scope_api_enabled)(team, user)
         tool = cls(
             team=team,
@@ -1712,7 +1711,11 @@ class CreateReplayVisionScannerTool(ReplayVisionGatesMixin, MaxTool):
         **kwargs,
     ) -> str:
         return await self._preview(
-            name, sampling_rate, recordings_filters is not None, self._experiment_will_narrow(**kwargs)
+            name,
+            sampling_rate,
+            recordings_filters is not None,
+            kwargs.get("experiment_id") if self._experiment_will_narrow(**kwargs) else None,
+            kwargs.get("variants"),
         )
 
     def _experiment_will_narrow(self, **kwargs) -> bool:
@@ -1728,17 +1731,47 @@ class CreateReplayVisionScannerTool(ReplayVisionGatesMixin, MaxTool):
             return True
         return kwargs.get("scanner_type") == ScannerType.EXPERIMENT
 
+    def _watched_population(self, experiment_id: int, variants: list[str] | None) -> str:
+        """The people a scoped scanner watches, named as far as the approver is allowed to read them.
+
+        The approval prompt renders this preview and nothing else, so an unnamed experiment makes
+        two different experiments, and one variant against all of them, read identically to the
+        person approving the recurring spend.
+
+        The experiment is named only to a caller who may already open it. For anyone else this says
+        no more than the redacted `scope_summary` does, because the preview is not the surface that
+        gets to concede an experiment's name.
+        """
+        if not is_experiment_accessible(self.user_access_control, self._team.id, experiment_id):
+            return "an experiment's participants"
+        targetable = targetable_experiments(self._team, experiment_ids=[experiment_id])
+        experiment = next((e for e in targetable if e.id == experiment_id), None)
+        if experiment is None:
+            return "an experiment's participants"
+        # The same precedence `_scope_for` stores by, so the prompt names the arms that get saved.
+        watched = list(dict.fromkeys(variants)) if variants else list(experiment.variants)
+        arms = ", ".join(watched) if watched else "every variant"
+        return f"participants in '{neutralize_markup(experiment.name)}' ({arms})"
+
     @database_sync_to_async
-    def _preview(self, name: str, sampling_rate: float, filtered: bool, watches_experiment: bool = False) -> str:
+    def _preview(
+        self,
+        name: str,
+        sampling_rate: float,
+        filtered: bool,
+        experiment_id: int | None = None,
+        variants: list[str] | None = None,
+    ) -> str:
         spend = _spend_sentence(self._team, DEFAULT_SCAN_MODEL, 1)
         sampled = "" if sampling_rate >= 1.0 else f" It samples {sampling_rate:.0%} of them."
         # An experiment narrows the sweep as much as a filter does, so a preview that named only the
         # filter would ask the person to approve a far wider scan than the one about to be created.
-        if watches_experiment:
+        if experiment_id is not None:
+            watched = self._watched_population(experiment_id, variants)
             scope = (
-                "every new recording of the experiment's participants that matches its filter"
+                f"every new recording of {watched} that matches its filter"
                 if filtered
-                else "every new recording of the experiment's participants"
+                else f"every new recording of {watched}"
             )
         else:
             scope = "every new recording that matches its filter" if filtered else "every new recording"
@@ -1818,8 +1851,7 @@ class CreateReplayVisionScannerTool(ReplayVisionGatesMixin, MaxTool):
                 "groups, and have variants. Pick another one, or leave the experiment out.",
                 {"error": "experiment_not_watchable"},
             )
-        # On the flag, not on the scope: the type is refused whether or not an experiment came
-        # with it.
+        # On the flag, not on the scope: the type is refused with or without an experiment.
         if self._scope_enabled and resolved_type == ScannerType.EXPERIMENT:
             resolved_type = ScannerType.SUMMARIZER
         # Through the serializer, not ReplayScanner.objects.create: it owns the sampling-rate floor below

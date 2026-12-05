@@ -1297,8 +1297,7 @@ class TestCreateReplayVisionScannerTool(BaseTest):
     @pytest.mark.asyncio
     async def test_the_confirmation_does_not_promise_an_experiment_the_create_would_drop(self):
         # With the flag off a non-experiment type drops `experiment_id` on the way to the serializer,
-        # so a preview that promised the experiment would have the person approve a project-wide
-        # scanner, and its recurring spend, on a scope the saved scanner never has.
+        # so a preview promising the experiment approves a project-wide scanner and its spend.
         with patch(f"{_MAX_TOOLS}.scope_api_enabled", return_value=False):
             tool = await CreateReplayVisionScannerTool.create_tool_class(team=self.team, user=self.user)
 
@@ -1310,9 +1309,26 @@ class TestCreateReplayVisionScannerTool(BaseTest):
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
+    async def test_the_confirmation_names_the_experiment_and_the_arms_it_watches(self):
+        # The approval prompt renders the preview and nothing else, so an unnamed experiment made
+        # every scoped create read alike to the person approving the spend.
+        experiment = await sync_to_async(create_experiment)(
+            self.team, "preview-flag", self.user, launched=True, variants=["control", "test"]
+        )
+        with patch(f"{_MAX_TOOLS}.scope_api_enabled", return_value=True):
+            tool = await CreateReplayVisionScannerTool.create_tool_class(team=self.team, user=self.user)
+
+        every_arm = await tool.format_dangerous_operation_preview(name="all", experiment_id=experiment.id)
+        one_arm = await tool.format_dangerous_operation_preview(
+            name="narrow", experiment_id=experiment.id, variants=["control"]
+        )
+
+        assert "'exp-preview-flag' (control, test)" in every_arm
+        assert "'exp-preview-flag' (control)" in one_arm
+
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
     async def test_the_tool_offers_the_retired_type_only_while_the_flag_is_off(self):
-        # The model picks from the schema and the description it is given, so a tool that still named
-        # the experiment type under the flag would have it build a scanner the API refuses to save.
         with patch(f"{_MAX_TOOLS}.scope_api_enabled", return_value=False):
             legacy = await CreateReplayVisionScannerTool.create_tool_class(team=self.team, user=self.user)
         with patch(f"{_MAX_TOOLS}.scope_api_enabled", return_value=True):
