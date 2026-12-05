@@ -1,13 +1,9 @@
 from unittest.mock import patch
 
-from django.conf import settings
 from django.contrib.auth.hashers import check_password
-from django.core.cache import caches
 from django.test import Client
 
-from django_redis.exceptions import ConnectionInterrupted
 from parameterized import parameterized
-from redis.exceptions import ConnectionError as RedisConnectionError
 from rest_framework import status
 from social_django.models import UserSocialAuth
 
@@ -67,10 +63,6 @@ class TestSCIMAPI(APILicensedTest):
         self.config.refresh_from_db()
 
         self.scim_headers = {"HTTP_AUTHORIZATION": f"Bearer {self.plain_token}"}
-
-    def _set_scim_token_digest(self, token: str) -> None:
-        self.config.scim_token_digest = hash_key_value(token)
-        self.config.save(update_fields=["scim_token_digest"])
 
     def test_scim_base_url_uses_linked_config_slug(self):
         assert get_scim_base_url(self.config).endswith(f"/scim/v2/{self.config.scim_slug}")
@@ -240,9 +232,7 @@ class TestSCIMAPI(APILicensedTest):
         self.config.scim_token_digest = initial_digest
         self.config.save(update_fields=["scim_token_digest"])
         self.client.credentials(**self.scim_headers)
-        cache = caches["scim_token_verification"]
-        with patch.object(cache, "get", side_effect=AssertionError("Cannot use cache while backfilling the digest")):
-            assert self.client.get(f"/scim/v2/{self.config.scim_slug}/Users").status_code == status.HTTP_200_OK
+        assert self.client.get(f"/scim/v2/{self.config.scim_slug}/Users").status_code == status.HTTP_200_OK
 
         self.config.refresh_from_db()
         assert self.config.scim_token_digest == hash_key_value(self.plain_token)
@@ -251,112 +241,32 @@ class TestSCIMAPI(APILicensedTest):
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["totalResults"] >= 1
 
-    def test_verified_token_cache_reuses_check_and_respects_token_rotation(self) -> None:
-        self._set_scim_token_digest(self.plain_token)
-        slugged_url = f"/scim/v2/{self.config.scim_slug}/Users"
-        self.client.credentials(**self.scim_headers)
+    def test_first_request_with_stored_digest_skips_password_hash(self) -> None:
+        token = regenerate_scim_token_for_config(self.config)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
 
-        token_cache = caches["scim_token_verification"]
-        with patch.object(token_cache, "set", wraps=token_cache.set) as write:
-            assert self.client.get(slugged_url).status_code == status.HTTP_200_OK
-        cache_key = write.call_args.args[0]
-        retired_digest = hash_key_value(self.plain_token)
-        assert token_cache.get(cache_key) == retired_digest
-        with patch("posthog.api.scim.auth.check_password", side_effect=AssertionError("Unexpected re-verification")):
+        with patch("posthog.api.scim.auth.check_password", side_effect=AssertionError("Unexpected password check")):
+            assert self.client.get(f"/scim/v2/{self.config.scim_slug}/Groups").status_code == status.HTTP_200_OK
             assert self.client.get("/scim/v2/Groups").status_code == status.HTTP_200_OK
 
-        with self.captureOnCommitCallbacks(execute=True):
-            replacement = regenerate_scim_token_for_config(self.config)
-            assert token_cache.get(cache_key) is not None
-        assert token_cache.get(cache_key) is None
-        # An already-running verification can write the retired digest after eviction.
-        token_cache.set(cache_key, retired_digest)
-        assert self.client.get(slugged_url).status_code == status.HTTP_403_FORBIDDEN
-        assert self.client.get("/scim/v2/Groups").status_code == status.HTTP_403_FORBIDDEN
+    def test_rotated_token_is_rejected_on_both_routes(self) -> None:
+        original = regenerate_scim_token_for_config(self.config)
+        replacement = regenerate_scim_token_for_config(self.config)
 
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {replacement}")
+        for token, expected_status in ((original, status.HTTP_403_FORBIDDEN), (replacement, status.HTTP_200_OK)):
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+            assert self.client.get(f"/scim/v2/{self.config.scim_slug}/Groups").status_code == expected_status
+            assert self.client.get("/scim/v2/Groups").status_code == expected_status
+
+    def test_deleted_idp_rejects_token_on_both_routes(self) -> None:
+        token = regenerate_scim_token_for_config(self.config)
+        slugged_url = f"/scim/v2/{self.config.scim_slug}/Groups"
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
         assert self.client.get(slugged_url).status_code == status.HTTP_200_OK
 
-    @parameterized.expand([(True,), (False,)])
-    def test_deleted_idp_rejects_previously_cached_token(self, redis_available: bool) -> None:
-        self._set_scim_token_digest(self.plain_token)
-        slugged_url = f"/scim/v2/{self.config.scim_slug}/Groups"
-        self.client.credentials(**self.scim_headers)
-        token_cache = caches["scim_token_verification"]
-        with patch.object(token_cache, "set", wraps=token_cache.set) as write:
-            assert self.client.get(slugged_url).status_code == status.HTTP_200_OK
-        cache_key = write.call_args.args[0]
-        assert token_cache.get(cache_key) is not None
-
-        with (
-            patch.object(
-                token_cache,
-                "delete",
-                wraps=token_cache.delete,
-                side_effect=None if redis_available else RedisConnectionError,
-            ),
-            self.captureOnCommitCallbacks(execute=True),
-        ):
-            IdentityProviderConfig.objects.only("id").get(pk=self.config.pk).delete()
-            assert token_cache.get(cache_key) is not None
-
-        assert (token_cache.get(cache_key) is None) == redis_available
+        IdentityProviderConfig.objects.only("id").get(pk=self.config.pk).delete()
         assert self.client.get(slugged_url).status_code == status.HTTP_403_FORBIDDEN
         assert self.client.get("/scim/v2/Groups").status_code == status.HTTP_403_FORBIDDEN
-
-    @parameterized.expand([("non_ascii", "\ud800", None), ("decoder_recursion", None, RecursionError)])
-    def test_malformed_cached_digest_falls_back_to_password_check(
-        self, _case: str, digest: str | None, error: type[Exception] | None
-    ) -> None:
-        self._set_scim_token_digest(self.plain_token)
-        self.client.credentials(**self.scim_headers)
-        url = f"/scim/v2/{self.config.scim_slug}/Groups"
-        token_cache = caches["scim_token_verification"]
-        with (
-            patch.object(token_cache, "get", return_value=digest, side_effect=error),
-            patch("posthog.api.scim.auth.check_password", wraps=check_password) as verify,
-        ):
-            assert self.client.get(url).status_code == status.HTTP_200_OK
-        verify.assert_called_once_with(self.plain_token, self.config.scim_bearer_token)
-
-    def test_cached_digest_cannot_verify_a_different_token(self) -> None:
-        self._set_scim_token_digest(self.plain_token)
-        url = f"/scim/v2/{self.config.scim_slug}/Groups"
-        token_cache = caches["scim_token_verification"]
-        self.client.credentials(HTTP_AUTHORIZATION="Bearer invalid_token")
-        with patch.object(token_cache, "get", return_value=hash_key_value("invalid_token")):
-            assert self.client.get(url).status_code == status.HTTP_403_FORBIDDEN
-
-        self._set_scim_token_digest("invalid_token")
-        with patch.object(token_cache, "get", return_value=hash_key_value(self.plain_token)):
-            assert self.client.get(url).status_code == status.HTTP_403_FORBIDDEN
-
-    def test_scim_still_verifies_tokens_when_redis_is_unavailable(self) -> None:
-        self._set_scim_token_digest(self.plain_token)
-        url = f"/scim/v2/{self.config.scim_slug}/Users"
-        token_cache = caches["scim_token_verification"]
-        with (
-            patch.object(token_cache, "get", side_effect=ConnectionInterrupted(None)),
-            patch.object(token_cache, "set", side_effect=RedisConnectionError),
-        ):
-            self.client.credentials(**self.scim_headers)
-            assert self.client.get(url).status_code == status.HTTP_200_OK
-            self.client.credentials(HTTP_AUTHORIZATION="Bearer invalid_token")
-            assert self.client.get(url).status_code == status.HTTP_403_FORBIDDEN
-
-    def test_scim_cache_rechecks_password_when_hasher_policy_changes(self) -> None:
-        self._set_scim_token_digest(self.plain_token)
-        url = f"/scim/v2/{self.config.scim_slug}/Users"
-        self.client.credentials(**self.scim_headers)
-        assert self.client.get(url).status_code == status.HTTP_200_OK
-
-        hashers = [*settings.PASSWORD_HASHERS, "django.contrib.auth.hashers.PBKDF2PasswordHasher"]
-        with (
-            self.settings(PASSWORD_HASHERS=hashers),
-            patch("posthog.api.scim.auth.check_password", wraps=check_password) as verify,
-        ):
-            assert self.client.get(url).status_code == status.HTTP_200_OK
-            verify.assert_called_once()
 
     @parameterized.expand(["regenerate", "disable"])
     def test_digest_backfill_does_not_overwrite_concurrent_token_change(self, action: str) -> None:

@@ -847,19 +847,6 @@ CACHES["organization_access"] = {
     "LOCATION": REDIS_URL,
 }
 
-CACHES["scim_token_verification"] = {
-    "BACKEND": "django_redis.cache.RedisCache",
-    "LOCATION": REDIS_URL,
-    "OPTIONS": {
-        "CLIENT_CLASS": "django_redis.client.DefaultClient",
-        "CONNECTION_FACTORY": "posthog.caching.deadline_keyed_connection_factory.DeadlineKeyedConnectionFactory",
-        "SERIALIZER": "django_redis.serializers.json.JSONSerializer",
-        "SOCKET_CONNECT_TIMEOUT": 0.05,
-        "SOCKET_TIMEOUT": 0.05,
-    },
-    "KEY_PREFIX": "posthog:scim_token_verification",
-}
-
 # Cohort dependency reads must see the writes made earlier in the same request: the create path
 # writes the new cohort's keys and then reads them back before responding, and a replica-lag miss
 # there rescans every cohort of the team inside the request.
@@ -1091,7 +1078,6 @@ if TEST:
     CACHES["workflows_email_infrastructure_health"] = CACHES["default"]
     CACHES["query_cache"] = CACHES["default"]
     CACHES["organization_access"] = CACHES["default"]
-    CACHES["scim_token_verification"] = {**CACHES["default"], "KEY_PREFIX": "posthog:scim_token_verification"}
     CACHES["cohort_dependencies"] = CACHES["default"]
     CACHES["ingress_dedup"] = CACHES["default"]
     CACHES["task_artifact_preview"] = CACHES["default"]

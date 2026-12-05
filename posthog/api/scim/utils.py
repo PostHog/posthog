@@ -4,7 +4,6 @@ from django.conf import settings
 
 from rest_framework.request import Request
 
-from posthog.caching.scim_token_verification import evict_scim_token_verification
 from posthog.models.identity_provider_config import IdentityProviderConfig
 from posthog.models.scim_provisioned_user import SCIMProvisionedUser
 from posthog.models.utils import hash_key_value
@@ -96,13 +95,11 @@ def enable_scim_for_config(config: IdentityProviderConfig) -> str:
     Returns the plain text token (only shown once).
     """
     token = generate_scim_token()
-    previous_hash = config.scim_bearer_token
 
     config.scim_enabled = True
     config.scim_bearer_token = token.hashed
     config.scim_token_digest = hash_key_value(token.plain)
     config.save()
-    evict_scim_token_verification(config.id, previous_hash, using=config._state.db)
 
     return token.plain
 
@@ -111,12 +108,10 @@ def disable_scim_for_config(config: IdentityProviderConfig) -> None:
     """
     Disable SCIM for an IdentityProviderConfig.
     """
-    previous_hash = config.scim_bearer_token
     config.scim_enabled = False
     config.scim_bearer_token = None
     config.scim_token_digest = None
     config.save()
-    evict_scim_token_verification(config.id, previous_hash, using=config._state.db)
 
 
 def regenerate_scim_token_for_config(config: IdentityProviderConfig) -> str:
@@ -125,12 +120,10 @@ def regenerate_scim_token_for_config(config: IdentityProviderConfig) -> str:
     Returns the new plain text token (only shown once).
     """
     token = generate_scim_token()
-    previous_hash = config.scim_bearer_token
 
     config.scim_bearer_token = token.hashed
     config.scim_token_digest = hash_key_value(token.plain)
     config.save()
-    evict_scim_token_verification(config.id, previous_hash, using=config._state.db)
 
     return token.plain
 

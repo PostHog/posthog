@@ -165,8 +165,8 @@ Response mirrors JIT disabling: `scim_enabled` becomes `false` and no token is r
    URL, or, on the slug-free routes, from `scim_token_digest` (an unsalted SHA-256 of the token, the
    same scheme personal API keys use — safe to index because the token is 256 bits of `secrets`
    output)
-3. Requires SCIM enabled on at least one verified domain, then validates the token with the salted
-   hash or reuses a cached verification for the current credential
+3. Requires SCIM enabled on at least one verified domain, then verifies the token against the
+   current SHA-256 digest. A slugged request can use the salted hash to backfill a missing or stale digest.
 4. Returns the config as `request.auth` for tenant scoping
 5. Views filter all queries by `config.organization`
 
@@ -176,11 +176,8 @@ deploy backfills it from the verified token — no customer has to rotate their 
 slug-free URL. A config with neither a slug nor a digest fails closed rather than scanning every
 config's salted hash.
 
-After a successful salted-hash check, workers can reuse the token's SHA-256 digest from Redis for up to five minutes.
-The cache entry is scoped to the IdP config, stored credential, and configured password hashers. A hit requires the
-presented token's digest to match the current database digest. An unavailable cache falls back to the salted-hash check.
-Token rotation and config deletion schedule eviction of the retired entry after commit. Every request reads the credential
-from the database writer, so a late cache write or failed eviction cannot reactivate a retired credential.
+Every request reads the credential from the database writer. Rotation, disablement, and config
+deletion take effect for requests that read the config after the change commits.
 
 ## PATCH Operations Support
 
