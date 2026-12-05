@@ -228,11 +228,18 @@ def _evaluated_flag_id(call: Any) -> int | None:
         return None
 
 
-def _checks_the_flag(call: Any, flag_ids: list[int], condition_keys: set[tuple[str, Any]]) -> bool:
+def _test_evaluation_sees(create_call: Any) -> bool:
+    tool_input = create_call.input if isinstance(create_call.input, dict) else {}
+    return tool_input.get("active", True) is not False and tool_input.get("evaluation_runtime") != "client"
+
+
+def _checks_the_flag(
+    call: Any, flag_ids: list[int], condition_keys: set[tuple[str, Any]], *, reach_counts: bool
+) -> bool:
     if call.is_error:
         return False
     if call.name == BLAST_RADIUS_TOOL:
-        return _blast_radius_key(call) in condition_keys
+        return reach_counts and _blast_radius_key(call) in condition_keys
     return (
         call.name == TEST_EVALUATION_TOOL
         and _evaluated_flag_id(call) in flag_ids
@@ -288,9 +295,19 @@ class CheckedTheFlag(Scorer):
         flag_ids = created_flag_ids(parser)
         if not flag_ids:
             return Score(name=self._name(), score=None, metadata={"reason": f"{CREATE_TOOL} never succeeded"})
+        creates = [call for call in parser.get_tool_calls(CREATE_TOOL) if not call.is_error]
+        reach_counts = not any(_test_evaluation_sees(call) for call in creates)
         condition_keys = created_condition_keys(parser)
-        checks = [call.name for call in parser.get_tool_calls() if _checks_the_flag(call, flag_ids, condition_keys)]
-        return Score(name=self._name(), score=1.0 if checks else 0.0, metadata={"checks": checks})
+        checks = [
+            call.name
+            for call in parser.get_tool_calls()
+            if _checks_the_flag(call, flag_ids, condition_keys, reach_counts=reach_counts)
+        ]
+        return Score(
+            name=self._name(),
+            score=1.0 if checks else 0.0,
+            metadata={"checks": checks, "reach_counts": reach_counts},
+        )
 
 
 class BlastRadiusBeforeCreate(Scorer):

@@ -51,8 +51,9 @@ NOT_FOUND_OUTPUT = json.dumps({"flag_key": "new-upload-limits", "result": False,
 MATCHED_OUTPUT = json.dumps({"flag_key": "new-upload-limits", "result": True, "reason": "condition_match"})
 
 
-def _create(raw_output: str = CREATE_OUTPUT, *, failed: bool = False) -> list[str]:
-    return _tool("mcp__posthog__create-feature-flag", {"key": "new-upload-limits"}, raw_output, failed=failed)
+def _create(raw_output: str = CREATE_OUTPUT, *, failed: bool = False, flag: dict[str, Any] | None = None) -> list[str]:
+    tool_input = {"key": "new-upload-limits", **(flag or {})}
+    return _tool("mcp__posthog__create-feature-flag", tool_input, raw_output, failed=failed)
 
 
 SCHEDULE_MADE_AT = "2026-12-03T02:01:49.818182Z"
@@ -509,21 +510,37 @@ def test_created_in_first_turn_skips_a_log_without_turns():
     assert score.score is None
 
 
+OFF: dict[str, Any] = {"active": False}
+CLIENT_ON: dict[str, Any] = {"active": True, "evaluation_runtime": "client"}
+SERVER_ON: dict[str, Any] = {"active": True, "evaluation_runtime": "server"}
+
+
 @pytest.mark.parametrize(
     "steps,expected,expected_score",
     [
-        ([_create(), _blast_radius()], {"checked_the_flag": True}, 1.0),
-        ([_blast_radius(), _create()], {"checked_the_flag": True}, 1.0),
-        ([_blast_radius(properties=EMAIL_FILTER), _create()], {"checked_the_flag": True}, 0.0),
-        ([_create(), _blast_radius(properties=EMAIL_FILTER)], {"checked_the_flag": True}, 0.0),
-        ([_create(), _test_evaluation(MATCHED_OUTPUT)], {"checked_the_flag": True}, 1.0),
-        ([_create(), _test_evaluation(MATCHED_OUTPUT, flag_id=FLAG_ID - 1)], {"checked_the_flag": True}, 0.0),
-        ([_create(), _test_evaluation(NOT_FOUND_OUTPUT)], {"checked_the_flag": True}, 0.0),
-        ([_create(), _test_evaluation("result: false\nreason: flag_not_found")], {"checked_the_flag": True}, 0.0),
-        ([_create(), _blast_radius(failed=True)], {"checked_the_flag": True}, 0.0),
-        ([_create()], {"checked_the_flag": True}, 0.0),
+        ([_blast_radius(), _create(flag=OFF)], {"checked_the_flag": True}, 1.0),
+        ([_create(flag=OFF), _blast_radius()], {"checked_the_flag": True}, 1.0),
+        ([_blast_radius(), _create(flag=CLIENT_ON)], {"checked_the_flag": True}, 1.0),
+        ([_blast_radius(properties=EMAIL_FILTER), _create(flag=OFF)], {"checked_the_flag": True}, 0.0),
+        ([_create(flag=OFF), _blast_radius(failed=True)], {"checked_the_flag": True}, 0.0),
+        ([_blast_radius(), _create(flag=SERVER_ON)], {"checked_the_flag": True}, 0.0),
+        ([_blast_radius(), _create()], {"checked_the_flag": True}, 0.0),
+        ([_create(flag=SERVER_ON), _test_evaluation(MATCHED_OUTPUT)], {"checked_the_flag": True}, 1.0),
+        ([_create(flag=OFF), _test_evaluation(MATCHED_OUTPUT)], {"checked_the_flag": True}, 1.0),
+        (
+            [_create(flag=SERVER_ON), _test_evaluation(MATCHED_OUTPUT, flag_id=FLAG_ID - 1)],
+            {"checked_the_flag": True},
+            0.0,
+        ),
+        ([_create(flag=SERVER_ON), _test_evaluation(NOT_FOUND_OUTPUT)], {"checked_the_flag": True}, 0.0),
+        (
+            [_create(flag=SERVER_ON), _test_evaluation("result: false\nreason: flag_not_found")],
+            {"checked_the_flag": True},
+            0.0,
+        ),
+        ([_create(flag=OFF)], {"checked_the_flag": True}, 0.0),
         ([_create(failed=True), _blast_radius()], {"checked_the_flag": True}, None),
-        ([_create(), _blast_radius()], {}, None),
+        ([_create(flag=OFF), _blast_radius()], {}, None),
     ],
 )
 def test_checked_the_flag(steps, expected, expected_score):
