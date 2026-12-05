@@ -1622,7 +1622,6 @@ core-internals	products.growth.dags.sdk_versions_rollup.sdk_versions_daily_rollu
 core-internals	products.logs.backend.data_freshness.DATA_SOURCES	posthog.test.test_data_freshness	import	1
 core-internals	products.logs.backend.models.DEFAULT_LOGS_DISTINCT_ID_ATTRIBUTE_KEY	posthog.api.test.test_team_logs_config	import	1
 core-internals	products.logs.backend.models.DEFAULT_LOGS_DISTINCT_ID_ATTRIBUTE_KEYS	posthog.api.test.test_team_logs_config	import	1
-core-internals	products.logs.backend.models.DEFAULT_LOGS_PATTERN_MESSAGE_KEYS	posthog.api.test.test_team_logs_config	import	1
 core-internals	products.logs.backend.models.DEFAULT_LOGS_SESSION_ID_ATTRIBUTE_KEYS	posthog.api.test.test_team_logs_config	import	1
 core-internals	products.logs.backend.models.LogsAlertConfiguration	posthog.hogql.database.schema.test.test_system_tables	import	1
 core-internals	products.logs.backend.models.LogsRetentionRule	ee.billing.test.test_billing_manager	import	1
