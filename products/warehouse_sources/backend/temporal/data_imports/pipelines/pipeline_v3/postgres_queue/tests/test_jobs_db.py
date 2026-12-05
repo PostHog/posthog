@@ -14,6 +14,8 @@ import psycopg
 
 from products.warehouse_sources.backend.temporal.data_imports.metrics import LOCK_TAKEOVER_LATEST_ERROR
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
+    IDENTITY_PROJECTION,
+    SCD2_PROJECTION,
     ExportSignalMessage,
     ReplaceScopeRef,
 )
@@ -1146,6 +1148,7 @@ class TestPendingBatchToExportSignal:
                 "primary_keys": ["id"],
                 "cdc_write_mode": "upsert",
                 "replace_scope": {"column": "_file_name", "manifest_path": "s3://bucket/replace_scope.parquet"},
+                "projections": [IDENTITY_PROJECTION, SCD2_PROJECTION],
             },
             latest_attempt=2,
         )
@@ -1169,6 +1172,34 @@ class TestPendingBatchToExportSignal:
         assert ExportSignalMessage.from_dict(signal).replace_scope == ReplaceScopeRef(
             column="_file_name", manifest_path="s3://bucket/replace_scope.parquet"
         )
+        # Without them the loader would write the table and silently skip the history table.
+        assert ExportSignalMessage.from_dict(signal).projections == [IDENTITY_PROJECTION, SCD2_PROJECTION]
+
+    def test_batch_queued_before_projections_writes_the_table_only(self):
+        batch = PendingBatch(
+            id="00000000-0000-0000-0000-000000000001",
+            team_id=42,
+            schema_id="schema-1",
+            source_id="source-1",
+            job_id="job-1",
+            run_uuid="run-1",
+            batch_index=0,
+            s3_path="s3://bucket/data.parquet",
+            row_count=1,
+            byte_size=1,
+            is_final_batch=False,
+            total_batches=None,
+            total_rows=None,
+            sync_type="incremental",
+            cumulative_row_count=1,
+            resource_name="users",
+            is_resume=False,
+            is_first_ever_sync=False,
+            metadata={},
+            latest_attempt=0,
+        )
+
+        assert ExportSignalMessage.from_dict(batch.to_export_signal()).projections == [IDENTITY_PROJECTION]
 
 
 @pytest.mark.django_db(transaction=True)

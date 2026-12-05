@@ -13,10 +13,13 @@ from django.conf import settings
 
 from posthog.dataclasses import frozen
 
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
+    IDENTITY_PROJECTION,
+    ExportSignalMessage,
+    Projection,
+)
+
 if TYPE_CHECKING:
-    from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
-        ExportSignalMessage,
-    )
     from products.warehouse_sources_queue.backend.core.jobs_db import PendingBatch
 
 # CDC batches resolve positions against the table between writes, and a batch bound for external
@@ -55,6 +58,7 @@ class LoadShape:
     # A run's replace scope is applied by its first batch, so batches with different scopes, which
     # are batches of different runs, never share a write.
     replace_scope_manifest: str | None = None
+    projections: tuple[Projection, ...] = (IDENTITY_PROJECTION,)
 
 
 @frozen
@@ -99,6 +103,7 @@ class CoalesceMember:
                 cdc_write_mode=metadata.get("cdc_write_mode"),
                 external_destination_ids=_external_ids(metadata.get("external_destination_ids"), batch.destination_ids),
                 replace_scope_manifest=_manifest_path(metadata.get("replace_scope")),
+                projections=tuple(metadata.get("projections") or (IDENTITY_PROJECTION,)),
             ),
         )
 
@@ -128,6 +133,7 @@ class CoalesceMember:
                 cdc_write_mode=signal.cdc_write_mode,
                 external_destination_ids=_external_ids(signal.external_destination_ids, signal.destination_ids),
                 replace_scope_manifest=signal.replace_scope.manifest_path if signal.replace_scope else None,
+                projections=tuple(signal.projections),
             ),
         )
 
@@ -196,6 +202,7 @@ def loadable_in_set(shape: LoadShape) -> bool:
         shape.sync_type in COALESCABLE_SYNC_TYPES
         and shape.cdc_write_mode is None
         and not shape.external_destination_ids
+        and shape.projections == (IDENTITY_PROJECTION,)
     )
 
 
