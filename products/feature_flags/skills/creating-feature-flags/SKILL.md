@@ -3,7 +3,7 @@ name: creating-feature-flags
 metadata:
   audience: customer
   feature_flag: feature-flags-mcp-launch
-description: "Guides agents through creating a PostHog feature flag: reading whether the person is new to flags, picking the flag type and where it evaluates, creating it off with the rollout they want, checking who it reaches, and reporting what is set and what comes next. Also covers remote config values the app reads without a deploy, and kill switches.\nTRIGGER when: the user asks to create a feature flag, a kill switch, a percentage rollout or a remote config value in PostHog, or asks how to change a value in their app without deploying, OR when you are about to call create-feature-flag.\nDO NOT TRIGGER when: the user asks to add checks for a flag that already exists (use instrument-feature-flags), to clean up stale flags, or to change an existing flag, or when the flag is for an experiment (use creating-experiments, and configuring-experiment-rollout for its rollout). When instrument-feature-flags needs a new flag, use this skill for that step."
+description: "Guides agents through creating a PostHog feature flag: reading whether the person is new to flags, picking the flag type and where it evaluates, creating it off with the rollout they want, checking who it reaches, and reporting what is set and what comes next. Also covers remote config values the app reads without a deploy, and kill switches.\nTRIGGER when: the user asks to create a feature flag, a kill switch, a percentage rollout or a remote config value in PostHog, or asks how to change a value in their app without deploying (offer to set it up for them), OR when you are about to call create-feature-flag.\nDO NOT TRIGGER when: the user asks to add checks for a flag that already exists (use instrument-feature-flags), to clean up stale flags, or to change an existing flag, or when the flag is for an experiment (use creating-experiments, and configuring-experiment-rollout for its rollout). When instrument-feature-flags needs a new flag, use this skill for that step."
 ---
 
 # Creating feature flags
@@ -87,12 +87,14 @@ There are two exceptions:
 Create the flag with `is_remote_configuration: true`, and put the value in `filters.payloads.true` as a JSON-encoded string.
 Read [references/remote-config.md](references/remote-config.md) for an example body and the SDK calls that read the value.
 
+- When the person asked how to do this, offer to set it up for them instead of listing steps in the PostHog app.
 - Start with a value that changes nothing, such as `{"backgroundColor": null}`, so turning the flag on doesn't change the app.
 - The flag starts on or off like any other flag. An off remote config flag serves null, whatever its value.
-- Leave out release conditions, the rollout question and the blast radius check. Remote config serves one value to everyone.
+- Give it one release condition for everyone at 100%, as in the example body. The API rejects a body without one. Skip the rollout question and the blast radius check, because remote config serves one value to everyone.
 - Anyone with the project token can read the value, even when only a server reads it. Never put an API key, password or other secret in it. Point the person to their own secret store instead.
 - Tell the person how their app reads the value.
-- In the report and the closing question, say that setting the real value, such as `{"backgroundColor": "#1d4aff"}`, is what changes the app. Offer it as the next step, after turning the flag on if it's off.
+- In the report, say that setting the real value, such as `{"backgroundColor": "#1d4aff"}`, is what changes the app.
+- In the closing question, offer setting it with at least one other option, for example "Should I turn the flag on and set the color to #1d4aff now (recommended), or schedule that for when your code ships?".
 
 ## Step 5: Check it works
 

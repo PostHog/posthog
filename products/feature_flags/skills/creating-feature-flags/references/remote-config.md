@@ -7,7 +7,10 @@ For the starting value `{"backgroundColor": null}`, send:
 ```json
 {
   "is_remote_configuration": true,
-  "filters": { "payloads": { "true": "{\"backgroundColor\": null}" } }
+  "filters": {
+    "groups": [{ "properties": [], "rollout_percentage": 100 }],
+    "payloads": { "true": "{\"backgroundColor\": null}" }
+  }
 }
 ```
 
