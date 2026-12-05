@@ -75,24 +75,40 @@ def _validate_pipeline_notifications(incoming: dict, merged: dict) -> None:
 
 
 _PROJECT_ID_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
+_MAX_BIGINT = 2**63 - 1
 MAX_MESSAGING_FAILURE_PROJECTS = 1000
 _WORKFLOW_FAILING_BELL = NotificationType.MESSAGING_WORKFLOW_FAILING.value
 
 
-def _validate_team_ids(incoming: dict, merged: dict) -> None:
+def _parse_team_id(team_id: object) -> int | None:
+    if not isinstance(team_id, str) or not _PROJECT_ID_PATTERN.fullmatch(team_id):
+        return None
+    parsed = int(team_id)
+    return parsed if parsed <= _MAX_BIGINT else None
+
+
+_MESSAGING_FAILURE_CAP_MESSAGE = (
+    f"You can turn off messaging failure emails for at most {MAX_MESSAGING_FAILURE_PROJECTS:,} projects. "
+    "Turn off fewer projects, or turn some back on."
+)
+
+
+def _validate_workflow_mute_keys(field: str, incoming: Mapping[str, object], cap_message: str) -> None:
+    if len(incoming) > MAX_MESSAGING_FAILURE_PROJECTS:
+        raise serializers.ValidationError(cap_message, code="invalid_input")
     for team_id in incoming:
-        if not isinstance(team_id, str) or not _PROJECT_ID_PATTERN.fullmatch(team_id):
+        if _parse_team_id(team_id) is None:
             raise serializers.ValidationError(
-                f"messaging_failures_disabled keys must be project or team ids, got {team_id!r}", code="invalid_input"
+                f"{field} keys must be project or team ids, got {team_id!r}", code="invalid_input"
             )
+
+
+def _validate_team_ids(incoming: dict, merged: dict) -> None:
+    _validate_workflow_mute_keys("messaging_failures_disabled", incoming, _MESSAGING_FAILURE_CAP_MESSAGE)
     for team_id in [team_id for team_id, muted in merged.items() if not muted]:
         del merged[team_id]
     if len(merged) > MAX_MESSAGING_FAILURE_PROJECTS:
-        raise serializers.ValidationError(
-            f"You can turn off messaging failure emails for at most {MAX_MESSAGING_FAILURE_PROJECTS:,} projects. "
-            "Turn off fewer projects, or turn some back on.",
-            code="invalid_input",
-        )
+        raise serializers.ValidationError(_MESSAGING_FAILURE_CAP_MESSAGE, code="invalid_input")
 
 
 _DICT_KEY_VALIDATORS = {
@@ -102,11 +118,14 @@ _DICT_KEY_VALIDATORS = {
 
 
 def _changed_numeric_ids(stored: Mapping[str, object], incoming: Mapping[str, object]) -> set[int]:
-    return {
-        int(team_id)
-        for team_id, muted in incoming.items()
-        if stored.get(team_id) != muted and _PROJECT_ID_PATTERN.fullmatch(str(team_id))
-    }
+    changed: set[int] = set()
+    for team_id, muted in incoming.items():
+        if bool(stored.get(team_id, False)) == bool(muted):
+            continue
+        parsed = _parse_team_id(team_id)
+        if parsed is not None:
+            changed.add(parsed)
+    return changed
 
 
 def _reject_projects_outside_the_credential(
@@ -208,6 +227,12 @@ def validate_notification_settings(
                             f"Disabled flag for {type_key} must be boolean, got {type(disabled)}",
                             code="invalid_input",
                         )
+                if type_key == _WORKFLOW_FAILING_BELL:
+                    _validate_workflow_mute_keys(
+                        type_key,
+                        team_map,
+                        f"You can update messaging failure notifications for at most {MAX_MESSAGING_FAILURE_PROJECTS:,} projects at once.",
+                    )
             existing = current_settings.get("realtime_notifications_disabled", {}) or {}
             realtime_merged: dict[str, dict[str, bool]] = {**existing}
             for type_key, team_map in value.items():

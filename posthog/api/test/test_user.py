@@ -316,22 +316,35 @@ class TestUserAPI(APIBaseTest):
         self.user.refresh_from_db()
         self.assertEqual(self.user.ui_configuration, configuration_before)
 
-    @parameterized.expand([("flag_on", True), ("flag_off", False)])
-    def test_users_me_includes_active_realtime_notification_types(self, _name: str, failure_notices: bool) -> None:
+    @parameterized.expand(
+        [
+            ("flag_on", True, [], True),
+            ("flag_off", False, [], False),
+            ("definitions_unloaded", True, None, False),
+        ]
+    )
+    def test_users_me_includes_active_realtime_notification_types(
+        self, _name: str, failure_notices: bool, definitions: list | None, expected: bool
+    ) -> None:
         def evaluate(key: str, *args, only_evaluate_locally: bool = False, **kwargs) -> bool:
             if key != "messaging-failure-notices":
                 return False
+            if definitions is None:
+                raise AssertionError("@me must not call feature_enabled before local flag definitions are loaded")
             if not only_evaluate_locally:
                 raise AssertionError("@me must not wait on a remote flag request")
             return failure_notices
 
         self.client.force_login(self.user)
-        with patch("posthoganalytics.feature_enabled", side_effect=evaluate):
+        with (
+            patch("posthoganalytics.feature_flag_definitions", return_value=definitions),
+            patch("posthoganalytics.feature_enabled", side_effect=evaluate),
+        ):
             response = self.client.get("/api/users/@me/")
         assert response.status_code == 200
         types = response.json()["active_realtime_notification_types"]
         assert "comment_mention" in types
-        assert ("messaging_workflow_failing" in types) is failure_notices
+        assert ("messaging_workflow_failing" in types) is expected
 
     def _provision_organization(self, provisioned_by: ProvisionedBy | None = "organization") -> None:
         if provisioned_by == "organization":
@@ -624,6 +637,20 @@ class TestUserAPI(APIBaseTest):
         )
 
         assert response.status_code == 403, response.content
+
+    def test_scoped_key_ignores_noop_clear_of_unmuted_other_project(self) -> None:
+        sibling_team = Team.objects.create(organization=self.organization, name="Sibling")
+        self._authenticate_with_scoped_key(scoped_teams=[self.team.id])
+
+        response = self.client.patch(
+            "/api/users/@me/",
+            {"notification_settings": {"messaging_failures_disabled": {str(sibling_team.id): False}}},
+            format="json",
+        )
+
+        assert response.status_code == 200, response.content
+        self.user.refresh_from_db()
+        assert (self.user.partial_notification_settings or {}).get("messaging_failures_disabled") == {}
 
     def test_switching_organization_with_a_team_scoped_key_picks_a_scoped_project(self) -> None:
         other_organization, _, first_team = Organization.objects.bootstrap(self.user)
@@ -3018,11 +3045,30 @@ class TestUserAPI(APIBaseTest):
             ("leading_zero", "00123"),
             ("superscript_digit", "\u00b2"),
             ("past_the_int_conversion_limit", "9" * 5000),
+            ("above_bigint_max", str(2**63)),
         ]
     )
     def test_messaging_failures_disabled_rejects_keys_that_are_not_project_ids(self, _name, key):
+        for payload in (
+            {"messaging_failures_disabled": {key: True}},
+            {"realtime_notifications_disabled": {"messaging_workflow_failing": {key: True}}},
+        ):
+            response = self.client.patch("/api/users/@me/", {"notification_settings": payload}, format="json")
+
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertEqual(response.json()["code"], "invalid_input")
+
+    @parameterized.expand(
+        [
+            ("email", lambda entries: {"messaging_failures_disabled": entries}),
+            ("bell", lambda entries: {"realtime_notifications_disabled": {"messaging_workflow_failing": entries}}),
+        ]
+    )
+    def test_workflow_mute_maps_reject_oversized_incoming_payloads(self, _name, build_payload):
+        entries = {str(i + 1): False for i in range(MAX_MESSAGING_FAILURE_PROJECTS + 1)}
+
         response = self.client.patch(
-            "/api/users/@me/", {"notification_settings": {"messaging_failures_disabled": {key: True}}}
+            "/api/users/@me/", {"notification_settings": build_payload(entries)}, format="json"
         )
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
