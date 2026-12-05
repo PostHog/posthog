@@ -109,8 +109,8 @@ def _temporal_client(
     return client
 
 
-def _scope(to_evaluate: int, already_judged: int = 0) -> BackfillScope:
-    return BackfillScope(to_evaluate=to_evaluate, already_judged=already_judged)
+def _scope(to_evaluate: int, already_judged: int = 0, *, unit_ids_missing: bool = False) -> BackfillScope:
+    return BackfillScope(to_evaluate=to_evaluate, already_judged=already_judged, unit_ids_missing=unit_ids_missing)
 
 
 def _captured(capture: MagicMock, event: str) -> list[dict]:
@@ -184,6 +184,7 @@ class TestEvaluationBackfillsApi(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert response.json()["total_units"] == 42
         assert response.json()["already_evaluated_units"] == 8
+        assert response.json()["unit_ids_missing"] is False
         assert response.json()["unit"] == "generation"
         assert EvaluationBackfill.objects.unscoped().count() == 0
         [properties] = _captured(capture, "llma evaluation backfill estimated")
@@ -643,6 +644,26 @@ class TestEvaluationBackfillsApi(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert expected_detail in response.json()["detail"]
         assert EvaluationBackfill.objects.unscoped().count() == 0
+
+    @patch(f"{API_MODULE}.count_backfill_candidates", return_value=_scope(0, unit_ids_missing=True))
+    def test_estimate_and_create_report_a_session_window_without_session_ids(self, _count: MagicMock) -> None:
+        evaluation = _evaluation(
+            self.team,
+            target="session",
+            target_config={"strategy": "inactivity", "quiet_period_seconds": 3600, "max_age_seconds": 7200},
+        )
+        url = f"/api/projects/{self.team.id}/evaluations/{evaluation.id}/backfills"
+
+        estimate = self.client.post(f"{url}/estimate/", _body(), format="json")
+        created = self.client.post(f"{url}/", _body(), format="json")
+
+        assert estimate.status_code == status.HTTP_200_OK, estimate.json()
+        assert estimate.json()["unit_ids_missing"] is True
+        assert created.status_code == status.HTTP_400_BAD_REQUEST
+        assert "$ai_session_id" in created.json()["detail"]
+        assert EvaluationBackfill.objects.unscoped().count() == 0
+        # The counter reads the flag only when asked, so each endpoint has to ask.
+        assert [call.kwargs["report_unit_ids_missing"] for call in _count.call_args_list] == [True, True]
 
     @patch(f"{API_MODULE}.count_backfill_candidates", return_value=_scope(5))
     @patch(f"{API_MODULE}.connect_with_deadline", side_effect=RuntimeError("temporal down"))

@@ -8,11 +8,15 @@ from unittest.mock import patch
 
 from parameterized import parameterized
 
+from posthog.hogql.query import execute_hogql_query
+
+from posthog.exceptions import ClickHouseQueryTimeOut
 from posthog.hogql_queries.ai.ai_table_resolver import query_ai_events
 from posthog.models.ai_events.test_util import bulk_create_ai_events
 
 from products.ai_observability.backend.backfill_candidates import (
     MAX_CANDIDATE_ID_BYTES,
+    UNIT_ID_COVERAGE_QUERY_TYPE,
     count_backfill_candidates,
     fetch_backfill_candidates,
 )
@@ -23,6 +27,9 @@ CANDIDATES_MODULE = "products.ai_observability.backend.backfill_candidates"
 BASE = datetime(2026, 8, 1, 12, tzinfo=UTC)
 WINDOW_START = BASE - timedelta(hours=1)
 WINDOW_END = BASE + timedelta(days=1)
+# A day of generations that carry no unit id, clear of the fixture's.
+NO_UNIT_IDS_START = BASE + timedelta(days=10)
+NO_UNIT_IDS_END = NO_UNIT_IDS_START + timedelta(days=1)
 
 
 def _generation_uuid(index: int) -> str:
@@ -101,6 +108,21 @@ class TestBackfillCandidates(ClickhouseTestMixin, APIBaseTest):
                     "properties": {"$ai_trace_id": trace_id, "$ai_session_id": f"s-{trace_id}"},
                 }
                 for index, trace_id, offset in specs
+            ]
+        )
+
+    def _create_generation_without_unit_ids(self) -> None:
+        # Only the web `$session_id` is set: it is not the unit id, so a project that sends nothing else has no sessions.
+        _write_generations(
+            [
+                {
+                    "event": "$ai_generation",
+                    "distinct_id": "d-web",
+                    "team": self.team,
+                    "timestamp": NO_UNIT_IDS_START,
+                    "event_uuid": _generation_uuid(50),
+                    "properties": {"$session_id": "web-only", "$ai_input": "hello there"},
+                }
             ]
         )
 
@@ -499,3 +521,98 @@ class TestBackfillCandidates(ClickhouseTestMixin, APIBaseTest):
         page = self._fetch(target="trace", window_start=far_start, window_end=far_end)
         assert page.candidates == []
         assert page.exhausted is True
+
+    @parameterized.expand(
+        [
+            ("without conditions", []),
+            (
+                "under a heavy filter",
+                [
+                    {
+                        "properties": [
+                            {"key": "$ai_input", "value": "hello", "operator": "icontains", "type": "event"}
+                        ],
+                        "rollout_percentage": 100,
+                    }
+                ],
+            ),
+        ]
+    )
+    def test_a_session_window_with_no_session_id_reports_unit_ids_missing(
+        self, _case: str, conditions: list[dict[str, Any]]
+    ) -> None:
+        self._create_generation_without_unit_ids()
+
+        scope = self._scope(
+            target="session",
+            conditions=conditions,
+            window_start=NO_UNIT_IDS_START,
+            window_end=NO_UNIT_IDS_END,
+            report_unit_ids_missing=True,
+        )
+
+        assert scope.unit_ids_missing is True
+
+    def test_a_filter_that_matches_nothing_does_not_report_unit_ids_missing(self) -> None:
+        conditions = [
+            {
+                "properties": [{"key": "$ai_model", "value": "nope", "operator": "exact", "type": "event"}],
+                "rollout_percentage": 100,
+            }
+        ]
+
+        scope = self._scope(target="session", conditions=conditions, report_unit_ids_missing=True)
+
+        assert scope.unit_ids_missing is False
+
+    def test_an_empty_window_does_not_report_unit_ids_missing(self) -> None:
+        far_start = BASE + timedelta(days=30)
+        far_end = far_start + timedelta(days=1)
+
+        scope = self._scope(target="session", window_start=far_start, window_end=far_end, report_unit_ids_missing=True)
+
+        assert scope.unit_ids_missing is False
+
+    def test_a_trace_window_with_no_trace_id_does_not_report_unit_ids_missing(self) -> None:
+        self._create_generation_without_unit_ids()
+
+        scope = self._scope(
+            target="trace",
+            window_start=NO_UNIT_IDS_START,
+            window_end=NO_UNIT_IDS_END,
+            report_unit_ids_missing=True,
+        )
+
+        assert scope.unit_ids_missing is False
+
+    def test_a_count_without_the_opt_in_runs_no_session_id_read(self) -> None:
+        self._create_generation_without_unit_ids()
+        executed: list[str] = []
+
+        def _capture(**kwargs: Any) -> Any:
+            executed.append(kwargs["query_type"])
+            return execute_hogql_query(**kwargs)
+
+        with patch(f"{CANDIDATES_MODULE}.execute_hogql_query", side_effect=_capture):
+            scope = self._scope(target="session", window_start=NO_UNIT_IDS_START, window_end=NO_UNIT_IDS_END)
+
+        assert scope.unit_ids_missing is False
+        assert UNIT_ID_COVERAGE_QUERY_TYPE not in executed
+
+    def test_a_timeout_on_the_session_id_read_leaves_the_count_unchanged(self) -> None:
+        self._create_generation_without_unit_ids()
+
+        def _time_out(**kwargs: Any) -> Any:
+            if kwargs["query_type"] == UNIT_ID_COVERAGE_QUERY_TYPE:
+                raise ClickHouseQueryTimeOut()
+            return execute_hogql_query(**kwargs)
+
+        with patch(f"{CANDIDATES_MODULE}.execute_hogql_query", side_effect=_time_out):
+            scope = self._scope(
+                target="session",
+                window_start=NO_UNIT_IDS_START,
+                window_end=NO_UNIT_IDS_END,
+                report_unit_ids_missing=True,
+            )
+
+        assert scope.unit_ids_missing is False
