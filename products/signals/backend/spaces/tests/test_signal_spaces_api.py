@@ -786,6 +786,26 @@ class TestSpaceScoutsAndReports(SpacesAPITestCase):
         assert again.json()["counts"]["open_reports"] == 2
         assert SignalSpaceReport.all_teams.filter(space_id=space["id"]).count() == 2
 
+    def test_adding_reports_locks_them_before_inserting_the_links(self) -> None:
+        space = self._create_space("Checkout")
+        report = _report(self.team)
+
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.post(
+                self._url(space["id"], "reports"), {"report_ids": [str(report.id)]}, format="json"
+            )
+
+        statements = [query["sql"] for query in queries.captured_queries]
+        report_lock = [
+            i for i, sql in enumerate(statements) if '"signals_signalreport"' in sql and sql.endswith("FOR KEY SHARE")
+        ]
+        link_insert = [
+            i for i, sql in enumerate(statements) if sql.startswith('INSERT INTO "signals_signalspacereport"')
+        ]
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert len(report_lock) == 1 and len(link_insert) == 1
+        assert report_lock[0] < link_insert[0]
+
     def test_adding_reports_takes_at_most_a_hundred_ids(self) -> None:
         space = self._create_space("Checkout")
         reports = SignalReport.objects.bulk_create(

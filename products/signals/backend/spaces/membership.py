@@ -5,14 +5,14 @@ from __future__ import annotations
 from collections.abc import Collection
 from uuid import UUID
 
-from django.db import IntegrityError, transaction
-from django.db.models import Exists, OuterRef, Q
+from django.db import connection, transaction
+from django.db.models import Exists, Model, OuterRef, Q
 
 from rest_framework import serializers
 
 from posthog.models import User
 
-from products.signals.backend.models import SignalReport
+from products.signals.backend.models import SignalReport, SignalScoutRun
 from products.signals.backend.spaces.models import SignalSpace, SignalSpaceReport
 
 MAX_REPORTS_PER_REQUEST = 100
@@ -30,36 +30,35 @@ def add_reports(
 
     Raises `SignalSpace.DoesNotExist` when the space was deleted after the caller read it.
     """
-    try:
-        with transaction.atomic():
-            # Locks out a delete of the space until the links commit. NO KEY UPDATE does not block
-            # other inserts of links into the space, and `of` leaves the joined folder row unlocked.
-            # Taking the space row first breaks no lock order, because this write locks no file row.
-            SignalSpace.live(space.team_id).select_for_update(no_key=True, of=("self",)).get(pk=space.pk)
-            known = set(
-                SignalReport.objects.filter(team_id=report_team_id, id__in=report_ids)
-                .exclude(status=SignalReport.Status.DELETED)
-                .values_list("id", flat=True)
+    with transaction.atomic():
+        # Locks out a delete of the space until the links commit. NO KEY UPDATE does not block
+        # other inserts of links into the space, and `of` leaves the joined folder row unlocked.
+        # Taking the space row first breaks no lock order, because this write locks no file row.
+        SignalSpace.live(space.team_id).select_for_update(no_key=True, of=("self",)).get(pk=space.pk)
+        found = (
+            SignalReport.objects.filter(team_id=report_team_id, id__in=report_ids)
+            .exclude(status=SignalReport.Status.DELETED)
+            .values_list("id", flat=True)
+        )
+        # The foreign key check at commit takes this lock anyway. Taken before the insert, it waits for a merge
+        # that holds a report FOR UPDATE before this write inserts a link that the merge may be inserting too, so
+        # the two cannot wait on each other. It also keeps a report from being deleted between this check and commit.
+        known = _lock_key_share(SignalReport, list(found))
+        missing = sorted(str(report_id) for report_id in set(report_ids) - known)
+        if missing:
+            raise serializers.ValidationError(
+                {"report_ids": f"No report with the ID {', '.join(missing)} in this project."}
             )
-            missing = sorted(str(report_id) for report_id in set(report_ids) - known)
-            if missing:
-                raise serializers.ValidationError(
-                    {"report_ids": f"No report with the ID {', '.join(missing)} in this project."}
+        SignalSpaceReport.all_teams.bulk_create(
+            [
+                SignalSpaceReport(
+                    team_id=space.team_id, space=space, report_id=report_id, source=source, added_by=added_by
                 )
-            SignalSpaceReport.all_teams.bulk_create(
-                [
-                    SignalSpaceReport(
-                        team_id=space.team_id, space=space, report_id=report_id, source=source, added_by=added_by
-                    )
-                    for report_id in known
-                ],
-                # A repeated request, or a report that another writer added first, changes nothing.
-                ignore_conflicts=True,
-            )
-    except IntegrityError:
-        # Postgres checks the deferred foreign keys when the outermost transaction commits, so a
-        # report deleted after the check fails here when this block is the outermost.
-        raise serializers.ValidationError({"report_ids": "A report was deleted. Read the reports again."})
+                for report_id in sorted(known)
+            ],
+            # A repeated request, or a report that another writer added first, changes nothing.
+            ignore_conflicts=True,
+        )
 
 
 def remove_report(space: SignalSpace, report_id: UUID, *, report_team_id: int | None = None) -> None:
@@ -100,3 +99,64 @@ def space_ids_by_report(report_ids: Collection[UUID | str]) -> dict[str, list[UU
     for report_id, space_id in links:
         by_report.setdefault(str(report_id), []).append(space_id)
     return by_report
+
+
+def file_scout_report(run: SignalScoutRun, report_id: UUID) -> None:
+    """Put a report that the run just created in its scout's space, when the scout is in a live one.
+
+    Runs inside the transaction that creates the report, so the report always exists here, and a
+    `ValidationError` from `add_reports` would mean a bug, not a race.
+    """
+    if run.scout_config_id is None:
+        return
+    space = SignalSpace.live(run.team_id).filter(scouts__id=run.scout_config_id).first()
+    if space is None:
+        return
+    try:
+        add_reports(space, report_ids=[report_id], report_team_id=run.team_id, source=SignalSpaceReport.Source.SCOUT)
+    except SignalSpace.DoesNotExist:
+        # The space was deleted or left the top level after the read above. Its lookup returns no
+        # row rather than failing a statement, so the report's transaction carries on without a link.
+        return
+
+
+def inherit_report_spaces(report: SignalReport, *, from_report_ids: Collection[UUID]) -> None:
+    """Put the report in each live space that holds one of `from_report_ids`. A space it is already in stays as it is.
+
+    The merge and the recurrence fork call this while they hold report rows FOR UPDATE.
+    """
+    team_by_space = dict(
+        SignalSpace.live(report.team_id)
+        .filter(report_links__report_id__in=from_report_ids)
+        .values_list("id", "team_id")
+        .distinct()
+    )
+    # Key share, not the NO KEY UPDATE that `add_reports` takes: a writer can hold a space row NO KEY UPDATE while
+    # it waits for one of the caller's report rows, and key share does not wait behind it. It still waits for a
+    # space delete, and a space deleted after the read above does not come back, so it gets no link.
+    locked = _lock_key_share(SignalSpace, team_by_space)
+    SignalSpaceReport.all_teams.bulk_create(
+        [
+            SignalSpaceReport(
+                team_id=team_by_space[space_id], space_id=space_id, report=report, source=SignalSpaceReport.Source.MERGE
+            )
+            for space_id in sorted(locked)
+        ],
+        ignore_conflicts=True,
+    )
+
+
+def _lock_key_share(model: type[Model], ids: Collection[UUID]) -> set[UUID]:
+    """Lock these rows FOR KEY SHARE, in ID order, and return the IDs of the ones that exist.
+
+    Key share keeps a row from being deleted until the transaction ends, and conflicts with nothing weaker
+    than FOR UPDATE. Django's `select_for_update` has no mode for it.
+    """
+    if not ids:
+        return set()
+    # The identifiers come from the model's metadata, not from input, and the IDs go in as a parameter.
+    table = connection.ops.quote_name(model._meta.db_table)
+    query = f"SELECT id FROM {table} WHERE id = ANY(%s) ORDER BY id FOR KEY SHARE"
+    with connection.cursor() as cursor:
+        cursor.execute(query, [sorted(ids)])
+        return {row[0] for row in cursor.fetchall()}

@@ -52,6 +52,7 @@ from products.signals.backend.source_issues import (
     parse_source_issue_url,
     schedule_source_issue_writeback,
 )
+from products.signals.backend.spaces.membership import inherit_report_spaces
 from products.signals.backend.spend import (
     SignalSpendSummary,
     begin_report_spend,
@@ -1096,6 +1097,7 @@ async def assign_and_emit_signal_activity(input: AssignAndEmitSignalInput) -> As
                         billing_exempt_reason=monitoring_billing_exemption
                         or BILLING_EXEMPT_SOURCE_PRODUCTS.get(input.source_product),
                     )
+                    inherit_report_spaces(report, from_report_ids=[parent_report.id])
                     SignalReportArtefact.add_log(
                         team_id=input.team_id,
                         report_id=str(report.id),

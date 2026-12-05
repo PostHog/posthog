@@ -94,6 +94,7 @@ from products.signals.backend.reviewer_rules import ReviewerProposal, ReviewerRu
 from products.signals.backend.scout_harness.tags import slugify_tag
 from products.signals.backend.scout_harness.tools.emit import SCOUT_SIGNAL_WEIGHT, SOURCE_PRODUCT, SOURCE_TYPE
 from products.signals.backend.source_issues import append_source_issues, lock_source_issues, reported_source_issue
+from products.signals.backend.spaces.membership import file_scout_report
 from products.signals.backend.spend import SignalMetadataChange, submit_signal_metadata_updates
 from products.signals.backend.supersession import NO_IMPLEMENTATION_CONTEXT, research_implementation_context
 from products.signals.backend.trial.funding import direct_report_funding_snapshot
@@ -437,6 +438,7 @@ def create_scout_report(
             # tally, so a report must never commit without it, and a failed Kafka emit must not skip it.
             if run is not None:
                 _record_report_emit(team_id=team_id, run_id=run.id, report_id=report_id)
+                file_scout_report(run, uuid.UUID(report_id))
     except IntegrityError:
         # A concurrent emit of the same emission won the race, so this transaction rolled back. Hand
         # its report back: the loser is a retry, and it wants the twin it just avoided creating.

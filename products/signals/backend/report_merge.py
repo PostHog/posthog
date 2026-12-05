@@ -48,6 +48,7 @@ from products.signals.backend.models import (
 from products.signals.backend.recurrence import dismissal_reasons_by_report, latest_recurrence_report
 from products.signals.backend.report_tags import set_report_tags, union_report_tags
 from products.signals.backend.signal_metadata import REASSIGN_SIGNAL_ROW_CAP
+from products.signals.backend.spaces.membership import inherit_report_spaces
 from products.signals.backend.typed_report_links import incoming_links_by_report, outgoing_links_by_report
 
 logger = structlog.get_logger(__name__)
@@ -617,6 +618,7 @@ def merge_reports(
             raise ReportMergeError(str(e))
 
         set_report_tags(survivor, union_report_tags(survivor.tags, *(source.tags for source in sources)))
+        inherit_report_spaces(survivor, from_report_ids=[source.id for source in sources])
 
         SignalReportArtefact.add_log(
             team_id=team.id,
