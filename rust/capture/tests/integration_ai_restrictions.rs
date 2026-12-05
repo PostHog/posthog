@@ -164,6 +164,7 @@ async fn setup_ai_router_with_restriction(
         Arc::new(OutputRegistry::single(sink)),
         redis,
         None, // global_rate_limiter_token_distinctid
+        None, // global_rate_limiter_token
         quota_limiter,
         TokenDropper::default(),
         Some(service),
@@ -484,6 +485,7 @@ async fn setup_ai_router_with_redirect_to_topic(
         Arc::new(OutputRegistry::single(sink)),
         redis,
         None, // global_rate_limiter_token_distinctid
+        None, // global_rate_limiter_token
         quota_limiter,
         TokenDropper::default(),
         Some(service),
@@ -561,6 +563,7 @@ async fn setup_ai_router_with_force_overflow_and_limiter(
         Arc::new(OutputRegistry::single(sink)),
         redis,
         None,
+        None, // global_rate_limiter_token
         quota_limiter,
         TokenDropper::default(),
         Some(service),
