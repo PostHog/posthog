@@ -19,6 +19,7 @@ export const ENGINE_LABELS: Record<string, string> = {
     'perplexity-web-search': 'Perplexity',
     'claude-no-search': 'Claude (no search)',
     'openai-no-search': 'ChatGPT (no search)',
+    'chatgpt-app': 'ChatGPT app',
 }
 
 export const engineLabel = (engine: string): string => ENGINE_LABELS[engine] ?? engine
@@ -36,7 +37,7 @@ const NO_SEARCH_ENGINES = new Set(['claude-no-search', 'openai-no-search'])
 export const isNoSearchEngine = (engine: string): boolean => NO_SEARCH_ENGINES.has(engine)
 
 /** Engines whose answers PostHog gets from DataForSEO, which runs the prompt on the assistant's own app or page. */
-const DATAFORSEO_ENGINES = new Set<string>([])
+const DATAFORSEO_ENGINES = new Set(['chatgpt-app'])
 
 export const isDataForSeoEngine = (engine: string): boolean => DATAFORSEO_ENGINES.has(engine)
 
@@ -48,6 +49,7 @@ export const PROMPT_PERSONAL_DATA_NOTE = "Prompts shouldn't contain personal dat
 const ENGINE_BRANDS: { prefix: string; mark: BrandMarkName; lab?: AiLab }[] = [
     { prefix: 'claude', mark: 'Claude', lab: 'Anthropic' },
     { prefix: 'openai', mark: 'OpenAI', lab: 'OpenAI' },
+    { prefix: 'chatgpt', mark: 'OpenAI', lab: 'OpenAI' },
     { prefix: 'gemini', mark: 'Gemini', lab: 'Google' },
     { prefix: 'perplexity', mark: 'Perplexity' },
 ]

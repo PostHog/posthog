@@ -33,7 +33,15 @@ from posthog.egress.dataforseo.limiter import pace_seconds_dataforseo
 from posthog.egress.dataforseo.transport import DataForSEOEgressBudgetExhausted, DataForSEOJSON, dataforseo_request
 from posthog.egress.limiter.policies import Priority
 
-from products.aeo.backend.engines import CitationCheck, ParsedAnswer, _request_error, _SharedBackoff, _ThreadSessions
+from products.aeo.backend.engines import (
+    CHATGPT_APP,
+    CitationCheck,
+    ParsedAnswer,
+    _dedupe_urls,
+    _request_error,
+    _SharedBackoff,
+    _ThreadSessions,
+)
 from products.aeo.backend.facade.contracts import CheckMode
 
 logger = structlog.get_logger(__name__)
@@ -244,7 +252,32 @@ class DataForSEOEngine:
         return CitationCheck(engine=self.name, model=self.model, mode=self.mode, error=error, cost_usd=cost_usd)
 
 
-ENDPOINTS: dict[str, DataForSEOEndpoint] = {}
+def parse_llm_scraper(result: dict[str, Any]) -> ParsedAnswer:
+    """An LLM Scraper result: `sources` are what the answer cites, `search_results` what the assistant read, and
+    `fan_out_queries` the searches it ran. An answer can come back without any of them, even with web search forced."""
+    queries = result.get("fan_out_queries")
+    return ParsedAnswer(
+        answer_text=answer_markdown(result.get("markdown")),
+        cited_urls=_dedupe_urls(source_urls(result.get("sources"))),
+        retrieved_urls=_dedupe_urls(source_urls(result.get("search_results"))),
+        search_queries=[str(query) for query in queries if query] if isinstance(queries, list) else [],
+    )
+
+
+ENDPOINTS: dict[str, DataForSEOEndpoint] = {
+    endpoint.engine: endpoint
+    for endpoint in (
+        DataForSEOEndpoint(
+            engine=CHATGPT_APP,
+            model="chatgpt",
+            path="/v3/ai_optimization/chat_gpt/llm_scraper/live/advanced",
+            # Without it ChatGPT may answer from training data, and that answer cites nothing.
+            switches={"force_web_search": True},
+            max_keyword_chars=2000,
+            parse=parse_llm_scraper,
+        ),
+    )
+}
 
 
 def build_engine(engine: str) -> DataForSEOEngine:

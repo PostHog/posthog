@@ -144,6 +144,12 @@ Each check stores DataForSEO's reported price in `cost_usd`.
 Answers are stored the same way as every other engine's, parsed when the check runs, and no new export of DataForSEO's raw data exists, because its terms forbid redistributing it.
 A prompt longer than an engine accepts records a failed check without a call.
 
+| Engine        | Surface                                          | DataForSEO endpoint                                                          | Live price |
+| ------------- | ------------------------------------------------ | ---------------------------------------------------------------------------- | ---------- |
+| `chatgpt-app` | The ChatGPT app with search (`force_web_search`) | `ai_optimization/chat_gpt/llm_scraper/live/advanced`, up to 2,000 characters | \$0.004    |
+
+ChatGPT cites nothing on some answers even with search forced, so such an answer is stored as an answer without citations, not as a failure.
+
 - The overview, rankings, gaps, opportunities, the "needs improvement" filter and the prompt page KPIs read web-search checks only. A prompt's per-engine stats, check history and the prompts table show every engine, no-search ones included.
 
 ### Which prompts a run takes

@@ -10,9 +10,11 @@ export interface CheckCost {
 // gpt-6-luna's token rates, with the web search fee for at most MAX_WEB_SEARCHES_PER_PROMPT (3) searches. It keeps
 // the gpt-5 token counts, which came from more searches. Estimates: a check costs more when the answer is long or the
 // engine searches more. Engines without a figure here show as not priced.
+// The DataForSEO engines show DataForSEO's live list price per answer, which does not vary with the answer.
 export const CHECK_COSTS: Record<string, CheckCost> = {
     'claude-web-search': { median: 0.083, p90: 0.089 },
     'openai-web-search': { median: 0.034, p90: 0.037 },
+    'chatgpt-app': { median: 0.004, p90: null },
 }
 
 const RUNS_PER_MONTH: Record<CheckFrequencyEnumApi, number> = { daily: 30, every_3_days: 10, weekly: 52 / 12 }

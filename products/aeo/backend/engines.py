@@ -46,6 +46,8 @@ CLAUDE_WEB_SEARCH = "claude-web-search"
 OPENAI_WEB_SEARCH = "openai-web-search"
 CLAUDE_NO_SEARCH = "claude-no-search"
 OPENAI_NO_SEARCH = "openai-no-search"
+# Answered by DataForSEO from the assistant's consumer app or page (see dataforseo.py).
+CHATGPT_APP = "chatgpt-app"
 
 # Anthropic's server-side web search tool. The gateway passes server tool
 # blocks through unchanged on the native /messages path.
@@ -705,6 +707,7 @@ ENGINE_SPECS: tuple[EngineSpec, ...] = (
         build=lambda: OpenAIWebSearchEngine(search=False),
         is_configured=_gateway_configured,
     ),
+    _dataforseo_spec(CHATGPT_APP),
 )
 ENGINE_SPECS_BY_ID: dict[str, EngineSpec] = {spec.engine: spec for spec in ENGINE_SPECS}
 
