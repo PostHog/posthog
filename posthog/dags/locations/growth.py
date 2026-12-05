@@ -9,6 +9,7 @@ from products.growth.dags import (
     product_push_campaigns,
     sdk_versions_rollup,
     team_production_event_activation,
+    workload_trust_policy_service_accounts,
 )
 
 from . import loggers, resources
@@ -23,6 +24,8 @@ jobs = [
     sdk_versions_rollup.sdk_versions_daily_rollup.job,
     # Manual-run only: growth names the organizations, product, and window per run.
     custom_product_push_campaigns.custom_product_push_campaigns_job,
+    # Manual-run only: links each workload trust policy without a service account to a new one.
+    workload_trust_policy_service_accounts.backfill_workload_trust_policy_service_accounts_job,
 ]
 schedules = [
     oauth.oauth_clear_expired_oauth_tokens_schedule,
