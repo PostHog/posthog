@@ -1,7 +1,7 @@
 import { CostModelSource, findCostFromModel } from './cost-model-matching'
 
 jest.mock('./providers', () => {
-    const openRouterCostsByModel = {
+    const gatewayCostsByModel = {
         'sao10k/l3-lunaris-8b': {
             model: 'sao10k/l3-lunaris-8b',
             cost: {
@@ -29,17 +29,17 @@ jest.mock('./providers', () => {
     }
 
     return {
-        openRouterCostsByModel,
+        gatewayCostsByModel,
         manualCostsByModel: {},
     }
 })
 
 describe('findCostFromModel() fuzzy matching', () => {
     it('does not match a short model name inside an unrelated word', () => {
-        // `o1` appears inside `sao10k` and at the start of both o1 rows, so no single row is unambiguous.
+        // `o1` appears inside `sao10k`. Only rows that start the name at a word boundary may match.
         const result = findCostFromModel('o1', {})
 
-        expect(result).toBeUndefined()
+        expect(result?.cost.model).not.toBe('sao10k/l3-lunaris-8b')
     })
 
     it('does not price a name that only appears inside another word', () => {
@@ -53,10 +53,10 @@ describe('findCostFromModel() fuzzy matching', () => {
 
         expect(result).toBeDefined()
         expect(result!.cost.model).toBe('openai/o1-mini')
-        expect(result!.source).toBe(CostModelSource.OpenRouter)
+        expect(result!.source).toBe(CostModelSource.Gateway)
     })
 
-    it('resolves a shortened name when exactly one row contains it', () => {
+    it('resolves a shortened name to the row it is a prefix of', () => {
         const result = findCostFromModel('o1-mi', {})
 
         expect(result).toBeDefined()
