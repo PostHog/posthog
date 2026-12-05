@@ -2993,6 +2993,15 @@ class TestIsConnectionDroppedError:
                 'connection failed: connection to server at "203.0.113.5", port 6432 failed: '
                 "FATAL:  no running members available for branch abc123def456"
             ),
+            # A bare TCP RST at connect time — something on the path (a firewall, load balancer, or
+            # the server itself) actively killed an otherwise-reachable connection, unlike the
+            # permanent "Connection refused"/"Connection timed out" siblings. Transient; the
+            # reconnect must catch it rather than letting it escape and fail the whole sync.
+            psycopg.OperationalError(
+                'connection failed: connection to server at "203.0.113.5", port 5432 failed: '
+                "Connection reset by peer\n\tIs the server running on that host and accepting "
+                "TCP/IP connections?"
+            ),
         ],
     )
     def test_connection_dropped_errors_are_detected(self, error):
