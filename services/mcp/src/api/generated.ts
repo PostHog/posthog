@@ -117184,6 +117184,11 @@ export namespace Schemas {
       record_ids: string[];
     }
 
+    export interface RecordVisitRequest {
+      /** Whether to refresh the user's achievement tracks after recording the visit. Defaults to true. */
+      recompute_achievements?: boolean;
+    }
+
     export interface RecordVisitResponse {
       /** True once today's visit row exists for the user. */
       recorded: boolean;
