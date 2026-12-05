@@ -1,8 +1,8 @@
 //! The outputs layer: the produce surface above the sinks.
 //!
 //! An [`Output`] is a published-to destination: either a single backend
-//! sink, or a policy composing two child outputs. The one policy is
-//! failover (health-gated Kafka primary with an S3 secondary).
+//! sink, or a policy composing two child outputs: health-gated failover
+//! (Kafka, then S3) or select (one target picked at boot).
 //!
 //! Outputs take two routes. The v0 event route ([`PublishEvents`]) hands over
 //! events before any payload prep, so each target resolves topics and
@@ -65,12 +65,49 @@ pub struct Output {
 enum Inner {
     Single(Box<dyn Sink>),
     Failover(Failover),
+    Select(Select),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Primary,
+    Fallback,
+}
+
+impl Target {
+    pub const ALL: [Target; 2] = [Target::Primary, Target::Fallback];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Target::Primary => "primary",
+            Target::Fallback => "fallback",
+        }
+    }
+}
+
+pub fn record_active_target(active: Target) {
+    for target in Target::ALL {
+        gauge!("capture_kafka_output_active_target", "target" => target.as_str())
+            .set(if target == active { 1.0 } else { 0.0 });
+    }
 }
 
 impl Output {
     pub fn single<S: Sink + 'static>(sink: S) -> Self {
         Self {
             inner: Inner::Single(Box::new(sink)),
+        }
+    }
+
+    /// A retriable error on `active` returns to the caller and never moves the
+    /// batch to the other target.
+    pub fn select(primary: Output, fallback: Output, active: Target) -> Self {
+        Self {
+            inner: Inner::Select(Select {
+                primary: Box::new(primary),
+                fallback: Box::new(fallback),
+                active,
+            }),
         }
     }
 
@@ -108,6 +145,7 @@ impl PublishEvents for Output {
         match &self.inner {
             Inner::Single(sink) => sink.publish_events(events).await,
             Inner::Failover(failover) => failover.publish_events(events).await,
+            Inner::Select(select) => select.active().publish_events(events).await,
         }
     }
 }
@@ -118,6 +156,22 @@ impl PublishPrepared for Output {
         match &self.inner {
             Inner::Single(sink) => sink.publish_prepared(events).await,
             Inner::Failover(failover) => failover.publish_prepared(events).await,
+            Inner::Select(select) => select.active().publish_prepared(events).await,
+        }
+    }
+}
+
+struct Select {
+    primary: Box<Output>,
+    fallback: Box<Output>,
+    active: Target,
+}
+
+impl Select {
+    fn active(&self) -> &Output {
+        match self.active {
+            Target::Primary => &self.primary,
+            Target::Fallback => &self.fallback,
         }
     }
 }
@@ -568,6 +622,75 @@ mod tests {
         let results = outcomes(output.publish_prepared(vec![prepared_event()]).await);
 
         assert_eq!(results[0].1, failed(CaptureError::RetryableSinkError));
+    }
+
+    #[rstest::rstest]
+    #[case(Target::Primary)]
+    #[case(Target::Fallback)]
+    #[tokio::test]
+    async fn select_publishes_only_to_the_active_target(#[case] active: Target) {
+        let primary = MockSink::new();
+        let fallback = MockSink::new();
+        let output = Output::select(
+            Output::single(primary.clone()),
+            Output::single(fallback.clone()),
+            active,
+        );
+
+        output
+            .publish_events(vec![test_event(), test_event()])
+            .await
+            .unwrap();
+
+        let counts = (primary.get_events().len(), fallback.get_events().len());
+        let expected = match active {
+            Target::Primary => (2, 0),
+            Target::Fallback => (0, 2),
+        };
+        assert_eq!(counts, expected);
+    }
+
+    #[rstest::rstest]
+    #[case(Target::Primary)]
+    #[case(Target::Fallback)]
+    #[tokio::test]
+    async fn select_publishes_prepared_events_only_to_the_active_target(#[case] active: Target) {
+        let primary = PreparedSink::default();
+        let fallback = PreparedSink::default();
+        let output = Output::select(
+            Output::single(primary.clone()),
+            Output::single(fallback.clone()),
+            active,
+        );
+        let event = prepared_event();
+        let uuid = event.uuid;
+
+        output.publish_prepared(vec![event]).await;
+
+        let (active_sink, idle_sink) = match active {
+            Target::Primary => (&primary, &fallback),
+            Target::Fallback => (&fallback, &primary),
+        };
+        assert_eq!(active_sink.seen(), vec![uuid]);
+        assert!(idle_sink.seen().is_empty());
+    }
+
+    #[tokio::test]
+    async fn select_returns_a_retriable_error_without_trying_the_other_target() {
+        let idle = MockSink::new();
+        let output = Output::select(
+            Output::single(idle.clone()),
+            Output::single(FailSink(CaptureError::RetryableSinkError)),
+            Target::Fallback,
+        );
+
+        assert!(matches!(
+            output.publish_events(vec![test_event()]).await,
+            Err(CaptureError::RetryableSinkError)
+        ));
+        let results = outcomes(output.publish_prepared(vec![prepared_event()]).await);
+        assert_eq!(results[0].1, failed(CaptureError::RetryableSinkError));
+        assert!(idle.get_events().is_empty());
     }
 
     #[tokio::test]
