@@ -3,19 +3,25 @@
 OAuth client metadata, a client's JWKS and an OIDC issuer's discovery document all name a URL PostHog
 must dereference. This module gives every such fetch the same protections: an HTTPS-only URL without
 userinfo or a fragment, an SSRF check with the connection pinned to the validated address, no redirects,
-a byte cap enforced both from Content-Length and while reading, and a total transfer deadline so a
-slow-drip server can't hold a worker open.
+a byte cap enforced both from Content-Length and while reading, and a total deadline over the handshake,
+headers and body so a slow-drip server can't hold a worker open.
 
 Error messages name the document with `what` and never the address a host resolved to, so they are safe
 to show to the person who published the URL.
 """
 
 import json
-import time
+import socket
+import threading
+import contextlib
+from contextvars import ContextVar
+from typing import cast
 from urllib.parse import urlparse
 
 import urllib3
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection, HTTPSConnection
 
 from posthog.security.pinned_requests import SSRFBlockedError, pinned_session
 from posthog.security.url_validation import UNRESOLVED_HOST_REASON
@@ -59,6 +65,76 @@ def https_document_url_error(url: str | None, *, what: str) -> str | None:
     return None
 
 
+class _FetchDeadline:
+    """Shuts down every socket a fetch opened once its time is up.
+
+    A read timeout restarts on every byte, so a server that sends one byte at a time could otherwise hold the
+    connection through the TLS handshake, the headers or the body for as long as it likes.
+    """
+
+    def __init__(self, seconds: float) -> None:
+        self.expired = False
+        self._sockets: list[socket.socket] = []
+        self._lock = threading.Lock()
+        self._timer = threading.Timer(seconds, self._expire)
+        self._timer.daemon = True
+
+    def __enter__(self) -> "_FetchDeadline":
+        self._token = _current_deadline.set(self)
+        self._timer.start()
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self._timer.cancel()
+        _current_deadline.reset(self._token)
+
+    def track(self, sock: socket.socket) -> None:
+        with self._lock:
+            self._sockets.append(sock)
+            if self.expired:
+                _shut_down(sock)
+
+    def _expire(self) -> None:
+        with self._lock:
+            self.expired = True
+            for sock in self._sockets:
+                _shut_down(sock)
+
+
+def _shut_down(sock: socket.socket) -> None:
+    # The plain socket's method, because a TLS socket's own one also tears down TLS state the reading thread uses.
+    with contextlib.suppress(OSError):
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+
+
+_current_deadline: ContextVar[_FetchDeadline | None] = ContextVar("json_document_fetch_deadline", default=None)
+
+
+def _track_new_socket(sock: socket.socket) -> socket.socket:
+    deadline = _current_deadline.get()
+    if deadline is not None:
+        deadline.track(sock)
+    return sock
+
+
+class _DeadlineHTTPConnection(HTTPConnection):
+    def _new_conn(self) -> socket.socket:
+        return _track_new_socket(super()._new_conn())
+
+
+class _DeadlineHTTPSConnection(HTTPSConnection):
+    def _new_conn(self) -> socket.socket:
+        return _track_new_socket(super()._new_conn())
+
+
+class _DeadlineHTTPConnectionPool(urllib3.HTTPConnectionPool):
+    ConnectionCls = _DeadlineHTTPConnection
+
+
+class _DeadlineHTTPSConnectionPool(urllib3.HTTPSConnectionPool):
+    ConnectionCls = _DeadlineHTTPSConnection
+
+
 def fetch_json_document(
     url: str, *, what: str, max_size: int, timeout_seconds: float, user_agent: str
 ) -> tuple[dict, requests.Response]:
@@ -79,7 +155,11 @@ def fetch_json_document(
             raise JSONDocumentFetchError(f"{what} endpoint returned a redirect, and redirects are not allowed")
 
     try:
-        with pinned_session(url) as session:
+        with _FetchDeadline(timeout_seconds * 2) as deadline, pinned_session(url) as session:
+            cast(HTTPAdapter, session.get_adapter(url)).poolmanager.pool_classes_by_scheme = {
+                "http": _DeadlineHTTPConnectionPool,
+                "https": _DeadlineHTTPSConnectionPool,
+            }
             try:
                 response = session.get(
                     url,
@@ -92,6 +172,8 @@ def fetch_json_document(
             except requests.RequestException as e:
                 # The exception text can carry the pinned IP and connection internals, so the message names
                 # the kind of failure and the full exception stays on the chained cause.
+                if deadline.expired:
+                    raise JSONDocumentFetchError(f"{what} fetch exceeded total time limit") from e
                 if isinstance(e, requests.Timeout):
                     raise JSONDocumentFetchError(f"{what} fetch timed out after {timeout_seconds:g} seconds") from e
                 if isinstance(e, requests.exceptions.SSLError):
@@ -102,7 +184,7 @@ def fetch_json_document(
                     raise JSONDocumentFetchError(f"{what} fetch failed: could not connect") from e
                 raise JSONDocumentFetchError(f"{what} fetch failed") from e
             try:
-                body = _read_body(response, what=what, max_size=max_size, timeout_seconds=timeout_seconds)
+                body = _read_body(response, what=what, max_size=max_size, deadline=deadline)
             finally:
                 response.close()
     except SSRFBlockedError as e:
@@ -117,7 +199,7 @@ def fetch_json_document(
     return parsed, response
 
 
-def _read_body(response: requests.Response, *, what: str, max_size: int, timeout_seconds: float) -> bytes:
+def _read_body(response: requests.Response, *, what: str, max_size: int, deadline: _FetchDeadline) -> bytes:
     if response.is_redirect or response.is_permanent_redirect:
         raise JSONDocumentFetchError(f"{what} endpoint returned a redirect, and redirects are not allowed")
     if response.status_code != 200:
@@ -134,9 +216,6 @@ def _read_body(response: requests.Response, *, what: str, max_size: int, timeout
     if response.headers.get("Content-Encoding", "identity").strip().lower() not in ("", "identity"):
         raise JSONDocumentRejectedError(f"{what} must not be compressed")
 
-    # The per-read timeout alone lets a server that sends one byte just inside it keep the connection open
-    # indefinitely. `read1` returns after a single socket read, so the deadline is checked as bytes arrive.
-    deadline = time.monotonic() + timeout_seconds * 2
     chunks: list[bytes] = []
     bytes_read = 0
     try:
@@ -145,11 +224,14 @@ def _read_body(response: requests.Response, *, what: str, max_size: int, timeout
             if bytes_read > max_size:
                 raise JSONDocumentRejectedError(f"{what} exceeds {max_size} byte limit")
             chunks.append(chunk)
-            if time.monotonic() > deadline:
-                raise JSONDocumentFetchError(f"{what} fetch exceeded total time limit")
     # Reading `raw` directly skips the wrapping that turns urllib3's errors into requests' own.
     except (urllib3.exceptions.HTTPError, OSError) as e:
+        if deadline.expired:
+            raise JSONDocumentFetchError(f"{what} fetch exceeded total time limit") from e
         if isinstance(e, urllib3.exceptions.ReadTimeoutError):
-            raise JSONDocumentFetchError(f"{what} fetch timed out after {timeout_seconds:g} seconds") from e
+            raise JSONDocumentFetchError(f"{what} fetch timed out") from e
         raise JSONDocumentFetchError(f"{what} fetch failed while reading the response") from e
+    # A socket shut down at the deadline reads as the end of the body.
+    if deadline.expired:
+        raise JSONDocumentFetchError(f"{what} fetch exceeded total time limit")
     return b"".join(chunks)
