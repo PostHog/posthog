@@ -37,6 +37,7 @@ from posthog.event_usage import report_user_action
 from posthog.exceptions_capture import capture_exception
 from posthog.metrics import LABEL_PATH, LABEL_ROUTE, LABEL_TEAM_ID
 from posthog.models.instance_setting import get_instance_setting
+from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.team.team import Team
 from posthog.models.utils import hash_key_value
 from posthog.redis import get_client
@@ -834,6 +835,18 @@ class _TeamBucketRateThrottle(PersonalApiKeyOrUserRateThrottle):
         return self.cache_format % {"scope": self.scope, "ident": ident}
 
 
+class _ProjectBucketRateThrottle(_TeamBucketRateThrottle):
+    """A team bucket that a child environment shares with its parent, for reads that resolve a child
+    environment to its parent's data, so switching environments does not get a second budget for the
+    same work."""
+
+    def get_cache_key(self, request: "Request", view: "APIView") -> str:
+        team_id = self.safely_get_team_id_from_view(view)
+        if team_id is None:
+            return super().get_cache_key(request, view)
+        return self.cache_format % {"scope": self.scope, "ident": resolve_effective_team_id(team_id)}
+
+
 class _UserBucketRateThrottle(PersonalApiKeyOrUserRateThrottle):
     """One bucket per credential (personal API key hash, unless `bucket_per_api_key` is off, else user) even on team-scoped views, for
     endpoints where one user must not be able to drain the whole team's budget.
@@ -1020,12 +1033,12 @@ class AEOTopicRelabelSustainedRateThrottle(_TeamBucketRateThrottle):
 # A prompt list that filters on coverage or a brand, or carries each row's brands, aggregates the window's
 # answers and brand rows for the project, however small the page. A filter change in the Prompts tab is one
 # request, so the rates clear a few people working the list while bounding a loop of cold reads.
-class AEOPromptCoverageBurstRateThrottle(_TeamBucketRateThrottle):
+class AEOPromptCoverageBurstRateThrottle(_ProjectBucketRateThrottle):
     scope = "aeo_prompt_coverage_burst"
     rate = "120/minute"
 
 
-class AEOPromptCoverageSustainedRateThrottle(_TeamBucketRateThrottle):
+class AEOPromptCoverageSustainedRateThrottle(_ProjectBucketRateThrottle):
     scope = "aeo_prompt_coverage_sustained"
     rate = "1200/hour"
 
