@@ -3547,7 +3547,15 @@ describe('Cyclotron V2', () => {
 
         const PARAMETERIZED_SQL_PLANS: PlanMode[] = ['custom', 'generic']
         const PLAIN_SQL_PLANS: PlanMode[] = ['custom']
-        const operations: [string, string, number, number, PlanMode[], (dbUrl: string) => Promise<void>][] = [
+        const operations: [
+            string,
+            string,
+            number,
+            number,
+            PlanMode[],
+            (dbUrl: string) => Promise<void>,
+            (() => Promise<void>)?,
+        ][] = [
             [
                 'the worker dequeue',
                 BACKLOG_QUEUE,
@@ -3637,6 +3645,7 @@ describe('Cyclotron V2', () => {
                 BACKLOG_BUFFER_BUDGET,
                 PLAIN_SQL_PLANS,
                 async (dbUrl) => {
+                    register.getSingleMetric('cdp_cyclotron_v2_queue_future_scheduled')?.reset()
                     const janitor = createJanitor({ pool: { dbUrl }, futureScheduledCap: 100 })
                     try {
                         await janitor.measureFutureScheduledDepths()
@@ -3644,10 +3653,15 @@ describe('Cyclotron V2', () => {
                         await janitor.stop()
                     }
                 },
+                async () => {
+                    for (const priority of [0, 1, 2]) {
+                        expect(await futureScheduledGaugeValue(BACKLOG_QUEUE, priority)).toBe(100)
+                    }
+                },
             ],
         ]
-        const cases = operations.flatMap(([label, queue, dueJobs, budget, modes, operation]) =>
-            modes.map((mode) => [label, mode, queue, dueJobs, budget, operation] as const)
+        const cases = operations.flatMap(([label, queue, dueJobs, budget, modes, operation, afterBacklog]) =>
+            modes.map((mode) => [label, mode, queue, dueJobs, budget, operation, afterBacklog] as const)
         )
 
         async function buffersReadBy(operation: (dbUrl: string) => Promise<void>, mode: PlanMode): Promise<number> {
@@ -3660,11 +3674,12 @@ describe('Cyclotron V2', () => {
 
         it.each(cases)(
             '%s does not read through a backlog scheduled for later under a %s plan',
-            async (_label, mode, queue, dueJobs, budget, operation) => {
+            async (_label, mode, queue, dueJobs, budget, operation, afterBacklog) => {
                 await seed(queue, dueJobs, 0)
                 const withoutBacklog = await buffersReadBy(operation, mode)
                 await seed(queue, dueJobs, BACKLOG_ROWS)
                 const withBacklog = await buffersReadBy(operation, mode)
+                await afterBacklog?.()
 
                 expect(withBacklog - withoutBacklog).toBeLessThan(budget)
             }
