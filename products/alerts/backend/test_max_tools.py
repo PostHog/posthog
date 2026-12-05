@@ -231,6 +231,13 @@ class TestUpsertAlertTool(BaseTest):
         assert (updated.name, updated.check_interval_minutes) == ("Daily signups below 50", 60 * 24)
         assert updated.source_config["condition"]["threshold"]["bounds"]["lower"] == 50.0
         assert not await AlertConfiguration.objects.filter(team=self.team).aexists()
+        platform_logged = [
+            user_id
+            async for user_id in ActivityLog.objects.filter(
+                team_id=self.team.id, scope="PlatformAlertConfiguration", activity="updated"
+            ).values_list("user_id", flat=True)
+        ]
+        assert platform_logged and set(platform_logged) == {self.user.id}
 
         def can_view(_access_control: UserAccessControl, obj: object, *_args: object) -> bool:
             return not isinstance(obj, Insight)
@@ -925,10 +932,19 @@ class TestUpsertAlertTool(BaseTest):
         assert alert.next_check_at is not None
         assert (alert.next_check_at != datetime(2027, 1, 1, tzinfo=UTC)) is reschedules
 
-    @parameterized.expand([("row_drifted", False), ("row_deleted", True)])
+    @parameterized.expand(
+        [
+            ("row_drifted", False, False),
+            ("row_drifted_impersonated", False, True),
+            ("row_deleted", True, False),
+            ("row_deleted_impersonated", True, True),
+        ]
+    )
     @pytest.mark.django_db
     @pytest.mark.asyncio
-    async def test_an_edit_to_a_moved_alert_starts_from_its_copy_and_writes_only_the_copy(self, _name, row_deleted):
+    async def test_an_edit_to_a_moved_alert_starts_from_its_copy_and_writes_only_the_copy(
+        self, _name: str, row_deleted: bool, impersonated: bool
+    ):
         insight = await self._create_insight()
         alert = await self._create_alert(insight, lower_threshold=100.0)
         await sync_to_async(move_to_platform)(alert)
@@ -939,8 +955,11 @@ class TestUpsertAlertTool(BaseTest):
             # A write that bypasses every API leaves the row apart from the copy.
             await rows.aupdate(skip_weekend=True)
 
-        content, _ = await self._setup_tool()._arun_impl(
-            action=UpdateAlertAction(alert_id=str(alert.id), upper_threshold=200.0)
+        config: RunnableConfig = {
+            "configurable": {**self._config.get("configurable", {}), "is_impersonated": impersonated}
+        }
+        content, _ = await UpsertAlertTool(team=self.team, user=self.user, config=config)._arun_impl(
+            action=UpdateAlertAction(alert_id=str(alert.id), name="Signups out of range", upper_threshold=200.0)
         )
 
         assert "updated successfully" in content
@@ -960,6 +979,23 @@ class TestUpsertAlertTool(BaseTest):
             row = await AlertConfiguration.objects.select_related("threshold").aget(id=alert.id)
             assert row.threshold is not None
             assert (row.skip_weekend, row.threshold.configuration["bounds"]) == (True, {"lower": 100.0})
+        logged = {
+            detail_type: (user_id, was_impersonated, [change["field"] for change in changes])
+            async for detail_type, user_id, was_impersonated, changes in ActivityLog.objects.filter(
+                team_id=self.team.id, scope="AlertConfiguration", item_id=str(alert.id), activity="updated"
+            ).values_list("detail__type", "user_id", "was_impersonated", "detail__changes")
+        }
+        assert logged == {
+            None: (self.user.id, impersonated, ["name"]),
+            "threshold_change": (self.user.id, impersonated, ["configuration"]),
+        }
+        platform_logged = {
+            (user_id, was_impersonated)
+            async for user_id, was_impersonated in ActivityLog.objects.filter(
+                team_id=self.team.id, scope="PlatformAlertConfiguration", activity="updated"
+            ).values_list("user_id", "was_impersonated")
+        }
+        assert platform_logged == {(self.user.id, impersonated)}
 
     @pytest.mark.django_db
     @pytest.mark.asyncio

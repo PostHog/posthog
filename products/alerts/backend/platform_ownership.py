@@ -11,14 +11,14 @@ import copy
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import datetime
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 from uuid import UUID
 
 from django.db import transaction
 
 import posthoganalytics
 
-from posthog.models.activity_logging.model_activity import get_current_user, get_was_impersonated
+from posthog.models.activity_logging.model_activity import ActingUserContext, get_current_user, get_was_impersonated
 from posthog.models.team.team import Team
 from posthog.tasks.alerts.utils import next_check_at_after_schedule_restriction_change
 
@@ -63,6 +63,9 @@ from products.alerts_platform.backend.facade.contracts import (
     SourceKind,
 )
 from products.alerts_platform.backend.facade.enums import PlatformAlertOwner
+
+if TYPE_CHECKING:
+    from posthog.models.user import User
 
 # What an insight edit changes through the platform's edit. The cadence is a schedule, which the
 # platform's edit leaves out, so it is written separately.
@@ -403,12 +406,22 @@ def _refuse_what_only_the_insight_api_checks(alert: AlertConfiguration, edit: Pl
 
 
 def write_native_alert_edit(
-    *, team_id: int, alert_id: UUID, changes: Mapping[str, Any], snooze_changed: bool, rescheduled: bool
+    *,
+    team_id: int,
+    alert_id: UUID,
+    changes: Mapping[str, Any],
+    snooze_changed: bool,
+    rescheduled: bool,
+    user: User | None = None,
+    was_impersonated: bool | None = None,
 ) -> PlatformAlertConfigurationView | None:
     """Writes an edit the insight API checked onto an insight alert with no insight row. `changes`
     holds the alert's fields the edit sets, by name, with `threshold` as the threshold's
     configuration and `threshold_name` as its name. `rescheduled` says the edit moved the alert's due time, to `next_check_at`.
     None when the alert is gone.
+
+    `user` and `was_impersonated` name who made the edit when no request does, as for a PostHog AI tool.
+    Left out, they come from the request.
 
     Raises like `on_updated`.
     """
@@ -427,20 +440,27 @@ def write_native_alert_edit(
         raise PlatformCannotOwn("The alerts platform runs this alert, and it can't run checks at this frequency.")
     upsert = platform_upsert_of(alert)
     assert upsert is not None
-    updated = update_configuration(
-        team_id=team_id,
-        source_kinds=[SourceKind.INSIGHT.value],
-        configuration_id=view.id,
-        change=_platform_change_of(upsert),
-        snooze_until=alert.snoozed_until,
-        snooze_changed=snooze_changed,
-        cadence=upsert,
-        rescheduled=rescheduled,
-        source_checked=True,
-    )
+    # The copy's own save signal logs a copy that never had a row, and reads its actor from the request.
+    with ActingUserContext(user, was_impersonated=bool(was_impersonated)):
+        updated = update_configuration(
+            team_id=team_id,
+            source_kinds=[SourceKind.INSIGHT.value],
+            configuration_id=view.id,
+            change=_platform_change_of(upsert),
+            snooze_until=alert.snoozed_until,
+            snooze_changed=snooze_changed,
+            cadence=upsert,
+            rescheduled=rescheduled,
+            source_checked=True,
+        )
     if updated is not None and view.legacy_configuration_id is not None:
         # A copy whose row is gone keeps its history where its row's edits wrote it.
-        log_platform_alert_edit(before, alert, user=get_current_user(), was_impersonated=get_was_impersonated())
+        log_platform_alert_edit(
+            before,
+            alert,
+            user=user if user is not None else get_current_user(),
+            was_impersonated=was_impersonated if was_impersonated is not None else get_was_impersonated(),
+        )
     return updated
 
 

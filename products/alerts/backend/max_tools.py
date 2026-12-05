@@ -1,3 +1,4 @@
+import copy
 from textwrap import dedent
 from typing import Any, Literal, Union, cast
 from uuid import UUID
@@ -21,6 +22,7 @@ from posthog.schema import (
 from posthog.dataclasses import frozen
 from posthog.event_usage import EventSource
 from posthog.exceptions_capture import capture_exception
+from posthog.models.activity_logging.model_activity import ActingUserContext
 from posthog.models.scoping import team_scope
 from posthog.models.team import Team
 from posthog.models.user import User
@@ -28,6 +30,7 @@ from posthog.schema_migrations.upgrade_manager import upgrade_insight
 from posthog.scopes.catalog import APIScopeObject
 
 from products.access_control.backend.facade.user_access_control import AccessControlLevel
+from products.alerts.backend.activity_logging import log_platform_alert_edit
 from products.alerts.backend.evaluation.validation import (
     THRESHOLD_BOUNDS_REQUIRED_MESSAGE,
     config_without_refused_ongoing_flag,
@@ -483,6 +486,10 @@ class UpsertAlertTool(MaxTool):
             moved = alert.platform_owned
             if moved and not show_locked_copy(alert):
                 return _SaveRefusal(message=f"Alert '{alert.id}' not found.", error_code="alert_not_found")
+            before = copy.copy(alert)
+            if moved:
+                # The threshold is edited in place, so the snapshot needs its own copy of it.
+                before.threshold = copy.copy(alert.threshold)
             new_interval = action.calculation_interval or alert.calculation_interval
             new_enabled = action.enabled if action.enabled is not None else alert.enabled
             if refusal := self._admission_refusal(alert, action, new_interval=new_interval, new_enabled=new_enabled):
@@ -564,10 +571,19 @@ class UpsertAlertTool(MaxTool):
                 update_fields.append("next_check_at")
             if moved:
                 try:
-                    on_updated(alert, snooze_changed=False, rescheduled=schedule_reset_required)
+                    # The copy's own save signal reads its actor from the request, and a tool run has none.
+                    with ActingUserContext(self._user, was_impersonated=self._is_impersonated()):
+                        on_updated(alert, snooze_changed=False, rescheduled=schedule_reset_required)
                 except (PlatformCannotOwn, InvalidPlatformAlertEdit) as error:
                     transaction.set_rollback(True)
                     return _SaveRefusal(message=str(error), error_code="validation_failed")
+                # Only the platform's copy changes, so the row's activity receivers never run.
+                log_platform_alert_edit(
+                    before,
+                    alert,
+                    user=self._user,
+                    was_impersonated=self._is_impersonated(),
+                )
             else:
                 alert.save(update_fields=update_fields)
             # Again under the lock, because the check above counted without it and another update can race.
@@ -629,6 +645,9 @@ class UpsertAlertTool(MaxTool):
                 error_code="plan_limit_reached" if refusal.reason == "cap" else "validation_failed",
             )
         return None
+
+    def _is_impersonated(self) -> bool:
+        return bool(self._config.get("configurable", {}).get("is_impersonated"))
 
     def _save_native_alert(self, alert: AlertConfiguration, action: UpdateAlertAction) -> _SaveRefusal | None:
         """`_save_alert` for an alert with no insight row: the same checks under the insight API's lock
@@ -704,6 +723,8 @@ class UpsertAlertTool(MaxTool):
                     changes=changes,
                     snooze_changed=False,
                     rescheduled=rescheduled,
+                    user=self._user,
+                    was_impersonated=self._is_impersonated(),
                 )
             except (PlatformCannotOwn, InvalidPlatformAlertEdit) as error:
                 transaction.set_rollback(True)
