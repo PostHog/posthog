@@ -6,7 +6,7 @@ import { AI_VISIBILITY_STAGE, FEATURE_FLAGS } from 'lib/constants'
 import { urls } from 'scenes/urls'
 
 import { ProductItemCategory, ProductKey } from '~/queries/schema/schema-general'
-import { FileSystemIconColor, ProductManifest } from '~/types'
+import { ProductManifest } from '~/types'
 
 export const manifest: ProductManifest = {
     name: 'AEO',
@@ -23,11 +23,7 @@ export const manifest: ProductManifest = {
             category: ProductItemCategory.ANALYTICS,
             href: urls.webAnalyticsContentAutopilot(),
             searchKeywords: ['aeo', 'llm citations', 'chatgpt', 'answer engine optimization'],
-            iconType: 'web_analytics',
-            iconColor: [
-                'var(--color-product-web-analytics-light)',
-                'var(--color-product-web-analytics-dark)',
-            ] as FileSystemIconColor,
+            iconType: 'ai_visibility',
             tags: [AI_VISIBILITY_STAGE],
             flag: FEATURE_FLAGS.WEB_ANALYTICS_CONTENT_AUTOPILOT,
         },

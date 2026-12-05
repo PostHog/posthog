@@ -2667,11 +2667,7 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         category: ProductItemCategory.ANALYTICS,
         href: urls.webAnalyticsContentAutopilot(),
         searchKeywords: ['aeo', 'llm citations', 'chatgpt', 'answer engine optimization'],
-        iconType: 'web_analytics',
-        iconColor: [
-            'var(--color-product-web-analytics-light)',
-            'var(--color-product-web-analytics-dark)',
-        ] as FileSystemIconColor,
+        iconType: 'ai_visibility',
         tags: [AI_VISIBILITY_STAGE],
         flag: FEATURE_FLAGS.WEB_ANALYTICS_CONTENT_AUTOPILOT,
         sceneKeys: [],
