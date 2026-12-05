@@ -1,43 +1,29 @@
 import './hogResources.scss'
 import './hogWork.scss'
 
-import { useValues } from 'kea'
+import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 
-import {
-    IconFolder,
-    IconDocument,
-    IconDownload,
-    IconSidePanel,
-    IconCopy,
-    IconChevronDown,
-    IconChevronRight,
-    IconEllipsis,
-    IconUpload,
-} from '@posthog/icons'
-import { Button, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@posthog/quill'
+import { IconChevronRight, IconCopy, IconDocument, IconFolder, IconSidePanel, IconUpload } from '@posthog/icons'
+import { Button } from '@posthog/quill'
 
-import api from 'lib/api'
-import { downloadBlob } from 'lib/components/ExportButton/exporter'
 import { Link } from 'lib/lemon-ui/Link'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 
 import { uploadChatFile } from './chatFiles'
 import { hogFileContentUrl, hogFileRevision } from './hogFileData'
-import { HogFileImage } from './HogFileImage'
-import { HogFileMedia, hogMediaType } from './HogFileMedia'
-import { HogFilePreview } from './HogFilePreview'
-import type { HogFileEntry } from './hogFilesLogic'
+import { type HogFileEntry, hogFilesLogic } from './hogFilesLogic'
 import { HogFileTreeSkeleton } from './HogFileTreeSkeleton'
+import { HogFileView } from './HogFileView'
 import { HogFloat } from './HogFloat'
+import { hogLogic } from './hogLogic'
 import { HogNotFound } from './HogNotFound'
+import { HogSectionComposer } from './HogSectionComposer'
 import { hogUrl } from './hogSections'
-import { hogsLogic } from './hogsLogic'
 import { failureMessage } from './replica'
-import { useHogCommand } from './useHogCommand'
-import { useHogFiles } from './useHogFiles'
-import { useHogsResource } from './useHogsResource'
+import { useHogHeaderActions } from './useHogHeaderActions'
 
 export function HogFiles({
     project,
@@ -50,28 +36,14 @@ export function HogFiles({
     item?: string
     onItem?: (id: string | null) => void
 }): JSX.Element {
-    const { hogs } = useValues(hogsLogic({ project }))
-    const state = hogs?.[hog]?.state as
-        | {
-              archived_threads?: string[]
-              threads: { id: string; key?: string; subject?: string; state: unknown }[]
-              tasks?: { id: string; files?: string[] }[]
-          }
-        | undefined
+    const { state } = useValues(hogLogic({ project, hog }))
     const reviews = (state?.threads ?? []).flatMap((thread) => {
-        if (
-            !thread.key?.startsWith('file-review/') ||
-            state?.archived_threads?.includes(thread.id) ||
-            !thread.state ||
-            typeof thread.state !== 'object' ||
-            !('NeedsYou' in thread.state)
-        ) {
+        const review = typeof thread.state === 'object' ? thread.state.NeedsYou : undefined
+        const fileReview = thread.key.startsWith('file-review/') && !state?.archived_threads.includes(thread.id)
+        if (!review || !fileReview) {
             return []
         }
-        const review = thread.state.NeedsYou as {
-            suggestions?: ({ ChooseFileRevision?: { path: string; current: number; candidate: number } } | string)[]
-        }
-        const revision = review.suggestions?.flatMap((suggestion) =>
+        const revision = review.suggestions.flatMap((suggestion) =>
             typeof suggestion === 'object' && suggestion.ChooseFileRevision ? [suggestion.ChooseFileRevision] : []
         )[0]
         return [{ thread, revision }]
@@ -91,15 +63,16 @@ export function HogFiles({
             )}
         </div>
     ))
-    const { run, busy, error } = useHogCommand(project, hog)
-    const [confirming, setConfirming] = useState<string>()
     const [localItem, setLocalItem] = useState<string | null>(null)
     const choose = onItem ?? setLocalItem
-    const list = useHogFiles(project, hog)
+    const filesLogic = hogFilesLogic({ project, hog })
+    const { entries, warning: listWarning, error: listError } = useValues(filesLogic)
+    const { requestHogFiles, retryHogFiles } = useActions(filesLogic)
+    useEffect(() => {
+        requestHogFiles()
+    }, [requestHogFiles])
     const activePath = onItem ? item : localItem
-    const selected = list.value?.find((entry) => entry.path === activePath)
-    const task =
-        selected?.artifact?.task ?? state?.tasks?.find((task) => selected && task.files?.includes(selected.path))?.id
+    const selected = entries?.find((entry) => entry.path === activePath)
     const { location } = useValues(router)
     const params = new URLSearchParams(location.search)
     const revision = selected && !selected.artifact ? hogFileRevision(params.get('revision')) : null
@@ -121,11 +94,12 @@ export function HogFiles({
             }
             folderRow.current.scrollIntoView({ block: 'nearest' })
         }
-    }, [folder, list.value, activePath])
+    }, [folder, entries, activePath])
     const [hideTree, setHideTree] = useState(false)
     const uploadPicker = useRef<HTMLInputElement>(null)
     const [uploading, setUploading] = useState(false)
     const [uploadError, setUploadError] = useState('')
+    const header = useHogHeaderActions()
     async function upload(picked: File[]): Promise<void> {
         setUploading(true)
         setUploadError('')
@@ -133,7 +107,7 @@ export function HogFiles({
             for (const file of picked) {
                 await uploadChatFile(project, hog, file)
             }
-            list.retry()
+            retryHogFiles()
         } catch (failure) {
             setUploadError(failureMessage(failure, 'Could not upload the file. Try again.'))
         } finally {
@@ -154,33 +128,10 @@ export function HogFiles({
         }
         void copyToClipboard(target.toString(), isFolder ? 'folder link' : 'file link')
     }
-    const preview = useHogsResource(
-        useCallback(
-            async (signal: AbortSignal) => {
-                if (!selectedUrl) {
-                    return null
-                }
-                const response = await api.getResponse(selectedUrl, { signal })
-                if (!response.ok) {
-                    throw new Error(`Could not open this file (${response.status}).`)
-                }
-                const blob = await response.blob()
-                const media = hogMediaType(activePath ?? '', blob.type)
-                const text = !media && blob.size <= 5 * 1024 * 1024 ? await blob.text() : null
-                return {
-                    blob,
-                    media,
-                    text: text?.includes('\0') ? null : text,
-                    revision: response.headers.get('x-hogs-revision'),
-                }
-            },
-            [activePath, selectedUrl]
-        )
-    )
-    const tree = (entries: HogFileEntry[], prefix = ''): JSX.Element => {
+    const tree = (branch: HogFileEntry[], prefix = ''): JSX.Element => {
         const folders = new Map<string, HogFileEntry[]>()
         const leaves: HogFileEntry[] = []
-        for (const entry of entries) {
+        for (const entry of branch) {
             const tail = entry.path.slice(prefix.length)
             const slash = tail.indexOf('/')
             if (slash < 0) {
@@ -249,22 +200,35 @@ export function HogFiles({
             </div>
         )
     }
-    if (list.error) {
+    if (listError) {
         return (
             <p role="alert">
-                {list.error} <Button onClick={list.retry}>Retry</Button>
+                {listError} <Button onClick={retryHogFiles}>Retry</Button>
             </p>
         )
     }
-    if (!list.value) {
+    if (!entries) {
         return <HogFileTreeSkeleton />
     }
-    const warning = list.warning && (
+    const warning = listWarning && (
         <p role="alert">
-            {list.warning} <Button onClick={list.retry}>Retry</Button>
+            {listWarning} <Button onClick={retryHogFiles}>Retry</Button>
         </p>
     )
-    if (!list.value.length && !list.warning) {
+    const picker = (
+        <input
+            type="file"
+            multiple
+            hidden
+            ref={uploadPicker}
+            onChange={(event) => {
+                const picked = Array.from(event.target.files ?? [])
+                event.target.value = ''
+                void upload(picked)
+            }}
+        />
+    )
+    if (!entries.length && !listWarning) {
         return (
             <div>
                 {reviewLinks}
@@ -272,17 +236,7 @@ export function HogFiles({
                     <HogFloat size={112} />
                     <h3>Nothing written yet</h3>
                     <p>Files this Hog writes and files you upload are kept here.</p>
-                    <input
-                        type="file"
-                        multiple
-                        hidden
-                        ref={uploadPicker}
-                        onChange={(event) => {
-                            const picked = Array.from(event.target.files ?? [])
-                            event.target.value = ''
-                            void upload(picked)
-                        }}
-                    />
+                    {picker}
                     <Button variant="outline" disabled={uploading} onClick={() => uploadPicker.current?.click()}>
                         <IconUpload />
                         {uploading ? 'Uploading…' : 'Upload file'}
@@ -292,7 +246,7 @@ export function HogFiles({
             </div>
         )
     }
-    const missingItem = !!onItem && !!activePath && !legacyFolder && !selected && !list.warning
+    const missingItem = !!onItem && !!activePath && !legacyFolder && !selected && !listWarning
     if (missingItem) {
         return (
             <HogNotFound
@@ -303,60 +257,25 @@ export function HogFiles({
             />
         )
     }
-    const controls = selected && (
-        <div className="HogsFiles__tools">
-            <Button
-                size="icon-sm"
-                tooltip="Download"
-                aria-label="Download"
-                disabled={!preview.value}
-                onClick={() => {
-                    if (preview.value) {
-                        downloadBlob(preview.value.blob, selected.path.split('/').at(-1) || 'file')
-                    }
-                }}
-            >
-                <IconDownload />
-            </Button>
-            {(task || !selected.artifact) && (
-                <DropdownMenu>
-                    <DropdownMenuTrigger render={<Button size="sm" aria-label="File actions" />}>
-                        <span className="HogsFiles__label">
-                            File actions <IconChevronDown />
-                        </span>
-                        <IconEllipsis className="HogsFiles__compact" />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                        {task && (
-                            <DropdownMenuItem onClick={() => router.actions.push(hogUrl(hog, 'tasks', task))}>
-                                Open task
-                            </DropdownMenuItem>
-                        )}
-                        {preview.value?.revision && (
-                            <DropdownMenuItem onClick={() => copyLink(selected.path, preview.value?.revision)}>
-                                Copy revision link
-                            </DropdownMenuItem>
-                        )}
-                        {!selected.artifact && (
-                            <DropdownMenuItem onClick={() => setConfirming(selected.path)}>
-                                Delete file
-                            </DropdownMenuItem>
-                        )}
-                    </DropdownMenuContent>
-                </DropdownMenu>
-            )}
-        </div>
+    const showTree = !selected || !hideTree
+    const uploadAction = (
+        <Button variant="outline" disabled={uploading} onClick={() => uploadPicker.current?.click()}>
+            <IconUpload />
+            {uploading ? 'Uploading…' : 'Upload file'}
+        </Button>
     )
     return (
         <div className="HogsFiles">
+            {picker}
+            {header ? createPortal(uploadAction, header) : uploadAction}
             {reviewLinks}
             {warning}
+            {uploadError && !showTree && <p role="alert">{uploadError}</p>}
             <div className="HogsFiles__layout">
-                {(!selected || !hideTree) && (
+                {showTree && (
                     <nav className="HogsFiles__tree" aria-label="File tree">
                         {selected && (
                             <div className="HogsFiles__treeHead HogsFiles__toggle">
-                                <span>Files</span>
                                 <Button
                                     size="icon-sm"
                                     tooltip="Hide file tree"
@@ -367,93 +286,31 @@ export function HogFiles({
                                 </Button>
                             </div>
                         )}
-                        {tree(list.value)}
+                        {uploadError && <p role="alert">{uploadError}</p>}
+                        {tree(entries)}
                     </nav>
                 )}
-                {selected && (
-                    <section className="HogsFiles__preview">
-                        <header className="HogsFiles__previewHead">
-                            {hideTree && (
-                                <span className="HogsFiles__toggle">
-                                    <Button
-                                        size="icon-sm"
-                                        autoFocus
-                                        tooltip="Show file tree"
-                                        aria-label="Show file tree"
-                                        onClick={() => setHideTree(false)}
-                                    >
-                                        <IconSidePanel />
-                                    </Button>
-                                </span>
-                            )}
-                            <span className="HogsFiles__previewName">
-                                <strong>{selected.path.split('/').at(-1)}</strong>
-                                <small>
-                                    {[
-                                        selected.path.split('/').slice(0, -1).join(' / '),
-                                        revision && `Revision ${revision}`,
-                                    ]
-                                        .filter(Boolean)
-                                        .join(' · ')}
-                                </small>
-                            </span>
-                            {controls}
-                        </header>
-                        <div className="HogsFiles__previewBody">
-                            {preview.error ? (
-                                <p role="alert">
-                                    {preview.error} <Button onClick={preview.retry}>Retry</Button>
-                                </p>
-                            ) : !preview.value ? (
-                                <HogFileTreeSkeleton label="Loading file" />
-                            ) : preview.value.media ? (
-                                <HogFileMedia
-                                    key={selectedUrl}
-                                    blob={preview.value.blob}
-                                    path={selected.path}
-                                    type={preview.value.media}
-                                />
-                            ) : /\.(png|jpe?g|gif|webp|avif|bmp|ico)$/i.test(selected.path) ? (
-                                <HogFileImage blob={preview.value.blob} path={selected.path} />
-                            ) : preview.value.text === null ? (
-                                <div className="HogsFiles__empty">
-                                    <IconDocument />
-                                    <p>There is no preview for this file type.</p>
-                                    <Button
-                                        size="sm"
-                                        variant="outline"
-                                        onClick={() =>
-                                            downloadBlob(preview.value!.blob, selected.path.split('/').at(-1) || 'file')
-                                        }
-                                    >
-                                        <IconDownload />
-                                        Download
-                                    </Button>
-                                </div>
-                            ) : (
-                                <HogFilePreview key={selected.url} path={selected.path} text={preview.value.text} />
-                            )}
-                            {!selected.artifact && confirming === selected.path && (
-                                <div className="flex items-center gap-2">
-                                    <span>Delete this file?</span>
-                                    <Button
-                                        disabled={busy}
-                                        onClick={async () => {
-                                            if (await run({ kind: 'DeleteFile', path: selected.path })) {
-                                                choose(null)
-                                                setConfirming(undefined)
-                                                list.retry()
-                                            }
-                                        }}
-                                    >
-                                        Delete
-                                    </Button>
-                                    <Button onClick={() => setConfirming(undefined)}>Cancel</Button>
-                                </div>
-                            )}
-                            {error && <p role="alert">{error}</p>}
-                        </div>
-                    </section>
+                {selected && selectedUrl && (
+                    <HogFileView
+                        project={project}
+                        hog={hog}
+                        selected={selected}
+                        url={selectedUrl}
+                        revision={revision}
+                        task={selected.artifact?.task}
+                        hideTree={hideTree}
+                        onShowTree={() => setHideTree(false)}
+                        onCopyLink={copyLink}
+                        onDeleted={() => {
+                            choose(null)
+                            retryHogFiles()
+                        }}
+                        footer={
+                            onItem && (
+                                <HogSectionComposer project={project} hog={hog} section="files" item={selected.path} />
+                            )
+                        }
+                    />
                 )}
             </div>
         </div>

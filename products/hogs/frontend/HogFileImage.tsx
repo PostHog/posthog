@@ -23,7 +23,6 @@ export function HogFileImage({ blob, path }: { blob: Blob; path: string }): JSX.
         <div className="HogsImageView">
             <ToggleGroup
                 variant="outline"
-                size="sm"
                 aria-label="Zoom"
                 value={[String(zoom)]}
                 onValueChange={(next: string[]) => {

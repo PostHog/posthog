@@ -2,7 +2,7 @@ import './hogsWorkspace.scss'
 import './hogKnowledge.scss'
 import './hogWork.scss'
 
-import { useValues } from 'kea'
+import { useAsyncActions, useValues } from 'kea'
 import { router } from 'kea-router'
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -25,46 +25,18 @@ import { useDebouncedValue } from 'lib/hooks/useDebouncedValue'
 import { Link } from 'lib/lemon-ui/Link'
 import { urls } from 'scenes/urls'
 
+import type { HogContextSourceApi } from './generated/api.schemas'
+import { hogCommandLogic } from './hogCommandLogic'
 import { HogFloat } from './HogFloat'
-import { hogContext } from './hogSections'
-import { hogsLogic } from './hogsLogic'
+import { hogLogic } from './hogLogic'
 import { HogSourceIcon } from './HogSourceIcon'
 import { HogSourceResults } from './HogSourceResults'
-import { Watch, sourceKindLabel, sourceServiceLabel } from './hogSourceTypes'
-import { useHogCommand } from './useHogCommand'
+import { fixedScopes, hogSourceScopesLogic, hogsScope } from './hogSourceScopesLogic'
+import { sourceKindLabel, sourceServiceLabel, sourceTarget } from './hogSourceTypes'
 import { useHogHeaderActions } from './useHogHeaderActions'
-import { fixedScopes, hogsScope, useSourceScopes } from './useSourceScopes'
-
-const entities: Record<string, string> = {
-    dashboard: 'dashboard',
-    insight: 'insights',
-    flag: 'feature_flags',
-    experiment: 'experiments',
-    cohort: 'cohorts',
-    survey: 'surveys',
-    notebook: 'notebooks',
-    action: 'data-management/actions',
-    event: 'data-management/events',
-}
 
 const order = ['posthog', 'github', 'topic']
 const GROUP_LIMIT = 8
-
-function sourceTarget(watch: Watch, project: number): { to: string; external: boolean } | null {
-    if (watch.connection === 'github') {
-        return { to: 'https://github.com/' + watch.key.split('/').map(encodeURIComponent).join('/'), external: true }
-    }
-    if (watch.connection === 'posthog' && entities[watch.kind]) {
-        return {
-            to: '/project/' + project + '/' + entities[watch.kind] + '/' + encodeURIComponent(watch.key),
-            external: false,
-        }
-    }
-    if (watch.connection === 'topic') {
-        return { to: urls.hogsHog(watch.key), external: false }
-    }
-    return null
-}
 
 function rank(connection: string): number {
     const index = order.indexOf(connection)
@@ -78,7 +50,7 @@ function SourceRow({
     busy,
     onUnlink,
 }: {
-    watch: Watch
+    watch: HogContextSourceApi
     project: number
     selected: boolean
     busy: boolean
@@ -117,6 +89,7 @@ function SourceRow({
                 <Button
                     size="icon-sm"
                     variant="link-muted"
+                    className="HogsListRow__action"
                     aria-label={`Unlink ${watch.label}`}
                     tooltip="Unlink source"
                     data-attr="hogs-source-unlink"
@@ -140,18 +113,18 @@ export function HogSources({
     item?: string
     onItem?: (id: string | null) => void
 }): JSX.Element {
-    const { hogs } = useValues(hogsLogic({ project }))
-    const snapshot = hogs?.[hog]
-    const context = snapshot && hogContext(snapshot)
-    const watches = (context?.topic.context_sources ?? []) as Watch[]
-    const { run, busy, error } = useHogCommand(project, hog)
+    const { state } = useValues(hogLogic({ project, hog }))
+    const watches = state?.topic.context_sources ?? []
+    const command = hogCommandLogic({ project, hog, intent: 'sources' })
+    const { busy, error } = useValues(command)
+    const { runCommand: run } = useAsyncActions(command)
     const header = useHogHeaderActions()
-    const connected = useSourceScopes(project)
+    const { scopes: connectedScopes } = useValues(hogSourceScopesLogic({ project }))
     const [search, setSearch] = useState('')
     const [scope, setScope] = useState('all')
     const [open, setOpen] = useState<Set<string>>(new Set())
     const query = useDebouncedValue(search.trim(), 250)
-    const scopes = [...fixedScopes, ...(connected.value ?? []), hogsScope]
+    const scopes = [...fixedScopes, ...(connectedScopes ?? []), hogsScope]
     const current = scopes.find((s) => s.key === scope)
     const matching = watches.filter(
         (w) =>
@@ -184,9 +157,7 @@ export function HogSources({
             {header &&
                 createPortal(
                     <DropdownMenu>
-                        <DropdownMenuTrigger
-                            render={<Button size="sm" variant="outline" data-attr="hogs-source-connections" />}
-                        >
+                        <DropdownMenuTrigger render={<Button variant="outline" data-attr="hogs-source-connections" />}>
                             Connections
                             <IconChevronDown />
                         </DropdownMenuTrigger>
@@ -239,7 +210,7 @@ export function HogSources({
                     />
                 </InputGroup>
                 <ToggleGroup
-                    size="sm"
+                    variant="outline"
                     className="HogsSourceSearch__scopes"
                     value={[scope]}
                     onValueChange={(next: string[]) => setScope(next[0] ?? 'all')}
@@ -285,7 +256,7 @@ export function HogSources({
                         <section key={key}>
                             {(linkedGroups.length > 1 || adding) && (
                                 <h3 className="HogsKnowledgeLabel">
-                                    {title} · {rows.length}
+                                    {title} <small>{rows.length}</small>
                                 </h3>
                             )}
                             <div className="HogsKnowledgeList">
@@ -323,7 +294,7 @@ export function HogSources({
                     watches={watches}
                     query={query}
                     scope={scope}
-                    scopes={connected.value ?? []}
+                    scopes={connectedScopes ?? []}
                     onScope={setScope}
                 />
             )}

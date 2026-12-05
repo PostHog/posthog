@@ -4,6 +4,7 @@ from rest_framework.exceptions import ValidationError
 
 from . import context, inbox
 from .common import ALREADY_DONE, TASK_MOVED, lookup, record
+from .rules import enforced_action
 
 _COLUMNS = {"Todo": "To do", "InProgress": "In progress", "NeedsYou": "Needs you", "Done": "Done"}
 _STALE_REVIEW = "This task review has changed. Open the current proposal to review it."
@@ -13,10 +14,8 @@ _START_FOLLOW_UP = "start-follow-up"
 _AGENT_START_REVIEW = "A rule asks you to approve new tasks."
 _ACTION_LABELS = {
     _START_FOLLOW_UP: "starting follow-ups",
-    "copy-change": "copy-only changes",
     "slack-reply": "replies in Slack",
     "slack-post-general": "posts in #general",
-    "merge-pr": "pull request merges",
 }
 
 
@@ -85,6 +84,8 @@ def add_task(
 
 
 def decide(rules: list[dict[str, Any]], action: dict[str, Any]) -> tuple[str, str | None]:
+    if not enforced_action(action["kind"]):
+        return "Ask", None
     for rule in reversed(rules):
         effect, kind = next(iter(rule["effect"].items()))
         if effect in ("Allow", "Ask", "Deny") and kind == action["kind"]:
@@ -249,8 +250,10 @@ def approve(state: dict[str, Any], task_id: str, draft: str | None, now: str) ->
         context.check_action_evidence(state, action)
     if draft is not None:
         task["draft"] = draft
-    offer_always = action is not None and not any(
-        rule["effect"] in ({"Allow": action["kind"]}, {"Deny": action["kind"]}) for rule in rules
+    offer_always = (
+        action is not None
+        and enforced_action(action["kind"])
+        and not any(rule["effect"] in ({"Allow": action["kind"]}, {"Deny": action["kind"]}) for rule in rules)
     )
     text = f"Completed “{task['title']}”." if action is None else f"Approved “{action['label']}”."
     _move_with_log(
@@ -283,7 +286,11 @@ def _approve_command(state: dict[str, Any], task: dict[str, Any], command: dict[
     approve(state, task["id"], command.get("edited_draft"), now)
     if start or task["column"] == "Done" and task["action"] is not None:
         task["approval_rule"] = command["rule_id"]
-    if command["always"] and (rule := _rule_from_approval(task, command["rule_id"], now)) is not None:
+    if (
+        command["always"]
+        and (rule := _rule_from_approval(task, command["rule_id"], now)) is not None
+        and enforced_action(next(iter(rule["effect"].values())))
+    ):
         context.add_rule(state, rule, now)
 
 
@@ -303,9 +310,9 @@ def _send_back(state: dict[str, Any], task: dict[str, Any], note: str, now: str)
 
 def _decline_follow_up(state: dict[str, Any], task: dict[str, Any], now: str) -> None:
     _task_in(task, "NeedsYou")
-    if not task["review_before_start"] or (task.get("parent") is None and task["added_by"] != "Agent"):
+    if not task["review_before_start"]:
         raise ValidationError(_STALE_REVIEW)
-    text = "Declined this follow-up."
+    text = "Declined this follow-up." if task.get("parent") is not None else "Declined this task."
     task.update(review_before_start=False, action=None, result=text)
     _move_with_log(state, task, "Done", "User", text, now)
 
@@ -325,11 +332,11 @@ def _start_queued(state: dict[str, Any], task: dict[str, Any], command: dict[str
 
 
 def _add_configured(state: dict[str, Any], command: dict[str, Any], now: str) -> None:
-    task = new_task(command["id"], command["title"], "User", None, now)
+    task = new_task(command["id"], command["title"], "Agent" if command.get("goal_id") else "User", None, now)
     task["queued"] = not command.get("start", True)
     if command.get("untitled", False):
         task["untitled"] = True
-    for field in ("model", "reasoning_effort", "instructions", "billing"):
+    for field in ("model", "reasoning_effort", "instructions", "billing", "goal_id"):
         if command.get(field) is not None:
             task[field] = command[field]
     if command.get("by_agent", False):
@@ -385,6 +392,14 @@ def board(state: dict[str, Any], envelope: dict[str, Any], now: str) -> None:
     stage = envelope.get("stage")
     raw_text = envelope.get("text")
     text = raw_text if isinstance(raw_text, str) else ""
+    if stage == "budget":
+        if not task.get("budget_blocked") or task["column"] != "NeedsYou":
+            task.update(action=None, result=text, budget_blocked=True)
+            _move_with_log(state, task, "NeedsYou", "Agent", text, now)
+        return
+    if stage == "start":
+        task.pop("budget_blocked", None)
+        task["result"] = None
     if stage == "start" and task["column"] == "Todo":
         _start(state, task, text, now)
     elif stage == "start":

@@ -1,28 +1,58 @@
 import './hogForm.scss'
 
+import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
-import { type KeyboardEvent, useCallback, useRef, useState } from 'react'
+import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
 
-import { IconAtSign, IconGitBranch, IconRocket, IconTrends } from '@posthog/icons'
-import { Button, Input, Textarea } from '@posthog/quill'
+import { IconChevronRight, IconShuffle } from '@posthog/icons'
+import {
+    Button,
+    Heading,
+    InputGroup,
+    InputGroupAddon,
+    InputGroupInput,
+    InputGroupText,
+    Item,
+    ItemActions,
+    ItemContent,
+    ItemDescription,
+    ItemGroup,
+    ItemMedia,
+    ItemTitle,
+    Kbd,
+    Text,
+} from '@posthog/quill'
 
-import api from 'lib/api'
 import { Link } from 'lib/lemon-ui/Link'
 import { urls } from 'scenes/urls'
 
-import { tasksModelsRetrieve } from 'products/tasks/frontend/generated/api'
-import { ModelAccessEnumApi } from 'products/tasks/frontend/generated/api.schemas'
-
-import hogPortrait from '../assets/max/classic.png'
+import { hogsV1ModelsChoose } from './generated/api'
+import { HogBillingEnumApi, type HogCommandEnvelopeApi } from './generated/api.schemas'
+import { type BudgetDraft, draftWeeklyUsd } from './hogBudget'
+import { HogBudgetPicker } from './HogBudgetPicker'
+import { HogComposerFrame } from './HogComposerFrame'
+import { hogModelCatalogLogic } from './hogModelCatalogLogic'
 import { HogModelChoice, type HogModelSelection, useResolvedHogModel } from './HogModelChoice'
+import { HogPortrait, hogColors, portraitSlugs } from './HogPortrait'
 import { HOG_NAME_MAX_LENGTH } from './hogSections'
-import { CommandEnvelope, failureMessage, replicaUrl, submitCommand } from './replica'
-import { useHogsResource } from './useHogsResource'
+import { failureMessage, submitCommand } from './replica'
 
 const missions = [
-    [IconRocket, 'Onboarding launch', 'Ship the new onboarding and raise activation'],
-    [IconGitBranch, 'PR reviews', 'Keep pull request reviews moving'],
-    [IconTrends, 'Retention', 'Find out why retention dropped and fix it'],
+    {
+        look: 'astronaut',
+        name: 'Onboarding',
+        mission: 'Own onboarding. Watch where new users drop off and keep activation going up.',
+    },
+    {
+        look: 'crown',
+        name: 'Upgrades',
+        mission: 'Own the path to paid. Watch pricing and checkout, and fix what stops people from upgrading.',
+    },
+    {
+        look: 'scientist',
+        name: 'Retention',
+        mission: 'Own retention. Notice when users stop coming back, find out why, and fix it.',
+    },
 ] as const
 
 interface FormProps {
@@ -33,6 +63,12 @@ interface FormProps {
 interface NewHogDraft {
     name: string
     mission: string
+    look: string
+}
+
+function randomLook(except?: string): string {
+    const choices = portraitSlugs.filter((slug) => slug !== except)
+    return choices[Math.floor(Math.random() * choices.length)]
 }
 
 function draftKey(project: number): string {
@@ -40,15 +76,17 @@ function draftKey(project: number): string {
 }
 
 function readDraft(project: number): NewHogDraft {
+    const empty = { name: '', mission: '', look: randomLook() }
     try {
         const saved: unknown = JSON.parse(sessionStorage.getItem(draftKey(project)) ?? 'null')
         if (saved && typeof saved === 'object' && 'mission' in saved && 'name' in saved) {
-            return { name: String(saved.name), mission: String(saved.mission) }
+            const look = 'look' in saved && portraitSlugs.includes(String(saved.look)) ? String(saved.look) : empty.look
+            return { name: String(saved.name), mission: String(saved.mission), look }
         }
     } catch {
-        return { name: '', mission: '' }
+        return empty
     }
-    return { name: '', mission: '' }
+    return empty
 }
 
 function writeDraft(project: number, draft: NewHogDraft): void {
@@ -63,6 +101,17 @@ function writeDraft(project: number, draft: NewHogDraft): void {
     }
 }
 
+function titleFromMission(mission: string): string {
+    return mission
+        .trim()
+        .split('\n')[0]
+        .split(/\s+/)
+        .slice(0, 6)
+        .join(' ')
+        .replace(/[.,;:?!]+$/, '')
+        .slice(0, HOG_NAME_MAX_LENGTH)
+}
+
 function closesForm(event: KeyboardEvent<HTMLDivElement>): boolean {
     const target = event.target as HTMLElement
     const insideForm = event.currentTarget.contains(target)
@@ -70,61 +119,52 @@ function closesForm(event: KeyboardEvent<HTMLDivElement>): boolean {
     return event.key === 'Escape' && insideForm && !opensPopup && !event.defaultPrevented
 }
 
-function MissionIdeas({ onPick }: { onPick: (name: string, mission: string) => void }): JSX.Element {
+function MissionIdeas({ onPick }: { onPick: (idea: (typeof missions)[number]) => void }): JSX.Element {
     return (
-        <div className="HogsNew__ideas">
-            <small>Or start from one of these</small>
-            {missions.map(([Icon, label, idea]) => (
-                <button type="button" key={label} onClick={() => onPick(label, idea)}>
-                    <Icon aria-hidden /> {idea}
-                </button>
-            ))}
-        </div>
+        <section className="HogsSend__ideas" aria-label="Mission ideas">
+            <Text size="sm" variant="muted" weight="medium">
+                Or pick a mission to start from
+            </Text>
+            <ItemGroup combined>
+                {missions.map((idea) => (
+                    <Item
+                        key={idea.name}
+                        variant="outline"
+                        render={<button type="button" onClick={() => onPick(idea)} />}
+                    >
+                        <ItemMedia variant="image">
+                            <HogPortrait topic={{ id: idea.look, icon: { hedgehog: idea.look } }} size={36} />
+                        </ItemMedia>
+                        <ItemContent>
+                            <ItemTitle>{idea.name}</ItemTitle>
+                            <ItemDescription>{idea.mission}</ItemDescription>
+                        </ItemContent>
+                        <ItemActions>
+                            <IconChevronRight className="text-muted-foreground size-4" />
+                        </ItemActions>
+                    </Item>
+                ))}
+            </ItemGroup>
+        </section>
     )
 }
 
 export function FirstHog(props: FormProps): JSX.Element {
-    const [draft, setDraft] = useState<{ name: string; mission: string } | null>(null)
-    if (draft) {
-        return <HogForm {...props} initial={draft} onCancel={() => setDraft(null)} />
-    }
-    return (
-        <div className="HogsHogForm HogsHogForm--welcome">
-            <div className="HogsHogForm__brand">
-                <img src={hogPortrait} width={36} height={36} alt="" />
-                Hogs
-            </div>
-            <h1>Create your first Hog</h1>
-            <p className="HogsHogForm__intro">
-                Give your Hog a mission. It works on it with your PostHog data and tools and asks when it needs a
-                decision.
-            </p>
-            <Button
-                className="HogsHogForm__launch"
-                variant="outline"
-                aria-label="Create a Hog"
-                onClick={() => setDraft({ name: '', mission: '' })}
-            >
-                What do you want to get done?
-            </Button>
-            <MissionIdeas onPick={(name, mission) => setDraft({ name, mission })} />
-            <p className="HogsHogForm__connections">
-                Hogs work from what you connect to PostHog.{' '}
-                <Link to={urls.settings('mcp-servers', 'mcp-servers-manage')}>See connections →</Link>
-            </p>
-        </div>
-    )
+    return <HogForm {...props} welcome />
 }
 
 export function HogForm({
     project,
     onSaved,
-    initial,
+    welcome = false,
     onCancel = () => router.actions.push(urls.hogs()),
-}: FormProps & { initial?: { name: string; mission: string }; onCancel?: () => void }): JSX.Element {
-    const nameField = useRef<HTMLInputElement>(null)
-    const [draft, setDraftState] = useState<NewHogDraft>(() => (initial?.mission.trim() ? initial : readDraft(project)))
-    const { name, mission } = draft
+}: FormProps & { welcome?: boolean; onCancel?: () => void }): JSX.Element {
+    const missionField = useRef<HTMLTextAreaElement>(null)
+    useEffect(() => {
+        missionField.current?.focus()
+    }, [])
+    const [draft, setDraftState] = useState<NewHogDraft>(() => readDraft(project))
+    const { name, mission, look } = draft
     const updateDraft = (change: Partial<NewHogDraft>): void => {
         setDraftState((current) => {
             const next = { ...current, ...change }
@@ -132,44 +172,40 @@ export function HogForm({
             return next
         })
     }
-    const setName = (value: string): void => updateDraft({ name: value })
-    const setMission = (value: string): void => updateDraft({ mission: value })
     const [saving, setSaving] = useState(false)
     const [error, setError] = useState('')
     const [choice, setChoice] = useState<HogModelSelection>({ model: null, effort: null })
-    const models = useHogsResource(
-        useCallback(
-            async (signal: AbortSignal) =>
-                (await tasksModelsRetrieve(String(project), { signal })).models.filter(
-                    (option) => option.allowed !== false
-                ),
-            [project]
-        )
-    )
-    const resolved = useResolvedHogModel(models.value, choice)
-    const pickModel = Boolean(models.value) && (!resolved.isDefault || !resolved.defaultAvailable)
-    const pending = useRef<{ input: string; create: CommandEnvelope; chat: CommandEnvelope | null } | null>(null)
+    const [budget, setBudget] = useState<BudgetDraft>({ limited: false, amount: '' })
+    const [budgetOpen, setBudgetOpen] = useState(false)
+    const weeklyUsd = draftWeeklyUsd(budget)
+    const catalogLogic = hogModelCatalogLogic({ project })
+    const { catalog, catalogError } = useValues(catalogLogic)
+    const { loadHogModelCatalog } = useActions(catalogLogic)
+    const models = catalog ?? undefined
+    const resolved = useResolvedHogModel(models, choice)
+    const pickModel = Boolean(models) && (!resolved.isDefault || !resolved.defaultAvailable)
+    const suggestedName = titleFromMission(mission)
+    const pending = useRef<{
+        input: string
+        create: HogCommandEnvelopeApi
+        icon: HogCommandEnvelopeApi
+        chat: HogCommandEnvelopeApi | null
+    } | null>(null)
     const busy = useRef(false)
     const send = async (): Promise<void> => {
         if (busy.current || !mission.trim()) {
             return
         }
+        if (weeklyUsd === undefined) {
+            setBudgetOpen(true)
+            return
+        }
         busy.current = true
         setSaving(true)
         setError('')
-        const title =
-            name.trim() ||
-            mission
-                .trim()
-                .split('\n')[0]
-                .split(/\s+/)
-                .slice(0, 6)
-                .join(' ')
-                .replace(/[.,;:?!]+$/, '')
-                .slice(0, HOG_NAME_MAX_LENGTH) ||
-            'New Hog'
+        const title = name.trim() || suggestedName || 'New Hog'
         const model = pickModel ? { model: resolved.model, effort: resolved.effort } : null
-        const input = JSON.stringify([project, title, mission.trim(), model])
+        const input = JSON.stringify([project, title, mission.trim(), look, model, weeklyUsd])
         if (pending.current?.input !== input) {
             const topic = crypto.randomUUID()
             pending.current = {
@@ -181,6 +217,15 @@ export function HogForm({
                         kind: model ? 'CreateTopicWithoutSort' : 'CreateTopic',
                         name: title,
                         mission: mission.trim(),
+                        weekly_usd: weeklyUsd,
+                    },
+                },
+                icon: {
+                    id: crypto.randomUUID(),
+                    topic,
+                    command: {
+                        kind: 'SetTopicIcon',
+                        icon: { hedgehog: look, color: hogColors[portraitSlugs.indexOf(look) % hogColors.length] },
                     },
                 },
                 chat: model
@@ -198,101 +243,125 @@ export function HogForm({
             }
         }
         try {
-            const { create, chat } = pending.current
+            const { create, icon, chat } = pending.current
             await submitCommand(project, create)
+            await submitCommand(project, icon)
             if (model && chat) {
-                await api.put(`${replicaUrl(project)}/topics/${create.topic}/models/`, {
+                await hogsV1ModelsChoose(String(project), create.topic, {
                     ...model,
-                    billing: ModelAccessEnumApi.PosthogGateway,
+                    billing: HogBillingEnumApi.PosthogGateway,
                 })
                 await submitCommand(project, chat)
             }
             pending.current = null
-            writeDraft(project, { name: '', mission: '' })
+            writeDraft(project, { name: '', mission: '', look: randomLook() })
             onSaved(create.topic)
         } catch (failure) {
             setError(failureMessage(failure, 'Could not create your Hog. Try again.'))
-        } finally {
             busy.current = false
             setSaving(false)
         }
     }
     return (
         <div
-            className="HogsHogForm"
+            className="HogsSend"
             onKeyDown={(event) => {
-                if (closesForm(event) && !busy.current) {
+                if (!welcome && closesForm(event) && !busy.current) {
                     event.preventDefault()
                     onCancel()
                 }
             }}
         >
-            <p className="HogsHogForm__intro">
-                Say what you want done. It works toward it with your PostHog data and tools, and asks you when it needs
-                a decision.
-            </p>
-            <form
-                className="HogsNew__composer"
-                onSubmit={(e) => {
-                    e.preventDefault()
-                    void send()
-                }}
-            >
-                <Textarea
-                    aria-label="Mission"
-                    placeholder="What do you want to get done?"
-                    autoFocus
-                    required
-                    maxLength={32000}
-                    value={mission}
-                    disabled={saving}
-                    onChange={(e) => setMission(e.target.value)}
-                />
-                <div>
-                    <IconAtSign aria-hidden />
-                    <Input
-                        ref={nameField}
-                        aria-label="Hog name (optional)"
-                        placeholder="Hog name (optional)"
-                        maxLength={HOG_NAME_MAX_LENGTH}
-                        value={name}
-                        disabled={saving}
-                        onChange={(e) => setName(e.target.value)}
-                    />
+            <header className="HogsSend__hero">
+                <div className="HogsSend__hog">
+                    <HogPortrait topic={{ id: look, icon: { hedgehog: look } }} size={96} />
                     <Button
-                        type="submit"
-                        variant="primary"
-                        disabled={saving || !mission.trim()}
-                        data-attr="hogs-create"
+                        className="HogsSend__shuffle"
+                        variant="outline"
+                        size="icon-sm"
+                        aria-label="Try another look"
+                        disabled={saving}
+                        onClick={() => updateDraft({ look: randomLook(look) })}
                     >
-                        Create Hog
+                        <IconShuffle />
                     </Button>
                 </div>
-                {error && (
-                    <p role="alert" className="text-danger">
-                        {error}
-                    </p>
-                )}
-            </form>
-            <div className="HogsHogForm__destination">
-                <HogModelChoice
-                    models={models.value}
-                    error={models.error}
-                    onRetry={models.retry}
-                    value={choice}
-                    onChange={setChoice}
-                />
-                <Button size="sm" disabled={saving} onClick={onCancel}>
-                    <kbd>Esc</kbd> Cancel
-                </Button>
-            </div>
+                <div className="HogsSend__copy">
+                    <Heading size="xl">
+                        {welcome ? 'Send your first Hog on a mission' : 'Send a Hog on a mission'}
+                    </Heading>
+                    <Text size="sm" variant="muted">
+                        Tell it what you want to get done. It plans the first steps, works with your PostHog data and
+                        tools, and asks you when it needs a decision.
+                    </Text>
+                    <InputGroup className="HogsSend__name">
+                        <InputGroupAddon>
+                            <InputGroupText>Name</InputGroupText>
+                        </InputGroupAddon>
+                        <InputGroupInput
+                            aria-label="Hog name (optional)"
+                            placeholder={suggestedName || 'Optional'}
+                            maxLength={HOG_NAME_MAX_LENGTH}
+                            value={name}
+                            disabled={saving}
+                            onChange={(e) => updateDraft({ name: e.target.value })}
+                        />
+                    </InputGroup>
+                </div>
+            </header>
+            <HogComposerFrame
+                value={mission}
+                onChange={(value) => updateDraft({ mission: value.slice(0, 32000) })}
+                onSubmit={() => void send()}
+                placeholder="What do you want to get done?"
+                label="Mission"
+                busy={saving}
+                submitLabel="Send Hog"
+                sendAttr="hogs-create"
+                textAreaRef={missionField}
+                meta={
+                    <>
+                        <HogModelChoice
+                            models={models}
+                            error={catalogError ?? undefined}
+                            onRetry={loadHogModelCatalog}
+                            value={choice}
+                            onChange={setChoice}
+                        />
+                        <HogBudgetPicker
+                            draft={budget}
+                            open={budgetOpen}
+                            disabled={saving}
+                            onOpenChange={setBudgetOpen}
+                            onChange={setBudget}
+                        />
+                    </>
+                }
+                actions={
+                    welcome ? undefined : (
+                        <Button size="sm" disabled={saving} onClick={onCancel}>
+                            <Kbd>Esc</Kbd> Cancel
+                        </Button>
+                    )
+                }
+            />
+            {error && (
+                <Text role="alert" size="sm" variant="destructive" className="HogsSend__error">
+                    {error}
+                </Text>
+            )}
             <MissionIdeas
-                onPick={(label, idea) => {
-                    setName(label)
-                    setMission(idea)
-                    nameField.current?.focus()
+                onPick={(idea) => {
+                    updateDraft({ name: idea.name, mission: idea.mission, look: idea.look })
+                    missionField.current?.focus()
                 }}
             />
+            {welcome && (
+                <Text size="xs" variant="muted" className="HogsSend__connections">
+                    Hogs work from what you connect to PostHog.{' '}
+                    <Link to={urls.settings('mcp-servers', 'mcp-servers-manage')}>See connections</Link>
+                </Text>
+            )}
         </div>
     )
 }

@@ -56,12 +56,12 @@ export const hogsTopicsAddContextBodySourceUrlMax = 1000
 export const hogsTopicsAddContextBodySourceLabelDefault = ``
 export const hogsTopicsAddContextBodySourceLabelMax = 120
 
-export const hogsTopicsAddContextBodyUnitDefault = ``
-export const hogsTopicsAddContextBodyUnitMax = 40
+export const hogsTopicsAddContextBodyInsightShortIdDefault = ``
+export const hogsTopicsAddContextBodyInsightShortIdMax = 12
 
+export const hogsTopicsAddContextBodyBetterWhenDefault = `up`
 export const hogsTopicsAddContextBodyEffectDefault = `ask`
 export const hogsTopicsAddContextBodyActionDefault = ``
-export const hogsTopicsAddContextBodyActionMax = 80
 
 export const HogsTopicsAddContextBody = () => zod.object({
     kind: zod
@@ -85,24 +85,50 @@ export const HogsTopicsAddContextBody = () => zod.object({
         .string()
         .max(hogsTopicsAddContextBodySourceLabelMax)
         .default(hogsTopicsAddContextBodySourceLabelDefault)
-        .describe('Fact only: the name a person sees for the evidence, such as the insight name.'),
-    current: zod.number().optional().describe('Goal only: the latest measured value.'),
-    target: zod.number().optional().describe('Goal only: the value to reach or stay under.'),
-    unit: zod
+        .describe(
+            'Fact only: the name of the evidence, such as the insight name or a source the person named. You can give a name without a URL.'
+        ),
+    insight_short_id: zod
         .string()
-        .max(hogsTopicsAddContextBodyUnitMax)
-        .default(hogsTopicsAddContextBodyUnitDefault)
-        .describe("Goal only: the unit, such as 'per week'."),
+        .max(hogsTopicsAddContextBodyInsightShortIdMax)
+        .default(hogsTopicsAddContextBodyInsightShortIdDefault)
+        .describe('Required for a goal. Find or create a saved insight and give its short ID.'),
+    better_when: zod
+        .enum(['up', 'down'])
+        .describe('\* `up` - Higher is better\n\* `down` - Lower is better')
+        .default(hogsTopicsAddContextBodyBetterWhenDefault)
+        .describe(
+            'Goal only. Use up if a higher value is better or down if a lower value is better.\n\n\* `up` - Higher is better\n\* `down` - Lower is better'
+        ),
     effect: zod
         .enum(['ask', 'allow', 'deny'])
         .describe('\* `ask` - ask\n\* `allow` - allow\n\* `deny` - deny')
         .default(hogsTopicsAddContextBodyEffectDefault)
         .describe('Rule only: ask first, allow, or deny.\n\n\* `ask` - ask\n\* `allow` - allow\n\* `deny` - deny'),
     action: zod
-        .string()
-        .max(hogsTopicsAddContextBodyActionMax)
+        .union([
+            zod
+                .enum([
+                    'start-follow-up',
+                    'user-reply',
+                    'topic-reply',
+                    'slack-reply',
+                    'slack-post-general',
+                    'github-reply',
+                    'linear-reply',
+                    'jira-reply',
+                    'gitlab-reply',
+                    'posthog-reply',
+                ])
+                .describe(
+                    '\* `start-follow-up` - start-follow-up\n\* `user-reply` - user-reply\n\* `topic-reply` - topic-reply\n\* `slack-reply` - slack-reply\n\* `slack-post-general` - slack-post-general\n\* `github-reply` - github-reply\n\* `linear-reply` - linear-reply\n\* `jira-reply` - jira-reply\n\* `gitlab-reply` - gitlab-reply\n\* `posthog-reply` - posthog-reply'
+                ),
+            zod.enum(['']),
+        ])
         .default(hogsTopicsAddContextBodyActionDefault)
-        .describe("Rule only: the kind of action, such as 'feature-flag-change'."),
+        .describe(
+            'Required for a rule. Choose an action Hogs can enforce.\n\n\* `start-follow-up` - start-follow-up\n\* `user-reply` - user-reply\n\* `topic-reply` - topic-reply\n\* `slack-reply` - slack-reply\n\* `slack-post-general` - slack-post-general\n\* `github-reply` - github-reply\n\* `linear-reply` - linear-reply\n\* `jira-reply` - jira-reply\n\* `gitlab-reply` - gitlab-reply\n\* `posthog-reply` - posthog-reply'
+        ),
 })
 
 export const HogsTopicsReadFileParams = () => zod.object({

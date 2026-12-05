@@ -2,73 +2,29 @@ import './hogsWorkspace.scss'
 import './hogKnowledge.scss'
 import './hogWork.scss'
 
+import { useAsyncActions, useValues } from 'kea'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
-import { IconPlus } from '@posthog/icons'
+import { IconGraph, IconPlus, IconTrash } from '@posthog/icons'
 import { Button, Field, FieldError, Textarea } from '@posthog/quill'
 
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
+import { urls } from 'scenes/urls'
 
-import { Goal, HogContext, HogSectionProps, hogUrl } from './hogSections'
-import { useHogCommand } from './useHogCommand'
+import type { InsightShortId } from '~/types'
+
+import type { HogGoalApi, HogTopicStateApi } from './generated/api.schemas'
+import { hogCommandLogic } from './hogCommandLogic'
+import { HogGoalCheck } from './HogGoalCheck'
+import { hogGoalCheckLogic } from './hogGoalCheckLogic'
+import { HogGoalEditForm } from './HogGoalEditForm'
+import { HogGoalForm } from './HogGoalForm'
+import { goalInvestigation } from './hogGoalTrend'
+import { HogGoalTrendChip } from './HogGoalTrendChip'
+import { HogNotFound } from './HogNotFound'
+import { HogSectionProps } from './hogSections'
 import { useHogHeaderActions } from './useHogHeaderActions'
-
-function bare(value: number, unit: string): string {
-    const n = value.toLocaleString(undefined, { maximumFractionDigits: 2 })
-    return unit === '%' ? `${n}%` : n
-}
-
-function amount(value: number, unit: string): string {
-    const n = value.toLocaleString(undefined, { maximumFractionDigits: 2 })
-    return unit === '%' ? `${n}%` : unit ? `${n} ${unit}` : n
-}
-
-interface GoalReading {
-    value: string
-    reference: string
-    fill: number
-    marks: number[]
-    band?: [number, number]
-    over: boolean
-}
-
-function goalReading({ progress }: Goal): GoalReading | null {
-    if (!progress) {
-        return null
-    }
-    const current = 'Target' in progress ? progress.Target.current : progress.Guardrail.current
-    const marks =
-        'Target' in progress
-            ? [progress.Target.target]
-            : progress.Guardrail.low > 0
-              ? [progress.Guardrail.low, progress.Guardrail.high]
-              : [progress.Guardrail.high]
-    const max = Math.max(current, ...marks) * 1.15 || 1
-    const position = (value: number): number => Math.min(100, Math.max(0, (value / max) * 100))
-    if ('Target' in progress) {
-        const { target, unit } = progress.Target
-        return {
-            value: amount(current, unit),
-            reference: `target ${bare(target, unit)}`,
-            fill: position(current),
-            marks: marks.map(position),
-            over: false,
-        }
-    }
-    const { low, high, unit } = progress.Guardrail
-    const over = current > high || current < low
-    return {
-        value: amount(current, unit),
-        reference:
-            (over ? (current > high ? 'over ' : 'under ') : '') +
-            (low > 0 ? `range ${bare(low, unit)} to ${bare(high, unit)}` : `limit ${bare(high, unit)}`),
-        fill: position(current),
-        marks: [],
-        band: [low > 0 ? position(low) : 0, position(high)],
-        over,
-    }
-}
 
 export function HogKnowledge({
     context,
@@ -76,7 +32,7 @@ export function HogKnowledge({
     hog,
     item,
     onItem,
-}: HogSectionProps & { context: HogContext }): JSX.Element {
+}: HogSectionProps & { context: HogTopicStateApi }): JSX.Element {
     const [editing, setEditingState] = useState(false)
     const editButton = useRef<HTMLButtonElement>(null)
     const setEditing = (value: boolean): void => {
@@ -87,19 +43,36 @@ export function HogKnowledge({
     }
     const [mission, setMission] = useState('')
     const [openedWith, setOpenedWith] = useState('')
-    const { run, busy, error } = useHogCommand(project, hog)
+    const commandLogic = hogCommandLogic({ project, hog, intent: 'mission' })
+    const { busy, error } = useValues(commandLogic)
+    const { runCommand: run } = useAsyncActions(commandLogic)
+    const goalsLogic = hogCommandLogic({ project, hog, intent: 'goals' })
+    const { busy: removing, error: goalsError } = useValues(goalsLogic)
+    const { runCommand: runGoal } = useAsyncActions(goalsLogic)
+    const [creatingGoal, setCreatingGoal] = useState(false)
+    const [editingGoal, setEditingGoal] = useState<HogGoalApi | null>(null)
+    const { checkNotice, checkError } = useValues(hogGoalCheckLogic({ project, hog }))
     const header = useHogHeaderActions()
     const { topic } = context
-    const goals = topic.goals ?? []
-    const outside = goals.filter((g) => goalReading(g)?.over).length
-    const unmeasured = goals.filter((g) => !g.progress).length
-    const askGoal = hogUrl(hog) + '?draft=' + encodeURIComponent('Add a goal for this Hog: ')
+    const goals = topic.goals
+    const unlinked = goals.filter((g) => !g.insight).length
 
     useEffect(() => {
         if (item) {
             document.getElementById(`hogs-goal-${item}`)?.scrollIntoView({ block: 'nearest' })
         }
     }, [item])
+    const missingItem = !!item && !goals.some((g) => g.id === item)
+    if (missingItem) {
+        return (
+            <HogNotFound
+                title="Goal not found"
+                description="It may have been removed, or the link is out of date."
+                action="Back to mission and goals"
+                onAction={() => onItem(null)}
+            />
+        )
+    }
     return (
         <div className="HogsSection HogsKnowledge" data-section="mission">
             {error && !editing && (
@@ -107,19 +80,22 @@ export function HogKnowledge({
                     {error}
                 </p>
             )}
+            {goalsError && (
+                <p role="alert" className="text-danger">
+                    {goalsError}
+                </p>
+            )}
             {header &&
                 createPortal(
-                    <Button
-                        size="sm"
-                        variant="outline"
-                        nativeButton={false}
-                        data-attr="hogs-goal-new"
-                        render={<LinkPrimitive to={askGoal} />}
-                    >
+                    <Button variant="outline" data-attr="hogs-goal-new" onClick={() => setCreatingGoal(true)}>
                         <IconPlus /> New goal
                     </Button>,
                     header
                 )}
+            {creatingGoal && <HogGoalForm project={project} hog={hog} onClose={() => setCreatingGoal(false)} />}
+            {editingGoal && (
+                <HogGoalEditForm project={project} hog={hog} goal={editingGoal} onClose={() => setEditingGoal(null)} />
+            )}
             <section className="HogsMissionBlock">
                 <h3 className="HogsKnowledgeLabel">
                     Mission
@@ -183,119 +159,94 @@ export function HogKnowledge({
                     <p className="HogsMission whitespace-pre-wrap">{topic.mission || 'No mission yet'}</p>
                 )}
             </section>
-            <section>
+            <section className="HogsGoalsBlock">
                 <h3 className="HogsKnowledgeLabel">
                     <span>
-                        Goals{goals.length > 0 && ` · ${goals.length}`}
-                        {outside > 0 && (
-                            <span className="HogsGoals__alert">
-                                {' '}
-                                · {outside} outside {outside === 1 ? 'its limit' : 'their limits'}
-                            </span>
-                        )}
-                        {unmeasured > 0 && ` · ${unmeasured} not measured`}
+                        Goals {goals.length > 0 && <small>{goals.length}</small>}
+                        {unlinked > 0 && <small> · {unlinked} without an insight</small>}
                     </span>
+                    {goals.length > 0 && <HogGoalCheck project={project} hog={hog} goals={goals} />}
                 </h3>
+                {checkNotice && (
+                    <p role="status" className="HogsGoalCheckNotice">
+                        {checkNotice}
+                    </p>
+                )}
+                {checkError && (
+                    <p role="alert" className="HogsGoalCheckNotice text-danger">
+                        {checkError}
+                    </p>
+                )}
                 {goals.length ? (
                     <div className="HogsGoals">
-                        {goals.map((g) => {
-                            const reading = goalReading(g)
-                            return (
-                                <div
-                                    className="HogsGoal"
-                                    id={`hogs-goal-${g.id}`}
-                                    key={g.id}
-                                    data-over={reading?.over ? '' : undefined}
-                                >
-                                    <div className="HogsGoal__line">
-                                        <button
-                                            type="button"
-                                            className="HogsGoal__main"
-                                            aria-pressed={g.id === item}
-                                            data-attr="hogs-goal-select"
-                                            onClick={() => onItem(g.id === item ? null : g.id)}
-                                        >
-                                            <span>{g.text}</span>
-                                        </button>
-                                        {reading ? (
-                                            <span className="HogsGoal__readout">
-                                                <strong>{reading.value}</strong> {reading.reference}
-                                            </span>
+                        {goals.map((g) => (
+                            <div className="HogsGoal" id={`hogs-goal-${g.id}`} key={g.id}>
+                                <div className="HogsGoal__body">
+                                    <button
+                                        type="button"
+                                        className="HogsGoal__main"
+                                        aria-pressed={g.id === item}
+                                        data-attr="hogs-goal-select"
+                                        onClick={() => onItem(g.id === item ? null : g.id)}
+                                    >
+                                        <span>{g.text}</span>
+                                    </button>
+                                    <span className="HogsGoal__measure">
+                                        {g.insight ? (
+                                            <LinkPrimitive
+                                                className="HogsGoal__insight"
+                                                data-attr="hogs-goal-insight"
+                                                to={urls.insightView(g.insight.short_id as InsightShortId)}
+                                            >
+                                                <IconGraph />
+                                                <span>{g.insight.name}</span>
+                                            </LinkPrimitive>
                                         ) : (
-                                            <span className="HogsGoal__readout">
-                                                Not measured ·{' '}
-                                                <LinkPrimitive
-                                                    className="HogsGoal__suggest"
-                                                    data-attr="hogs-goal-suggest-measure"
-                                                    to={
-                                                        hogUrl(hog) +
-                                                        '?draft=' +
-                                                        encodeURIComponent(
-                                                            `Suggest how to measure the goal "${g.text}"`
-                                                        )
-                                                    }
-                                                >
-                                                    Suggest one
-                                                </LinkPrimitive>
-                                            </span>
+                                            <span className="HogsGoal__unlinked">No insight</span>
                                         )}
-                                    </div>
-                                    {reading ? (
-                                        <svg className="HogsGoal__track" aria-hidden>
-                                            <rect className="HogsGoal__rail" y="5" width="100%" height="4" rx="2" />
-                                            {reading.band && (
-                                                <rect
-                                                    className="HogsGoal__band"
-                                                    x={`${reading.band[0]}%`}
-                                                    y="5"
-                                                    width={`${reading.band[1] - reading.band[0]}%`}
-                                                    height="4"
-                                                    rx="2"
-                                                />
-                                            )}
-                                            {reading.band ? (
-                                                <circle
-                                                    className="HogsGoal__dot"
-                                                    cx={`${reading.fill}%`}
-                                                    cy="7"
-                                                    r="5"
-                                                />
-                                            ) : (
-                                                <rect
-                                                    className="HogsGoal__fill"
-                                                    y="5"
-                                                    width={`${reading.fill}%`}
-                                                    height="4"
-                                                    rx="2"
-                                                />
-                                            )}
-                                            {reading.marks.map((mark, index) => (
-                                                <rect
-                                                    key={index}
-                                                    className="HogsGoal__mark"
-                                                    x={`${mark}%`}
-                                                    transform="translate(-0.75 0)"
-                                                    width="1.5"
-                                                    height="14"
-                                                    rx="1"
-                                                />
-                                            ))}
-                                        </svg>
-                                    ) : (
-                                        <svg className="HogsGoal__track" aria-hidden>
-                                            <rect className="HogsGoal__rail" y="5" width="100%" height="4" rx="2" />
-                                        </svg>
-                                    )}
+                                        <Button
+                                            size="inline"
+                                            variant={g.insight ? 'link-muted' : 'link'}
+                                            data-attr={g.insight ? 'hogs-goal-edit' : 'hogs-goal-link-insight'}
+                                            onClick={() => setEditingGoal(g)}
+                                        >
+                                            {g.insight ? 'Edit goal' : 'Link an insight'}
+                                        </Button>
+                                    </span>
                                 </div>
-                            )
-                        })}
+                                <HogGoalTrendChip
+                                    goal={g}
+                                    hog={hog}
+                                    investigation={
+                                        g.trend?.direction === 'worse' ? goalInvestigation(context, g.id) : null
+                                    }
+                                />
+                                <Button
+                                    size="icon-sm"
+                                    variant="link-muted"
+                                    className="HogsGoal__remove"
+                                    aria-label="Remove goal"
+                                    tooltip="Remove goal"
+                                    data-attr="hogs-goal-remove"
+                                    disabled={removing}
+                                    onClick={() => void runGoal({ kind: 'RemoveGoal', goal: g.id })}
+                                >
+                                    <IconTrash />
+                                </Button>
+                            </div>
+                        ))}
                     </div>
                 ) : (
                     <p className="HogsSectionIntro">
-                        No goals yet.{' '}
-                        <LinkPrimitive className="HogsGoal__suggest" data-attr="hogs-goal-empty-add" to={askGoal}>
+                        No goals yet. Each goal links to a saved insight that measures it.{' '}
+                        <Button
+                            size="inline"
+                            variant="link"
+                            data-attr="hogs-goal-empty-add"
+                            onClick={() => setCreatingGoal(true)}
+                        >
                             Add a goal
-                        </LinkPrimitive>
+                        </Button>
                     </p>
                 )}
             </section>

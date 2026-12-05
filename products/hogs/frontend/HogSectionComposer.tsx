@@ -1,17 +1,17 @@
 import './hogChat.scss'
 
-import { useValues } from 'kea'
+import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
+import { useEffect } from 'react'
 
 import api from 'lib/api'
 
 import { chatAttachment } from './chatFiles'
 import { HogChatComposer } from './HogChatComposer'
 import { hogFileContentUrl, hogFileRevision } from './hogFileData'
-import { hogContext, type HogSection, hogUrl, sectionItems } from './hogSections'
-import { hogsLogic } from './hogsLogic'
-import { chatRunning } from './replica'
-import { useHogFiles } from './useHogFiles'
+import { hogFilesLogic } from './hogFilesLogic'
+import { hogLogic } from './hogLogic'
+import { type HogSection, hogUrl, sectionItems } from './hogSections'
 
 const placeholders: Record<HogSection, string> = {
     tasks: 'Ask about tasks, or start a new one',
@@ -37,16 +37,21 @@ export function HogSectionComposer({
     section: HogSection
     item?: string
 }): JSX.Element | null {
-    const { hogs } = useValues(hogsLogic({ project }))
+    const { state, replying } = useValues(hogLogic({ project, hog }))
     const { location } = useValues(router)
     const revision = hogFileRevision(new URLSearchParams(location.search).get('revision'))
     const fileSelected = section === 'files' && !!item && !item.endsWith('/')
-    const files = useHogFiles(project, hog, fileSelected)
-    const snapshot = hogs?.[hog]
-    if (!snapshot || section === 'chat') {
+    const filesLogic = hogFilesLogic({ project, hog })
+    const { entries: files } = useValues(filesLogic)
+    const { requestHogFiles } = useActions(filesLogic)
+    useEffect(() => {
+        if (fileSelected) {
+            requestHogFiles()
+        }
+    }, [fileSelected, requestHogFiles])
+    if (!state || state.archived || section === 'chat') {
         return null
     }
-    const state = hogContext(snapshot)
     const entry = item ? sectionItems(state, section).find((row) => row.id === item) : undefined
     let placeholder = placeholders[section]
     let subject: { label: string; text: () => string | Promise<string> } | undefined
@@ -55,7 +60,7 @@ export function HogSectionComposer({
         subject = {
             label: item.split('/').at(-1) || item,
             text: async () => {
-                const file = files.value?.find((f) => f.path === item)
+                const file = files?.find((f) => f.path === item)
                 if (!file) {
                     throw new Error('This file is unavailable. Reopen it and try again.')
                 }
@@ -76,9 +81,9 @@ export function HogSectionComposer({
             inbox: 'inbox report',
         }
         const label = entry.label
-        const fact = section === 'facts' && state.topic.facts?.find((row) => row.id === item)
+        const fact = section === 'facts' && state.topic.facts.find((row) => row.id === item)
         const source =
-            section === 'sources' && state.topic.context_sources?.find((row) => row.id === item || row.key === item)
+            section === 'sources' && state.topic.context_sources.find((row) => row.id === item || row.key === item)
         const suffix = fact ? ` (${fact.provenance.author} · ${fact.provenance.via})` : source ? ` (${source.key})` : ''
         subject = { label, text: () => `About the ${labels[section]} "${label}"${suffix}` }
         const prompts: Partial<Record<HogSection, string>> = {
@@ -101,7 +106,7 @@ export function HogSectionComposer({
                 hog={hog}
                 draft=""
                 draftScope={[hog, section, item ?? ''].join(':')}
-                waiting={chatRunning(snapshot)}
+                waiting={replying}
                 starters={[]}
                 context={subject}
                 placeholder={placeholder}

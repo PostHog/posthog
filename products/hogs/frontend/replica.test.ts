@@ -1,34 +1,26 @@
 import { chatReferences } from './chatReferences'
-import { conversation, type HogSnapshot } from './replica'
+import type { HogSnapshotApi, HogTaskApi } from './generated/api.schemas'
+import { hogMessage, hogSnapshot, hogState, hogTask, hogThread } from './hogTestFixtures'
+import { conversation } from './replica'
 
 jest.mock('lib/api', () => ({}))
 
-const thread = {
-    id: 'ask',
-    state: 'Sorted',
-    messages: [
-        {
-            id: 'ask',
-            author: 'You',
-            producer: 'User',
-            origin: null,
-            text: 'Read this\n\nFile · report.txt (attachment)\nfile contents',
-        },
-    ],
-    outcomes: [{ Task: 'answer' }],
-}
-
-function snapshot(column: string, extra = {}): HogSnapshot {
-    return {
-        revision: 1,
-        state: {
-            topic: { id: 'hog', name: 'Researcher', mission: 'Study reports' },
-            archived: false,
-            deleted: false,
-            threads: [{ ...thread, messages: [...thread.messages], outcomes: [...thread.outcomes] }],
-            tasks: [{ id: 'answer', from_thread: 'ask', assignment: 'ChatAnswer', column, ...extra }],
-        },
-    }
+function snapshot(column: HogTaskApi['column'], extra: Partial<HogTaskApi> = {}): HogSnapshotApi {
+    return hogSnapshot(
+        hogState({
+            topic: { name: 'Researcher', mission: 'Study reports' },
+            threads: [
+                hogThread('ask', {
+                    state: 'Sorted',
+                    messages: [
+                        hogMessage('ask', { text: 'Read this\n\nFile · report.txt (attachment)\nfile contents' }),
+                    ],
+                    outcomes: [{ Task: 'answer' }],
+                }),
+            ],
+            tasks: [hogTask('answer', { from_thread: 'ask', assignment: 'ChatAnswer', column, ...extra })],
+        })
+    )
 }
 
 it('shows the attachment label and a pending reply only while the linked chat task has a live run', () => {
@@ -49,23 +41,18 @@ it('shows the linked task question until the Hog replies', () => {
     expect(conversation(hog).map((message) => message.text)).toEqual(['Read this\n\nFile · report.txt', 'Finished'])
 })
 
-it('places a delegated task on the request, its fact receipt on the reply, and a later routine in time order', () => {
+it('places a delegated task on the request, its fact receipt on the reply, and a later reply with its run', () => {
     const hog = snapshot('Done')
     const ask = hog.state.threads[0]
     ask.messages[0] = { ...ask.messages[0], at: '2025-01-01T10:00:00Z' }
     ask.updated_at = '2025-01-01T10:30:00Z'
     ask.outcomes = [{ Task: 'work' }, { Reply: { to: 'User', text: 'Ready' } }]
-    hog.state.tasks = [{ id: 'work', title: 'Review the report', column: 'Done' }]
+    hog.state.tasks = [hogTask('work', { title: 'Review the report', column: 'Done' })]
     hog.state.activity = [
         { at: '2025-01-01T10:09:00Z', actor: 'Agent', subject: { Fact: 'finding' }, text: 'Saved a finding' },
     ]
-    hog.state.routine_report_runs = [{ event: 'sweep', routine: 'Sweep', threads: [], at: '2025-01-01T10:20:00Z' }]
     const messages = conversation(hog)
-    expect(messages.map((message) => message.text)).toEqual([
-        'Read this\n\nFile · report.txt',
-        'Ready',
-        'Sweep ran · nothing new',
-    ])
+    expect(messages.map((message) => message.text)).toEqual(['Read this\n\nFile · report.txt', 'Ready'])
     const references = chatReferences(hog, messages)
     expect(references.get(ask.id)).toEqual([
         { text: 'Review the report', section: 'tasks', item: 'work', task: hog.state.tasks[0] },
@@ -75,7 +62,6 @@ it('places a delegated task on the request, its fact receipt on the reply, and a
     expect(conversation(hog).map(({ text, run }) => [text, run])).toEqual([
         ['Read this\n\nFile · report.txt', undefined],
         ['Ready', undefined],
-        ['Sweep ran · nothing new', undefined],
         ['Update', 'resume'],
     ])
 })

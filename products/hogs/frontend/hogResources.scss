@@ -36,6 +36,10 @@
     border-right: 0;
 }
 
+.HogsFiles__tree:only-child > .HogsFiles__branch:first-child {
+    margin-top: -5px;
+}
+
 .HogsFiles__tree summary,
 .HogsFiles__tree button {
     min-height: 30px;
@@ -383,9 +387,6 @@
 .HogsFiles__treeHead {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-end;
     padding: 0 0 6px 8px;
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--muted-foreground);
 }

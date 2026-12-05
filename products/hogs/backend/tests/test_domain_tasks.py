@@ -40,7 +40,7 @@ def _needs_review() -> dict[str, Any]:
     state = _board(state, "start", "")
     state = _board(state, "question", "Is this ready?")
     state["tasks"][0]["action"] = {
-        "kind": "copy-change",
+        "kind": "user-reply",
         "label": "Update copy",
         "done_label": "Updated copy",
         "depends_on_facts": [],
@@ -104,7 +104,7 @@ class TestDomainTasks(SimpleTestCase):
             state = _command(
                 state,
                 "AddRule",
-                rule={"id": _RULE, "text": "Copy change", "effect": {effect: "copy-change"}, "created_at": _NOW},
+                rule={"id": _RULE, "text": "Reply in the inbox", "effect": {effect: "user-reply"}, "created_at": _NOW},
             )
         previous = deepcopy(state)
         with pytest.raises(ValidationError, match=error):

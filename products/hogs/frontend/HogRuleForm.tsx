@@ -22,8 +22,8 @@ import {
     ToggleGroupItem,
 } from '@posthog/quill'
 
-import { CHECKED_ACTIONS, OTHER_ACTION, type RuleDecision, ruleKind } from './hogRules'
-import type { CommandEnvelope } from './replica'
+import type { HogAddRuleCommandApi } from './generated/api.schemas'
+import { RULE_ACTIONS, type RuleDecision } from './hogRules'
 
 const decisions: { value: RuleDecision; label: string }[] = [
     { value: 'Ask', label: 'Ask first' },
@@ -31,10 +31,8 @@ const decisions: { value: RuleDecision; label: string }[] = [
     { value: 'Deny', label: 'Block' },
 ]
 
-const actionItems = [
-    ...CHECKED_ACTIONS.map((action) => ({ value: action.kind, label: action.label })),
-    { value: OTHER_ACTION, label: 'Something else' },
-]
+const actionItems = RULE_ACTIONS.map((action) => ({ value: action.kind, label: action.label }))
+const DEFAULT_ACTION = actionItems[0].value
 
 export function HogRuleForm({
     busy,
@@ -44,14 +42,13 @@ export function HogRuleForm({
 }: {
     busy: boolean
     error: string | null
-    onAdd: (command: CommandEnvelope['command']) => Promise<boolean>
+    onAdd: (command: HogAddRuleCommandApi) => Promise<boolean>
     onClose: () => void
 }): JSX.Element {
     const [text, setText] = useState('')
-    const [action, setAction] = useState(OTHER_ACTION)
+    const [action, setAction] = useState(DEFAULT_ACTION)
     const [decision, setDecision] = useState<RuleDecision>('Ask')
     const ready = Boolean(text.trim())
-    const checked = action !== OTHER_ACTION
     return (
         <Credenza
             open
@@ -80,7 +77,7 @@ export function HogRuleForm({
                                 rule: {
                                     id,
                                     text: text.trim(),
-                                    effect: { [decision]: ruleKind(action, text, id) },
+                                    effect: { [decision]: action },
                                     from_task: null,
                                     created_at: new Date().toISOString(),
                                 },
@@ -106,7 +103,7 @@ export function HogRuleForm({
                             <Select<string>
                                 items={actionItems}
                                 value={action}
-                                onValueChange={(next) => setAction(next ?? OTHER_ACTION)}
+                                onValueChange={(next) => setAction(next ?? DEFAULT_ACTION)}
                             >
                                 <SelectTrigger id="hogs-rule-action" className="w-full">
                                     <SelectValue />
@@ -120,9 +117,7 @@ export function HogRuleForm({
                                 </SelectContent>
                             </Select>
                             <FieldDescription>
-                                {checked
-                                    ? 'PostHog checks this rule before the agent does this action.'
-                                    : 'The agent reads this rule before each run and follows it.'}
+                                PostHog checks this rule before the agent does this action.
                             </FieldDescription>
                         </Field>
                         <Field data-invalid={error ? true : undefined}>

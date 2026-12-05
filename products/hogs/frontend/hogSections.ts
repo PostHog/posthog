@@ -1,15 +1,8 @@
 import { stripMarkdown } from 'lib/utils/markdown'
 import { urls } from 'scenes/urls'
 
-import {
-    groupedReviews,
-    reportThreads,
-    reviewThreads,
-    unopenedScoutReports,
-    visibleTask,
-    type WorkState,
-} from './hogWorkState'
-import type { HogSnapshot } from './replica'
+import type { HogFactApi, HogSnapshotApi, HogTopicStateApi } from './generated/api.schemas'
+import { groupedReviews, reportThreads, reviewThreads, unopenedScoutReports, visibleTask } from './hogWorkState'
 
 export const sections = {
     needs: 'Needs you',
@@ -24,6 +17,8 @@ export const sections = {
 } as const
 
 export type HogSection = keyof typeof sections | 'chat'
+
+export const sectionKeys = Object.keys(sections) as (keyof typeof sections)[]
 
 export const HOG_NAME_MAX_LENGTH = 80
 
@@ -45,7 +40,7 @@ export function hogUrl(hog: string, section: HogSection = 'chat', item?: string 
     return urls.hogsHog(hog) + (params.size ? `?${params}` : '')
 }
 
-export function hogPreview(snapshot: HogSnapshot): { text: string; at?: string } {
+export function hogPreview(snapshot: HogSnapshotApi): { text: string; at?: string } {
     const { state } = snapshot
     let at = ''
     let text = state.topic.mission
@@ -56,7 +51,7 @@ export function hogPreview(snapshot: HogSnapshot): { text: string; at?: string }
         }
     }
     for (const thread of state.threads) {
-        if (state.archived_threads?.includes(thread.id) || ('source_material' in thread && thread.source_material)) {
+        if (state.archived_threads.includes(thread.id)) {
             continue
         }
         for (const message of thread.messages) {
@@ -68,65 +63,14 @@ export function hogPreview(snapshot: HogSnapshot): { text: string; at?: string }
             }
         }
     }
-    for (const task of state.tasks ?? []) {
+    for (const task of state.tasks) {
         consider(task.updated_at, task.result ?? undefined)
     }
     return { text: stripMarkdown(text), at: at || undefined }
 }
 
-export interface Goal {
-    id: string
-    text: string
-    progress?:
-        | { Target: { current: number; target: number; unit: string } }
-        | { Guardrail: { current: number; low: number; high: number; unit: string } }
-        | null
-}
-
-export interface Fact {
-    id: string
-    text: string
-    provenance: {
-        author: string
-        via: string
-        at: string
-        thread?: string | null
-        source?: { url: string; label: string } | null
-    }
-    superseded_by?: string | null
-    invalidated_by?: string | null
-    withdrawn_at?: string | null
-}
-
-export interface Rule {
-    id: string
-    text: string
-    created_at: string
-    from_task?: string | null
-    effect?: unknown
-}
-
-export interface HogContext extends Omit<WorkState, 'topic'> {
-    topic: Omit<HogSnapshot['state']['topic'], 'routines'> &
-        WorkState['topic'] & {
-            goals?: Goal[]
-            facts?: Fact[]
-            rules?: Rule[]
-            context_sources?: { id: string; key: string; label: string }[]
-        }
-    removed_facts?: Record<string, Fact>
-    history?: { kind: unknown }[]
-    removed_rules?: Record<string, [string, number, Rule]>
-}
-
-export function hogContext(snapshot: HogSnapshot): HogContext {
-    return snapshot.state as HogSnapshot['state'] & HogContext
-}
-
-export function currentFacts(context: HogContext): Fact[] {
-    return (context.topic.facts ?? []).filter(
-        (fact) => !fact.withdrawn_at && !fact.superseded_by && !fact.invalidated_by
-    )
+export function currentFacts(context: HogTopicStateApi): HogFactApi[] {
+    return context.topic.facts.filter((fact) => !fact.withdrawn_at && !fact.superseded_by && !fact.invalidated_by)
 }
 
 interface SectionItem {
@@ -134,9 +78,9 @@ interface SectionItem {
     label: string
 }
 
-export function sectionItems(context: HogContext, section: keyof typeof sections): SectionItem[] {
+export function sectionItems(context: HogTopicStateApi, section: keyof typeof sections): SectionItem[] {
     const { topic } = context
-    const tasks = context.tasks ?? []
+    const { tasks } = context
     switch (section) {
         case 'needs':
             return [
@@ -154,18 +98,18 @@ export function sectionItems(context: HogContext, section: keyof typeof sections
             return []
         case 'routines':
             return [
-                ...(topic.routines ?? [])
+                ...topic.routines
                     .filter((routine) => routine.backend === 'posthog')
                     .map((routine) => ({ id: routine.id, label: routine.name })),
                 ...(context.scouts ?? []).map((scout) => ({ id: scout.id, label: scout.name })),
             ]
         case 'mission':
-            return (topic.goals ?? []).map((goal) => ({ id: goal.id, label: goal.text }))
+            return topic.goals.map((goal) => ({ id: goal.id, label: goal.text }))
         case 'facts':
             return currentFacts(context).map((fact) => ({ id: fact.id, label: fact.text }))
         case 'sources':
-            return (topic.context_sources ?? []).map((source) => ({ id: source.id, label: source.label || source.key }))
+            return topic.context_sources.map((source) => ({ id: source.id, label: source.label || source.key }))
         case 'rules':
-            return (topic.rules ?? []).map((rule) => ({ id: rule.id, label: rule.text }))
+            return topic.rules.map((rule) => ({ id: rule.id, label: rule.text }))
     }
 }

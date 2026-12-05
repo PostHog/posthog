@@ -13,11 +13,14 @@ def write_file(topic: Topic, state: dict, path: str, data: bytes, operation: UUI
             "Choose a file path up to 1,024 characters long, without empty, '.' or '..' folder names."
         )
     versions = topic.files.filter(path=path)
+    receipt = topic.receipts.filter(command_id=operation).first()
     replay = versions.filter(operation=operation).first()
-    if replay:
+    if replay and (receipt is None or receipt.fingerprint in (None, "file")):
         if bytes(replay.contents) != data or base != replay.base:
             raise ValidationError("This request already saved different contents. Use a new request ID.")
         return replay
+    if receipt is not None:
+        raise ValidationError("This request ID already names a different change. Use a new request ID.")
     latest = versions.order_by("-revision").values_list("revision", flat=True).first()
     revision = (latest or 0) + 1
     head = versions.filter(competing_with=None).order_by("-revision").values_list("revision", flat=True).first()
@@ -43,7 +46,7 @@ def write_file(topic: Topic, state: dict, path: str, data: bytes, operation: UUI
     )
     topic.revision += 1
     topic.save(update_fields=["state", "revision"])
-    CommandReceipt.objects.create(command_id=operation, topic=topic, revision=topic.revision)
+    CommandReceipt.objects.create(command_id=operation, topic=topic, revision=topic.revision, fingerprint="file")
     return file
 
 

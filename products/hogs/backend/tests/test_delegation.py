@@ -30,7 +30,7 @@ class TestDelegation(APIBaseTest):
         self.turn = ChatTurn.objects.create(topic=self.topic, message_id=uuid4(), text="Investigate", run_id=uuid4())
 
     def test_spawn_is_idempotent_and_links_the_originating_thread(self) -> None:
-        self.topic.chat_model = "example-model"
+        self.topic.chat_model = "zai-org/glm-5.3-flash"
         self.topic.save(update_fields=["chat_model"])
         request = uuid4()
         task_id, run_id = uuid4(), uuid4()
@@ -66,12 +66,12 @@ class TestDelegation(APIBaseTest):
         assert create.call_count == 1
         assert create.call_args.kwargs["extra_run_state"]["agent_parent_run_id"] == str(self.turn.run_id)
         assert create.call_args.kwargs["options"].output_schema["required"] == ["reply", "needs_input"]
-        assert create.call_args.kwargs["options"].model == "example-model"
+        assert create.call_args.kwargs["options"].model == self.topic.chat_model
         job = BoardRun.objects.get(run_id=run_id)
         assert job.parent_turn == self.turn
         self.topic.refresh_from_db()
         assert self.topic.state["tasks"][0]["from_thread"] == str(self.turn.message_id)
-        assert self.topic.state["tasks"][0]["model"] == "example-model"
+        assert self.topic.state["tasks"][0]["model"] == self.topic.chat_model
 
     def test_spawn_clones_only_linked_repositories(self) -> None:
         source = {
@@ -212,7 +212,11 @@ class TestDelegation(APIBaseTest):
             patch("products.tasks.backend.facade.cancellation.cancel_task_run", return_value=("accepted", None)),
             self.captureOnCommitCallbacks(execute=True),
         ):
-            apply_command(self.team.pk, self.user, uuid4(), self.topic_id, {"kind": "CancelRun", "task": str(item)})
+            url = f"/api/projects/{self.team.pk}/hogs/v1"
+            stopped = self.client.post(f"{url}/topics/{self.topic_id}/threads/{self.turn.message_id}/stop/")
+        assert stopped.status_code == 200
+        job.refresh_from_db()
+        assert job.finished
         runs = {
             self.turn.run_id: SimpleNamespace(is_terminal=True, status="completed"),
             job.run_id: SimpleNamespace(is_terminal=False),
@@ -230,6 +234,51 @@ class TestDelegation(APIBaseTest):
         assert wait.status == "cancelled"
         assert not resume.called
         assert ChatTurn.objects.filter(topic=self.topic).count() == 1
+        sibling = BoardRun.objects.create(
+            topic=self.topic, item_id=uuid4(), task_id=uuid4(), run_id=uuid4(), parent_turn=self.turn, finished=True
+        )
+        runs[sibling.run_id] = SimpleNamespace(
+            is_terminal=True, status="completed", output={}, error_message=None, id=sibling.run_id, state={}
+        )
+        with (
+            patch(
+                "products.hogs.backend.delegation.api.get_task_run", side_effect=lambda run_id, team_id: runs[run_id]
+            ),
+            patch(
+                "products.hogs.backend.delegation.api.run_task", return_value=SimpleNamespace(run_id=uuid4())
+            ) as resume,
+            patch("products.hogs.backend.chat.check_access"),
+        ):
+            reconcile_notification(sibling.pk)
+        assert (
+            "Task “Review”"
+            in resume.call_args.kwargs["validated_data"]["pending_user_message"].split(
+                "Other tasks from this request:"
+            )[1]
+        )
+        assert "was stopped by the person." in resume.call_args.kwargs["validated_data"]["pending_user_message"]
+
+        self.topic.turns.filter(finished_at=None).update(finished_at=timezone.now())
+        text = "What happened with the work?"
+        command = {"kind": "Chat", "text": text, "message_id": str(uuid4()), "task_id": str(uuid4())}
+        with (
+            patch("products.hogs.backend.chat.check_access"),
+            patch(
+                "products.hogs.backend.chat.api.run_task", return_value=SimpleNamespace(run_id=uuid4())
+            ) as start_next,
+        ):
+            result = self.client.post(
+                f"{url}/commands/",
+                {"commands": [{"id": str(uuid4()), "topic": str(self.topic_id), "command": command}]},
+                format="json",
+            )
+        assert result.json()["results"][0]["status"] == "applied"
+        assert start_next.call_count == 1
+        assert (
+            "The person stopped these child tasks:\n- Review"
+            in start_next.call_args.kwargs["validated_data"]["pending_user_message"]
+        )
+        assert self.topic.turns.last().text == text
 
     def test_automatic_notification_waits_for_active_user_turn(self) -> None:
         job = BoardRun.objects.create(

@@ -5,12 +5,13 @@ import { Button } from '@posthog/quill'
 
 import { Link } from 'lib/lemon-ui/Link'
 
-import { Fact, HogContext, hogUrl } from './hogSections'
+import type { HogFactApi, HogTopicStateApi } from './generated/api.schemas'
+import { hogUrl } from './hogSections'
 import { HogTime } from './HogTime'
 
 const channels: Record<string, string> = { 'topic chat': 'chat', topic: 'the Hog' }
 
-function factSource(fact: Fact, popover: boolean): JSX.Element {
+function factSource(fact: HogFactApi, popover: boolean): JSX.Element {
     const where = fact.provenance.source?.label || (channels[fact.provenance.via] ?? fact.provenance.via)
     return (
         <>
@@ -29,8 +30,8 @@ export function HogFactItem({
     onToggle,
     onRemove,
 }: {
-    fact: Fact
-    context: HogContext
+    fact: HogFactApi
+    context: HogTopicStateApi
     hog: string
     open: boolean
     busy: boolean
@@ -41,8 +42,8 @@ export function HogFactItem({
     const asked = source?.messages[0]?.id === source?.id && source?.messages[0]?.producer === 'User'
     const quote =
         source?.messages.find((m) => m.author === fact.provenance.author) ?? (asked ? source?.messages[0] : undefined)
-    const evidence = fact.provenance.source
-    const replaces = (context.topic.facts ?? []).filter((f) => f.superseded_by === fact.id)
+    const evidence = fact.provenance.source?.url ? fact.provenance.source : null
+    const replaces = context.topic.facts.filter((f) => f.superseded_by === fact.id)
     const sourceLink = source?.report_sources
         ? { to: hogUrl(hog, 'inbox', source.id), label: 'Open source report' }
         : source && asked
@@ -75,6 +76,7 @@ export function HogFactItem({
                 <Button
                     size="icon-sm"
                     variant="link-muted"
+                    className="HogsListRow__action"
                     aria-label="Remove fact"
                     tooltip="Remove fact"
                     data-attr="hogs-fact-remove"

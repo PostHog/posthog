@@ -1,4 +1,4 @@
-import type { Rule } from './hogSections'
+import type { HogRuleApi } from './generated/api.schemas'
 
 export type RuleDecision = 'Allow' | 'Ask' | 'Deny'
 
@@ -8,52 +8,35 @@ export interface RulePermission {
 }
 
 export interface RuleRow {
-    rule: Rule
+    rule: HogRuleApi
     permission: RulePermission | null
-    overriddenBy: Rule | null
+    overriddenBy: HogRuleApi | null
 }
 
-const decisions: readonly string[] = ['Allow', 'Ask', 'Deny']
-
-const actionNames: Record<string, string> = {
-    'start-follow-up': 'starting follow-ups',
-    'user-reply': 'replies in your inbox',
-    'topic-reply': 'replies to other Hogs',
-    'copy-change': 'copy-only changes',
-    'slack-reply': 'replies in Slack',
-    'slack-post-general': 'posts in #general',
-    'merge-pr': 'pull request merges',
+export interface EnforcedRuleRow extends RuleRow {
+    permission: RulePermission
 }
 
-export const CHECKED_ACTIONS: { kind: string; label: string }[] = [
-    { kind: 'start-follow-up', label: 'Start a follow-up task' },
-    { kind: 'user-reply', label: 'Send a reply in your inbox' },
-    { kind: 'topic-reply', label: 'Send a reply to another Hog' },
-    { kind: 'slack-reply', label: 'Send a reply in Slack' },
-    { kind: 'slack-post-general', label: 'Post in #general on Slack' },
+const decisions: readonly RuleDecision[] = ['Allow', 'Ask', 'Deny']
+
+export const RULE_ACTIONS: { kind: string; label: string; name: string }[] = [
+    { kind: 'start-follow-up', label: 'Start a follow-up task', name: 'starting follow-ups' },
+    { kind: 'user-reply', label: 'Send a reply in your inbox', name: 'replies in your inbox' },
+    { kind: 'topic-reply', label: 'Send a reply to another Hog', name: 'replies to other Hogs' },
+    { kind: 'slack-reply', label: 'Send a reply in Slack', name: 'replies in Slack' },
+    { kind: 'slack-post-general', label: 'Post in #general on Slack', name: 'posts in #general' },
+    { kind: 'github-reply', label: 'Send a reply on GitHub', name: 'replies on GitHub' },
+    { kind: 'linear-reply', label: 'Send a reply in Linear', name: 'replies in Linear' },
+    { kind: 'jira-reply', label: 'Send a reply in Jira', name: 'replies in Jira' },
+    { kind: 'gitlab-reply', label: 'Send a reply on GitLab', name: 'replies on GitLab' },
+    { kind: 'posthog-reply', label: 'Send a reply in PostHog', name: 'replies in PostHog' },
 ]
 
-export const OTHER_ACTION = 'other'
-
-export function ruleKind(action: string, text: string, id: string): string {
-    if (action !== OTHER_ACTION) {
-        return action
-    }
-    const slug = text
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '')
-        .slice(0, 80)
-        .replace(/-$/, '')
-    return slug || `rule-${id}`
-}
-
 export function actionName(kind: string): string {
-    return actionNames[kind] ?? kind.replace(/[-_]+/g, ' ').trim()
+    return RULE_ACTIONS.find((action) => action.kind === kind)?.name ?? kind.replace(/[-_]+/g, ' ').trim()
 }
 
-export function rulePermission(rule: Rule): RulePermission | null {
+export function rulePermission(rule: HogRuleApi): RulePermission | null {
     const effect = rule.effect
     if (!effect || typeof effect !== 'object' || Array.isArray(effect)) {
         return null
@@ -62,13 +45,13 @@ export function rulePermission(rule: Rule): RulePermission | null {
     if (entries.length !== 1) {
         return null
     }
-    const [decision, kind] = entries[0]
-    const known = decisions.includes(decision) && typeof kind === 'string' && kind !== ''
-    return known ? { decision: decision as RuleDecision, kind } : null
+    const [name, kind] = entries[0]
+    const decision = decisions.find((known) => known === name)
+    return decision && typeof kind === 'string' && kind !== '' ? { decision, kind } : null
 }
 
-export function ruleRows(rules: Rule[]): RuleRow[] {
-    const winners = new Map<string, Rule>()
+export function ruleRows(rules: HogRuleApi[]): RuleRow[] {
+    const winners = new Map<string, HogRuleApi>()
     const permissions = rules.map(rulePermission)
     permissions.forEach((permission, index) => {
         if (permission) {
@@ -80,4 +63,8 @@ export function ruleRows(rules: Rule[]): RuleRow[] {
         const winner = permission ? winners.get(permission.kind) : undefined
         return { rule, permission, overriddenBy: winner && winner !== rule ? winner : null }
     })
+}
+
+export function enforcedRuleRows(rules: HogRuleApi[]): EnforcedRuleRow[] {
+    return ruleRows(rules).filter((row): row is EnforcedRuleRow => row.permission !== null)
 }

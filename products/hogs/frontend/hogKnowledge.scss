@@ -120,9 +120,6 @@ button.HogsKnowledgeRow {
 .HogsKnowledgeLabel,
 .HogsSection .HogsKnowledgeLabel {
     margin: 0 0 4px;
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--muted-foreground);
 }
 
 .HogsFactConflict {
@@ -173,16 +170,32 @@ button.HogsFactConflict__fact {
 
 .HogsKnowledgeMore {
     > summary {
+        display: flex;
+        gap: 6px;
+        align-items: center;
         width: fit-content;
         padding: 4px 0;
         font-size: 12px;
-        font-weight: 500;
-        color: var(--muted-foreground);
+        font-weight: 600;
+        line-height: 18px;
+        color: var(--foreground);
+        list-style: none;
         cursor: pointer;
+
+        &::-webkit-details-marker {
+            display: none;
+        }
+
+        small {
+            font-size: 12px;
+            font-weight: 400;
+            font-variant-numeric: tabular-nums;
+            color: var(--muted-foreground);
+        }
     }
 
-    > summary:hover {
-        color: var(--foreground);
+    &[open] > summary .HogsGroupChevron {
+        transform: rotate(90deg);
     }
 
     > .HogsKnowledgeList {
@@ -473,35 +486,54 @@ a.HogsListRow__main {
         font-size: 12px;
     }
 
-    .HogsMissionBlock .HogsKnowledgeLabel {
+    .HogsMissionBlock .HogsKnowledgeLabel,
+    .HogsGoalsBlock .HogsKnowledgeLabel {
         justify-content: space-between;
     }
+}
+
+.HogsGoalCheck {
+    display: inline-flex;
+    gap: 10px;
+    align-items: center;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--muted-foreground);
+}
+
+.HogsGoalCheckNotice {
+    margin: 0 0 4px;
+    font-size: 12px;
+    color: var(--muted-foreground);
 }
 
 .HogsGoals {
     display: flex;
     flex-direction: column;
-    gap: 28px;
-    padding-top: 6px;
 }
 
 .HogsGoal {
     display: flex;
-    flex-direction: column;
-    gap: 10px;
+    gap: 12px;
+    align-items: flex-start;
+    padding-block: 14px;
+
+    & + & {
+        border-top: 1px solid var(--border);
+    }
 }
 
-.HogsGoal__line {
+.HogsGoal__body {
     display: flex;
-    flex-wrap: wrap;
-    gap: 2px 24px;
-    align-items: baseline;
-    justify-content: space-between;
+    flex: 1;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
 }
 
 .HogsGoal__main {
-    flex: 1 1 280px;
-    min-width: 0;
+    align-self: flex-start;
+    max-width: 100%;
     padding: 0;
     font-size: 14px;
     line-height: 1.45;
@@ -533,77 +565,50 @@ a.HogsListRow__main {
     }
 }
 
-.HogsGoal__readout {
-    flex-shrink: 0;
-    margin-left: auto;
+.HogsGoal__measure {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    align-items: center;
+    min-width: 0;
     font-size: 12px;
-    font-variant-numeric: tabular-nums;
     color: var(--muted-foreground);
-    white-space: nowrap;
+}
 
-    strong {
-        font-size: 14px;
-        font-weight: 600;
-        color: var(--foreground);
+.HogsGoal__insight {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+    min-width: 0;
+    max-width: 100%;
+    color: var(--foreground);
+
+    svg {
+        flex-shrink: 0;
+        width: 14px;
+        height: 14px;
+        color: var(--muted-foreground);
     }
 
-    [data-over] & {
-        color: var(--color-text-warning);
-
-        strong {
-            color: var(--color-text-warning);
-        }
+    span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
-}
 
-.HogsGoal__track {
-    width: 100%;
-    height: 14px;
-    overflow: visible;
-}
-
-.HogsGoal__rail {
-    fill: var(--border);
-}
-
-.HogsGoal__band {
-    fill: color-mix(in oklab, var(--foreground) 30%, var(--border));
-}
-
-.HogsGoal__fill {
-    fill: color-mix(in oklab, var(--foreground) 80%, transparent);
-
-    [data-over] & {
-        fill: var(--color-text-warning);
+    &:hover span {
+        text-decoration: underline;
+        text-underline-offset: 3px;
     }
 }
 
-.HogsGoal__dot {
-    fill: var(--foreground);
-    stroke: var(--scene-layout-background, var(--background));
-    stroke-width: 2px;
-
-    [data-over] & {
-        fill: var(--color-text-warning);
-    }
+.HogsGoal__remove {
+    flex-shrink: 0;
+    margin-top: -2px;
 }
 
-.HogsGoal__mark {
-    fill: color-mix(in oklab, var(--foreground) 80%, transparent);
-}
-
-.HogsGoal__suggest {
-    color: inherit;
-    text-decoration: underline;
-    text-underline-offset: 3px;
-
-    &:hover {
-        color: var(--foreground);
-    }
-}
-
-.HogsGoals__alert {
-    color: var(--color-text-warning);
+.HogsGoalForm__picker {
+    padding-left: 24px;
 }
 
 .HogsMissionBlock textarea {
@@ -786,4 +791,17 @@ a.HogsListRow__main {
     gap: 4px;
     padding-left: 18px;
     margin: 0;
+}
+
+.HogsRuleTitle {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    align-items: center;
+}
+
+@media (hover: hover) {
+    .HogsListRow:not(:hover, :focus-within) .HogsListRow__action:not([data-popup-open]) {
+        opacity: 0;
+    }
 }

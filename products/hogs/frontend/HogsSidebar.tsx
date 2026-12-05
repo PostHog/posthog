@@ -3,18 +3,10 @@ import './hogsSidebar.scss'
 
 import { useValues } from 'kea'
 import { router } from 'kea-router'
-import { KeyboardEvent, PointerEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { KeyboardEvent, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
-import {
-    IconBell,
-    IconChevronDown,
-    IconEllipsis,
-    IconFolder,
-    IconFolderOpen,
-    IconPlus,
-    IconSearch,
-} from '@posthog/icons'
+import { IconBell, IconChevronRight, IconEllipsis, IconFolder, IconPlus, IconSearch } from '@posthog/icons'
 import {
     Button,
     Credenza,
@@ -42,275 +34,32 @@ import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
+import type { HogSnapshotApi } from './generated/api.schemas'
 import { HogLoadError } from './HogLoadError'
 import { HogPortrait } from './HogPortrait'
 import { HogRowsSkeleton } from './HogRowsSkeleton'
-import { HogSection, hogContext, hogPreview, hogUrl, sectionItems, sections } from './hogSections'
+import { HogSearchMatch } from './HogSearchMatch'
+import { hogUrl } from './hogSections'
 import { HogSettings } from './HogSettings'
 import { hogsLogic } from './hogsLogic'
-import { HogSnapshot, conversation, hogWorking } from './replica'
+import { hogWorking } from './replica'
 import {
     Arrangement,
     Drop,
     SidebarSection,
     apply,
-    dropForTarget,
     membersOf,
     mergeWithPresent,
     preserveUnavailable,
-    unchanged,
     ungroup,
 } from './sidebarArrangement'
 import { useDocumentSlot } from './useHogHeaderActions'
-
-interface SidebarDrag {
-    kind: Drop['kind']
-    id: string
-    pointerId: number
-    captureTarget: Element
-    startX: number
-    startY: number
-    bounds: DOMRect
-    x: number
-    y: number
-}
-
-function dropHint(
-    list: HTMLDivElement,
-    arrangement: Arrangement,
-    { kind, id, x, y }: SidebarDrag
-): { drop: Drop; top: number } | undefined {
-    const target = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-sidebar-hog], [data-sidebar-section]')
-    if (!target || !list.contains(target)) {
-        return undefined
-    }
-
-    const bounds = target.getBoundingClientRect()
-    const fraction = (y - bounds.top) / bounds.height
-    const section = target.dataset.sidebarSection
-    const details = target.closest('details')
-    const drop = dropForTarget(
-        arrangement,
-        kind,
-        section === undefined
-            ? { kind: 'item', id: target.dataset.sidebarHog ?? '', fraction }
-            : { kind: 'section', id: section, fraction, folded: details?.open === false }
-    )
-    if (!drop || unchanged(arrangement, id, drop)) {
-        return undefined
-    }
-
-    const below = section !== undefined && drop.kind === 'item' ? drop.section !== null : fraction > 0.5
-    const bottom = drop.kind === 'section' ? (details ?? target).getBoundingClientRect().bottom : bounds.bottom
-    const edge = below ? bottom : bounds.top
-    return { drop, top: Math.max(1, edge - list.getBoundingClientRect().top + list.scrollTop) }
-}
-
-function useSidebarDrag(
-    arrangement: Arrangement,
-    onDrop: (id: string, drop: Drop) => void
-): {
-    listRef: React.RefObject<HTMLDivElement>
-    cardRef: React.RefObject<HTMLDivElement>
-    lineRef: React.RefObject<HTMLDivElement>
-    lifted: Pick<SidebarDrag, 'kind' | 'id'> | undefined
-    listHandlers: React.HTMLAttributes<HTMLDivElement>
-} {
-    const listRef = useRef<HTMLDivElement>(null)
-    const cardRef = useRef<HTMLDivElement>(null)
-    const lineRef = useRef<HTMLDivElement>(null)
-    const gesture = useRef<SidebarDrag | null>(null)
-    const suppressClick = useRef(false)
-    const [lifted, setLifted] = useState<Pick<SidebarDrag, 'kind' | 'id'>>()
-
-    const cancel = useCallback((): void => {
-        gesture.current = null
-        setLifted(undefined)
-    }, [])
-
-    useEffect(() => {
-        const onKeyDown = (event: globalThis.KeyboardEvent): void => {
-            if (event.key === 'Escape' && gesture.current) {
-                event.preventDefault()
-                event.stopPropagation()
-                cancel()
-            }
-        }
-        window.addEventListener('keydown', onKeyDown, true)
-        window.addEventListener('blur', cancel)
-        return () => {
-            window.removeEventListener('keydown', onKeyDown, true)
-            window.removeEventListener('blur', cancel)
-        }
-    }, [cancel])
-
-    const updateLifted = useCallback(
-        (pointer: SidebarDrag, list: HTMLDivElement): void => {
-            const card = cardRef.current
-            const line = lineRef.current
-            if (!card || !line) {
-                return
-            }
-            const { bounds, x, y } = pointer
-            card.style.width = `${Math.min(bounds.width, 240)}px`
-            card.style.transform = `translate3d(${x + 12}px, ${y + 10}px, 0)`
-
-            const hint = dropHint(list, arrangement, pointer)
-            line.hidden = !hint
-            if (hint) {
-                line.style.top = `${hint.top}px`
-            }
-        },
-        [arrangement]
-    )
-
-    useLayoutEffect(() => {
-        if (lifted && gesture.current && listRef.current) {
-            updateLifted(gesture.current, listRef.current)
-        }
-    }, [lifted, updateLifted])
-
-    const dragging = !!lifted
-    useEffect(() => {
-        if (!dragging) {
-            return
-        }
-        let frame: number
-        const scroll = (): void => {
-            const list = listRef.current
-            const pointer = gesture.current
-            if (!list || !pointer) {
-                return
-            }
-            if (!pointer.captureTarget.hasPointerCapture(pointer.pointerId)) {
-                cancel()
-                return
-            }
-            const { top, bottom, left, right } = list.getBoundingClientRect()
-            const { x, y } = pointer
-            if (x >= left && x <= right && y >= top && y <= bottom) {
-                const edge = 36
-                const up = Math.max(0, edge - (y - top)) / edge
-                const down = Math.max(0, edge - (bottom - y)) / edge
-                const step = Math.round((down - up) * 16)
-                if (step) {
-                    const before = list.scrollTop
-                    list.scrollTop += step
-                    if (list.scrollTop !== before) {
-                        updateLifted(pointer, list)
-                    }
-                }
-            }
-            frame = requestAnimationFrame(scroll)
-        }
-        frame = requestAnimationFrame(scroll)
-        return () => cancelAnimationFrame(frame)
-    }, [cancel, dragging, updateLifted])
-
-    const onPointerDown = (event: PointerEvent<HTMLDivElement>): void => {
-        const previous = gesture.current
-        if (!event.isPrimary || event.button !== 0 || previous?.captureTarget.hasPointerCapture(previous.pointerId)) {
-            return
-        }
-        if (previous) {
-            cancel()
-        }
-        suppressClick.current = false
-        const target = event.target
-        if (
-            !(target instanceof Element) ||
-            target.closest('button') ||
-            event.metaKey ||
-            event.ctrlKey ||
-            event.shiftKey
-        ) {
-            return
-        }
-        const row = target.closest<HTMLElement>('[data-sidebar-hog], [data-sidebar-section]')
-        const id = row?.dataset.sidebarHog ?? row?.dataset.sidebarSection
-        if (!row || id === undefined || !event.currentTarget.contains(row)) {
-            return
-        }
-        target.setPointerCapture(event.pointerId)
-        gesture.current = {
-            kind: row.dataset.sidebarHog === undefined ? 'section' : 'item',
-            id,
-            pointerId: event.pointerId,
-            captureTarget: target,
-            startX: event.clientX,
-            startY: event.clientY,
-            bounds: row.getBoundingClientRect(),
-            x: event.clientX,
-            y: event.clientY,
-        }
-    }
-
-    return {
-        listRef,
-        cardRef,
-        lineRef,
-        lifted,
-        listHandlers: {
-            onPointerDownCapture: onPointerDown,
-            onPointerMove: (event) => {
-                const pointer = gesture.current
-                if (!pointer || pointer.pointerId !== event.pointerId) {
-                    return
-                }
-                pointer.x = event.clientX
-                pointer.y = event.clientY
-                if (suppressClick.current) {
-                    updateLifted(pointer, event.currentTarget)
-                } else if (Math.hypot(pointer.x - pointer.startX, pointer.y - pointer.startY) >= 4) {
-                    suppressClick.current = true
-                    setLifted({ kind: pointer.kind, id: pointer.id })
-                }
-            },
-            onPointerUp: (event) => {
-                const pointer = gesture.current
-                if (!pointer || pointer.pointerId !== event.pointerId) {
-                    return
-                }
-                const hint =
-                    suppressClick.current &&
-                    dropHint(event.currentTarget, arrangement, { ...pointer, x: event.clientX, y: event.clientY })
-                cancel()
-                if (hint) {
-                    onDrop(pointer.id, hint.drop)
-                }
-            },
-            onPointerCancel: (event) => {
-                if (event.pointerId === gesture.current?.pointerId) {
-                    cancel()
-                }
-            },
-            onLostPointerCapture: (event) => {
-                if (event.pointerId === gesture.current?.pointerId) {
-                    cancel()
-                }
-            },
-            onClickCapture: (event) => {
-                if (suppressClick.current && event.detail > 0) {
-                    event.preventDefault()
-                    event.stopPropagation()
-                }
-            },
-            onDragStartCapture: (event) => {
-                if (gesture.current) {
-                    event.preventDefault()
-                }
-            },
-            onScroll: (event) => {
-                if (gesture.current && suppressClick.current) {
-                    updateLifted(gesture.current, event.currentTarget)
-                }
-            },
-        },
-    }
-}
+import { useSidebarDrag } from './useSidebarDrag'
 
 function SidebarContents({ project, user }: { project: number; user: string }): JSX.Element {
-    const { hogs, archivedHogs, error } = useValues(hogsLogic({ project }))
+    const { hogs, archivedHogs, error, previews, sortedHogIds, needsCounts, needsTotal, searchEntries } = useValues(
+        hogsLogic({ project })
+    )
     const { location } = useValues(router)
     const [folders, setFolders] = useLocalStorage<SidebarSection[]>(`hogs.folders.${user}.${project}`, [])
     const [looseOrder, setLooseOrder] = useLocalStorage<string[]>(`hogs.loose.${user}.${project}`, [])
@@ -345,27 +94,7 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
             }
         }
     }
-    const previews = useMemo(
-        () =>
-            Object.fromEntries(
-                [...Object.values(hogs ?? {}), ...Object.values(archivedHogs)].map((snapshot) => [
-                    snapshot.state.topic.id,
-                    hogPreview(snapshot),
-                ])
-            ),
-        [hogs, archivedHogs]
-    )
-    const present = useMemo(
-        () =>
-            Object.values(hogs ?? {})
-                .sort(
-                    (a, b) =>
-                        (previews[b.state.topic.id]?.at ?? '').localeCompare(previews[a.state.topic.id]?.at ?? '') ||
-                        a.state.topic.name.localeCompare(b.state.topic.name)
-                )
-                .map((hog) => hog.state.topic.id),
-        [hogs, previews]
-    )
+    const present = sortedHogIds
     const stored = useMemo(
         () => ({
             loose: Array.isArray(looseOrder) ? looseOrder.filter((id) => typeof id === 'string') : [],
@@ -381,11 +110,8 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
         [folders, looseOrder]
     )
     const arrangement = useMemo(() => mergeWithPresent(stored, present), [stored, present])
-    const snapshot = (id: string): HogSnapshot | undefined => hogs?.[id] ?? archivedHogs[id]
-    const needsCount = Object.values(hogs ?? {}).reduce(
-        (total, entry) => total + sectionItems(hogContext(entry), 'needs').length,
-        0
-    )
+    const snapshot = (id: string): HogSnapshotApi | undefined => hogs?.[id] ?? archivedHogs[id]
+    const needsCount = needsTotal
     const homeArea = new URLSearchParams(location.search).get('area')
     const onNeeds = location.pathname.endsWith('/hogs') && (!homeArea || homeArea === 'needs')
     const saveArrangement = (next: Arrangement): void => {
@@ -401,13 +127,17 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
     const liftedSection =
         lifted?.kind === 'section' ? arrangement.sections.find(({ id }) => id === lifted.id) : undefined
 
+    const showLifted = !!lifted && (!!liftedHog || !!liftedSection)
+    const settingsSnapshot = settings ? snapshot(settings) : undefined
+    const archivedCount = Object.keys(archivedHogs).length
+
     const moveToSection = (hog: string, section: string | null): void => {
         const members = membersOf(arrangement, section)
         if (members) {
             drop(hog, { kind: 'item', section, index: members.length })
         }
     }
-    const row = (entry: HogSnapshot, position?: { section: string | null; index: number }): JSX.Element => {
+    const row = (entry: HogSnapshotApi, position?: { section: string | null; index: number }): JSX.Element => {
         const { topic } = entry.state
         const preview = previews[topic.id]
         const at = preview?.at ? new Date(preview.at) : null
@@ -419,6 +149,7 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
         const current = location.pathname.endsWith('/hogs/' + topic.id)
         const working = hogWorking(entry)
         const memberCount = position ? (membersOf(arrangement, position.section)?.length ?? 0) : 0
+        const needsYou = (needsCounts[topic.id] ?? 0) > 0
         return (
             <div
                 key={topic.id}
@@ -430,9 +161,7 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
                 <Link to={hogUrl(topic.id)} aria-current={current ? 'page' : undefined}>
                     <span className="HogsSidebar__portrait">
                         <HogPortrait topic={topic} size={34} />
-                        {sectionItems(hogContext(entry), 'needs').length > 0 && (
-                            <span className="HogsSidebar__dot" title="Needs you" />
-                        )}
+                        {needsYou && <span className="HogsSidebar__dot" title="Needs you" />}
                     </span>
                     <span>
                         <span className="HogsSidebar__rowTitle">
@@ -547,9 +276,10 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
                 data-sidebar-section={id}
                 data-lifted={lifted?.kind === 'section' && lifted.id === id ? true : undefined}
             >
-                <IconFolder className="HogsSidebar__folderClosed" />
-                <IconFolderOpen className="HogsSidebar__folderOpen" />
-                <span>{name}</span>
+                <IconChevronRight className="HogsSidebar__chevron" />
+                <span>
+                    {name} <small>{members.filter((member) => hogs?.[member]).length}</small>
+                </span>
                 <DropdownMenu>
                     <DropdownMenuTrigger
                         render={
@@ -580,48 +310,18 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
                         </DropdownMenuItem>
                     </DropdownMenuContent>
                 </DropdownMenu>
-                <IconChevronDown />
             </summary>
             {rows(members, id)}
         </details>
     )
-    const results: { key: string; label: string; context: string; url: string }[] = []
-    if (query.trim()) {
-        const match = (s: string): boolean => s.toLowerCase().includes(query.trim().toLowerCase())
-        const active = Object.values(hogs ?? {}).sort(
-            (a, b) =>
-                (previews[b.state.topic.id]?.at ?? '').localeCompare(previews[a.state.topic.id]?.at ?? '') ||
-                a.state.topic.name.localeCompare(b.state.topic.name)
-        )
-        for (const entry of active) {
-            const { topic } = entry.state
-            if (match(topic.name) || match(topic.mission)) {
-                results.push({ key: topic.id, label: topic.name, context: 'Hog', url: hogUrl(topic.id) })
-            }
-            for (const section of Object.keys(sections) as Exclude<HogSection, 'chat'>[]) {
-                for (const item of sectionItems(hogContext(entry), section)) {
-                    if (item.label && match(item.label)) {
-                        results.push({
-                            key: topic.id + section + item.id,
-                            label: item.label,
-                            context: topic.name + ' · ' + sections[section],
-                            url: hogUrl(topic.id, section, item.id),
-                        })
-                    }
-                }
-            }
-            for (const message of conversation(entry)) {
-                if (match(message.text)) {
-                    results.push({
-                        key: topic.id + message.id,
-                        label: message.text,
-                        context: topic.name + ' · Chat',
-                        url: hogUrl(topic.id, 'chat', message.id),
-                    })
-                }
-            }
-        }
-    }
+    const search = query.trim().toLowerCase()
+    const results = useMemo(
+        () =>
+            search
+                ? searchEntries.filter((entry) => entry.texts.some((text) => text.toLowerCase().includes(search)))
+                : [],
+        [search, searchEntries]
+    )
     const paneActions = useDocumentSlot('hogs-pane-actions')
     const tools = (
         <>
@@ -670,9 +370,7 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
                     </DropdownMenuItem>
                     <DropdownMenuItem onClick={() => router.actions.push(urls.hogs() + '?area=archived')}>
                         Archived Hogs
-                        {Object.keys(archivedHogs).length > 0 && (
-                            <span className="ml-auto text-muted">{Object.keys(archivedHogs).length}</span>
-                        )}
+                        {archivedCount > 0 && <span className="ml-auto text-muted">{archivedCount}</span>}
                     </DropdownMenuItem>
                 </DropdownMenuContent>
             </DropdownMenu>
@@ -702,12 +400,29 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
                         onKeyDown={(e) => stepResults(e, document.activeElement)}
                     >
                         {results.length ? (
-                            results.slice(0, 60).map((result) => (
-                                <Link key={result.key} to={result.url} onClick={() => setQuery('')}>
-                                    <strong>{stripMarkdown(result.label)}</strong>
-                                    <small>{result.context}</small>
-                                </Link>
-                            ))
+                            results.slice(0, 60).map((result) => {
+                                const owner = hogs?.[result.hog]?.state.topic
+                                return (
+                                    <div key={result.key} className="HogsSidebar__row">
+                                        <Link to={result.url} onClick={() => setQuery('')}>
+                                            {owner && (
+                                                <span className="HogsSidebar__portrait">
+                                                    <HogPortrait topic={owner} size={34} />
+                                                </span>
+                                            )}
+                                            <span>
+                                                <strong>
+                                                    <HogSearchMatch
+                                                        text={stripMarkdown(result.label)}
+                                                        query={query.trim()}
+                                                    />
+                                                </strong>
+                                                <small>{result.context}</small>
+                                            </span>
+                                        </Link>
+                                    </div>
+                                )
+                            })
                         ) : (
                             <p>No matches</p>
                         )}
@@ -721,7 +436,7 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
                 )}
                 {lifted && <div ref={lineRef} aria-hidden hidden className="HogsSidebar__dropLine" />}
             </div>
-            {lifted && (liftedHog || liftedSection) && (
+            {showLifted && (
                 <div ref={cardRef} aria-hidden className="HogsSidebar__lifted">
                     {liftedHog ? <HogPortrait topic={liftedHog} size={34} /> : <IconFolder />}
                     <span>{liftedHog?.name ?? liftedSection?.name}</span>
@@ -790,9 +505,9 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
                     </CredenzaContent>
                 </Credenza>
             )}
-            {settings && snapshot(settings) && (
+            {settingsSnapshot && (
                 <HogSettings
-                    snapshot={snapshot(settings)!}
+                    snapshot={settingsSnapshot}
                     project={project}
                     onClose={() => setSettings(undefined)}
                     onLeave={() => {

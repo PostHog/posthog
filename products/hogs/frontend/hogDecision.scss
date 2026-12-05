@@ -101,6 +101,26 @@
         cursor: default;
         opacity: 0.6;
     }
+
+    &[data-primary] {
+        color: var(--primary-foreground);
+        background: var(--primary);
+        border-color: var(--primary);
+
+        small,
+        > svg {
+            color: color-mix(in oklab, var(--primary-foreground) 82%, transparent);
+        }
+    }
+
+    &[data-primary]:hover:not(:disabled) {
+        background: color-mix(in oklab, var(--primary) 90%, var(--foreground));
+        border-color: color-mix(in oklab, var(--primary) 90%, var(--foreground));
+
+        > svg {
+            color: var(--primary-foreground);
+        }
+    }
 }
 
 .HogsDecision__always {

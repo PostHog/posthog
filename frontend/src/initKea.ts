@@ -217,6 +217,21 @@ const ERROR_FILTER_ALLOW_LIST_BY_LOGIC_PATH: Record<string, string> = {
     // The logic toasts every failure itself, including network errors that have no HTTP status
     setIssueSummariesEnabled:
         'products.error_tracking.scenes.ErrorTrackingConfigurationScene.ai_features.aiFeaturesSettingsLogic',
+    loadHogFiles: 'products.hogs.hogFilesLogic',
+    loadHogFileContent: 'products.hogs.hogFileContentLogic',
+    loadHogModels: 'products.hogs.hogModelsLogic',
+    loadHogModelCatalog: 'products.hogs.hogModelCatalogLogic',
+    loadHogRuns: 'products.hogs.hogRunsLogic',
+    loadTurnWork: 'products.hogs.hogTurnWorkLogic',
+    loadRoutineDetails: 'products.hogs.hogRoutineLogic',
+    loadRoutineFlow: 'products.hogs.hogRoutineLogic',
+    loadRoutineConnectors: 'products.hogs.hogRoutineLogic',
+    loadRoutineFiles: 'products.hogs.hogRoutineLogic',
+    loadRoutineHistory: 'products.hogs.hogRoutineLogic',
+    loadSourceScopes: 'products.hogs.hogSourceScopesLogic',
+    loadPostHogSources: 'products.hogs.hogSourceSearchLogic',
+    loadGitHubSources: 'products.hogs.hogSourceSearchLogic',
+    loadRemoteSources: 'products.hogs.hogSourceSearchLogic',
 }
 
 // A keyed logic's path ends with its key, so match the owner path as a prefix.

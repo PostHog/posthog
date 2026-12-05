@@ -1,3 +1,5 @@
+import './hogChat.scss'
+import './hogResources.scss'
 import './hogsWorkspace.scss'
 
 import { Skeleton } from '@posthog/quill'
@@ -5,25 +7,70 @@ import { Skeleton } from '@posthog/quill'
 import { HogFileTreeSkeleton } from './HogFileTreeSkeleton'
 import { HogListSkeleton } from './HogListSkeleton'
 import type { HogSection } from './hogSections'
+import { HogSectionSkeleton, type HogSkeletonShape } from './HogSectionSkeleton'
 import { HogTranscriptSkeleton } from './HogTranscriptSkeleton'
 
+const shapes: Partial<Record<HogSection, HogSkeletonShape>> = {
+    needs: 'needs',
+    inbox: 'inbox',
+    facts: 'facts',
+    rules: 'rules',
+    sources: 'sources',
+    mission: 'mission',
+    routines: 'routines',
+}
+
+function FilePreviewSkeleton(): JSX.Element {
+    return (
+        <div className="HogsFiles">
+            <div className="HogsFiles__layout">
+                <nav className="HogsFiles__tree">
+                    <HogFileTreeSkeleton />
+                </nav>
+                <section className="HogsFiles__preview">
+                    <header className="HogsFiles__previewHead">
+                        <Skeleton className="HogsDeskSkeleton__name" />
+                    </header>
+                    <div className="HogsFiles__previewBody">
+                        <HogSectionSkeleton shape="file" label="Loading file" />
+                    </div>
+                    <div className="HogsSectionComposer HogsChatComposer">
+                        <Skeleton className="HogsDeskSkeleton__composer" />
+                    </div>
+                </section>
+            </div>
+        </div>
+    )
+}
+
 function PageSkeleton({ section, item }: { section: Exclude<HogSection, 'chat'>; item?: string }): JSX.Element {
-    const taskOpen = (section === 'tasks' || section === 'needs') && !!item && !item.startsWith('new')
-    const composer = section !== 'needs' || !!item
+    const creating = !!item && item.startsWith('new')
+    const taskOpen = (section === 'tasks' || section === 'needs') && !!item && !creating
+    const filePreview = section === 'files' && !!item && !item.endsWith('/')
+    const composer = (section !== 'needs' || !!item) && !creating && !filePreview
+    const shape = shapes[section]
     return (
         <>
             <div className="HogsDesk__page">
-                {taskOpen ? (
+                {creating ? (
+                    <HogSectionSkeleton shape="form" label="Loading form" />
+                ) : taskOpen ? (
                     <HogTranscriptSkeleton label="Loading task" />
+                ) : filePreview ? (
+                    <FilePreviewSkeleton />
                 ) : section === 'files' ? (
                     <HogFileTreeSkeleton />
+                ) : section === 'routines' && item ? (
+                    <HogSectionSkeleton shape="routine" label="Loading routine" />
+                ) : shape ? (
+                    <HogSectionSkeleton shape={shape} label="Loading section" />
                 ) : (
                     <HogListSkeleton label="Loading section" />
                 )}
             </div>
             {composer && (
                 <div className="HogsDesk__composer">
-                    <div className="HogsSectionComposer">
+                    <div className="HogsSectionComposer HogsChatComposer">
                         <Skeleton className="HogsDeskSkeleton__composer" />
                     </div>
                 </div>

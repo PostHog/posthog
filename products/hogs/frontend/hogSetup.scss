@@ -1,0 +1,207 @@
+.HogsSetup {
+    margin-top: 14px;
+}
+
+.HogsSetup__groups {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+}
+
+.HogsSetup__group {
+    min-width: 0;
+    padding: 0;
+    margin: 0;
+    border: 0;
+
+    legend {
+        display: flex;
+        gap: 6px;
+        align-items: baseline;
+        padding: 0;
+        margin-bottom: 8px;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--foreground);
+    }
+
+    legend small {
+        font-size: 12px;
+        font-weight: 400;
+        font-variant-numeric: tabular-nums;
+        color: var(--muted-foreground);
+    }
+
+    ul {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 0;
+        margin: 0;
+        list-style: none;
+    }
+}
+
+.HogsSetup__item {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+
+    > [data-slot='checkbox'] {
+        margin-top: 2px;
+    }
+}
+
+.HogsSetup__text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+
+.HogsSetup__label {
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 1.45;
+    color: var(--foreground);
+    cursor: pointer;
+}
+
+.HogsSetup__detail {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    align-items: flex-start;
+    min-width: 0;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--muted-foreground);
+}
+
+.HogsSetup__link {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+    max-width: 100%;
+    color: inherit;
+
+    > svg,
+    > .HogsSourceIcon {
+        flex-shrink: 0;
+        width: 14px;
+        height: 14px;
+    }
+
+    > .HogsSourceIcon svg {
+        width: 14px;
+        height: 14px;
+    }
+
+    > span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+}
+
+.HogsSetup__goalMeta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    align-items: center;
+    min-width: 0;
+}
+
+.HogsSetup__direction {
+    display: inline-flex;
+    gap: 4px;
+    align-items: center;
+
+    > svg {
+        flex-shrink: 0;
+        width: 14px;
+        height: 14px;
+    }
+}
+
+a.HogsSetup__link:hover > span {
+    color: var(--foreground);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+
+.HogsSetup__clamp {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+
+    &[data-lines='2'] {
+        -webkit-line-clamp: 2;
+    }
+
+    &[data-open] {
+        display: block;
+        overflow: visible;
+        -webkit-line-clamp: unset;
+    }
+}
+
+.HogsSetup__more {
+    align-self: flex-start;
+    font-size: 12px;
+}
+
+.HogsSetup__empty {
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted-foreground);
+}
+
+.HogsSetup__footer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.HogsSetup__note {
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+.HogsSetup__actions {
+    display: flex;
+    gap: 8px;
+    margin-left: auto;
+}
+
+.HogsSetupDone {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    margin-top: 10px;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--muted-foreground);
+
+    > svg {
+        flex-shrink: 0;
+        width: 16px;
+        height: 16px;
+        margin-top: 2px;
+    }
+
+    &[data-approved] > svg {
+        color: var(--color-text-success);
+    }
+}
+
+.HogsSetupDone__link {
+    color: var(--foreground);
+    text-decoration: underline;
+    text-decoration-color: var(--muted-foreground);
+    text-underline-offset: 3px;
+}

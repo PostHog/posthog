@@ -18,22 +18,12 @@ from posthog.models.integration.model import Integration
 from posthog.models.integration.slack import SlackIntegration
 
 from products.hogs.backend.facade.contracts import ServerSearch, SourceCandidate, SourceProvider, SourceServer
+from products.hogs.backend.knowledge import POSTHOG_KINDS
 from products.hogs.backend.replication import apply_command
 from products.hogs.backend.scouts import bound_topic
 from products.mcp_store.backend.facade import api as mcp_store
 from products.mcp_store.backend.facade.contracts import ConnectorCallOutcome, ConnectorTool
 
-POSTHOG_KINDS = {
-    "dashboard": "dashboard",
-    "insight": "insight",
-    "feature_flag": "flag",
-    "experiment": "experiment",
-    "cohort": "cohort",
-    "survey": "survey",
-    "notebook": "notebook",
-    "action": "action",
-    "event_definition": "event",
-}
 LIST_LIMIT = 2000
 PROVIDER_NAMES = {"slack": "Slack", "linear": "Linear", "jira": "Jira", "gitlab": "GitLab"}
 
@@ -45,7 +35,13 @@ class ProviderUnavailable(APIException):
 
 def _label(result: dict) -> str:
     fields = result.get("extra_fields") or {}
-    return str(fields.get("name") or fields.get("title") or fields.get("key") or result["result_id"])
+    return str(
+        fields.get("name")
+        or fields.get("derived_name")
+        or fields.get("title")
+        or fields.get("key")
+        or result["result_id"]
+    )
 
 
 def _detail(result: dict) -> str:
@@ -151,6 +147,7 @@ def add_topic_source(
         uuid5(topic.pk, f"source-command:{connection}:{kind}:{key}"),
         topic.pk,
         {"kind": "AddContextSource", "source": source, "by_agent": True},
+        verify_replay=False,
     )
     return SourceCandidate(connection=connection, kind=kind, key=key, label=label)
 

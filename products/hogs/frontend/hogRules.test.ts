@@ -1,7 +1,13 @@
+import type { HogRuleApi } from './generated/api.schemas'
 import { ruleRows } from './hogRules'
-import type { Rule } from './hogSections'
 
-const rule = (id: string, effect: unknown): Rule => ({ id, text: id, created_at: '2026-12-01T00:00:00Z', effect })
+const rule = (id: string, effect: unknown): HogRuleApi => ({
+    id,
+    text: id,
+    created_at: '2026-12-01T00:00:00Z',
+    from_task: null,
+    effect: effect as HogRuleApi['effect'],
+})
 
 describe('ruleRows', () => {
     test.each([

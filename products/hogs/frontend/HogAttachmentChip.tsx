@@ -1,3 +1,5 @@
+import './hogChat.scss'
+
 import { IconDocument } from '@posthog/icons'
 import { Chip, ChipClose } from '@posthog/quill'
 

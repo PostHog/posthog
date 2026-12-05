@@ -1,6 +1,6 @@
 from typing import Any
 
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import APIException, ValidationError
 
 ALREADY_DONE = "This change was already made. Reload to see it."
 CHANGED = "This item changed since you opened it. Reload and try again."
@@ -16,7 +16,7 @@ def lookup(items: list[dict], item_id: str, noun: str) -> dict:
     raise ValidationError(f"This {_NOUNS.get(noun, noun)} no longer exists. Reload and try again.")
 
 
-def error_text(error: ValidationError) -> str:
+def error_text(error: APIException) -> str:
     def flatten(detail: Any) -> list[str]:
         if isinstance(detail, dict):
             return [text for value in detail.values() for text in flatten(value)]

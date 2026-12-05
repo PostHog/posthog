@@ -3,9 +3,8 @@ import { useState } from 'react'
 import { IconStopFilled } from '@posthog/icons'
 import { Button, Spinner } from '@posthog/quill'
 
-import api from 'lib/api'
-
-import { failureMessage, replicaUrl } from './replica'
+import { hogsV1StopThread } from './generated/api'
+import { failureMessage } from './replica'
 
 export function HogChatRun({
     project,
@@ -34,9 +33,7 @@ export function HogChatRun({
                     setStopping(true)
                     setError('')
                     try {
-                        await api.create(
-                            `${replicaUrl(project)}/topics/${encodeURIComponent(hog)}/threads/${encodeURIComponent(thread)}/stop/`
-                        )
+                        await hogsV1StopThread(String(project), encodeURIComponent(hog), encodeURIComponent(thread))
                         refresh()
                     } catch (failure) {
                         setError(failureMessage(failure, 'Could not stop the answer. Try again.'))

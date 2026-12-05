@@ -101,6 +101,10 @@ export function readHogFile(path: string, text: string): FileData {
     }
 }
 
+export function hogFilePath(path: string): string {
+    return path.split('/').map(encodeURIComponent).join('/')
+}
+
 export function hogFileRevision(value: string | null): string | null {
     return value !== null && /^[1-9]\d*$/.test(value) ? value : null
 }

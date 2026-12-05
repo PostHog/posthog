@@ -1,3 +1,5 @@
+import './hogsWorkspace.scss'
+
 import { useValues } from 'kea'
 
 import { hogsLogic } from './hogsLogic'

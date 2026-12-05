@@ -32,6 +32,7 @@ class CommandReceipt(models.Model):
     topic = models.ForeignKey(Topic, on_delete=models.CASCADE, related_name="receipts")
     command_id = models.UUIDField()
     revision = models.PositiveBigIntegerField()
+    fingerprint = models.CharField(max_length=64, null=True)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["topic", "command_id"], name="hogs_unique_topic_command")]
@@ -74,6 +75,7 @@ class BoardRun(models.Model):
     task_id = models.UUIDField()
     run_id = models.UUIDField(unique=True)
     finished = models.BooleanField(default=False)
+    cancel_requested_at = models.DateTimeField(null=True)
     parent_turn = models.ForeignKey(ChatTurn, on_delete=models.SET_NULL, null=True, related_name="children")
     request_id = models.UUIDField(null=True)
     notified = models.BooleanField(default=False, db_default=False)

@@ -1,6 +1,8 @@
 import api, { getCookie } from 'lib/api'
 
-import { HogNotice, replicaUrl, submitCommand } from './replica'
+import { getHogsV1FileReadUrl, getHogsV1FileWriteUrl, hogsV1Files } from './generated/api'
+import { hogFilePath } from './hogFileData'
+import { HogNotice, submitCommand } from './replica'
 
 export interface ChatAttachment {
     path: string
@@ -9,12 +11,8 @@ export interface ChatAttachment {
     uploaded?: boolean
 }
 
-function topicFiles(project: number, hog: string): string {
-    return `/${replicaUrl(project)}/topics/${encodeURIComponent(hog)}/files/`
-}
-
 function fileUrl(project: number, hog: string, path: string): string {
-    return topicFiles(project, hog) + path.split('/').map(encodeURIComponent).join('/') + '/'
+    return getHogsV1FileReadUrl(String(project), encodeURIComponent(hog), hogFilePath(path))
 }
 
 export async function chatAttachment(path: string, response: Response): Promise<ChatAttachment> {
@@ -78,7 +76,7 @@ export function deleteChatUpload(project: number, hog: string, path: string): Pr
 }
 
 export function listChatFiles(project: number, hog: string): Promise<string[]> {
-    return api.get(topicFiles(project, hog))
+    return hogsV1Files(String(project), encodeURIComponent(hog))
 }
 
 export async function attachExisting(project: number, hog: string, path: string): Promise<ChatAttachment> {
@@ -101,7 +99,7 @@ export async function uploadChatFile(project: number, hog: string, file: File): 
         name = dot > 0 ? `${file.name.slice(0, dot)} (${i})${file.name.slice(dot)}` : `${file.name} (${i})`
     }
     const path = `uploads/${name}`
-    const response = await fetch(topicFiles(project, hog) + 'uploads/' + encodeURIComponent(name) + '/', {
+    const response = await fetch(getHogsV1FileWriteUrl(String(project), encodeURIComponent(hog), hogFilePath(path)), {
         method: 'PUT',
         headers: {
             'Content-Type': 'application/octet-stream',

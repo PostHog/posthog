@@ -7,21 +7,23 @@ import { IconArrowUpRight, IconChevronDown, IconChevronRight, IconListCheck } fr
 import { Link } from 'lib/lemon-ui/Link'
 import { stripMarkdown } from 'lib/utils/markdown'
 
+import type { HogTaskApi, HogTopicStateApi } from './generated/api.schemas'
 import { hogUrl } from './hogSections'
 import { type HogTaskState, HogTaskMark } from './HogTaskMark'
-import { heldOutcome, type WorkState } from './hogWorkState'
-import type { HogSnapshot } from './replica'
+import { heldOutcome, stoppedToTodo } from './hogWorkState'
 
-export type ChatTask = NonNullable<HogSnapshot['state']['tasks']>[number]
-type TaskHistory = Pick<WorkState, 'activity' | 'history'>
+type TaskHistory = Pick<HogTopicStateApi, 'activity' | 'history'>
 
 const heldStatus = { failed: 'Failed', stopped: 'Stopped', waiting: undefined }
 
-function taskStatus(task: ChatTask, live: ReadonlySet<string>, state: TaskHistory | undefined): string {
+function taskStatus(task: HogTaskApi, live: ReadonlySet<string>, state: TaskHistory | undefined): string {
     const ranByAgent = task.column === 'NeedsYou' && !task.review_before_start && task.assignment !== 'Human'
     const held = ranByAgent && state ? heldStatus[heldOutcome(state, task)] : undefined
     if (held) {
         return held
+    }
+    if (state && stoppedToTodo(state, task)) {
+        return 'Stopped'
     }
     if (task.column === 'InProgress') {
         return live.has(task.id) ? 'Working' : 'In progress'
@@ -29,7 +31,7 @@ function taskStatus(task: ChatTask, live: ReadonlySet<string>, state: TaskHistor
     return { Todo: 'Queued', NeedsYou: 'Needs you', Done: 'Done' }[task.column] ?? task.column
 }
 
-function detail(task: ChatTask, status: string): string {
+function detail(task: HogTaskApi, status: string): string {
     if (status === 'Stopped') {
         return 'You stopped this task'
     }
@@ -52,7 +54,7 @@ function detail(task: ChatTask, status: string): string {
     return status === 'Working' ? task.worker || status : status
 }
 
-function elapsed(task: ChatTask, status: string): string {
+function elapsed(task: HogTaskApi, status: string): string {
     if (!task.created_at || task.column === 'Todo') {
         return ''
     }
@@ -84,7 +86,7 @@ export function HogChatTasks({
     state,
 }: {
     hog: string
-    tasks: ChatTask[]
+    tasks: HogTaskApi[]
     live: ReadonlySet<string>
     state: TaskHistory | undefined
 }): JSX.Element {

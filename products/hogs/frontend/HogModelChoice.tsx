@@ -1,3 +1,5 @@
+import './hogChat.scss'
+
 import { useValues } from 'kea'
 
 import { Button, Skeleton } from '@posthog/quill'

@@ -1,8 +1,8 @@
 import { stripMarkdown } from 'lib/utils/markdown'
 
-import type { ChatTask } from './HogChatTasks'
-import { hogContext, type HogSection } from './hogSections'
-import { type conversation, type HogSnapshot } from './replica'
+import type { HogSnapshotApi, HogTaskApi } from './generated/api.schemas'
+import type { HogSection } from './hogSections'
+import type { conversation } from './replica'
 
 export interface ChatReference {
     label?: string
@@ -10,7 +10,7 @@ export interface ChatReference {
     text: string
     section?: HogSection
     item?: string
-    task?: ChatTask
+    task?: HogTaskApi
 }
 
 function withoutFinalPeriod(text: string): string {
@@ -22,7 +22,7 @@ function unquoted(text: string): string {
 }
 
 export function chatReferences(
-    snapshot: HogSnapshot,
+    snapshot: HogSnapshotApi,
     messages: ReturnType<typeof conversation>
 ): Map<string, ChatReference[]> {
     const references = new Map<string, ChatReference[]>()
@@ -122,7 +122,7 @@ export function chatReferences(
                 : undefined
             const goal =
                 created?.[1] === 'Added the goal' &&
-                hogContext(snapshot).topic.goals?.find(
+                snapshot.state.topic.goals.find(
                     (g) => g.text === description || withoutFinalPeriod(stripMarkdown(g.text)) === fullText
                 )
             const short = fullText.length > 78 ? fullText.slice(0, 76).replace(/\s+\S*$/, '') + '…' : fullText

@@ -1,22 +1,10 @@
 import './hogChat.scss'
-import './chatResources.scss'
 
 import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 import { useEffect, useRef, useState } from 'react'
 
-import {
-    IconStopFilled,
-    IconMessage,
-    IconTarget,
-    IconLightBulb,
-    IconShield,
-    IconListCheck,
-    IconRewind,
-    IconDirectedGraph,
-    IconCheck,
-    IconBell,
-} from '@posthog/icons'
+import { IconArrowRight, IconBell, IconInfo, IconMessage, IconStopFilled } from '@posthog/icons'
 import {
     Button,
     Callout,
@@ -28,6 +16,7 @@ import {
     CalloutTitle,
     ChatMessageFooter,
     ChatMessageScroller,
+    ChatMessageScrollerButton,
     ChatMessageScrollerContent,
     ChatMessageScrollerItem,
     ChatMessageScrollerProvider,
@@ -50,75 +39,33 @@ import {
 
 import { ChatAttachment } from './ChatAttachment'
 import { ChatUserText, splitUserText, useChatMarkdown } from './chatMarkdown'
-import { chatReferences, type ChatReference } from './chatReferences'
+import { chatReferences } from './chatReferences'
+import { ChatResources } from './ChatResources'
 import { HogAnswerReveal } from './HogAnswerReveal'
+import { budgetUsedNotice } from './hogBudget'
+import { hogBudgetLogic } from './hogBudgetLogic'
 import { HogChatActivity } from './HogChatActivity'
 import { HogChatComposer } from './HogChatComposer'
 import { HogChatRun } from './HogChatRun'
 import { HogChatTasks } from './HogChatTasks'
+import { hogCommandLogic } from './hogCommandLogic'
+import { hogFilesLogic } from './hogFilesLogic'
 import { HogLoadError } from './HogLoadError'
+import { hogLogic } from './hogLogic'
+import { HogPortrait } from './HogPortrait'
 import { HogReplyWork } from './HogReplyWork'
-import { hogContext, hogUrl, sectionItems } from './hogSections'
+import { hogUrl, sectionItems } from './hogSections'
+import { hogSettingsLogic } from './hogSettingsLogic'
+import { HogSetupCard } from './HogSetupCard'
 import { hogsLogic } from './hogsLogic'
 import { HogTime } from './HogTime'
 import { HogTranscriptSkeleton } from './HogTranscriptSkeleton'
 import { HogTurnWork } from './HogTurnWork'
 import { HogWorkReadingContext } from './hogWorkReading'
-import { useWorkState } from './hogWorkState'
-import { conversation, liveRuns } from './replica'
 import { emptyWork } from './runLog'
-import { useHogCommand } from './useHogCommand'
-import { useHogFiles } from './useHogFiles'
 
-function ChatResources({ hog, entries }: { hog: string; entries: ChatReference[] }): JSX.Element | null {
-    const [expanded, setExpanded] = useState(false)
-    if (!entries.length) {
-        return null
-    }
-    const icons = {
-        mission: IconTarget,
-        facts: IconLightBulb,
-        rules: IconShield,
-        tasks: IconListCheck,
-        routines: IconRewind,
-        sources: IconDirectedGraph,
-        inbox: IconMessage,
-    }
-    return (
-        <ul className="HogsChatResource" aria-label="Changes from this reply">
-            {(expanded ? entries : entries.slice(0, 4)).map((entry, index) => {
-                const Icon = (entry.section && icons[entry.section as keyof typeof icons]) || IconCheck
-                const full = [entry.label, entry.fullText || entry.text].filter(Boolean).join(' · ')
-                const content = (
-                    <>
-                        <Icon aria-hidden />
-                        {entry.label && <span className="HogsChatResource__type">{entry.label}</span>}
-                        <span className="HogsChatResource__text">{entry.text}</span>
-                    </>
-                )
-                return (
-                    <li key={index}>
-                        {entry.section ? (
-                            <LinkPrimitive to={hogUrl(hog, entry.section, entry.item)} aria-label={full} title={full}>
-                                {content}
-                            </LinkPrimitive>
-                        ) : (
-                            <span className="HogsChatResource__note" title={full}>
-                                {content}
-                            </span>
-                        )}
-                    </li>
-                )
-            })}
-            {entries.length > 4 && (
-                <li>
-                    <Button size="xs" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-                        {expanded ? 'Show fewer changes' : 'Show ' + (entries.length - 4) + ' more changes'}
-                    </Button>
-                </li>
-            )}
-        </ul>
-    )
+function inertWhenHidden(active: boolean): Record<string, string | undefined> {
+    return { inert: active ? undefined : '' }
 }
 
 function copyChatLink(item: string, label: string): void {
@@ -132,21 +79,30 @@ export function HogConversation({ project, hog }: { project: number; hog: string
     const { searchParams } = useValues(router)
     const draft = typeof searchParams.draft === 'string' ? searchParams.draft : ''
     const logic = hogsLogic({ project })
-    const { hogs, error } = useValues(logic)
+    const { error } = useValues(logic)
     const { refresh } = useActions(logic)
-    const command = useHogCommand(project, hog)
-    const workState = useWorkState(project, hog)
-    const snapshot = hogs?.[hog]
-    const messages = snapshot && conversation(snapshot)
+    const { loaded, snapshot, state, messages, liveTasks, setups } = useValues(hogLogic({ project, hog }))
+    const { budget, reached: budgetUsed } = useValues(hogBudgetLogic({ project, hog }))
+    const { openSettings } = useActions(hogSettingsLogic({ project, hog }))
+    const commandLogic = hogCommandLogic({ project, hog, intent: 'conversation' })
+    const { busy: commandBusy, error: commandError } = useValues(commandLogic)
+    const { runCommand } = useActions(commandLogic)
+    const filesLogic = hogFilesLogic({ project, hog })
+    const { entries: files } = useValues(filesLogic)
+    const { requestHogFiles } = useActions(filesLogic)
     const [hideBriefing, setHideBriefing] = useState(false)
     const [readingSince, setReadingSince] = useState<string>()
     const target = typeof searchParams.item === 'string' ? searchParams.item : undefined
-    const hasFileLink = messages?.some((message) =>
+    const hasFileLink = messages.some((message) =>
         message.fromUser ? message.text.includes('File · ') : message.text.includes('](')
     )
-    const files = useHogFiles(project, hog, Boolean(hasFileLink))
-    const markdown = useChatMarkdown(hog, files.value)
-    const lastId = messages?.at(-1)?.id
+    useEffect(() => {
+        if (hasFileLink) {
+            requestHogFiles()
+        }
+    }, [hasFileLink, requestHogFiles])
+    const markdown = useChatMarkdown(hog, files)
+    const lastId = messages.at(-1)?.id
     const chat = useRef<HTMLElement>(null)
     const lastTarget = useRef<string>()
     useEffect(() => {
@@ -163,18 +119,28 @@ export function HogConversation({ project, hog }: { project: number; hog: string
             lastTarget.current = undefined
         }
     }, [hog, lastId, target])
-    if (!hogs) {
+    if (!loaded) {
         return error ? <HogLoadError project={project} /> : <HogTranscriptSkeleton label="Loading conversation" />
     }
-    if (!snapshot || !messages) {
+    if (!snapshot) {
         return <p>This Hog is unavailable in this project.</p>
     }
-    const session = snapshot.state.tasks?.filter((task) => task.assignment === 'ChatAnswer').at(-1)
+    const session = snapshot.state.tasks.filter((task) => task.assignment === 'ChatAnswer').at(-1)
     const references = chatReferences(snapshot, messages)
     const userParts = new Map(
         messages.filter((message) => message.fromUser).map((message) => [message.id, splitUserText(message.text)])
     )
-    const needs = sectionItems(hogContext(snapshot), 'needs').filter((item) => item.id !== session?.id)
+    const openSetups = new Set([...setups.values()].flatMap((entry) => (entry.proposal ? [entry.thread.id] : [])))
+    const needs = sectionItems(snapshot.state, 'needs').filter(
+        (item) => item.id !== session?.id && !openSetups.has(item.id)
+    )
+    const weekStart = budget?.week_start ?? ''
+    const budgetNotice = budget
+        ? (messages.findLast((message) => message.system && (message.at ?? '') >= weekStart)?.text ??
+          budgetUsedNotice(budget.resets_at))
+        : ''
+    const showBriefing = needs.length > 0 && !hideBriefing
+    const approval = session?.column === 'NeedsYou' && session.action ? { task: session, action: session.action } : null
     const markReading = (): void => setReadingSince(lastId)
     const linkedTarget = messages.some((message) => message.id === target) ? target : undefined
     const missingTarget = !!target && !linkedTarget
@@ -184,11 +150,10 @@ export function HogConversation({ project, hog }: { project: number; hog: string
             Object.fromEntries(Object.entries(searchParams).filter(([key]) => key !== 'item'))
         )
     }
-    const live = liveRuns(snapshot)
     const waitingThread = messages.filter((message) => message.waiting).at(-1)?.thread
     const waiting = Boolean(waitingThread)
-    const activeSession = snapshot.state.tasks?.find(
-        (task) => task.assignment === 'ChatAnswer' && task.from_thread === waitingThread && live.tasks.has(task.id)
+    const activeSession = snapshot.state.tasks.find(
+        (task) => task.assignment === 'ChatAnswer' && task.from_thread === waitingThread && liveTasks.has(task.id)
     )
     return (
         <section ref={chat} className="HogsChat" aria-label="Conversation">
@@ -201,9 +166,12 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                         <ChatMessageScrollerViewport tabIndex={0} className="HogsChat__transcript">
                             <ChatMessageScrollerContent aria-label="Messages" className="HogsChat__column pt-8 pb-4">
                                 {!messages.length && (
-                                    <div className="pb-2">
-                                        <strong>Work with @{snapshot.state.topic.name}</strong>
-                                        <p className="text-muted">
+                                    <div className="HogsChatIntro">
+                                        <span className="HogsChatIntro__title">
+                                            <HogPortrait topic={snapshot.state.topic} size={24} />
+                                            <strong>{snapshot.state.topic.name}</strong>
+                                        </span>
+                                        <p>
                                             Ask a question or hand it something to do. It works on it and reports back
                                             here.
                                         </p>
@@ -219,7 +187,7 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                         aria-label={message.author}
                                         className="group/hogs-turn focus-visible:outline"
                                     >
-                                        {message.replyThread && (
+                                        {message.replyThread && !message.system && (
                                             <HogReplyWork
                                                 project={project}
                                                 hog={hog}
@@ -242,14 +210,17 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                                                     key={path}
                                                                     hog={hog}
                                                                     path={path}
-                                                                    file={files.value?.find(
-                                                                        (entry) => entry.path === path
-                                                                    )}
+                                                                    file={files?.find((entry) => entry.path === path)}
                                                                 />
                                                             ))}
                                                         </div>
                                                     )}
                                                 </>
+                                            ) : message.system ? (
+                                                <p className="HogsChatSystem">
+                                                    <IconInfo />
+                                                    <span>{message.text}</span>
+                                                </p>
                                             ) : (
                                                 <>
                                                     <QuillAssistantBubble>
@@ -301,11 +272,19 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                                 </div>
                                                 {message.fromUser && message.at && <HogTime time={message.at} />}
                                             </ChatMessageFooter>
+                                            {setups.has(message.id) && (
+                                                <HogSetupCard
+                                                    key={setups.get(message.id)!.thread.id}
+                                                    project={project}
+                                                    hog={hog}
+                                                    entry={setups.get(message.id)!}
+                                                />
+                                            )}
                                             {references.get(message.id)?.some((ref) => ref.task) && (
                                                 <HogChatTasks
                                                     hog={hog}
-                                                    live={live.tasks}
-                                                    state={workState}
+                                                    live={liveTasks}
+                                                    state={state}
                                                     tasks={references
                                                         .get(message.id)!
                                                         .flatMap((ref) => (ref.task ? [ref.task] : []))}
@@ -341,6 +320,14 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                 )}
                             </ChatMessageScrollerContent>
                         </ChatMessageScrollerViewport>
+                        <ChatMessageScrollerButton
+                            render={(props, scroller) => (
+                                <Button {...props} {...inertWhenHidden(scroller.active)} variant="outline" size="sm" />
+                            )}
+                        >
+                            <IconArrowRight className="rotate-90" />
+                            Latest
+                        </ChatMessageScrollerButton>
                     </ChatMessageScroller>
                 </ChatMessageScrollerProvider>
             </HogWorkReadingContext.Provider>
@@ -358,7 +345,7 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                         <CalloutClose aria-label="Dismiss" onClick={clearTarget} />
                     </Callout>
                 )}
-                {needs.length > 0 && !hideBriefing && (
+                {showBriefing && (
                     <Callout className="mb-2">
                         <CalloutIcon>
                             <IconBell />
@@ -382,23 +369,23 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                         <CalloutClose aria-label="Not now" onClick={() => setHideBriefing(true)} />
                     </Callout>
                 )}
-                {session?.column === 'NeedsYou' && session.action && (
+                {approval && (
                     <Callout tone="warning" className="mb-2">
                         <CalloutIcon />
                         <CalloutContent>
                             <CalloutTitle>The agent asks for your OK</CalloutTitle>
-                            <CalloutDescription>{session.action.label}</CalloutDescription>
+                            <CalloutDescription>{approval.action.label}</CalloutDescription>
                         </CalloutContent>
                         <CalloutActions>
                             <Button
                                 size="sm"
                                 variant="primary"
-                                disabled={command.busy}
+                                disabled={commandBusy}
                                 onClick={() =>
-                                    void command.run({
+                                    runCommand({
                                         kind: 'Approve',
-                                        task: session.id,
-                                        expected_review: session.review_version ?? 0,
+                                        task: approval.task.id,
+                                        expected_review: approval.task.review_version ?? 0,
                                         edited_draft: null,
                                         always: false,
                                         rule_id: crypto.randomUUID(),
@@ -410,12 +397,12 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                             <Button
                                 size="sm"
                                 variant="outline"
-                                disabled={command.busy}
+                                disabled={commandBusy}
                                 onClick={() =>
-                                    void command.run({
+                                    runCommand({
                                         kind: 'SendBack',
-                                        task: session.id,
-                                        expected_review: session.review_version ?? 0,
+                                        task: approval.task.id,
+                                        expected_review: approval.task.review_version ?? 0,
                                         note: 'Declined.',
                                     })
                                 }
@@ -425,15 +412,33 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                         </CalloutActions>
                     </Callout>
                 )}
-                {command.error && (
+                {commandError && (
                     <Callout tone="destructive" role="alert" className="mb-2">
                         <CalloutIcon />
                         <CalloutContent>
-                            <CalloutDescription>{command.error}</CalloutDescription>
+                            <CalloutDescription>{commandError}</CalloutDescription>
                         </CalloutContent>
                         <CalloutActions>
                             <Button size="sm" variant="outline" onClick={refresh}>
                                 Retry
+                            </Button>
+                        </CalloutActions>
+                    </Callout>
+                )}
+                {budgetUsed && (
+                    <Callout tone="warning" role="status" className="mb-2" data-attr="hogs-budget-used">
+                        <CalloutIcon />
+                        <CalloutContent>
+                            <CalloutDescription>{budgetNotice}</CalloutDescription>
+                        </CalloutContent>
+                        <CalloutActions>
+                            <Button
+                                size="sm"
+                                variant="outline"
+                                data-attr="hogs-budget-change"
+                                onClick={() => openSettings('budget')}
+                            >
+                                Change budget
                             </Button>
                         </CalloutActions>
                     </Callout>
@@ -448,10 +453,8 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                 tooltip="Stop answering"
                                 variant="secondary"
                                 size="icon"
-                                disabled={command.busy}
-                                onClick={() =>
-                                    void command.run({ kind: 'MoveTask', task: activeSession.id, column: 'Done' })
-                                }
+                                disabled={commandBusy}
+                                onClick={() => runCommand({ kind: 'MoveTask', task: activeSession.id, column: 'Done' })}
                             >
                                 <IconStopFilled className="size-2.5" />
                             </Button>

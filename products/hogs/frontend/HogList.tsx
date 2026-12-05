@@ -5,16 +5,16 @@ import { useValues } from 'kea'
 import { Link } from 'lib/lemon-ui/Link'
 import { urls } from 'scenes/urls'
 
-import { HogListSkeleton } from './HogListSkeleton'
 import { HogLoadError } from './HogLoadError'
 import { HogPortrait } from './HogPortrait'
+import { HogSectionSkeleton } from './HogSectionSkeleton'
 import { hogsLogic } from './hogsLogic'
 
 export function HogList({ project, archived = false }: { project: number; archived?: boolean }): JSX.Element {
     const { hogs: activeHogs, archivedHogs, error } = useValues(hogsLogic({ project }))
     const hogs = archived ? (activeHogs ? archivedHogs : null) : activeHogs
     if (!hogs) {
-        return error ? <HogLoadError project={project} /> : <HogListSkeleton label="Loading Hogs" />
+        return error ? <HogLoadError project={project} /> : <HogSectionSkeleton shape="hogs" label="Loading Hogs" />
     }
     const topics = Object.values(hogs)
         .map((snapshot) => snapshot.state.topic)

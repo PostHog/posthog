@@ -1,39 +1,28 @@
 import './hogKnowledge.scss'
 import './hogWork.scss'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useActions, useValues } from 'kea'
+import { useCallback, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 import { IconChevronRight, IconPlay } from '@posthog/icons'
 import { Button, Skeleton, Spinner, Switch } from '@posthog/quill'
 
-import api from 'lib/api'
 import { dayjs } from 'lib/dayjs'
 import { Link } from 'lib/lemon-ui/Link'
 import { urls } from 'scenes/urls'
 
-import { mcpServerInstallationsList } from 'products/mcp_store/frontend/generated/api'
 import { QuillAssistantMarkdown } from 'products/posthog_ai/frontend/api/primitives'
-import {
-    hogFlowsInvocationResultsRetrieve,
-    hogFlowsPartialUpdate,
-    hogFlowsRetrieve,
-    hogFlowsRunCreate,
-} from 'products/workflows/frontend/generated/api'
-import type { HogInvocationResultApi } from 'products/workflows/frontend/generated/api.schemas'
 
+import { getHogsV1FileReadUrl } from './generated/api'
+import type { HogRoutineApi, RoutineDetailsApi } from './generated/api.schemas'
+import { hogFileContentLogic } from './hogFileContentLogic'
+import { hogFilePath } from './hogFileData'
+import { hogRoutineLogic } from './hogRoutineLogic'
 import { readRunOutput, routineSteps, runResultPrefix } from './hogRoutineSteps'
-import { hogUrl } from './hogSections'
-import { Routine, WorkProps, useWorkRead, variantName } from './hogWorkState'
-import { failureMessage, replicaUrl } from './replica'
+import { type HogSectionProps, hogUrl } from './hogSections'
+import { variantName } from './hogWorkState'
 import { useHogHeaderActions } from './useHogHeaderActions'
-import { useHogsResource } from './useHogsResource'
-
-interface WorkflowDetails {
-    manual_run_allowed: boolean
-    enabled: boolean
-    trigger: string
-}
 
 const statusLabels: Record<string, string> = {
     succeeded: 'Succeeded',
@@ -49,7 +38,7 @@ function statusTone(status: string): 'on' | 'off' | 'wait' {
     return ['failed', 'error'].includes(status) ? 'off' : ['succeeded', 'success'].includes(status) ? 'on' : 'wait'
 }
 
-function runBlockedReason(details: WorkflowDetails, routine: Routine): string | null {
+function runBlockedReason(details: RoutineDetailsApi, routine: HogRoutineApi): string | null {
     if (!details.enabled) {
         return 'Turn this routine on to run it.'
     }
@@ -71,29 +60,24 @@ function duration(ms: number | null): string {
 }
 
 function RunOutput({ project, hog, path }: { project: number; hog: string; path: string }): JSX.Element {
-    const output = useHogsResource(
-        useCallback(
-            async (signal: AbortSignal): Promise<string> => {
-                const response = await api.getResponse(
-                    `${replicaUrl(project)}/topics/${hog}/files/${path.split('/').map(encodeURIComponent).join('/')}/`,
-                    { signal }
-                )
-                return await response.text()
-            },
-            [project, hog, path]
-        )
-    )
-    if (output.error) {
+    const logic = hogFileContentLogic({
+        url: getHogsV1FileReadUrl(String(project), hog, hogFilePath(path)),
+        path,
+        whole: true,
+    })
+    const { content, contentError } = useValues(logic)
+    const { loadHogFileContent } = useActions(logic)
+    if (contentError) {
         return (
             <p className="HogsSectionIntro" role="alert">
                 Could not load the output of this run.{' '}
-                <Button size="xs" variant="link-muted" onClick={output.retry}>
+                <Button size="xs" variant="link-muted" onClick={() => loadHogFileContent()}>
                     Retry
                 </Button>
             </p>
         )
     }
-    if (output.value === undefined) {
+    if (!content) {
         return (
             <div className="HogsRoutineSkeleton" role="status" aria-label="Loading output">
                 <Skeleton className="h-3 w-4/5" />
@@ -102,7 +86,7 @@ function RunOutput({ project, hog, path }: { project: number; hog: string; path:
             </div>
         )
     }
-    const view = readRunOutput(output.value, path.endsWith('.md'))
+    const view = readRunOutput(content.text ?? '', path.endsWith('.md'))
     if (view.kind === 'links') {
         return (
             <ol className="HogsRoutine__results">
@@ -127,47 +111,24 @@ function RunOutput({ project, hog, path }: { project: number; hog: string; path:
     )
 }
 
-export function HogRoutinePage(props: WorkProps & { routine: Routine }): JSX.Element {
+export function HogRoutinePage(props: HogSectionProps & { routine: HogRoutineApi }): JSX.Element {
     const { routine, project, hog } = props
     const header = useHogHeaderActions()
-    const details = useWorkRead<WorkflowDetails>(
-        `${replicaUrl(project)}/routines/${encodeURIComponent(hog)}/${encodeURIComponent(routine.id)}/`
-    )
-    const flow = useHogsResource(
-        useCallback(
-            (signal: AbortSignal) => hogFlowsRetrieve(String(project), routine.external_id, { signal }),
-            [project, routine.external_id]
-        )
-    )
-    const connectors = useHogsResource(
-        useCallback(
-            async (signal: AbortSignal): Promise<Map<string, string>> => {
-                const page = await mcpServerInstallationsList(String(project), undefined, { signal })
-                return new Map(
-                    page.results.flatMap((row) => {
-                        const label = row.display_name || row.name
-                        return [
-                            [row.id, label] as const,
-                            ...(row.gateway_server_id ? [[row.gateway_server_id, label] as const] : []),
-                        ]
-                    })
-                )
-            },
-            [project]
-        )
-    )
-    const files = useHogsResource(
-        useCallback(
-            (signal: AbortSignal) => api.get<string[]>(`${replicaUrl(project)}/topics/${hog}/files/`, { signal }),
-            [project, hog]
-        )
-    )
-    const [history, setHistory] = useState<HogInvocationResultApi[]>([])
-    const [historyError, setHistoryError] = useState('')
-    const [failure, setFailure] = useState('')
-    const [receipt, setReceipt] = useState('')
-    const [busy, setBusy] = useState(false)
-    const [refresh, setRefresh] = useState(0)
+    const logic = hogRoutineLogic({ project, hog, routine })
+    const {
+        details,
+        detailsError,
+        flow,
+        flowFailed,
+        connectors,
+        files,
+        history,
+        historyError,
+        failure,
+        receipt,
+        busy,
+    } = useValues(logic)
+    const { runRoutine, toggleRoutine, retryRoutine, loadRoutineFlow } = useActions(logic)
     const [open, setOpen] = useState<string | null>(null)
     const [fullPrompt, setFullPrompt] = useState(false)
     const [clipped, setClipped] = useState(false)
@@ -176,104 +137,44 @@ export function HogRoutinePage(props: WorkProps & { routine: Routine }): JSX.Ele
             setClipped(node.scrollHeight > node.clientHeight + 1)
         }
     }, [])
-    const requestKey = useRef<string>()
 
-    useEffect(() => {
-        let active = true
-        const update = (): void => {
-            void hogFlowsInvocationResultsRetrieve(String(project), routine.external_id, { limit: 10, after: '-30d' })
-                .then((rows) => {
-                    if (active) {
-                        setHistory(rows)
-                        setHistoryError('')
-                    }
-                })
-                .catch((err) => {
-                    if (active) {
-                        setHistoryError(failureMessage(err, 'Could not load recent runs. Try again.'))
-                    }
-                })
-        }
-        update()
-        const timer = window.setInterval(update, 10000)
-        return () => {
-            active = false
-            window.clearInterval(timer)
-        }
-    }, [project, routine.external_id, refresh])
-
-    const act = async (start: boolean): Promise<void> => {
-        if (!details.data || busy) {
-            return
-        }
-        setBusy(true)
-        setFailure('')
-        try {
-            if (start) {
-                requestKey.current ??= crypto.randomUUID()
-                const result = await hogFlowsRunCreate(
-                    String(project),
-                    routine.external_id,
-                    { variables: {} },
-                    { headers: { 'Idempotency-Key': requestKey.current } }
-                )
-                setReceipt(result.invocation_id)
-                requestKey.current = undefined
-            } else {
-                await hogFlowsPartialUpdate(String(project), routine.external_id, {
-                    status: details.data.enabled ? 'archived' : 'active',
-                })
-                details.reload()
-            }
-            setRefresh((i) => i + 1)
-        } catch (e) {
-            setFailure(failureMessage(e, 'Could not update this routine. Try again.'))
-        } finally {
-            setBusy(false)
-        }
-    }
-
-    const steps = routineSteps(
-        flow.value?.actions,
-        details.data?.trigger || routine.trigger,
-        connectors.value ?? new Map()
-    )
-    const blocked = details.data ? runBlockedReason(details.data, routine) : null
+    const steps = routineSteps(flow?.actions, details?.trigger || routine.trigger, connectors)
+    const blocked = details ? runBlockedReason(details, routine) : null
+    const alert = failure || detailsError || historyError
     const outputFor = (runId: string): string | undefined => {
-        const paths = (files.value ?? []).filter((path) => path.startsWith(runResultPrefix(routine.external_id, runId)))
+        const paths = files.filter((path) => path.startsWith(runResultPrefix(routine.external_id, runId)))
         return paths.find((path) => path.endsWith('.md')) ?? paths[0]
     }
 
     return (
         <article className="HogsSection HogsKnowledge HogsRoutine" data-section="routine">
             {header &&
-                details.data &&
+                details &&
                 createPortal(
                     <Button
-                        size="sm"
                         variant="outline"
                         data-attr="hogs-routine-run"
                         disabled={busy}
                         disabledReason={blocked ?? undefined}
-                        onClick={() => void act(true)}
+                        onClick={runRoutine}
                     >
                         <IconPlay /> Run now
                     </Button>,
                     header
                 )}
             <div className="HogsRoutine__status">
-                {details.data ? (
+                {details ? (
                     <Switch
                         size="sm"
-                        checked={details.data.enabled}
+                        checked={details.enabled}
                         disabled={busy}
                         data-attr="hogs-routine-toggle"
-                        onCheckedChange={() => void act(false)}
+                        onCheckedChange={toggleRoutine}
                     >
-                        {details.data.enabled ? 'On' : 'Off'}
+                        {details.enabled ? 'On' : 'Off'}
                     </Switch>
                 ) : (
-                    <Spinner />
+                    <Skeleton className="h-4 w-14" />
                 )}
                 {blocked && <span className="HogsRoutine__blocked">{blocked}</span>}
                 <Link subtle className="HogsRoutine__open" to={urls.workflow(routine.external_id, 'workflow')}>
@@ -283,14 +184,14 @@ export function HogRoutinePage(props: WorkProps & { routine: Routine }): JSX.Ele
 
             <section>
                 <h3 className="HogsKnowledgeLabel">What it does</h3>
-                {flow.error ? (
+                {flowFailed ? (
                     <p className="HogsSectionIntro" role="alert">
                         Could not load the steps of this routine.{' '}
-                        <Button size="xs" variant="link-muted" onClick={flow.retry}>
+                        <Button size="xs" variant="link-muted" onClick={() => loadRoutineFlow()}>
                             Retry
                         </Button>
                     </p>
-                ) : !flow.value ? (
+                ) : !flow ? (
                     <div className="HogsRoutineSkeleton" role="status" aria-label="Loading steps">
                         <Skeleton className="h-4 w-1/2" />
                         <Skeleton className="h-4 w-2/5" />
@@ -351,7 +252,9 @@ export function HogRoutinePage(props: WorkProps & { routine: Routine }): JSX.Ele
             </section>
 
             <section>
-                <h3 className="HogsKnowledgeLabel">Recent runs{history.length > 0 && ` · ${history.length}`}</h3>
+                <h3 className="HogsKnowledgeLabel">
+                    Recent runs {history.length > 0 && <small>{history.length}</small>}
+                </h3>
                 {receipt && !history.some((h) => h.invocation_id === receipt) && (
                     <p className="HogsSectionIntro" role="status">
                         <Spinner /> Run requested
@@ -424,17 +327,10 @@ export function HogRoutinePage(props: WorkProps & { routine: Routine }): JSX.Ele
                     !historyError && <p className="HogsSectionIntro">No runs yet.</p>
                 )}
             </section>
-            {(failure || details.error || historyError) && (
+            {alert && (
                 <p role="alert" className="text-danger">
-                    {failure || details.error || historyError}{' '}
-                    <Button
-                        size="sm"
-                        variant="link-muted"
-                        onClick={() => {
-                            details.reload()
-                            setRefresh((i) => i + 1)
-                        }}
-                    >
+                    {alert}{' '}
+                    <Button size="sm" variant="link-muted" onClick={retryRoutine}>
                         Retry
                     </Button>
                 </p>

@@ -9276,7 +9276,7 @@
         }
     },
     "hogs-task-start": {
-        "description": "Start an independent task for this topic. The request ID can be any short text, such as a UUID or a name like 'signups-report-1'. Reuse it when retrying. If the result status is needs_approval, a rule asks the person to approve new tasks. The task waits in Needs you and starts when they approve it. Tell the person, and do not wait for it. You get its result in a later turn after it runs. If a rule blocks new tasks, the call fails and no task is created.",
+        "description": "Start an independent task from the active Hog conversation. Reuse the request ID when retrying. If the status is needs_approval, the task waits in Needs you until the person approves it. If the status is budget_used, the task waits in Needs you because the weekly budget is used. Tell the person and wait only for tasks that started. If the call returns an error, tell the person the reason it gives.",
         "category": "Hogs",
         "feature": "hogs",
         "summary": "Start a task",
@@ -9306,7 +9306,7 @@
         }
     },
     "hogs-topic-add-context": {
-        "description": "Save something on this topic so later work can use it. A mission replaces the current mission; set it only when the person asks to change what the topic is for. A goal is a target to track (give current and target when it is measured). A fact is something true about the topic's area that you should remember; give the link to its evidence as the source when you read it from an insight, experiment, recording or pull request. A rule says whether you may act alone, must ask first, or must never do a kind of action. Adding the same thing twice changes nothing.",
+        "description": "Save context for later work. Set the mission when the person asks to change it. For a goal, find or create a saved insight, pass its short ID as insight_short_id, and set better_when to down if a lower value is better. The default is up. For a fact, give an evidence link or a source name. For a rule, choose an action from the list. The person can loosen an existing rule in the Hog's settings. During setup, return proposals in the setup output and wait for approval.",
         "category": "Hogs",
         "feature": "hogs",
         "summary": "Save a mission, goal, fact or rule on this topic",
@@ -9366,7 +9366,7 @@
         }
     },
     "hogs-topic-get": {
-        "description": "Read one topic with its mission, its conversation task ID and its context. The context lists goals, facts, rules, sources, routines, the newest routine result paths and the linked Scouts with their recent reports. Pass result_path to read one routine result.",
+        "description": "Read one topic with its mission, its conversation task ID and its context. Each goal includes what counts as better and the latest trend measured from its saved insight. The context also lists facts, rules, sources, routines, the newest routine result paths and the linked Scouts with their recent reports. Pass result_path to read one routine result.",
         "category": "Hogs",
         "feature": "hogs",
         "summary": "Read a Hogs topic",

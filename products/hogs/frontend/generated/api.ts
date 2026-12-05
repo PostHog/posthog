@@ -9,6 +9,18 @@ import { apiMutator } from '../../../../frontend/src/lib/api-orval-mutator'
  * OpenAPI spec version: 1.0.0
  */
 import type {
+    GoalCheckResultApi,
+    HogArtifactApi,
+    HogBudgetApi,
+    HogChangesApi,
+    HogChatModelChoiceApi,
+    HogChatModelsApi,
+    HogCommandsRequestApi,
+    HogCommandsResponseApi,
+    HogSnapshotApi,
+    HogStopApi,
+    HogTaskConversationApi,
+    HogTaskMessageApi,
     HogsContextAddApi,
     HogsContextApi,
     HogsConversationBindingApi,
@@ -33,7 +45,16 @@ import type {
     HogsTopicsListParams,
     HogsTopicsReadFileParams,
     HogsTopicsRetrieveParams,
+    HogsV1ChangesParams,
+    HogsV1FileReadParams,
+    HogsV1SourcesPosthogParams,
+    HogsV1SourcesServerSearchParams,
     PaginatedHogsTopicListApi,
+    RoutineDetailsApi,
+    ServerSearchApi,
+    SourceCandidateApi,
+    SourceProviderApi,
+    SourceServerApi,
 } from './api.schemas'
 
 // https://stackoverflow.com/questions/49579094/typescript-conditional-types-filter-out-readonly-properties-pick-only-requir/49579497#49579497
@@ -330,5 +351,461 @@ export const hogsTopicsWaitTasks = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(hogsTaskWaitApi),
+    })
+}
+
+export const getHogsV1ChangesUrl = (projectId: string, params?: HogsV1ChangesParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/hogs/v1/changes/?${stringifiedParams}`
+        : `/api/projects/${projectId}/hogs/v1/changes/`
+}
+
+/**
+ * Return the Hogs that changed after the cursor. Repeat with the returned cursor while more is true.
+ * @summary List Hog changes
+ */
+export const hogsV1Changes = async (
+    projectId: string,
+    params?: HogsV1ChangesParams,
+    options?: RequestInit
+): Promise<HogChangesApi> => {
+    return apiMutator<HogChangesApi>(getHogsV1ChangesUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getHogsV1CommandsUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/hogs/v1/commands/`
+}
+
+/**
+ * Apply up to 64 commands in order. Reuse a command ID to retry it; an applied ID is not applied twice.
+ * @summary Apply Hog commands
+ */
+export const hogsV1Commands = async (
+    projectId: string,
+    hogCommandsRequestApi: HogCommandsRequestApi,
+    options?: RequestInit
+): Promise<HogCommandsResponseApi> => {
+    return apiMutator<HogCommandsResponseApi>(getHogsV1CommandsUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(hogCommandsRequestApi),
+    })
+}
+
+export const getHogsV1RoutineUrl = (projectId: string, topicId: string, routine: string) => {
+    return `/api/projects/${projectId}/hogs/v1/routines/${topicId}/${routine}/`
+}
+
+/**
+ * @summary Get routine details
+ */
+export const hogsV1Routine = async (
+    projectId: string,
+    topicId: string,
+    routine: string,
+    options?: RequestInit
+): Promise<RoutineDetailsApi> => {
+    return apiMutator<RoutineDetailsApi>(getHogsV1RoutineUrl(projectId, topicId, routine), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getHogsV1SourcesPosthogUrl = (projectId: string, params?: HogsV1SourcesPosthogParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/hogs/v1/sources/posthog/?${stringifiedParams}`
+        : `/api/projects/${projectId}/hogs/v1/sources/posthog/`
+}
+
+/**
+ * Search dashboards, insights and other PostHog entities. Returns nothing without a query or kinds.
+ * @summary Search PostHog sources
+ */
+export const hogsV1SourcesPosthog = async (
+    projectId: string,
+    params?: HogsV1SourcesPosthogParams,
+    options?: RequestInit
+): Promise<SourceCandidateApi[]> => {
+    return apiMutator<SourceCandidateApi[]>(getHogsV1SourcesPosthogUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getHogsV1SourcesProvidersUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/hogs/v1/sources/providers/`
+}
+
+/**
+ * @summary List source integrations
+ */
+export const hogsV1SourcesProviders = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<SourceProviderApi[]> => {
+    return apiMutator<SourceProviderApi[]>(getHogsV1SourcesProvidersUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getHogsV1SourcesProviderUrl = (projectId: string, integrationId: string) => {
+    return `/api/projects/${projectId}/hogs/v1/sources/providers/${integrationId}/`
+}
+
+/**
+ * @summary List the sources of an integration
+ */
+export const hogsV1SourcesProvider = async (
+    projectId: string,
+    integrationId: string,
+    options?: RequestInit
+): Promise<SourceCandidateApi[]> => {
+    return apiMutator<SourceCandidateApi[]>(getHogsV1SourcesProviderUrl(projectId, integrationId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getHogsV1SourcesServersUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/hogs/v1/sources/servers/`
+}
+
+/**
+ * @summary List connected apps
+ */
+export const hogsV1SourcesServers = async (projectId: string, options?: RequestInit): Promise<SourceServerApi[]> => {
+    return apiMutator<SourceServerApi[]>(getHogsV1SourcesServersUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getHogsV1SourcesServerSearchUrl = (
+    projectId: string,
+    host: string,
+    params?: HogsV1SourcesServerSearchParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/hogs/v1/sources/servers/${host}/?${stringifiedParams}`
+        : `/api/projects/${projectId}/hogs/v1/sources/servers/${host}/`
+}
+
+/**
+ * @summary Search a connected app
+ */
+export const hogsV1SourcesServerSearch = async (
+    projectId: string,
+    host: string,
+    params?: HogsV1SourcesServerSearchParams,
+    options?: RequestInit
+): Promise<ServerSearchApi> => {
+    return apiMutator<ServerSearchApi>(getHogsV1SourcesServerSearchUrl(projectId, host, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getHogsV1TopicUrl = (projectId: string, topicId: string) => {
+    return `/api/projects/${projectId}/hogs/v1/topics/${topicId}/`
+}
+
+/**
+ * @summary Get a Hog
+ */
+export const hogsV1Topic = async (
+    projectId: string,
+    topicId: string,
+    options?: RequestInit
+): Promise<HogSnapshotApi> => {
+    return apiMutator<HogSnapshotApi>(getHogsV1TopicUrl(projectId, topicId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getHogsV1ArtifactsUrl = (projectId: string, topicId: string) => {
+    return `/api/projects/${projectId}/hogs/v1/topics/${topicId}/artifacts/`
+}
+
+/**
+ * @summary List task files
+ */
+export const hogsV1Artifacts = async (
+    projectId: string,
+    topicId: string,
+    options?: RequestInit
+): Promise<HogArtifactApi[]> => {
+    return apiMutator<HogArtifactApi[]>(getHogsV1ArtifactsUrl(projectId, topicId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getHogsV1ArtifactReadUrl = (
+    projectId: string,
+    topicId: string,
+    itemId: string,
+    runId: string,
+    artifactId: string
+) => {
+    return `/api/projects/${projectId}/hogs/v1/topics/${topicId}/artifacts/${itemId}/${runId}/${artifactId}/`
+}
+
+/**
+ * @summary Download a task file
+ */
+export const hogsV1ArtifactRead = async (
+    projectId: string,
+    topicId: string,
+    itemId: string,
+    runId: string,
+    artifactId: string,
+    options?: RequestInit
+): Promise<Blob> => {
+    return apiMutator<Blob>(getHogsV1ArtifactReadUrl(projectId, topicId, itemId, runId, artifactId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getHogsV1TopicBudgetUrl = (projectId: string, topicId: string) => {
+    return `/api/projects/${projectId}/hogs/v1/topics/${topicId}/budget/`
+}
+
+export const hogsV1TopicBudget = async (
+    projectId: string,
+    topicId: string,
+    options?: RequestInit
+): Promise<HogBudgetApi> => {
+    return apiMutator<HogBudgetApi>(getHogsV1TopicBudgetUrl(projectId, topicId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getHogsV1FilesUrl = (projectId: string, topicId: string) => {
+    return `/api/projects/${projectId}/hogs/v1/topics/${topicId}/files/`
+}
+
+/**
+ * @summary List Hog files
+ */
+export const hogsV1Files = async (projectId: string, topicId: string, options?: RequestInit): Promise<string[]> => {
+    return apiMutator<string[]>(getHogsV1FilesUrl(projectId, topicId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getHogsV1FileReadUrl = (
+    projectId: string,
+    topicId: string,
+    path: string,
+    params?: HogsV1FileReadParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/hogs/v1/topics/${topicId}/files/${path}/?${stringifiedParams}`
+        : `/api/projects/${projectId}/hogs/v1/topics/${topicId}/files/${path}/`
+}
+
+/**
+ * @summary Read a Hog file
+ */
+export const hogsV1FileRead = async (
+    projectId: string,
+    topicId: string,
+    path: string,
+    params?: HogsV1FileReadParams,
+    options?: RequestInit
+): Promise<Blob> => {
+    return apiMutator<Blob>(getHogsV1FileReadUrl(projectId, topicId, path, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getHogsV1FileWriteUrl = (projectId: string, topicId: string, path: string) => {
+    return `/api/projects/${projectId}/hogs/v1/topics/${topicId}/files/${path}/`
+}
+
+/**
+ * Write up to 16 MiB. The response holds the saved contents.
+ * @summary Write a Hog file
+ */
+export const hogsV1FileWrite = async (
+    projectId: string,
+    topicId: string,
+    path: string,
+    hogsV1FileWriteBody?: Blob,
+    options?: RequestInit
+): Promise<Blob> => {
+    return apiMutator<Blob>(getHogsV1FileWriteUrl(projectId, topicId, path), {
+        ...options,
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/octet-stream', ...options?.headers },
+        body: hogsV1FileWriteBody,
+    })
+}
+
+export const getHogsV1CheckGoalsUrl = (projectId: string, topicId: string) => {
+    return `/api/projects/${projectId}/hogs/v1/topics/${topicId}/goals/check/`
+}
+
+/**
+ * @summary Check Hog goals
+ */
+export const hogsV1CheckGoals = async (
+    projectId: string,
+    topicId: string,
+    options?: RequestInit
+): Promise<GoalCheckResultApi> => {
+    return apiMutator<GoalCheckResultApi>(getHogsV1CheckGoalsUrl(projectId, topicId), {
+        ...options,
+        method: 'POST',
+    })
+}
+
+export const getHogsV1ModelsUrl = (projectId: string, topicId: string) => {
+    return `/api/projects/${projectId}/hogs/v1/topics/${topicId}/models/`
+}
+
+/**
+ * @summary List chat models
+ */
+export const hogsV1Models = async (
+    projectId: string,
+    topicId: string,
+    options?: RequestInit
+): Promise<HogChatModelsApi> => {
+    return apiMutator<HogChatModelsApi>(getHogsV1ModelsUrl(projectId, topicId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getHogsV1ModelsChooseUrl = (projectId: string, topicId: string) => {
+    return `/api/projects/${projectId}/hogs/v1/topics/${topicId}/models/`
+}
+
+/**
+ * @summary Choose the chat model
+ */
+export const hogsV1ModelsChoose = async (
+    projectId: string,
+    topicId: string,
+    hogChatModelChoiceApi?: HogChatModelChoiceApi,
+    options?: RequestInit
+): Promise<HogChatModelsApi> => {
+    return apiMutator<HogChatModelsApi>(getHogsV1ModelsChooseUrl(projectId, topicId), {
+        ...options,
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(hogChatModelChoiceApi),
+    })
+}
+
+export const getHogsV1TaskConversationUrl = (projectId: string, topicId: string, itemId: string) => {
+    return `/api/projects/${projectId}/hogs/v1/topics/${topicId}/tasks/${itemId}/conversation/`
+}
+
+/**
+ * item_id is a task ID, or the ID of a chat thread for its reply runs.
+ * @summary Get the runs of a task or chat reply
+ */
+export const hogsV1TaskConversation = async (
+    projectId: string,
+    topicId: string,
+    itemId: string,
+    options?: RequestInit
+): Promise<HogTaskConversationApi> => {
+    return apiMutator<HogTaskConversationApi>(getHogsV1TaskConversationUrl(projectId, topicId, itemId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getHogsV1TaskMessageUrl = (projectId: string, topicId: string, itemId: string) => {
+    return `/api/projects/${projectId}/hogs/v1/topics/${topicId}/tasks/${itemId}/messages/`
+}
+
+/**
+ * @summary Send a follow-up to a task
+ */
+export const hogsV1TaskMessage = async (
+    projectId: string,
+    topicId: string,
+    itemId: string,
+    hogTaskMessageApi: HogTaskMessageApi,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getHogsV1TaskMessageUrl(projectId, topicId, itemId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(hogTaskMessageApi),
+    })
+}
+
+export const getHogsV1StopThreadUrl = (projectId: string, topicId: string, threadId: string) => {
+    return `/api/projects/${projectId}/hogs/v1/topics/${topicId}/threads/${threadId}/stop/`
+}
+
+/**
+ * @summary Stop a chat reply
+ */
+export const hogsV1StopThread = async (
+    projectId: string,
+    topicId: string,
+    threadId: string,
+    options?: RequestInit
+): Promise<HogStopApi> => {
+    return apiMutator<HogStopApi>(getHogsV1StopThreadUrl(projectId, topicId, threadId), {
+        ...options,
+        method: 'POST',
     })
 }

@@ -6,6 +6,7 @@ from django.db import transaction
 from django.utils.text import slugify
 
 from products.hogs.backend.files import write_file
+from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.models import Topic
 from products.hogs.backend.replication import snapshot
 from products.workflows.backend.facade import api as workflows
@@ -33,6 +34,7 @@ def publish_step_result(*, team_id: int, workflow_id: UUID, dispatch_key: str, v
         if not workflows.can_edit_workflows(team_id=team_id, user_id=owner_id, workflow_id=workflow_id):
             continue
         with transaction.atomic():
+            lock_owner(owner_id)
             topic = topics.select_for_update().filter(pk=pk, owner_id=owner_id).first()
             if topic is not None:
                 operation = uuid5(pk, f"step-result:{workflow_id}:{dispatch_key}")

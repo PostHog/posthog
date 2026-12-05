@@ -2,21 +2,23 @@ import './hogsWorkspace.scss'
 import './hogKnowledge.scss'
 import './hogWork.scss'
 
+import { useAsyncActions, useValues } from 'kea'
 import { useEffect } from 'react'
 
-import { IconPlus } from '@posthog/icons'
+import { IconChevronRight, IconPlus } from '@posthog/icons'
 import { Button } from '@posthog/quill'
 
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
+import type { HogTopicStateApi } from './generated/api.schemas'
+import { hogCommandLogic } from './hogCommandLogic'
 import { HogFactConflict } from './HogFactConflict'
 import { HogFactItem } from './HogFactItem'
 import { type FactChoice, type FactReview, factReviews } from './hogFactReviews'
 import { HogFloat } from './HogFloat'
 import { HogNotFound } from './HogNotFound'
-import { HogContext, HogSectionProps, currentFacts, hogUrl } from './hogSections'
+import { HogSectionProps, currentFacts, hogUrl } from './hogSections'
 import { selectedReviewThread } from './hogWorkState'
-import { useHogCommand } from './useHogCommand'
 
 export function HogFacts({
     context,
@@ -24,14 +26,16 @@ export function HogFacts({
     hog,
     item,
     onItem,
-}: HogSectionProps & { context: HogContext }): JSX.Element {
-    const { run, busy, error } = useHogCommand(project, hog)
+}: HogSectionProps & { context: HogTopicStateApi }): JSX.Element {
+    const commandLogic = hogCommandLogic({ project, hog, intent: 'facts' })
+    const { busy, error } = useValues(commandLogic)
+    const { runCommand: run } = useAsyncActions(commandLogic)
     const facts = currentFacts(context).sort((a, b) => b.provenance.at.localeCompare(a.provenance.at))
-    const byId = new Map((context.topic.facts ?? []).map((f) => [f.id, f]))
+    const byId = new Map(context.topic.facts.map((f) => [f.id, f]))
     const reviews = factReviews(context)
     const reviewed = new Set(reviews.flatMap((review) => review.facts))
     const quiet = facts.filter((f) => !reviewed.has(f.id))
-    const removed = Object.values(context.removed_facts ?? {})
+    const removed = Object.values(context.removed_facts)
     const missingItem = !!item && !reviewed.has(item) && !facts.some((f) => f.id === item)
 
     useEffect(() => {
@@ -135,7 +139,10 @@ export function HogFacts({
             )}
             {removed.length > 0 && (
                 <details className="HogsKnowledgeMore">
-                    <summary data-attr="hogs-facts-removed-toggle">Recently removed · {removed.length}</summary>
+                    <summary data-attr="hogs-facts-removed-toggle">
+                        <IconChevronRight className="HogsGroupChevron" />
+                        Recently removed <small>{removed.length}</small>
+                    </summary>
                     <div className="HogsKnowledgeList">
                         {removed.map((entry) => (
                             <div className="HogsKnowledgeRow" key={entry.id}>

@@ -117,22 +117,42 @@
     min-height: 28px;
     padding: 2px 6px;
     font-size: 12px;
-    color: var(--muted-foreground);
+    font-weight: 600;
+    line-height: 18px;
+    color: var(--foreground);
     list-style: none;
     cursor: pointer;
 }
 
-.HogsSidebar summary > svg {
-    width: 15px;
-    height: 15px;
+.HogsSidebar summary::-webkit-details-marker {
+    display: none;
 }
 
 .HogsSidebar summary > span {
     flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
-.HogsSidebar summary > svg:last-child {
-    width: 11px;
+.HogsSidebar summary small {
+    font-size: 12px;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted-foreground);
+}
+
+.HogsSidebar__chevron {
+    flex: none;
+    width: 12px;
+    height: 12px;
+    color: var(--muted-foreground);
+    transition: transform 120ms ease;
+}
+
+.HogsSidebar details[open] > summary > .HogsSidebar__chevron {
+    transform: rotate(90deg);
 }
 
 .HogsSidebar__row {
@@ -205,13 +225,14 @@
 
 .HogsSidebar__results {
     display: grid;
-    gap: 5px;
+    gap: 0;
 }
 
-.HogsSidebar__results a {
-    min-width: 0;
-    padding: 5px;
-    color: inherit;
+.HogsSidebar__results > p {
+    padding: 6px;
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted-foreground);
 }
 
 .HogsSidebar__head .HogsSidebar__search {
@@ -339,9 +360,10 @@
     height: 10px;
 }
 
-.HogsSidebar details[open] > summary > .HogsSidebar__folderClosed,
-.HogsSidebar details:not([open]) > summary > .HogsSidebar__folderOpen {
-    display: none;
+@media (prefers-reduced-motion: reduce) {
+    .HogsSidebar__chevron {
+        transition: none;
+    }
 }
 
 .HogsSidebar__working {

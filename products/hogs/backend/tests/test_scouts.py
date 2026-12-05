@@ -18,6 +18,7 @@ from products.hogs.backend.models import BoardRun, ChatTurn, ChildWait, Topic
 from products.hogs.backend.routine_results import publish_step_result
 from products.hogs.backend.scouts import _open_reports
 from products.hogs.backend.task_profiles import HOGS, HOGS_MCP_SCOPES
+from products.product_analytics.backend.facade.models import Insight
 from products.signals.backend.facade import api as signals
 from products.signals.backend.facade.testing import create_source_scout, file_scout_report
 from products.tasks.backend.facade import api
@@ -268,25 +269,32 @@ class TestTopicScouts(APIBaseTest):
         ]
 
     def test_agent_saves_context_a_source_and_a_file_once_each(self):
+        insight = Insight.objects.create(team=self.team, name="Weekly rage clicks")
         bodies = [
             (
                 "context/",
                 {
                     "kind": "goal",
                     "text": "Weekly rage clicks under 200",
-                    "current": 270,
-                    "target": 200,
-                    "unit": "per week",
+                    "insight_short_id": insight.short_id,
                 },
             ),
-            ("context/", {"kind": "fact", "text": "Events stopped on Nov 6"}),
+            (
+                "context/",
+                {
+                    "kind": "fact",
+                    "text": "Events stopped on Nov 6",
+                    "source_label": insight.name,
+                    "source_url": f"http://127.0.0.1:8010/project/{self.team.pk}/insights/{insight.short_id}",
+                },
+            ),
             (
                 "context/",
                 {
                     "kind": "rule",
-                    "text": "Ask before changing a flag",
+                    "text": "Ask before starting a follow-up",
                     "effect": "ask",
-                    "action": "feature-flag-change",
+                    "action": "start-follow-up",
                 },
             ),
             ("sources/", {"connection": "notion", "kind": "page", "key": "a1b2", "label": "Upload runbook"}),
@@ -302,8 +310,13 @@ class TestTopicScouts(APIBaseTest):
         self.topic.refresh_from_db()
         topic = self.topic.state["topic"]
         assert [g["text"] for g in topic["goals"]] == ["Weekly rage clicks under 200"]
+        assert topic["goals"][0]["insight"] == {"short_id": insight.short_id, "name": insight.name}
         assert [f["text"] for f in topic["facts"]] == ["Events stopped on Nov 6"]
-        assert [r["text"] for r in topic["rules"]] == ["Ask before changing a flag"]
+        assert topic["facts"][0]["provenance"]["source"] == {
+            "label": insight.name,
+            "url": f"/project/{self.team.pk}/insights/{insight.short_id}",
+        }
+        assert [r["text"] for r in topic["rules"]] == ["Ask before starting a follow-up"]
         assert [(w["connection"], w["kind"], w["key"], w["label"]) for w in topic["context_sources"]] == [
             ("notion", "page", "a1b2", "Upload runbook")
         ]

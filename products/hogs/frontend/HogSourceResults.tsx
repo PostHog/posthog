@@ -1,67 +1,30 @@
 import './hogKnowledge.scss'
 
-import { useValues } from 'kea'
-import { useCallback, useState } from 'react'
+import { useActions, useAsyncActions, useValues } from 'kea'
+import { useEffect, useState } from 'react'
 
 import { IconCheck } from '@posthog/icons'
 import { Button, Item, ItemActions, ItemContent, ItemDescription, ItemTitle, Spinner } from '@posthog/quill'
 
-import api from 'lib/api'
 import { Link } from 'lib/lemon-ui/Link'
-
-import { getUsersIntegrationsListUrl, usersIntegrationsGithubReposRetrieve } from '~/generated/core/api'
-import type { UserGitHubIntegrationListResponseApi } from '~/generated/core/api.schemas'
 
 import { mcpServerInstallationsToolsPartialUpdate } from 'products/mcp_store/frontend/generated/api'
 
+import type { HogContextSourceApi } from './generated/api.schemas'
+import { hogCommandLogic } from './hogCommandLogic'
 import { hogUrl } from './hogSections'
 import { hogsLogic } from './hogsLogic'
 import { HogSourceIcon } from './HogSourceIcon'
-import { Source, Watch, sourceKindLabel, sourceMatches } from './hogSourceTypes'
-import { failureMessage, replicaUrl } from './replica'
-import { useHogCommand } from './useHogCommand'
-import { type HogsResource, useHogsResource } from './useHogsResource'
-import { type SourceScope, fixedScopes, hogsScope } from './useSourceScopes'
+import { type SourceScope, fixedScopes, hogsScope } from './hogSourceScopesLogic'
+import { hogSourceSearchLogic } from './hogSourceSearchLogic'
+import { Source, sourceKindLabel, sourceMatches } from './hogSourceTypes'
+import { failureMessage } from './replica'
 
-interface Found {
-    items: Source[]
-    detail?: string
-    approvalTool?: string
-}
-
-const POSTHOG_KINDS = 'dashboard,insight,flag,experiment,cohort,survey,notebook'
 const ALL_LIMIT = 5
 const LIST_LIMIT = 50
 
-async function repositories(signal: AbortSignal): Promise<Source[]> {
-    const accounts = await api.get<UserGitHubIntegrationListResponseApi>(
-        getUsersIntegrationsListUrl('@me', { kind: 'github' }),
-        { signal }
-    )
-    const names = new Set<string>()
-    for (const account of accounts.results.filter(
-        (a) => a.installation_status === 'connected' && !a.needs_reauthorization
-    )) {
-        let offset = 0
-        while (true) {
-            const page = await usersIntegrationsGithubReposRetrieve(
-                '@me',
-                account.installation_id,
-                { compact: true, limit: 500, offset },
-                { signal }
-            )
-            page.repositories.forEach((repo) => names.add(repo.full_name))
-            if (page.next_offset == null || page.next_offset <= offset) {
-                break
-            }
-            offset = page.next_offset
-        }
-    }
-    return [...names].sort().map((name) => ({ connection: 'github', kind: 'repository', key: name, label: name }))
-}
-
-function loading<T>(resource: HogsResource<T>): boolean {
-    return resource.value === undefined && !resource.error
+function loading(value: unknown, error: string | null): boolean {
+    return value === null && !error
 }
 
 function matches(source: Source, query: string): boolean {
@@ -83,70 +46,45 @@ export function HogSourceResults({
 }: {
     project: number
     hog: string
-    watches: Watch[]
+    watches: HogContextSourceApi[]
     query: string
     scope: string
     scopes: SourceScope[]
     onScope: (scope: string) => void
 }): JSX.Element {
     const { hogs } = useValues(hogsLogic({ project }))
-    const { run, busy, error } = useHogCommand(project, hog)
+    const command = hogCommandLogic({ project, hog, intent: 'source-results' })
+    const { busy, error } = useValues(command)
+    const { runCommand: run } = useAsyncActions(command)
+    const search = hogSourceSearchLogic({ project })
+    const {
+        posthogSources,
+        posthogSourcesError,
+        githubSources,
+        githubSourcesError,
+        remoteSources,
+        remoteSourcesError,
+    } = useValues(search)
+    const { searchSources, loadPostHogSources, loadGitHubSources, loadRemoteSources } = useActions(search)
     const [expanded, setExpanded] = useState(false)
     const [pending, setPending] = useState<string | null>(null)
     const [added, setAdded] = useState<Set<string>>(new Set())
     const [asked, setAsked] = useState('')
     const [allowing, setAllowing] = useState(false)
     const [approvalError, setApprovalError] = useState('')
-    const base = replicaUrl(project) + '/sources'
     const all = scope === 'all'
     const current = [...fixedScopes, ...scopes, hogsScope].find((f) => f.key === scope)
-
-    const posthog = useHogsResource(
-        useCallback(
-            async (signal: AbortSignal): Promise<Source[]> =>
-                (all && query) || scope === 'posthog'
-                    ? api.get<Source[]>(
-                          base + '/posthog/?q=' + encodeURIComponent(query) + (query ? '' : '&kinds=' + POSTHOG_KINDS),
-                          { signal }
-                      )
-                    : [],
-            [all, scope, query, base]
-        )
-    )
-    const wantsGithub = scope === 'github' || (all && !!query)
-    const github = useHogsResource(
-        useCallback(
-            async (signal: AbortSignal): Promise<Source[]> => (wantsGithub ? repositories(signal) : []),
-            [wantsGithub]
-        )
-    )
-    const remote = useHogsResource(
-        useCallback(
-            async (signal: AbortSignal): Promise<Found> => {
-                if (scope.startsWith('providers/')) {
-                    return { items: await api.get<Source[]>(base + '/' + scope + '/', { signal }) }
-                }
-                if (!scope.startsWith('servers/') || !query) {
-                    return { items: [] }
-                }
-                const response = await api.get<{ items: Source[]; status: string; detail: string; tool?: string }>(
-                    base + '/' + scope + '/?q=' + encodeURIComponent(query),
-                    { signal }
-                )
-                return {
-                    items: response.items,
-                    approvalTool: response.status === 'needs_approval' ? response.tool : undefined,
-                    detail: response.status === 'ok' ? undefined : response.detail || undefined,
-                }
-            },
-            [scope, query, base]
-        )
-    )
+    useEffect(() => {
+        searchSources(scope, query)
+    }, [searchSources, scope, query])
+    const posthog = { value: posthogSources, error: posthogSourcesError, retry: () => loadPostHogSources() }
+    const github = { value: githubSources, error: githubSourcesError, retry: () => loadGitHubSources() }
+    const remote = { value: remoteSources, error: remoteSourcesError, retry: () => loadRemoteSources() }
     const otherHogs = Object.values(hogs ?? {})
         .map((snapshot) => snapshot.state.topic)
         .filter((topic) => topic.id !== hog)
         .map((topic) => ({ connection: 'topic', kind: 'topic', key: topic.id, label: topic.name }))
-    const unlinked = (items: Source[] | undefined): Source[] | undefined =>
+    const unlinked = (items: Source[] | null | undefined): Source[] | undefined =>
         items?.filter((source) => !sourceMatches(watches, source).linked || added.has(sourceId(source)))
 
     const sections: {
@@ -154,7 +92,7 @@ export function HogSourceResults({
         title: string
         items: Source[] | undefined
         loading: boolean
-        failed?: string
+        failed?: string | null
         retry?: () => void
     }[] = all
         ? [
@@ -162,7 +100,7 @@ export function HogSourceResults({
                   key: 'posthog',
                   title: 'PostHog',
                   items: unlinked(posthog.value),
-                  loading: loading(posthog),
+                  loading: loading(posthog.value, posthog.error),
                   failed: posthog.error,
                   retry: posthog.retry,
               },
@@ -170,7 +108,7 @@ export function HogSourceResults({
                   key: 'github',
                   title: 'GitHub',
                   items: unlinked(github.value?.filter((s) => matches(s, query))),
-                  loading: loading(github),
+                  loading: loading(github.value, github.error),
                   failed: github.error,
                   retry: github.retry,
               },
@@ -197,7 +135,11 @@ export function HogSourceResults({
                                 : remote.value?.items.filter((s) => matches(s, query))
                   ),
                   loading:
-                      scope === 'posthog' ? loading(posthog) : scope === 'github' ? loading(github) : loading(remote),
+                      scope === 'posthog'
+                          ? loading(posthog.value, posthog.error)
+                          : scope === 'github'
+                            ? loading(github.value, github.error)
+                            : loading(remote.value, remote.error),
                   failed: scope === 'posthog' ? posthog.error : scope === 'github' ? github.error : remote.error,
                   retry: scope === 'posthog' ? posthog.retry : scope === 'github' ? github.retry : remote.retry,
               },

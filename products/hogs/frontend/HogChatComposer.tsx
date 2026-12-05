@@ -1,15 +1,7 @@
 import './hogChat.scss'
 
 import { useActions, useValues } from 'kea'
-import {
-    type ClipboardEventHandler,
-    type KeyboardEvent,
-    type ReactNode,
-    type RefObject,
-    useEffect,
-    useRef,
-    useState,
-} from 'react'
+import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { IconDocument, IconFolder, IconPlus, IconUpload } from '@posthog/icons'
 import {
@@ -29,12 +21,7 @@ import {
     DropdownMenuTrigger,
 } from '@posthog/quill'
 
-import {
-    COMPOSER_MENU_CLASS,
-    Composer,
-    QuillComposerLayout,
-    QuillComposerSendButton,
-} from 'products/posthog_ai/frontend/api/composer'
+import { COMPOSER_MENU_CLASS } from 'products/posthog_ai/frontend/api/composer'
 import { QueuedMessageList } from 'products/posthog_ai/frontend/api/primitives'
 
 import {
@@ -45,84 +32,13 @@ import {
     unusedUploads,
     uploadChatFile,
 } from './chatFiles'
-import type { QueuedChat } from './chatQueueStorage'
+import type { QueuedChat, QueuedChatEnvelope } from './chatQueueStorage'
 import { HogAttachmentChip } from './HogAttachmentChip'
+import { HogComposerFrame } from './HogComposerFrame'
 import { HogMentionMenu } from './HogMentionMenu'
 import { HogModelPicker } from './HogModelPicker'
 import { hogsLogic } from './hogsLogic'
-import {
-    type CommandEnvelope,
-    failureMessage,
-    HogNotice,
-    joinedMessage,
-    messageParts,
-    sentText,
-    submitCommand,
-} from './replica'
-
-export function HogComposerFrame({
-    value,
-    onChange,
-    onSubmit,
-    placeholder,
-    busy,
-    disabledReason,
-    hasAttachments,
-    submitLabel,
-    controls,
-    meta,
-    chips,
-    stop,
-    textAreaRef,
-    onPaste,
-}: {
-    value: string
-    onChange: (text: string) => void
-    onSubmit: () => void
-    placeholder: string
-    busy?: boolean
-    disabledReason?: string
-    hasAttachments?: boolean
-    submitLabel?: string
-    controls?: ReactNode
-    meta?: ReactNode
-    chips?: ReactNode
-    stop?: ReactNode
-    textAreaRef?: RefObject<HTMLTextAreaElement>
-    onPaste?: ClipboardEventHandler<HTMLTextAreaElement>
-}): JSX.Element {
-    const group = useRef<HTMLDivElement>(null)
-    const internalField = useRef<HTMLTextAreaElement>(null)
-    const field = textAreaRef ?? internalField
-    return (
-        <Composer.Root
-            value={value}
-            onChange={onChange}
-            onSubmit={onSubmit}
-            loading={busy}
-            disabled={busy}
-            hasAttachments={hasAttachments}
-            disabledReason={disabledReason}
-            textAreaRef={field}
-        >
-            <QuillComposerLayout
-                groupRef={group}
-                textAreaRef={field}
-                chips={chips}
-                controls={controls}
-                meta={meta}
-                singleRow={!!meta}
-                field={
-                    <Composer.Field>
-                        <Composer.Placeholder>{placeholder}</Composer.Placeholder>
-                        <Composer.Textarea aria-label="Message" onPaste={onPaste} />
-                    </Composer.Field>
-                }
-                send={stop ?? <QuillComposerSendButton data-attr="hogs-send" label={submitLabel} />}
-            />
-        </Composer.Root>
-    )
-}
+import { failureMessage, HogNotice, joinedMessage, messageParts, sentText, submitCommand } from './replica'
 
 const MAX_MESSAGE_LENGTH = 32000
 
@@ -213,7 +129,7 @@ export function HogChatComposer({
     const uploads = useRef<File[]>([])
     const picker = useRef<HTMLInputElement>(null)
     const field = useRef<HTMLTextAreaElement>(null)
-    const pending = useRef<{ text: string; envelope: CommandEnvelope }>()
+    const pending = useRef<{ text: string; envelope: QueuedChatEnvelope }>()
     useEffect(() => {
         const textarea = field.current
         if (draft && textarea) {
@@ -280,8 +196,8 @@ export function HogChatComposer({
                           command: {
                               ...queued.envelope.command,
                               text: joinedMessage([
-                                  messageParts(String(queued.envelope.command.text)),
-                                  messageParts(String(pending.current.envelope.command.text)),
+                                  messageParts(queued.envelope.command.text),
+                                  messageParts(pending.current.envelope.command.text),
                               ]),
                           },
                       }
@@ -343,7 +259,7 @@ export function HogChatComposer({
         const removed = attachments.filter((file) => file.path === path)
         const rest = attachments.filter((file) => file.path !== path)
         setAttachments(rest)
-        void discardUploads(uploadedPaths(removed), rest, String(queued?.envelope.command.text ?? ''))
+        void discardUploads(uploadedPaths(removed), rest, queued?.envelope.command.text ?? '')
     }
 
     function updateQueued(chat: QueuedChat, text: string, files: ChatAttachment[]): void {
@@ -373,7 +289,7 @@ export function HogChatComposer({
         const removed = (queued.attachments ?? []).filter((file) => file.path === path)
         const kept = (queued.attachments ?? []).filter((file) => file.path !== path)
         const text = withoutBlocks(
-            String(queued.envelope.command.text),
+            queued.envelope.command.text,
             removed.map((file) => file.text)
         )
         if (!text) {
@@ -390,7 +306,7 @@ export function HogChatComposer({
         if (!queued) {
             return
         }
-        const { context } = messageParts(String(queued.envelope.command.text))
+        const { context } = messageParts(queued.envelope.command.text)
         updateQueued(queued, joinedMessage([{ body: body.trim(), context }]), queued.attachments ?? [])
     }
 
@@ -434,7 +350,7 @@ export function HogChatComposer({
 
     const queuedChips = queued
         ? [
-              ...contextLabels(String(queued.envelope.command.text)).map((label) => (
+              ...contextLabels(queued.envelope.command.text).map((label) => (
                   <Chip key={label} className="max-w-full">
                       <span className="truncate">{label}</span>
                   </Chip>
@@ -450,6 +366,7 @@ export function HogChatComposer({
           ]
         : []
     const showQueuedChips = queuedChips.length > 0 && !queueCollapsed
+    const showStarters = starters.length > 0 && !text && !queued
 
     return (
         <div
@@ -466,7 +383,7 @@ export function HogChatComposer({
                 }
             }}
         >
-            {starters.length > 0 && !text && !queued && (
+            {showStarters && (
                 <div data-quill className="mb-2 flex flex-wrap gap-1.5" role="group" aria-label="Suggested messages">
                     {starters.map((starter) => (
                         <Button
@@ -499,7 +416,7 @@ export function HogChatComposer({
                         messages={[
                             {
                                 id: queued.envelope.id,
-                                content: messageParts(String(queued.envelope.command.text)).body,
+                                content: messageParts(queued.envelope.command.text).body,
                             },
                         ]}
                         onUpdate={(_, content) => saveQueuedBody(content)}

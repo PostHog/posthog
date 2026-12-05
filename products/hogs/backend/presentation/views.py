@@ -16,12 +16,16 @@ from posthog.oauth_provenance import get_oauth_access_token, is_sandbox_oauth_re
 from posthog.permissions import scopes_caller_lacks
 
 from products.hogs.backend.facade import api
+from products.hogs.backend.facade.contracts import HogGoalDirection
 from products.hogs.backend.presentation.scout_access import canonical_scout_access, show_scouts
 from products.mcp_store.backend.facade.api import workflow_connector_catalog
 from products.mcp_store.backend.facade.run_scope_hooks import run_installation_allowlist
 from products.signals.backend.facade.source_scouts import cron_schedule_error
 from products.tasks.backend.facade import agent_run_starts, contracts
+from products.tasks.backend.facade.profiles import TaskRunOptionsError
 from products.workflows.backend.facade.api import can_edit_workflows
+
+_RULE_OPTIONS = api.rule_options()
 
 
 class HogsScoutCreateSerializer(serializers.Serializer):
@@ -98,16 +102,23 @@ class HogsContextAddSerializer(serializers.Serializer):
         allow_blank=True,
         default="",
         max_length=120,
-        help_text="Fact only: the name a person sees for the evidence, such as the insight name.",
+        help_text=(
+            "Fact only: the name of the evidence, such as the insight name or a source the person named. "
+            "You can give a name without a URL."
+        ),
     )
-    current = serializers.FloatField(required=False, help_text="Goal only: the latest measured value.")
-    target = serializers.FloatField(required=False, help_text="Goal only: the value to reach or stay under.")
-    unit = serializers.CharField(
+    insight_short_id = serializers.CharField(
         required=False,
         allow_blank=True,
         default="",
-        max_length=40,
-        help_text="Goal only: the unit, such as 'per week'.",
+        max_length=12,
+        help_text="Required for a goal. Find or create a saved insight and give its short ID.",
+    )
+    better_when = serializers.ChoiceField(
+        choices=HogGoalDirection.choices,
+        required=False,
+        default="up",
+        help_text="Goal only. Use up if a higher value is better or down if a lower value is better.",
     )
     effect = serializers.ChoiceField(
         choices=HogsRuleEffect.choices,
@@ -115,13 +126,20 @@ class HogsContextAddSerializer(serializers.Serializer):
         default="ask",
         help_text="Rule only: ask first, allow, or deny.",
     )
-    action = serializers.CharField(
+    action = serializers.ChoiceField(
+        choices=_RULE_OPTIONS.actions,
         required=False,
         allow_blank=True,
         default="",
-        max_length=80,
-        help_text="Rule only: the kind of action, such as 'feature-flag-change'.",
+        help_text="Required for a rule. Choose an action Hogs can enforce.",
     )
+
+    def validate(self, attrs: dict) -> dict:
+        if attrs["kind"] == "goal" and not attrs["insight_short_id"]:
+            raise serializers.ValidationError("Choose a saved insight in this project.")
+        if attrs["kind"] == "rule" and not attrs["action"]:
+            raise serializers.ValidationError(_RULE_OPTIONS.unsupported_message)
+        return attrs
 
 
 class HogsContextSerializer(serializers.Serializer):
@@ -212,6 +230,7 @@ class HogsTaskStartResultSerializer(serializers.Serializer):
 class HogsTaskStartStatus(models.TextChoices):
     STARTED = "started", "started"
     NEEDS_APPROVAL = "needs_approval", "needs_approval"
+    BUDGET_USED = "budget_used", "budget used"
 
 
 class HogsTaskStartOutcomeSerializer(HogsTaskStartResultSerializer):
@@ -219,11 +238,12 @@ class HogsTaskStartOutcomeSerializer(HogsTaskStartResultSerializer):
         choices=HogsTaskStartStatus.choices,
         help_text=(
             "started: the task runs now. needs_approval: a rule asks the person to approve new tasks, so the task "
-            "waits in Needs you and has no run yet. It starts when the person approves it."
+            "waits in Needs you and has no run yet. budget_used: the task waits in Needs you because the weekly budget is used."
         ),
     )
     task_id = serializers.UUIDField(allow_null=True, help_text="The child task ID, or null while the task waits.")
     run_id = serializers.UUIDField(allow_null=True, help_text="The child run ID, or null while the task waits.")
+    reason = serializers.CharField(required=False, help_text="Why the task could not start.")
 
 
 class HogsTaskWaitSerializer(serializers.Serializer):
@@ -344,8 +364,10 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             token_id=getattr(token, "id", None),
             user_id=request.user.pk,
         )
-        if isinstance(starter, contracts.SandboxRunStartDenial):
-            raise PermissionDenied("This task credential cannot delegate work.")
+        if starter == contracts.SandboxRunStartDenial.NO_ACTOR:
+            raise PermissionDenied("Only the active Hog conversation can start follow-up tasks.")
+        if starter == contracts.SandboxRunStartDenial.NESTED:
+            raise PermissionDenied("A follow-up task cannot start another follow-up task.")
         return starter
 
     def list(self, request: Request, **kwargs: Any) -> Response:
@@ -419,17 +441,20 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         starter = self._delegating_run(request)
         payload = HogsTaskStartSerializer(data=request.data)
         payload.is_valid(raise_exception=True)
-        result = api.spawn_child(
-            team=self.team,
-            user=request.user,
-            parent_task_id=starter.parent_task_id,
-            parent_run_id=starter.parent_run_id,
-            topic_id=pk,
-            request_id=request_key(pk, payload.validated_data["request_id"]),
-            title=payload.validated_data["title"],
-            instructions=payload.validated_data["brief"],
-            clone=tuple(payload.validated_data["clone"]),
-        )
+        try:
+            result = api.spawn_child(
+                team=self.team,
+                user=request.user,
+                parent_task_id=starter.parent_task_id,
+                parent_run_id=starter.parent_run_id,
+                topic_id=pk,
+                request_id=request_key(pk, payload.validated_data["request_id"]),
+                title=payload.validated_data["title"],
+                instructions=payload.validated_data["brief"],
+                clone=tuple(payload.validated_data["clone"]),
+            )
+        except TaskRunOptionsError as error:
+            raise serializers.ValidationError(str(error)) from error
         return Response(HogsTaskStartOutcomeSerializer(result).data)
 
     @extend_schema(
@@ -573,9 +598,8 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             topic_id=pk,
             kind=data["kind"],
             text=data["text"],
-            current=data.get("current"),
-            target=data.get("target"),
-            unit=data["unit"],
+            insight_short_id=data["insight_short_id"],
+            better_when=data["better_when"],
             effect=data["effect"],
             action=data["action"],
             source_url=data["source_url"],

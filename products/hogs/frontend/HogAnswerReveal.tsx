@@ -1,11 +1,19 @@
+import { useActions, useMountedLogic } from 'kea'
 import { motion } from 'motion/react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
-import { SETTLE_DELAY_S } from './HogTurnWork'
-import { peekTurn } from './turnWorkCache'
+import { hogTurnsLogic } from './hogTurnsLogic'
+import { SETTLE_DELAY_S } from './hogTurnWorkUtils'
 
 export function HogAnswerReveal({ turn, children }: { turn?: string; children: React.ReactNode }): JSX.Element {
-    const [cached] = useState(() => (turn ? peekTurn(turn) : undefined))
+    const turns = useMountedLogic(hogTurnsLogic)
+    const { touchTurn } = useActions(hogTurnsLogic)
+    const [cached] = useState(() => (turn ? turns.values.turns[turn] : undefined))
+    useEffect(() => {
+        if (turn) {
+            touchTurn(turn)
+        }
+    }, [turn, touchTurn])
     const reveal = Boolean(cached?.settle)
     const delay = cached?.open ? SETTLE_DELAY_S : 0.12
     return (

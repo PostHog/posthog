@@ -311,6 +311,11 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
                         data-open={sidebarVisible}
                         aria-label={paneTitle}
                         aria-hidden={!sidebarVisible}
+                        onKeyDown={(event) => {
+                            if (event.key === 'Escape' && !event.defaultPrevented) {
+                                setMobileSidebarOpen(false)
+                            }
+                        }}
                         {...(sidebarVisible ? {} : { inert: '' })}
                         // eslint-disable-next-line react/forbid-dom-props
                         style={{ width: sidebarWidth }}

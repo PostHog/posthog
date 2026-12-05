@@ -1,7 +1,30 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
+from pydantic import JsonValue
+
 from posthog.dataclasses import frozen
+from posthog.enums import LabeledStrEnum
+
+
+class HogGoalDirection(LabeledStrEnum):
+    UP = "up", "Higher is better"
+    DOWN = "down", "Lower is better"
+
+
+class HogGoalTrendDirection(LabeledStrEnum):
+    BETTER = "better", "Better"
+    WORSE = "worse", "Worse"
+    FLAT = "flat", "Flat"
+    UNKNOWN = "unknown", "Unknown"
+
+
+@frozen
+class GoalCheckResult:
+    checked: int
+    updated: int
+    investigations: int
 
 
 @frozen
@@ -11,6 +34,46 @@ class TopicDetails:
     mission: str
     conversation_id: UUID | None
     created_at: datetime
+
+
+@frozen
+class TopicBudget:
+    spent_usd: float
+    limit_usd: float | None
+    complete: bool
+    week_start: datetime
+    resets_at: datetime
+
+
+@frozen
+class CommandOutcome:
+    status: Literal["applied", "retry", "rejected"]
+    id: UUID
+    topic: UUID | None = None
+    revision: int | None = None
+    reason: str | None = None
+
+
+@frozen
+class ChangesPage:
+    topics: list[dict[str, JsonValue]]
+    cursor: int
+    more: bool
+
+
+@frozen
+class RuleOptions:
+    actions: tuple[str, ...]
+    reply_action_pattern: str
+    unsupported_message: str
+
+
+@frozen
+class SetupLimits:
+    goals: int
+    sources: int
+    facts: int
+    scouts: int
 
 
 @frozen

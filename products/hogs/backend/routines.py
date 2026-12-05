@@ -8,11 +8,14 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 
 from posthog.models import Team, User
 
+from products.hogs.backend.budget import budget_blocked
 from products.hogs.backend.facade.contracts import RoutineDetails
 from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.models import CommandReceipt, Topic
 from products.hogs.backend.replication import apply_command
 from products.hogs.backend.scouts import bound_topic
+from products.hogs.backend.source_links import normalize_source_url
+from products.hogs.backend.topic_domain.tasks import decide
 from products.workflows.backend.facade import api as workflows
 
 
@@ -42,12 +45,15 @@ def bind_topic_routine(
         uuid5(topic.pk, f"routine:{workflow_id}"),
         topic.pk,
         {"kind": "SetRoutine", "routine": routine},
+        verify_replay=False,
     )
     workflows.enable_step_results(team_id=canonical_team.pk, workflow_id=workflow_id, owner_id=user.pk)
     return {"id": routine["id"], "name": name, "trigger": trigger, "workflow_id": str(workflow_id)}
 
 
-def routine_details(*, team_id: int, owner_id: int, topic_id: UUID, routine: str) -> RoutineDetails:
+def routine_details(
+    *, team_id: int, owner_id: int, topic_id: UUID, routine: str, enable_results: bool = False
+) -> RoutineDetails:
     topic = get_object_or_404(
         Topic.objects.for_team(team_id).select_related("team"),
         owner_id=owner_id,
@@ -76,10 +82,11 @@ def routine_details(*, team_id: int, owner_id: int, topic_id: UUID, routine: str
         summary = workflows.get_workflow_summary(team_id=project_id, workflow_id=str(workflow_id))
     except workflows.WorkflowNotFound:
         raise NotFound("Workflow not found in this project.")
-    workflows.enable_step_results(team_id=project_id, workflow_id=workflow_id, owner_id=owner_id)
+    if enable_results:
+        workflows.enable_step_results(team_id=project_id, workflow_id=workflow_id, owner_id=owner_id)
     _store_routine_status(topic, {str(workflow_id): summary.status == "active"})
     return RoutineDetails(
-        manual_run_allowed=summary.trigger_type in {"manual", "schedule"},
+        manual_run_allowed=summary.trigger_type in {"manual", "schedule"} and not budget_blocked(topic),
         enabled=summary.status == "active",
         trigger=binding["trigger"],
     )
@@ -161,9 +168,8 @@ def add_topic_context(
     topic_id: UUID,
     kind: str,
     text: str,
-    current: float | None,
-    target: float | None,
-    unit: str,
+    insight_short_id: str = "",
+    better_when: str = "up",
     effect: str,
     action: str,
     source_url: str = "",
@@ -176,13 +182,12 @@ def add_topic_context(
         key = uuid5(topic.pk, f"context:mission:{text}:{now}")
         command = {"kind": "SetMission", "mission": text}
     elif kind == "goal":
-        progress = (
-            {"Target": {"current": current, "target": target, "unit": unit}}
-            if current is not None and target is not None
-            else None
-        )
-        command = {"kind": "AddGoal", "goal": {"id": str(key), "text": text, "progress": progress}}
+        if not insight_short_id:
+            raise ValidationError("Choose a saved insight in this project.")
+        key = uuid5(topic.pk, f"goal:{text}:{insight_short_id}")
+        command = {"kind": "AddGoal", "text": text, "insight_short_id": insight_short_id, "better_when": better_when}
     elif kind == "fact":
+        source_url = normalize_source_url(source_url)
         command = {
             "kind": "AddFact",
             "fact": {
@@ -193,12 +198,20 @@ def add_topic_context(
                     "via": "topic chat",
                     "at": now,
                     "thread": _asking_thread(topic, task_id),
-                    **({"source": {"url": source_url, "label": source_label or source_url}} if source_url else {}),
+                    **(
+                        {"source": {"url": source_url, "label": source_label or source_url}}
+                        if source_url or source_label
+                        else {}
+                    ),
                 },
                 "superseded_by": None,
             },
         }
     elif kind == "rule":
+        verdict, existing = decide(topic.state["topic"]["rules"], {"kind": action})
+        restrictions = {"Allow": 0, "Ask": 1, "Deny": 2}
+        if existing and restrictions[effect.capitalize()] < restrictions[verdict]:
+            raise PermissionDenied("Change this rule from the Hog’s settings.")
         command = {
             "kind": "AddRule",
             "rule": {
@@ -211,5 +224,5 @@ def add_topic_context(
         }
     else:
         raise ValidationError("Choose mission, goal, fact or rule.")
-    apply_command(topic.team_id, user, key, topic.pk, command)
+    apply_command(topic.team_id, user, key, topic.pk, command, verify_replay=False)
     return {"kind": kind, "id": str(key), "text": text}

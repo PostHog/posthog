@@ -1,12 +1,16 @@
 import './hogWork.scss'
 
+import { useAsyncActions, useValues } from 'kea'
+
 import { Button } from '@posthog/quill'
 
+import { hogCommandLogic } from './hogCommandLogic'
 import { HogFloat } from './HogFloat'
-import { useHogCommand } from './useHogCommand'
 
 export function HogArchived({ project, hog }: { project: number; hog: string }): JSX.Element {
-    const { run, busy, error } = useHogCommand(project, hog)
+    const commandLogic = hogCommandLogic({ project, hog, intent: 'archived' })
+    const { busy, error } = useValues(commandLogic)
+    const { runCommand: run } = useAsyncActions(commandLogic)
     return (
         <section className="HogsWorkZero">
             <HogFloat size={140} />

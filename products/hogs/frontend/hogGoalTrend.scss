@@ -1,0 +1,159 @@
+.HogsGoalTrend {
+    flex-shrink: 0;
+    gap: 3px;
+    height: 20px;
+    padding-inline: 6px;
+    font-size: 11px;
+    cursor: default;
+
+    > svg {
+        width: 12px !important;
+        height: 12px !important;
+    }
+
+    &[data-direction='unknown'] {
+        color: var(--muted-foreground);
+        background: transparent;
+        border: 1px dashed var(--border);
+    }
+}
+
+.HogsGoalArrowDown,
+.HogsGoalTrend[data-movement='down'] > svg,
+.HogsGoalTrendCard__title[data-movement='down'] > svg {
+    transform: rotate(90deg);
+}
+
+.HogsGoalTrendCard {
+    gap: 10px;
+    width: 17rem;
+    padding: 12px;
+
+    header {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+    }
+}
+
+.HogsGoalTrendCard__title {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 18px;
+
+    > svg {
+        flex-shrink: 0;
+        width: 14px;
+        height: 14px;
+    }
+
+    &[data-direction='better'] > svg {
+        color: var(--color-text-success);
+    }
+
+    &[data-direction='worse'] > svg {
+        color: var(--color-text-error);
+    }
+
+    &[data-direction='flat'] > svg {
+        color: var(--muted-foreground);
+    }
+}
+
+.HogsGoalTrendCard__summary,
+.HogsGoalTrendCard__meta {
+    margin: 0;
+    font-size: 12px;
+    line-height: 17px;
+    color: var(--muted-foreground);
+}
+
+.HogsGoalTrendCard__numbers {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 10px;
+    margin: 0;
+    background: var(--fill-hover);
+    border-radius: var(--radius-sm);
+
+    > div {
+        display: flex;
+        gap: 12px;
+        align-items: baseline;
+        justify-content: space-between;
+    }
+
+    dt {
+        font-size: 12px;
+        color: var(--muted-foreground);
+    }
+
+    dd {
+        margin: 0;
+        font-size: 13px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+    }
+}
+
+.HogsGoalTrendCard__links {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+
+    a {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        min-width: 0;
+        font-size: 12px;
+        color: var(--foreground);
+
+        > svg {
+            flex-shrink: 0;
+            width: 14px;
+            height: 14px;
+            color: var(--muted-foreground);
+        }
+
+        &:hover {
+            text-decoration: underline;
+            text-underline-offset: 3px;
+        }
+    }
+}
+
+.HogsTaskGoal {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    margin: 0;
+    font-size: 12px;
+    line-height: 20px;
+    color: var(--muted-foreground);
+
+    > svg {
+        flex-shrink: 0;
+        width: 14px;
+        height: 14px;
+    }
+}
+
+.HogsTaskGoal__link {
+    min-width: 0;
+    font-weight: 500;
+    color: var(--foreground);
+
+    &:hover {
+        text-decoration: underline;
+        text-underline-offset: 3px;
+    }
+}

@@ -1,61 +1,7 @@
-import api from 'lib/api'
 import { ApiError } from 'lib/api-error'
 
-export interface HogLive {
-    threads: string[]
-    tasks: string[]
-}
-
-export interface HogSnapshot {
-    revision: number
-    live?: HogLive
-    state: {
-        topic: {
-            routines?: { id: string; name: string; enabled: boolean }[]
-            id: string
-            name: string
-            mission: string
-            icon?: { hedgehog: string; color?: string } | null
-        }
-        archived: boolean
-        deleted: boolean
-        tasks?: {
-            id: string
-            assignment?: string | null
-            from_thread?: string | null
-            column: string
-            action?: { label: string } | null
-            review_version?: number
-            updated_at?: string
-            worker?: string | null
-            queued?: boolean
-            review_before_start?: boolean
-            created_at?: string
-            title?: string
-            added_by?: string | { Routine?: string }
-            input_question?: string | null
-            result?: string | null
-        }[]
-        activity?: { at: string; actor: unknown; text: string; subject: string | Record<string, string> }[]
-        archived_threads?: string[]
-        routine_report_runs?: { routine: string; event: string; at: string; threads: string[] }[]
-        threads: {
-            id: string
-            state: unknown
-            updated_at?: string
-            sort_retry?: unknown
-            messages: {
-                id: string
-                at?: string
-                author: string
-                text: string
-                origin: { connection: string } | null
-                producer: unknown
-            }[]
-            outcomes: ({ Reply?: { to: unknown; text: string; at?: string; run?: string }; Task?: string } | string)[]
-        }[]
-    }
-}
+import { hogsV1Commands } from './generated/api'
+import type { HogCommandEnvelopeApi, HogSnapshotApi } from './generated/api.schemas'
 
 export function messageParts(text: string): { body: string; context: string } {
     const start = /(?:^|\n\n)(?=File · |About the )/.exec(text)
@@ -94,6 +40,7 @@ interface ConversationMessage {
     replyThread?: string
     run?: string
     thread?: string
+    system?: boolean
 }
 
 interface TimedMessage {
@@ -114,7 +61,7 @@ function inThreadOrder(entries: { time?: string; message: ConversationMessage }[
     })
 }
 
-export function conversation(snapshot: HogSnapshot): ConversationMessage[] {
+export function conversation(snapshot: HogSnapshotApi): ConversationMessage[] {
     const tasks = new Map(snapshot.state.tasks?.map((task) => [task.id, task]))
     const live = liveRuns(snapshot)
     const timed: TimedMessage[] = snapshot.state.threads.flatMap((thread) => {
@@ -151,6 +98,7 @@ export function conversation(snapshot: HogSnapshot): ConversationMessage[] {
                         at: reply.at ?? thread.updated_at,
                         replyThread: thread.id,
                         run: reply.run,
+                        system: reply.system,
                         thread: thread.id,
                         fromUser: false,
                         waiting: false,
@@ -199,29 +147,14 @@ export function conversation(snapshot: HogSnapshot): ConversationMessage[] {
             })
         }
     }
-    for (const run of snapshot.state.routine_report_runs ?? []) {
-        const routine = snapshot.state.topic.routines?.find((item) => item.id === run.routine)
-        const count = run.threads.length
-        timed.push({
-            at: timeOf(run.at),
-            message: {
-                id: run.event,
-                at: run.at,
-                author: snapshot.state.topic.name,
-                text: `${routine?.name || run.routine} ran · ${count ? count + (count === 1 ? ' report' : ' reports') : 'nothing new'}`,
-                fromUser: false,
-                waiting: false,
-            },
-        })
-    }
     return timed.sort((a, b) => a.at - b.at).map((entry) => entry.message)
 }
 
-export function liveRuns(snapshot: HogSnapshot): { threads: ReadonlySet<string>; tasks: ReadonlySet<string> } {
+export function liveRuns(snapshot: HogSnapshotApi): { threads: ReadonlySet<string>; tasks: ReadonlySet<string> } {
     return { threads: new Set(snapshot.live?.threads), tasks: new Set(snapshot.live?.tasks) }
 }
 
-export function chatRunning(snapshot: HogSnapshot): boolean {
+export function chatRunning(snapshot: HogSnapshotApi): boolean {
     return Boolean(snapshot.live?.threads.length)
 }
 
@@ -229,25 +162,14 @@ function retryText(reason: string): string {
     return reason.trim().endsWith(' again.') ? reason : `${reason} Send your message again to retry.`
 }
 
-export function hogWorking(snapshot: HogSnapshot): boolean {
+export function hogWorking(snapshot: HogSnapshotApi): boolean {
     return Boolean(snapshot.live?.threads.length || snapshot.live?.tasks.length)
 }
 
-export interface CommandEnvelope {
-    id: string
-    topic: string
-    command: { kind: string; [field: string]: unknown }
-}
-
-export function replicaUrl(project: number): string {
-    return `api/projects/${project}/hogs/v1`
-}
-
-export async function submitCommand(project: number, envelope: CommandEnvelope, steer = false): Promise<void> {
-    const { results } = await api.create<{ results: { id: string; status: string; reason?: string }[] }>(
-        `${replicaUrl(project)}/commands/`,
-        { commands: [steer ? { ...envelope, steer } : envelope] }
-    )
+export async function submitCommand(project: number, envelope: HogCommandEnvelopeApi, steer = false): Promise<void> {
+    const { results } = await hogsV1Commands(String(project), {
+        commands: [steer ? { ...envelope, steer } : envelope],
+    })
     const receipt = results.find((result) => result.id === envelope.id)
     if (receipt?.status !== 'applied') {
         throw new HogNotice(receipt?.reason || 'Could not save this change. Try again.')

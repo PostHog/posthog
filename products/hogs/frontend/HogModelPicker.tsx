@@ -1,29 +1,16 @@
-import { useActions, useValues } from 'kea'
-import { useCallback, useId } from 'react'
+import { useActions, useAsyncActions, useValues } from 'kea'
+import { useId } from 'react'
 
-import api from 'lib/api'
 import { CodexConnectModal } from 'scenes/settings/user/CodexConnectModal'
 import { personalCodexIntegrationLogic } from 'scenes/settings/user/personalCodexIntegrationLogic'
 
 import { CodexIntegrationStatusEnumApi } from '~/generated/core/api.schemas'
 
 import { ComposerBillingIndicator } from 'products/posthog_ai/frontend/api/primitives'
-import {
-    ModelAccessEnumApi,
-    type ModelChoiceApi,
-    RuntimeAdapterEnumApi,
-} from 'products/tasks/frontend/generated/api.schemas'
+import { ModelAccessEnumApi, RuntimeAdapterEnumApi } from 'products/tasks/frontend/generated/api.schemas'
 
 import { HogModelChoice, type HogModelSelection, useResolvedHogModel } from './HogModelChoice'
-import { replicaUrl } from './replica'
-import { useHogsResource } from './useHogsResource'
-
-interface HogChatModels {
-    models: ModelChoiceApi[]
-    selected: string | null
-    effort: string | null
-    billing: ModelAccessEnumApi
-}
+import { hogModelsLogic } from './hogModelsLogic'
 
 export function HogModelPicker({
     project,
@@ -34,14 +21,13 @@ export function HogModelPicker({
     hog: string
     perform: (action: () => Promise<void>) => Promise<void>
 }): JSX.Element {
-    const url = `${replicaUrl(project)}/topics/${hog}/models/`
-    const resource = useHogsResource(
-        useCallback((signal: AbortSignal) => api.get<HogChatModels>(url, { signal }), [url])
-    )
+    const modelsLogic = hogModelsLogic({ project, hog })
+    const { models: choices, modelsError } = useValues(modelsLogic)
+    const { loadHogModels } = useActions(modelsLogic)
+    const { chooseHogModel } = useAsyncActions(modelsLogic)
     const { codexIntegration } = useValues(personalCodexIntegrationLogic)
     const { openConnectModal } = useActions(personalCodexIntegrationLogic)
     const opener = `hogs:${useId()}`
-    const choices = resource.value
     const value = { model: choices?.selected ?? null, effort: choices?.effort ?? null }
     const resolved = useResolvedHogModel(choices?.models, value)
     const billing = choices?.billing ?? ModelAccessEnumApi.PosthogGateway
@@ -51,8 +37,7 @@ export function HogModelPicker({
 
     const save = (next: HogModelSelection & { billing: ModelAccessEnumApi }): void =>
         void perform(async () => {
-            await api.put(url, next)
-            resource.retry()
+            await chooseHogModel(next)
         })
 
     return (
@@ -60,8 +45,8 @@ export function HogModelPicker({
             {ownPlan && isCodex(resolved.model) && <ComposerBillingIndicator ownPlan />}
             <HogModelChoice
                 models={choices?.models}
-                error={resource.error}
-                onRetry={resource.retry}
+                error={modelsError ?? undefined}
+                onRetry={loadHogModels}
                 value={value}
                 onChange={(next) =>
                     save({

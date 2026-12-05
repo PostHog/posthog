@@ -85,6 +85,22 @@ def number(value: Any) -> float:
     return result
 
 
+def bounded_text(value: Any, limit: int) -> str:
+    result = text(value).strip()
+    if not result or len(result) > limit or "\x00" in result:
+        raise ValidationError(f"Enter text between 1 and {limit} characters.")
+    return result
+
+
+def weekly_budget(value: Any) -> float | None:
+    if value is None:
+        return None
+    amount = number(value)
+    if amount < 1:
+        raise ValidationError("Enter a weekly budget of at least $1, or choose Unlimited.")
+    return amount
+
+
 def mapping(value: Any) -> dict:
     if not isinstance(value, dict):
         raise ValidationError("Expected an object.")
@@ -169,12 +185,6 @@ fact = fields(
 )
 effect = variants(Allow=text, Ask=text, Deny=text, Skip=fields(connection=nullable(text), channel=nullable(text)))
 rule = fields(id=identifier, text=text, effect=effect, from_task=nullable(identifier), created_at=timestamp)
-progress = nullable(
-    variants(
-        Target=fields(current=number, target=number, unit=text),
-        Guardrail=fields(current=number, low=number, high=number, unit=text),
-    )
-)
 suggestion = variants(
     "AnswerInChat",
     "Investigate",
@@ -191,7 +201,7 @@ suggestion = variants(
         resolution=variants("KeepChanged", "KeepExisting", "KeepBoth", "KeepDependent", "RetireDependent"),
     ),
 )
-creation = fields(name=text, mission=text)
+creation = fields(name=text, mission=text, weekly_usd=nullable(weekly_budget, omit=True))
 COMMANDS = {
     "CreateTopic": creation,
     "CreateTopicWithoutSort": creation,
@@ -216,6 +226,7 @@ COMMANDS = {
         billing=nullable(text, omit=True),
         untitled=default(flag, False),
         by_agent=default(flag, False),
+        goal_id=nullable(identifier, omit=True),
     ),
     "Answer": fields(
         thread=identifier, expected_review=nullable(unsigned, omit=True), suggestion=suggestion, task_id=identifier
@@ -234,7 +245,38 @@ COMMANDS = {
     "StartTask": fields(task=identifier),
     "StartTaskWithInput": fields(task=identifier, message=text, model=nullable(text)),
     "SetMission": fields(mission=text, expected=nullable(text, omit=True)),
-    "AddGoal": fields(goal=fields(id=identifier, text=text, progress=progress)),
+    "AddGoal": fields(
+        text=lambda value: bounded_text(value, 500),
+        insight_short_id=lambda value: bounded_text(value, 12),
+        better_when=default(variants("up", "down"), "up"),
+    ),
+    "SetGoalInsight": fields(goal=identifier, insight_short_id=lambda value: bounded_text(value, 12)),
+    "SetGoalDirection": fields(goal=identifier, better_when=variants("up", "down")),
+    "SetGoalTrends": fields(
+        trends=many(
+            fields(
+                goal=identifier,
+                trend=fields(
+                    direction=variants("better", "worse", "flat", "unknown"),
+                    current=nullable(number),
+                    previous=nullable(number),
+                    change_pct=nullable(number),
+                    period_days=unsigned,
+                    checked_at=timestamp,
+                    reason=nullable(text, omit=True),
+                ),
+                investigated_at=nullable(timestamp, omit=True),
+            )
+        )
+    ),
+    "RemoveGoal": fields(goal=identifier),
+    "SetBudget": fields(weekly_usd=weekly_budget),
+    "ApproveSetup": fields(
+        thread=identifier,
+        expected_review=unsigned,
+        accepted=fields(goals=many(unsigned), sources=many(unsigned), facts=many(unsigned), scouts=many(unsigned)),
+    ),
+    "DismissSetup": fields(thread=identifier, expected_review=unsigned),
     "AddRule": fields(rule=rule),
     "RemoveRule": fields(rule=identifier),
     "AddContextSource": fields(source=watch, by_agent=default(flag, False)),

@@ -5,10 +5,33 @@ import pytest
 
 from rest_framework.exceptions import ValidationError
 
+from products.hogs.backend.setup import SETUP_RECAP, _setup_recap
 from products.hogs.backend.topic_domain import context, tasks
 
 _NOW = "2026-12-01T10:00:00Z"
 _TOPIC = "00000000-0000-0000-0000-000000000001"
+
+
+@pytest.mark.parametrize(
+    ("recap", "valid"),
+    [
+        ("Signups held steady. Upload activity became less frequent.", True),
+        ("Several teams investigated activation.", True),
+        ("Someone investigated activation.", True),
+        ("I prepared three goals, five sources, five facts and two scouts.", False),
+        ("I reviewed Twenty approaches.", False),
+        ("I used a dozen examples.", False),
+        ("I saw hundreds of examples.", False),
+        ("A thousand people attended.", False),
+        ("I saved several facts.", False),
+        ("I created multiple scouts.", False),
+        ("The reply counts 4 sources.", False),
+        ("  - Review signup", False),
+        ("Metric | Observation\n:--- | :---\nSignup | Stable", False),
+    ],
+)
+def test_setup_recap_filters_counts_and_lists(recap: str, valid: bool) -> None:
+    assert _setup_recap(recap) == (recap if valid else SETUP_RECAP)
 
 
 @pytest.fixture
@@ -45,7 +68,7 @@ def _rule(rule_id: str) -> dict[str, Any]:
     return {
         "id": rule_id,
         "text": rule_id,
-        "effect": {"Skip": {"connection": None, "channel": "archive"}},
+        "effect": {"Ask": "user-reply"},
         "from_task": None,
         "created_at": _NOW,
     }

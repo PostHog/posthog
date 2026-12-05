@@ -1,6 +1,8 @@
 import './hogsWorkspace.scss'
 
-import { useState } from 'react'
+import { useAsyncActions, useValues } from 'kea'
+import { router } from 'kea-router'
+import { useEffect, useId, useRef, useState } from 'react'
 
 import {
     AlertDialog,
@@ -20,11 +22,15 @@ import {
     toast,
 } from '@posthog/quill'
 
+import type { HogSnapshotApi } from './generated/api.schemas'
+import { budgetDraft, draftWeeklyUsd, INVALID_BUDGET } from './hogBudget'
+import { HogBudgetControl } from './HogBudgetControl'
+import { hogCommandLogic } from './hogCommandLogic'
 import { hogColors, HogPortrait, portraitSlugs } from './HogPortrait'
-import { HOG_NAME_MAX_LENGTH } from './hogSections'
+import { HOG_NAME_MAX_LENGTH, hogUrl } from './hogSections'
+import { hogSettingsLogic } from './hogSettingsLogic'
 import { hogsLogic } from './hogsLogic'
-import { failureMessage, HogSnapshot, submitCommand } from './replica'
-import { useHogCommand } from './useHogCommand'
+import { failureMessage, submitCommand } from './replica'
 
 function portraitName(slug: string): string {
     const words = slug.replace(/-/g, ' ')
@@ -35,6 +41,7 @@ async function undoArchive(project: number, hog: string): Promise<void> {
     try {
         await submitCommand(project, { id: crypto.randomUUID(), topic: hog, command: { kind: 'UnarchiveTopic' } })
         hogsLogic.findMounted({ project })?.actions.refresh()
+        router.actions.push(hogUrl(hog))
     } catch (failure) {
         toast.error({
             title: failureMessage(failure, 'Could not restore the Hog. Restore it from Archived Hogs.'),
@@ -48,7 +55,7 @@ export function HogSettings({
     onClose,
     onLeave,
 }: {
-    snapshot: HogSnapshot
+    snapshot: HogSnapshotApi
     project: number
     onClose: () => void
     onLeave: () => void
@@ -56,13 +63,35 @@ export function HogSettings({
     const { topic } = snapshot.state
     const [name, setName] = useState(topic.name)
     const [confirm, setConfirm] = useState(false)
-    const { run, busy, error } = useHogCommand(project, topic.id)
+    const nameId = useId()
+    const appearanceId = useId()
+    const commandLogic = hogCommandLogic({ project, hog: topic.id, intent: 'settings' })
+    const { busy, error } = useValues(commandLogic)
+    const { runCommand: run } = useAsyncActions(commandLogic)
+    const budgetId = useId()
+    const budgetLabelId = useId()
+    const budgetField = useRef<HTMLFormElement>(null)
+    const { settingsFocus } = useValues(hogSettingsLogic({ project, hog: topic.id }))
+    const budgetLogic = hogCommandLogic({ project, hog: topic.id, intent: 'budget' })
+    const { busy: budgetBusy, error: budgetError } = useValues(budgetLogic)
+    const { runCommand: runBudget } = useAsyncActions(budgetLogic)
+    const savedBudget = topic.budget.weekly_usd
+    const [budget, setBudget] = useState(() => budgetDraft(savedBudget))
+    const weeklyUsd = draftWeeklyUsd(budget)
+    const budgetInvalid = weeklyUsd === undefined && budget.amount.trim() !== ''
+    const budgetUnchanged = weeklyUsd === savedBudget
+    useEffect(() => {
+        if (settingsFocus === 'budget') {
+            budgetField.current?.scrollIntoView({ block: 'nearest' })
+            budgetField.current?.querySelector<HTMLElement>('[aria-pressed="true"], button')?.focus()
+        }
+    }, [settingsFocus])
     const currentSlug = topic.icon?.hedgehog ?? portraitSlugs[parseInt(topic.id.slice(0, 2), 16) % 16]
     const currentColor = topic.icon?.color ?? hogColors[parseInt(topic.id.slice(2, 6), 16) % 7]
     const changeIcon = (hedgehog: string, color: string): void => {
         void run({ kind: 'SetTopicIcon', icon: { hedgehog, color } })
     }
-    const leave = async (kind: string): Promise<void> => {
+    const leave = async (kind: 'ArchiveTopic' | 'UnarchiveTopic' | 'DeleteTopic'): Promise<void> => {
         if (!(await run({ kind }))) {
             return
         }
@@ -96,6 +125,7 @@ export function HogSettings({
                             </p>
                         )}
                         <form
+                            className="HogsSettings__field"
                             onSubmit={async (e) => {
                                 e.preventDefault()
                                 if (await run({ kind: 'RenameTopic', name: name.trim() })) {
@@ -103,23 +133,74 @@ export function HogSettings({
                                 }
                             }}
                         >
-                            <label>
+                            <label htmlFor={nameId} className="HogsSettings__label">
                                 Hog name
+                            </label>
+                            <div className="HogsSettings__row">
                                 <Input
+                                    id={nameId}
                                     value={name}
                                     onChange={(e) => setName(e.target.value)}
                                     maxLength={HOG_NAME_MAX_LENGTH}
                                     required
                                 />
-                            </label>
-                            <div className="HogsActions">
-                                <Button type="submit" disabled={busy || !name.trim() || name.trim() === topic.name}>
-                                    Rename Hog
+                                <Button
+                                    type="submit"
+                                    variant="outline"
+                                    disabled={busy || !name.trim() || name.trim() === topic.name}
+                                >
+                                    Rename
                                 </Button>
                             </div>
                         </form>
-                        <div>
-                            <h3>Appearance</h3>
+                        <form
+                            ref={budgetField}
+                            className="HogsSettings__field"
+                            role="group"
+                            aria-labelledby={budgetLabelId}
+                            onSubmit={(e) => {
+                                e.preventDefault()
+                                if (weeklyUsd !== undefined && !budgetUnchanged) {
+                                    void runBudget({ kind: 'SetBudget', weekly_usd: weeklyUsd })
+                                }
+                            }}
+                        >
+                            <span id={budgetLabelId} className="HogsSettings__label">
+                                Weekly budget
+                            </span>
+                            <div className="HogsSettings__row HogsSettings__row--top">
+                                <HogBudgetControl
+                                    id={budgetId}
+                                    draft={budget}
+                                    invalid={budgetInvalid || !!budgetError}
+                                    disabled={budgetBusy}
+                                    onChange={setBudget}
+                                />
+                                <Button
+                                    type="submit"
+                                    variant="outline"
+                                    loading={budgetBusy}
+                                    disabled={budgetUnchanged || weeklyUsd === undefined}
+                                    data-attr="hogs-settings-budget-save"
+                                >
+                                    Save
+                                </Button>
+                            </div>
+                            {budgetInvalid || budgetError ? (
+                                <p role="alert" className="HogsSettings__hint text-danger">
+                                    {budgetInvalid ? INVALID_BUDGET : budgetError}
+                                </p>
+                            ) : (
+                                <p className="HogsSettings__hint">
+                                    When this week’s spend reaches the limit, new runs wait for the reset on Monday at
+                                    00:00 UTC.
+                                </p>
+                            )}
+                        </form>
+                        <div className="HogsSettings__field" role="group" aria-labelledby={appearanceId}>
+                            <span id={appearanceId} className="HogsSettings__label">
+                                Appearance
+                            </span>
                             <div className="HogsIconPicker">
                                 {portraitSlugs.map((slug) => (
                                     <button
@@ -141,6 +222,7 @@ export function HogSettings({
                         </div>
                         <div className="HogsActions">
                             <Button
+                                variant="outline"
                                 disabled={busy}
                                 onClick={() => void leave(snapshot.state.archived ? 'UnarchiveTopic' : 'ArchiveTopic')}
                             >

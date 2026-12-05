@@ -2,10 +2,14 @@ import { buildUserScopedPersistenceConfig } from 'lib/logic/persistence'
 import { getCurrentTeamIdOrNone, getCurrentUserIdOrNone } from 'lib/utils/getAppContext'
 
 import type { ChatAttachment } from './chatFiles'
-import type { CommandEnvelope } from './replica'
+import type { HogChatCommandApi, HogCommandEnvelopeApi } from './generated/api.schemas'
+
+export interface QueuedChatEnvelope extends HogCommandEnvelopeApi {
+    command: HogChatCommandApi
+}
 
 export interface QueuedChat {
-    envelope: CommandEnvelope
+    envelope: QueuedChatEnvelope
     status: 'queued' | 'sending' | 'failed'
     error?: string
     attachments?: ChatAttachment[]

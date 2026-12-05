@@ -61745,6 +61745,12 @@ export namespace Schemas {
       change: WoWChange | null;
     }
 
+    export interface GoalCheckResult {
+      checked: number;
+      updated: number;
+      investigations: number;
+    }
+
     /**
      * * `at_most` - at_most
      * * `at_least` - at_least
@@ -63203,6 +63209,2043 @@ export namespace Schemas {
       XmasHat: 'xmas-hat',
       XmasScarf: 'xmas-scarf',
     } as const;
+
+    /**
+     * Who did it: 'User', 'Agent', or an Inbox thread.
+     */
+    export type HogActivityActor = string | { [key: string]: unknown };
+
+    /**
+     * What changed: 'Topic', or a Task, Thread, Fact or Rule with its ID.
+     */
+    export type HogActivitySubject = string | {
+      Task?: string;
+      Thread?: string;
+      Fact?: string;
+      Rule?: string;
+      Goal?: string;
+    };
+
+    export interface HogActivity {
+      /** When it happened. */
+      at: string;
+      /** Who did it: 'User', 'Agent', or an Inbox thread. */
+      actor: HogActivityActor;
+      /** What changed: 'Topic', or a Task, Thread, Fact or Rule with its ID. */
+      subject: HogActivitySubject;
+      /** What happened. */
+      text: string;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogAddConfiguredTaskCommandKind = typeof HogAddConfiguredTaskCommandKind[keyof typeof HogAddConfiguredTaskCommandKind];
+
+
+    export const HogAddConfiguredTaskCommandKind = {
+      AddConfiguredTask: 'AddConfiguredTask',
+    } as const;
+
+    /**
+     * Add a task, and start it unless start is false.
+     */
+    export interface HogAddConfiguredTaskCommand {
+      /** Start the task now. */
+      start?: boolean;
+      /** Task ID. Generate a new one. */
+      id: string;
+      /** Task title. */
+      title: string;
+      /**
+         * Model for the task.
+         * @nullable
+         */
+      model?: string | null;
+      /**
+         * Reasoning effort for the task.
+         * @nullable
+         */
+      reasoning_effort?: string | null;
+      /**
+         * Brief for the agent.
+         * @nullable
+         */
+      instructions?: string | null;
+      /**
+         * Billing for the task.
+         * @nullable
+         */
+      billing?: string | null;
+      /** Let the agent name the task. */
+      untitled?: boolean;
+      /** Whether the agent added the task. */
+      by_agent?: boolean;
+      /** Command kind. */
+      kind: HogAddConfiguredTaskCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogAddContextSourceCommandKind = typeof HogAddContextSourceCommandKind[keyof typeof HogAddContextSourceCommandKind];
+
+
+    export const HogAddContextSourceCommandKind = {
+      AddContextSource: 'AddContextSource',
+    } as const;
+
+    export interface HogSourceLink {
+      /** Source link ID. Generate a new one. */
+      id: string;
+      /** Connection that owns the source, such as 'posthog' or 'github'. */
+      connection: string;
+      /** Kind of source, such as 'dashboard' or 'repository'. */
+      kind: string;
+      /** Identifier of the source in its connection. */
+      key: string;
+      /** Display name of the source. */
+      label: string;
+    }
+
+    /**
+     * Link a source.
+     */
+    export interface HogAddContextSourceCommand {
+      /** The source. */
+      source: HogSourceLink;
+      /** Whether the agent linked the source. */
+      by_agent?: boolean;
+      /** Command kind. */
+      kind: HogAddContextSourceCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogAddFactCommandKind = typeof HogAddFactCommandKind[keyof typeof HogAddFactCommandKind];
+
+
+    export const HogAddFactCommandKind = {
+      AddFact: 'AddFact',
+    } as const;
+
+    export interface HogFactSource {
+      /** Link to the evidence, or empty for a named source. */
+      url: string;
+      /** Display name for the evidence link. */
+      label: string;
+    }
+
+    export interface HogFactProvenance {
+      /** Who stated the fact, such as 'You' or 'Topic agent'. */
+      author: string;
+      /** Channel the fact came from, such as 'user', 'topic chat' or a connection name. */
+      via: string;
+      /** When the fact was stated. */
+      at: string;
+      /**
+         * Conversation thread the fact came from.
+         * @nullable
+         */
+      thread?: string | null;
+      /** Evidence link, when the agent attached one. */
+      source?: HogFactSource;
+    }
+
+    export interface HogFact {
+      /** Fact ID. */
+      id: string;
+      /** The fact, as one sentence. */
+      text: string;
+      /** Who stated the fact, where and when. */
+      provenance: HogFactProvenance;
+      /**
+         * ID of the newer fact that replaces this one.
+         * @nullable
+         */
+      superseded_by: string | null;
+      /**
+         * ID of the fact that made this one false.
+         * @nullable
+         */
+      invalidated_by?: string | null;
+      /**
+         * When the fact was withdrawn.
+         * @nullable
+         */
+      withdrawn_at?: string | null;
+    }
+
+    /**
+     * Add a fact.
+     */
+    export interface HogAddFactCommand {
+      /** The fact. */
+      fact: HogFact;
+      /** Command kind. */
+      kind: HogAddFactCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogAddGoalCommandKind = typeof HogAddGoalCommandKind[keyof typeof HogAddGoalCommandKind];
+
+
+    export const HogAddGoalCommandKind = {
+      AddGoal: 'AddGoal',
+    } as const;
+
+    /**
+     * * `up` - Higher is better
+     * * `down` - Lower is better
+     */
+    export type HogGoalDirectionEnum = typeof HogGoalDirectionEnum[keyof typeof HogGoalDirectionEnum];
+
+
+    export const HogGoalDirectionEnum = {
+      Up: 'up',
+      Down: 'down',
+    } as const;
+
+    /**
+     * Add a goal measured by a saved insight.
+     */
+    export interface HogAddGoalCommand {
+      /**
+         * What the goal asks for.
+         * @maxLength 500
+         */
+      text: string;
+      better_when?: HogGoalDirectionEnum;
+      /**
+         * Short ID of a saved insight in the project.
+         * @maxLength 12
+         */
+      insight_short_id: string;
+      /** Command kind. */
+      kind: HogAddGoalCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogAddRuleCommandKind = typeof HogAddRuleCommandKind[keyof typeof HogAddRuleCommandKind];
+
+
+    export const HogAddRuleCommandKind = {
+      AddRule: 'AddRule',
+    } as const;
+
+    /**
+     * Allow, Ask, or Deny for an action Hogs can enforce.
+     */
+    export type HogRuleEffect = {
+      Allow?: 'start-follow-up' | 'user-reply' | 'topic-reply' | 'slack-reply' | 'slack-post-general' | 'github-reply' | 'linear-reply' | 'jira-reply' | 'gitlab-reply' | 'posthog-reply' | string;
+      Ask?: 'start-follow-up' | 'user-reply' | 'topic-reply' | 'slack-reply' | 'slack-post-general' | 'github-reply' | 'linear-reply' | 'jira-reply' | 'gitlab-reply' | 'posthog-reply' | string;
+      Deny?: 'start-follow-up' | 'user-reply' | 'topic-reply' | 'slack-reply' | 'slack-post-general' | 'github-reply' | 'linear-reply' | 'jira-reply' | 'gitlab-reply' | 'posthog-reply' | string;
+    };
+
+    export interface HogRule {
+      /** Rule ID. */
+      id: string;
+      /** The rule, in the person's words. */
+      text: string;
+      /** Allow, Ask, or Deny for an action Hogs can enforce. */
+      effect: HogRuleEffect;
+      /**
+         * Task whose approval created the rule.
+         * @nullable
+         */
+      from_task: string | null;
+      /** When the rule was added. */
+      created_at: string;
+    }
+
+    /**
+     * Add a rule.
+     */
+    export interface HogAddRuleCommand {
+      /** The rule. */
+      rule: HogRule;
+      /** Command kind. */
+      kind: HogAddRuleCommandKind;
+    }
+
+    /**
+     * The chosen suggestion.
+     */
+    export type HogAnswerCommandSuggestion = 'AnswerInChat' | 'Investigate' | 'Leave' | {
+      SortAgain?: {
+      message: string;
+    };
+      DraftReply?: {
+      draft: string;
+      task_title: string;
+    };
+      MakeTask?: {
+      title: string;
+    };
+      Setup?: {
+      goals: ({
+      text: string;
+      insight: {
+      short_id: string;
+      name: string;
+    };
+      better_when?: 'up' | 'down';
+    })[];
+      sources: {
+      connection: string;
+      kind: string;
+      key: string;
+      label: string;
+    }[];
+      facts: {
+      text: string;
+      source_label: string;
+      source_url: string;
+    }[];
+      scouts: {
+      name: string;
+      instructions: string;
+    }[];
+      summary: string;
+    };
+      AcceptEvidence?: {
+      message: string;
+      task?: string | null;
+      fact?: string | null;
+    };
+      LinkRepository?: {
+      repository: string;
+      previous?: string | null;
+    };
+      ChooseFileRevision?: {
+      path: string;
+      current: number;
+      candidate: number;
+      use_candidate: boolean;
+    };
+      ResolveFacts?: {
+      changed: string;
+      other: string;
+      resolution: 'KeepChanged' | 'KeepExisting' | 'KeepBoth' | 'KeepDependent' | 'RetireDependent';
+    };
+    };
+
+    /**
+     * Command kind.
+     */
+    export type HogAnswerCommandKind = typeof HogAnswerCommandKind[keyof typeof HogAnswerCommandKind];
+
+
+    export const HogAnswerCommandKind = {
+      Answer: 'Answer',
+    } as const;
+
+    /**
+     * Answer an open question with one of its suggestions.
+     */
+    export interface HogAnswerCommand {
+      /** Thread with the question. */
+      thread: string;
+      /**
+         * Review version from the thread.
+         * @minimum 0
+         * @nullable
+         */
+      expected_review?: number | null;
+      /** The chosen suggestion. */
+      suggestion: HogAnswerCommandSuggestion;
+      /** ID for a task the answer may create. Generate a new one. */
+      task_id: string;
+      /** Command kind. */
+      kind: HogAnswerCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogApproveCommandKind = typeof HogApproveCommandKind[keyof typeof HogApproveCommandKind];
+
+
+    export const HogApproveCommandKind = {
+      Approve: 'Approve',
+    } as const;
+
+    /**
+     * Approve the action a task waits on.
+     */
+    export interface HogApproveCommand {
+      /** Task to approve. */
+      task: string;
+      /**
+         * Review version from the task. A stale version is rejected.
+         * @minimum 0
+         * @nullable
+         */
+      expected_review?: number | null;
+      /**
+         * Edited draft to send instead of the agent's draft.
+         * @nullable
+         */
+      edited_draft?: string | null;
+      /** Also add a rule that allows this kind of action. */
+      always: boolean;
+      /** ID for the rule that always creates. Generate a new one. */
+      rule_id: string;
+      /** Command kind. */
+      kind: HogApproveCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogApproveSetupCommandKind = typeof HogApproveSetupCommandKind[keyof typeof HogApproveSetupCommandKind];
+
+
+    export const HogApproveSetupCommandKind = {
+      ApproveSetup: 'ApproveSetup',
+    } as const;
+
+    export interface HogSetupSelections {
+      /**
+         * Selected goal indices.
+         * @maxItems 3
+         * @items.minimum 0
+         */
+      goals: number[];
+      /**
+         * Selected source indices.
+         * @maxItems 5
+         * @items.minimum 0
+         */
+      sources: number[];
+      /**
+         * Selected fact indices.
+         * @maxItems 5
+         * @items.minimum 0
+         */
+      facts: number[];
+      /**
+         * Selected scout indices.
+         * @maxItems 2
+         * @items.minimum 0
+         */
+      scouts: number[];
+    }
+
+    /**
+     * Apply the selected items from the current proposal.
+     */
+    export interface HogApproveSetupCommand {
+      /** Thread with the proposed setup. */
+      thread: string;
+      /**
+         * Review version from the thread.
+         * @minimum 0
+         */
+      expected_review: number;
+      /** Selected zero-based indices for each group. */
+      accepted: HogSetupSelections;
+      /** Command kind. */
+      kind: HogApproveSetupCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogArchiveThreadCommandKind = typeof HogArchiveThreadCommandKind[keyof typeof HogArchiveThreadCommandKind];
+
+
+    export const HogArchiveThreadCommandKind = {
+      ArchiveThread: 'ArchiveThread',
+    } as const;
+
+    /**
+     * Archive an inbox item.
+     */
+    export interface HogArchiveThreadCommand {
+      /** Thread to archive. */
+      thread: string;
+      /** Command kind. */
+      kind: HogArchiveThreadCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogArchiveTopicCommandKind = typeof HogArchiveTopicCommandKind[keyof typeof HogArchiveTopicCommandKind];
+
+
+    export const HogArchiveTopicCommandKind = {
+      ArchiveTopic: 'ArchiveTopic',
+    } as const;
+
+    /**
+     * Archive the Hog and stop its work.
+     */
+    export interface HogArchiveTopicCommand {
+      /** Command kind. */
+      kind: HogArchiveTopicCommandKind;
+    }
+
+    export interface HogArtifact {
+      /** Task that produced the file. */
+      task: string;
+      /** Run that produced the file. */
+      run: string;
+      /** Artifact ID. */
+      id: string;
+      /** File name. */
+      name: string;
+      /** Artifact kind, such as 'output'. */
+      kind: string;
+      /**
+         * Size in bytes, if known.
+         * @nullable
+         */
+      size: number | null;
+      /**
+         * Media type, if known.
+         * @nullable
+         */
+      content_type: string | null;
+      /**
+         * When the file was uploaded, if known.
+         * @nullable
+         */
+      updated_at: string | null;
+    }
+
+    /**
+     * * `posthog-gateway` - PostHog credits
+     * * `own-subscription` - Own subscription
+     */
+    export type HogBillingEnum = typeof HogBillingEnum[keyof typeof HogBillingEnum];
+
+
+    export const HogBillingEnum = {
+      PosthogGateway: 'posthog-gateway',
+      OwnSubscription: 'own-subscription',
+    } as const;
+
+    export interface HogBudget {
+      /** Measured spend this week in US dollars. */
+      spent_usd: number;
+      /**
+         * Weekly limit in US dollars, or null for no limit.
+         * @nullable
+         */
+      limit_usd: number | null;
+      /** Whether all runs in this week are measured. */
+      complete: boolean;
+      /** Start of this week, Monday at 00:00 UTC. */
+      week_start: string;
+      /** Start of next week, Monday at 00:00 UTC. */
+      resets_at: string;
+    }
+
+    export interface HogBudgetLimit {
+      /**
+         * Weekly limit in US dollars. Null means no limit.
+         * @minimum 0
+         * @nullable
+         */
+      weekly_usd: number | null;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogCancelRunCommandKind = typeof HogCancelRunCommandKind[keyof typeof HogCancelRunCommandKind];
+
+
+    export const HogCancelRunCommandKind = {
+      CancelRun: 'CancelRun',
+    } as const;
+
+    /**
+     * Stop the run of a task.
+     */
+    export interface HogCancelRunCommand {
+      /** Task to stop. */
+      task: string;
+      /** Command kind. */
+      kind: HogCancelRunCommandKind;
+    }
+
+    export interface HogIcon {
+      /** Portrait name, such as 'classic' or 'wizard'. */
+      hedgehog: string;
+      /** Background color name, such as 'ink' or 'teal'. */
+      color: string;
+    }
+
+    export interface HogGoalInsight {
+      /** Short ID of the saved insight. */
+      short_id: string;
+      /** Name of the saved insight. */
+      name: string;
+    }
+
+    /**
+     * * `better` - Better
+     * * `worse` - Worse
+     * * `flat` - Flat
+     * * `unknown` - Unknown
+     */
+    export type HogGoalTrendDirectionEnum = typeof HogGoalTrendDirectionEnum[keyof typeof HogGoalTrendDirectionEnum];
+
+
+    export const HogGoalTrendDirectionEnum = {
+      Better: 'better',
+      Worse: 'worse',
+      Flat: 'flat',
+      Unknown: 'unknown',
+    } as const;
+
+    export interface HogGoalTrend {
+      direction: HogGoalTrendDirectionEnum;
+      /** @nullable */
+      current: number | null;
+      /** @nullable */
+      previous: number | null;
+      /**
+         * Relative change. For example, 0.1 means 10%.
+         * @nullable
+         */
+      change_pct: number | null;
+      /** @minimum 1 */
+      period_days: number;
+      checked_at: string;
+      reason?: string;
+    }
+
+    export interface HogGoal {
+      /** Goal ID. */
+      id: string;
+      /** What the goal asks for, in the person's words. */
+      text: string;
+      /** Saved insight that measures the goal. Older goals may have no insight. */
+      insight?: HogGoalInsight;
+      better_when: HogGoalDirectionEnum;
+      trend: HogGoalTrend | null;
+    }
+
+    /**
+     * Last known run health, such as 'Unknown' or 'Ok'.
+     */
+    export type HogRoutineHealth = string | { [key: string]: unknown };
+
+    export interface HogRoutine {
+      /** Routine ID, such as 'workflow-<uuid>'. */
+      id: string;
+      /** Display name of the routine. */
+      name: string;
+      /** When the routine runs, such as 'Every day at 09:00 UTC'. */
+      trigger: string;
+      /** System that runs the routine, such as 'posthog' or 'system'. */
+      backend: string;
+      /** ID of the routine in its backend, such as a workflow ID. */
+      external_id: string;
+      /** Whether the routine runs on its trigger. */
+      enabled: boolean;
+      /** Last known run health, such as 'Unknown' or 'Ok'. */
+      health: HogRoutineHealth;
+    }
+
+    export interface HogContextSource {
+      /** Source link ID. */
+      id: string;
+      /** Connection that owns the source, such as 'posthog' or 'github'. */
+      connection: string;
+      /** Kind of source, such as 'dashboard', 'insight' or 'repository'. */
+      kind: string;
+      /** Identifier of the source in its connection. */
+      key: string;
+      /** Display name of the source. */
+      label: string;
+    }
+
+    export interface HogTopic {
+      /** Hog ID. */
+      id: string;
+      /** Hog name. Empty for a deleted Hog. */
+      name: string;
+      /** What the Hog works toward. */
+      mission: string;
+      /** When the Hog was created. */
+      created_at: string;
+      /** Portrait and color of the Hog. */
+      icon?: HogIcon;
+      /** Goals under the mission. */
+      goals: HogGoal[];
+      /** Facts the Hog knows, including replaced ones. */
+      facts: HogFact[];
+      /** Rules the agent follows, in the order they were added. */
+      rules: HogRule[];
+      /** Routines linked to the Hog. */
+      routines: HogRoutine[];
+      /** Sources linked to the Hog. */
+      context_sources: HogContextSource[];
+      /** The Hog’s weekly budget. */
+      budget: HogBudgetLimit;
+    }
+
+    export type HogPendingQuestionSuggestionsItem = 'AnswerInChat' | 'Investigate' | 'Leave' | {
+      SortAgain?: {
+      message: string;
+    };
+      DraftReply?: {
+      draft: string;
+      task_title: string;
+    };
+      MakeTask?: {
+      title: string;
+    };
+      Setup?: {
+      goals: ({
+      text: string;
+      insight: {
+      short_id: string;
+      name: string;
+    };
+      better_when?: 'up' | 'down';
+    })[];
+      sources: {
+      connection: string;
+      kind: string;
+      key: string;
+      label: string;
+    }[];
+      facts: {
+      text: string;
+      source_label: string;
+      source_url: string;
+    }[];
+      scouts: {
+      name: string;
+      instructions: string;
+    }[];
+      summary: string;
+    };
+      AcceptEvidence?: {
+      message: string;
+      task?: string | null;
+      fact?: string | null;
+    };
+      LinkRepository?: {
+      repository: string;
+      previous?: string | null;
+    };
+      ChooseFileRevision?: {
+      path: string;
+      current: number;
+      candidate: number;
+      use_candidate: boolean;
+    };
+      ResolveFacts?: {
+      changed: string;
+      other: string;
+      resolution: 'KeepChanged' | 'KeepExisting' | 'KeepBoth' | 'KeepDependent' | 'RetireDependent';
+    };
+    };
+
+    export interface HogPendingQuestion {
+      /** Short summary of the question. */
+      summary: string;
+      /** Why the agent asks. */
+      reason: string;
+      /** Choices offered to the person. */
+      suggestions: HogPendingQuestionSuggestionsItem[];
+    }
+
+    export interface HogReportVerdict {
+      /** 'Resolved' or 'Dismissed'. */
+      outcome: string;
+      /** Why the report was closed. */
+      reason: string;
+    }
+
+    export interface HogReportExternal {
+      /** Report ID in its provider. */
+      id: string;
+      /** Link to the report. */
+      url?: string;
+    }
+
+    export interface HogReportSources {
+      /** IDs of messages the report cites. */
+      references: string[];
+      /** How the person closed the report. */
+      verdict?: HogReportVerdict;
+      /** Report in an external system. */
+      external?: HogReportExternal | null;
+      /** Report priority, such as 'P1'. Only older reports carry it. Lower sorts first. */
+      priority?: string;
+    }
+
+    export interface HogSetupCounts {
+      /**
+         * Number of goals.
+         * @minimum 0
+         */
+      goals: number;
+      /**
+         * Number of linked sources.
+         * @minimum 0
+         */
+      sources: number;
+      /**
+         * Number of facts.
+         * @minimum 0
+         */
+      facts: number;
+      /**
+         * Number of scouts.
+         * @minimum 0
+         */
+      scouts: number;
+    }
+
+    export interface HogSetupApplied {
+      /** Selected items that this approval added to the Hog. */
+      applied: HogSetupCounts;
+      /** Selected items that the Hog already had at approval. */
+      already_present: HogSetupCounts;
+    }
+
+    export interface HogMessageOrigin {
+      /** Connection the message came from, such as 'user'. */
+      connection: string;
+      /** Channel in the connection. */
+      channel: string;
+      /** Display name of the author. */
+      author: string;
+      /** When the message was sent. */
+      at: string;
+    }
+
+    /**
+     * What produced the message, such as 'User', 'System' or a routine.
+     */
+    export type HogMessageProducer = string | { [key: string]: unknown };
+
+    export interface HogMessage {
+      /** Message ID. */
+      id: string;
+      /** What produced the message, such as 'User', 'System' or a routine. */
+      producer: HogMessageProducer;
+      /** External origin of the message, if any. */
+      origin: HogMessageOrigin | null;
+      /** Display name of the author. */
+      author: string;
+      /** When the message arrived. */
+      at: string;
+      /** Message text, in Markdown. */
+      text: string;
+    }
+
+    /**
+     * Thread state: 'Sorting', 'Handled', NeedsYou with a question, or Skipped.
+     */
+    export type HogThreadState = string | {
+      NeedsYou?: {
+      reason: string;
+      suggestions: ('AnswerInChat' | 'Investigate' | 'Leave' | {
+      SortAgain?: {
+      message: string;
+    };
+      DraftReply?: {
+      draft: string;
+      task_title: string;
+    };
+      MakeTask?: {
+      title: string;
+    };
+      Setup?: {
+      goals: ({
+      text: string;
+      insight: {
+      short_id: string;
+      name: string;
+    };
+      better_when?: 'up' | 'down';
+    })[];
+      sources: {
+      connection: string;
+      kind: string;
+      key: string;
+      label: string;
+    }[];
+      facts: {
+      text: string;
+      source_label: string;
+      source_url: string;
+    }[];
+      scouts: {
+      name: string;
+      instructions: string;
+    }[];
+      summary: string;
+    };
+      AcceptEvidence?: {
+      message: string;
+      task?: string | null;
+      fact?: string | null;
+    };
+      LinkRepository?: {
+      repository: string;
+      previous?: string | null;
+    };
+      ChooseFileRevision?: {
+      path: string;
+      current: number;
+      candidate: number;
+      use_candidate: boolean;
+    };
+      ResolveFacts?: {
+      changed: string;
+      other: string;
+      resolution: 'KeepChanged' | 'KeepExisting' | 'KeepBoth' | 'KeepDependent' | 'RetireDependent';
+    };
+    })[];
+    };
+      Skipped?: {
+      reason?: string;
+      rule?: string | null;
+    };
+    };
+
+    export type HogThreadOutcomesItem = string | {
+      Reply?: {
+      to: string | { [key: string]: unknown };
+      text: string;
+      at?: string;
+      run?: string;
+      system?: boolean;
+    };
+      Task?: string;
+      Fact?: string;
+    };
+
+    export interface HogThread {
+      /** Thread ID. For a chat thread, the ID of its first message. */
+      id: string;
+      /** Thread key. A file review uses 'file-review/<revision>/<path>'. */
+      key: string;
+      /** First line of the thread. */
+      subject: string;
+      /** Current summary of the thread. */
+      summary: string;
+      /** Thread state: 'Sorting', 'Handled', NeedsYou with a question, or Skipped. */
+      state: HogThreadState;
+      /** Version of the open question. Commands send it back. */
+      review_version: number;
+      /**
+         * Task that started the thread.
+         * @nullable
+         */
+      parent_task?: string | null;
+      /** Questions that wait behind the open one. */
+      pending_questions?: HogPendingQuestion[];
+      /** Report details, for an agent report. */
+      report_sources?: HogReportSources;
+      /** What happened when the person approved setup. */
+      setup_applied?: HogSetupApplied;
+      /** Messages in the thread, oldest first. */
+      messages: HogMessage[];
+      /** Replies, tasks and facts that came from it. */
+      outcomes: HogThreadOutcomesItem[];
+      /** Whether the thread changed since the person opened it. */
+      unseen: boolean;
+      /** When the thread started. */
+      created_at: string;
+      /** When the thread last changed. */
+      updated_at: string;
+    }
+
+    /**
+     * * `Todo` - To do
+     * * `InProgress` - In progress
+     * * `NeedsYou` - Needs you
+     * * `Done` - Done
+     */
+    export type HogTaskColumnEnum = typeof HogTaskColumnEnum[keyof typeof HogTaskColumnEnum];
+
+
+    export const HogTaskColumnEnum = {
+      Todo: 'Todo',
+      InProgress: 'InProgress',
+      NeedsYou: 'NeedsYou',
+      Done: 'Done',
+    } as const;
+
+    export interface HogTaskAction {
+      /** Kind of action that needs approval, such as 'send-email'. */
+      kind: string;
+      /** What the agent asks to do. */
+      label: string;
+    }
+
+    export interface HogTaskLogEntry {
+      /** When the entry was written. */
+      at: string;
+      /** What happened. */
+      text: string;
+    }
+
+    /**
+     * Who added the task: 'User', 'Agent', or a Routine with its ID.
+     */
+    export type HogTaskAddedBy = string | { [key: string]: unknown };
+
+    /**
+     * Who does the task, such as 'ChatAnswer', 'Human' or a Routine with its ID.
+     */
+    export type HogTaskAssignment = string | { [key: string]: unknown } | null;
+
+    export interface HogTask {
+      /** Goal that prompted this investigation. */
+      goal_id?: string;
+      /** Task ID. */
+      id: string;
+      /** Task title. */
+      title: string;
+      /** Board column of the task.
+       *
+       * * `Todo` - To do
+       * * `InProgress` - In progress
+       * * `NeedsYou` - Needs you
+       * * `Done` - Done */
+      column: HogTaskColumnEnum;
+      /** Who added the task: 'User', 'Agent', or a Routine with its ID. */
+      added_by: HogTaskAddedBy;
+      /** Who does the task, such as 'ChatAnswer', 'Human' or a Routine with its ID. */
+      assignment?: HogTaskAssignment;
+      /**
+         * Thread that started the task.
+         * @nullable
+         */
+      from_thread: string | null;
+      /**
+         * Parent task, for a subtask.
+         * @nullable
+         */
+      parent?: string | null;
+      /** Whether the task waits to start. */
+      queued: boolean;
+      /** Whether the task waits for approval before it starts. */
+      review_before_start: boolean;
+      /** Whether the budget stopped this task from starting. */
+      budget_blocked?: boolean;
+      /** Version of the open review. Commands send it back. */
+      review_version: number;
+      /**
+         * Current worker status text, such as 'Revising'.
+         * @nullable
+         */
+      worker: string | null;
+      /** Action that waits for approval, if any. */
+      action: HogTaskAction | null;
+      /** Brief the agent works from. */
+      instructions?: string;
+      /**
+         * Question the agent asks the person.
+         * @nullable
+         */
+      input_question?: string | null;
+      /**
+         * Result text, in Markdown.
+         * @nullable
+         */
+      result: string | null;
+      /**
+         * Draft reply for the person to check.
+         * @nullable
+         */
+      draft: string | null;
+      /** Model the task runs with. */
+      model?: string;
+      /** Task history, oldest first. */
+      log: HogTaskLogEntry[];
+      /** When the task was added. */
+      created_at: string;
+      /** When the task last changed. */
+      updated_at: string;
+    }
+
+    /**
+     * The change, such as TaskMoved or FactRemoved with its details.
+     */
+    export type HogHistoryEntryKind = string | {
+      TaskAdded?: string;
+      TaskUpdated?: string;
+      TaskMoved?: {
+      task: string;
+      from: string;
+      to: string;
+    };
+      TaskApproved?: {
+      task: string;
+      offer_always: boolean;
+    };
+      FactAdded?: string;
+      FactRemoved?: string;
+      /**
+         * @minItems 2
+         * @maxItems 2
+         */
+      FactSuperseded?: string[];
+      /**
+         * @minItems 2
+         * @maxItems 2
+         */
+      FactInvalidated?: string[];
+      GoalAdded?: string;
+      RuleAdded?: string;
+      RuleRemoved?: string;
+      ThreadOpened?: string;
+      ThreadUpdated?: string;
+      ThreadSkipped?: string;
+      /**
+         * @minItems 2
+         * @maxItems 2
+         */
+      MessageReceived?: string[];
+      TopicUpdated?: string;
+    };
+
+    export interface HogHistoryEntry {
+      /** When the change happened. */
+      at: string;
+      /** The change, such as TaskMoved or FactRemoved with its details. */
+      kind: HogHistoryEntryKind;
+    }
+
+    export interface HogScoutReport {
+      /** Report ID. */
+      id: string;
+      /** Report title. */
+      title: string;
+      /** Report summary. */
+      summary: string;
+      /** When the scout filed the report. */
+      filed_at: string;
+    }
+
+    export interface HogScout {
+      /** Scout ID. */
+      id: string;
+      /** Skill the scout runs. */
+      skill_name: string;
+      /** Display name of the scout. */
+      name: string;
+      /** Whether the scout runs. */
+      enabled: boolean;
+      /** Reports the scout filed. */
+      reports: HogScoutReport[];
+    }
+
+    /**
+     * Deleted file paths, with the revision at deletion.
+     */
+    export type HogTopicStateDeletedFiles = {[key: string]: number};
+
+    /**
+     * Removed facts, by ID.
+     */
+    export type HogTopicStateRemovedFacts = {[key: string]: HogFact};
+
+    /**
+     * Removed rules, by ID: [removed at, position, rule].
+     */
+    export type HogTopicStateRemovedRules = {[key: string]: [string, number, HogRule]};
+
+    export interface HogTopicState {
+      /** Name, mission and knowledge of the Hog. */
+      topic: HogTopic;
+      /** Whether the Hog is archived. */
+      archived: boolean;
+      /** Whether the Hog is deleted. */
+      deleted: boolean;
+      /** IDs of archived threads. */
+      archived_threads: string[];
+      /** Deleted file paths, with the revision at deletion. */
+      deleted_files: HogTopicStateDeletedFiles;
+      /** Removed facts, by ID. */
+      removed_facts: HogTopicStateRemovedFacts;
+      /** Removed rules, by ID: [removed at, position, rule]. */
+      removed_rules: HogTopicStateRemovedRules;
+      /** Chat threads, inbox items and agent reports. */
+      threads: HogThread[];
+      /** Tasks on the board, including chat answer tasks. */
+      tasks: HogTask[];
+      /** Activity log, oldest first. */
+      activity: HogActivity[];
+      /** Change history, oldest first. */
+      history: HogHistoryEntry[];
+      /** Linked scouts, when the Hog has any. */
+      scouts?: HogScout[];
+    }
+
+    export interface HogLive {
+      /** Chat threads with a running reply. */
+      threads: string[];
+      /** Tasks with a running run. */
+      tasks: string[];
+    }
+
+    export interface HogSnapshot {
+      /** Revision of the Hog. A higher revision is newer. */
+      revision: number;
+      /** Full state of the Hog. */
+      state: HogTopicState;
+      /** Replies and tasks that run now. */
+      live: HogLive;
+    }
+
+    export interface HogChanges {
+      /** Hogs that changed after the cursor, at their latest revision. */
+      topics: HogSnapshot[];
+      /** Cursor for the next request. */
+      cursor: number;
+      /** Whether more changes wait. Request again with the new cursor. */
+      more: boolean;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogChatCommandKind = typeof HogChatCommandKind[keyof typeof HogChatCommandKind];
+
+
+    export const HogChatCommandKind = {
+      Chat: 'Chat',
+    } as const;
+
+    /**
+     * Send a chat message.
+     */
+    export interface HogChatCommand {
+      /** Message ID. Generate a new one. */
+      message_id: string;
+      /** Message text, from 1 to 32000 characters. */
+      text: string;
+      /** ID for the chat answer task. Generate a new one. */
+      task_id: string;
+      /** Queue the message behind the running reply. */
+      queue?: boolean;
+      /** Command kind. */
+      kind: HogChatCommandKind;
+    }
+
+    /**
+     * * `claude` - claude
+     * * `codex` - codex
+     */
+    export type RuntimeAdapterEnum = typeof RuntimeAdapterEnum[keyof typeof RuntimeAdapterEnum];
+
+
+    export const RuntimeAdapterEnum = {
+      Claude: 'claude',
+      Codex: 'codex',
+    } as const;
+
+    export interface HogChatModel {
+      /** Runtime that drives this model, such as 'claude' or 'codex'.
+       *
+       * * `claude` - claude
+       * * `codex` - codex */
+      runtime_adapter: RuntimeAdapterEnum;
+      /** Model ID. */
+      model: string;
+      /** Display name of the model. */
+      display_name: string;
+      /** Reasoning efforts the model accepts, in ascending order. */
+      supported_efforts: ReasoningEffortEnum[];
+      /**
+         * Per-token cost against the baseline, such as '2.5x'.
+         * @nullable
+         */
+      cost_multiplier?: string | null;
+      /** Largest context window, in tokens. */
+      context_window?: number;
+      /** Whether the plan may run this model. */
+      allowed?: boolean;
+    }
+
+    export interface HogChatModelChoice {
+      /**
+         * Model to use, or null for the default.
+         * @maxLength 255
+         * @nullable
+         */
+      model?: string | null;
+      /** How to bill the chat, or null for PostHog credits.
+       *
+       * * `posthog-gateway` - PostHog credits
+       * * `own-subscription` - Own subscription */
+      billing?: HogBillingEnum | null;
+      /**
+         * Reasoning effort, or null for the default.
+         * @maxLength 255
+         * @nullable
+         */
+      effort?: string | null;
+    }
+
+    export interface HogChatModels {
+      /** Models the Hog chat may use. */
+      models: HogChatModel[];
+      /**
+         * Chosen model, or null for the default.
+         * @nullable
+         */
+      selected: string | null;
+      /**
+         * Chosen reasoning effort, or null for the default.
+         * @nullable
+         */
+      effort: string | null;
+      /**
+         * Model the first run uses with no selection.
+         * @nullable
+         */
+      default_model: string | null;
+      /**
+         * Reasoning effort for that default model.
+         * @nullable
+         */
+      default_effort: string | null;
+      /** How the chat is billed.
+       *
+       * * `posthog-gateway` - PostHog credits
+       * * `own-subscription` - Own subscription */
+      billing: HogBillingEnum;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogCreateTopicCommandKind = typeof HogCreateTopicCommandKind[keyof typeof HogCreateTopicCommandKind];
+
+
+    export const HogCreateTopicCommandKind = {
+      CreateTopic: 'CreateTopic',
+    } as const;
+
+    /**
+     * Create the Hog and post its mission as the first chat message.
+     */
+    export interface HogCreateTopicCommand {
+      /** Hog name. */
+      name: string;
+      /** What the Hog works toward. */
+      mission: string;
+      /**
+         * Weekly limit of at least $1. Null means no limit.
+         * @minimum 1
+         * @nullable
+         */
+      weekly_usd?: number | null;
+      /** Command kind. */
+      kind: HogCreateTopicCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogCreateTopicWithoutSortCommandKind = typeof HogCreateTopicWithoutSortCommandKind[keyof typeof HogCreateTopicWithoutSortCommandKind];
+
+
+    export const HogCreateTopicWithoutSortCommandKind = {
+      CreateTopicWithoutSort: 'CreateTopicWithoutSort',
+    } as const;
+
+    /**
+     * Create the Hog without starting a conversation.
+     */
+    export interface HogCreateTopicWithoutSortCommand {
+      /** Hog name. */
+      name: string;
+      /** What the Hog works toward. */
+      mission: string;
+      /**
+         * Weekly limit of at least $1. Null means no limit.
+         * @minimum 1
+         * @nullable
+         */
+      weekly_usd?: number | null;
+      /** Command kind. */
+      kind: HogCreateTopicWithoutSortCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogRenameTopicCommandKind = typeof HogRenameTopicCommandKind[keyof typeof HogRenameTopicCommandKind];
+
+
+    export const HogRenameTopicCommandKind = {
+      RenameTopic: 'RenameTopic',
+    } as const;
+
+    /**
+     * Rename the Hog.
+     */
+    export interface HogRenameTopicCommand {
+      /** New name. */
+      name: string;
+      /** Command kind. */
+      kind: HogRenameTopicCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogSetTopicIconCommandKind = typeof HogSetTopicIconCommandKind[keyof typeof HogSetTopicIconCommandKind];
+
+
+    export const HogSetTopicIconCommandKind = {
+      SetTopicIcon: 'SetTopicIcon',
+    } as const;
+
+    /**
+     * Change the portrait and color.
+     */
+    export interface HogSetTopicIconCommand {
+      /** New icon. */
+      icon: HogIcon;
+      /** Command kind. */
+      kind: HogSetTopicIconCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogUnarchiveTopicCommandKind = typeof HogUnarchiveTopicCommandKind[keyof typeof HogUnarchiveTopicCommandKind];
+
+
+    export const HogUnarchiveTopicCommandKind = {
+      UnarchiveTopic: 'UnarchiveTopic',
+    } as const;
+
+    /**
+     * Restore an archived Hog.
+     */
+    export interface HogUnarchiveTopicCommand {
+      /** Command kind. */
+      kind: HogUnarchiveTopicCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogDeleteTopicCommandKind = typeof HogDeleteTopicCommandKind[keyof typeof HogDeleteTopicCommandKind];
+
+
+    export const HogDeleteTopicCommandKind = {
+      DeleteTopic: 'DeleteTopic',
+    } as const;
+
+    /**
+     * Delete the Hog and stop its work.
+     */
+    export interface HogDeleteTopicCommand {
+      /** Command kind. */
+      kind: HogDeleteTopicCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogDeleteTaskCommandKind = typeof HogDeleteTaskCommandKind[keyof typeof HogDeleteTaskCommandKind];
+
+
+    export const HogDeleteTaskCommandKind = {
+      DeleteTask: 'DeleteTask',
+    } as const;
+
+    /**
+     * Delete a task.
+     */
+    export interface HogDeleteTaskCommand {
+      /** Task to delete. */
+      task: string;
+      /** Command kind. */
+      kind: HogDeleteTaskCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogDeleteFileCommandKind = typeof HogDeleteFileCommandKind[keyof typeof HogDeleteFileCommandKind];
+
+
+    export const HogDeleteFileCommandKind = {
+      DeleteFile: 'DeleteFile',
+    } as const;
+
+    /**
+     * Delete a file.
+     */
+    export interface HogDeleteFileCommand {
+      /** Path of the file. */
+      path: string;
+      /** Command kind. */
+      kind: HogDeleteFileCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogRestoreFactCommandKind = typeof HogRestoreFactCommandKind[keyof typeof HogRestoreFactCommandKind];
+
+
+    export const HogRestoreFactCommandKind = {
+      RestoreFact: 'RestoreFact',
+    } as const;
+
+    /**
+     * Restore a removed fact.
+     */
+    export interface HogRestoreFactCommand {
+      /** Fact to restore. */
+      fact: string;
+      /** Command kind. */
+      kind: HogRestoreFactCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogRestoreRuleCommandKind = typeof HogRestoreRuleCommandKind[keyof typeof HogRestoreRuleCommandKind];
+
+
+    export const HogRestoreRuleCommandKind = {
+      RestoreRule: 'RestoreRule',
+    } as const;
+
+    /**
+     * Restore a removed rule.
+     */
+    export interface HogRestoreRuleCommand {
+      /** Rule to restore. */
+      rule: string;
+      /** Command kind. */
+      kind: HogRestoreRuleCommandKind;
+    }
+
+    /**
+     * * `Resolved` - Resolved
+     * * `Dismissed` - Dismissed
+     */
+    export type HogSetReportVerdictCommandOutcomeEnum = typeof HogSetReportVerdictCommandOutcomeEnum[keyof typeof HogSetReportVerdictCommandOutcomeEnum];
+
+
+    export const HogSetReportVerdictCommandOutcomeEnum = {
+      Resolved: 'Resolved',
+      Dismissed: 'Dismissed',
+    } as const;
+
+    /**
+     * Command kind.
+     */
+    export type HogSetReportVerdictCommandKind = typeof HogSetReportVerdictCommandKind[keyof typeof HogSetReportVerdictCommandKind];
+
+
+    export const HogSetReportVerdictCommandKind = {
+      SetReportVerdict: 'SetReportVerdict',
+    } as const;
+
+    /**
+     * Resolve, dismiss or reopen an agent report.
+     */
+    export interface HogSetReportVerdictCommand {
+      /** Report thread. */
+      thread: string;
+      /** Verdict, or null to reopen.
+       *
+       * * `Resolved` - Resolved
+       * * `Dismissed` - Dismissed */
+      outcome: HogSetReportVerdictCommandOutcomeEnum | null;
+      /** Why. */
+      reason: string;
+      /** Command kind. */
+      kind: HogSetReportVerdictCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogDeclineFollowUpCommandKind = typeof HogDeclineFollowUpCommandKind[keyof typeof HogDeclineFollowUpCommandKind];
+
+
+    export const HogDeclineFollowUpCommandKind = {
+      DeclineFollowUp: 'DeclineFollowUp',
+    } as const;
+
+    /**
+     * Decline a follow-up task.
+     */
+    export interface HogDeclineFollowUpCommand {
+      /** Task to decline. */
+      task: string;
+      /**
+         * Review version from the task.
+         * @minimum 0
+         */
+      expected_review: number;
+      /** Command kind. */
+      kind: HogDeclineFollowUpCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogSendBackCommandKind = typeof HogSendBackCommandKind[keyof typeof HogSendBackCommandKind];
+
+
+    export const HogSendBackCommandKind = {
+      SendBack: 'SendBack',
+    } as const;
+
+    /**
+     * Send a task back to the agent with a note.
+     */
+    export interface HogSendBackCommand {
+      /** Task to send back. */
+      task: string;
+      /**
+         * Review version from the task. A stale version is rejected.
+         * @minimum 0
+         * @nullable
+         */
+      expected_review?: number | null;
+      /** What to change. */
+      note: string;
+      /** Command kind. */
+      kind: HogSendBackCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogMoveTaskCommandKind = typeof HogMoveTaskCommandKind[keyof typeof HogMoveTaskCommandKind];
+
+
+    export const HogMoveTaskCommandKind = {
+      MoveTask: 'MoveTask',
+    } as const;
+
+    /**
+     * Move a task to another column.
+     */
+    export interface HogMoveTaskCommand {
+      /** Task to move. */
+      task: string;
+      /** Target column.
+       *
+       * * `Todo` - To do
+       * * `InProgress` - In progress
+       * * `NeedsYou` - Needs you
+       * * `Done` - Done */
+      column: HogTaskColumnEnum;
+      /** Command kind. */
+      kind: HogMoveTaskCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogStartTaskCommandKind = typeof HogStartTaskCommandKind[keyof typeof HogStartTaskCommandKind];
+
+
+    export const HogStartTaskCommandKind = {
+      StartTask: 'StartTask',
+    } as const;
+
+    /**
+     * Start a queued task.
+     */
+    export interface HogStartTaskCommand {
+      /** Task to start. */
+      task: string;
+      /** Command kind. */
+      kind: HogStartTaskCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogStartTaskWithInputCommandKind = typeof HogStartTaskWithInputCommandKind[keyof typeof HogStartTaskWithInputCommandKind];
+
+
+    export const HogStartTaskWithInputCommandKind = {
+      StartTaskWithInput: 'StartTaskWithInput',
+    } as const;
+
+    /**
+     * Start a task with extra input from the person.
+     */
+    export interface HogStartTaskWithInputCommand {
+      /** Task to start. */
+      task: string;
+      /** Input for the agent. */
+      message: string;
+      /**
+         * Model for the run.
+         * @nullable
+         */
+      model?: string | null;
+      /** Command kind. */
+      kind: HogStartTaskWithInputCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogSetMissionCommandKind = typeof HogSetMissionCommandKind[keyof typeof HogSetMissionCommandKind];
+
+
+    export const HogSetMissionCommandKind = {
+      SetMission: 'SetMission',
+    } as const;
+
+    /**
+     * Change the mission.
+     */
+    export interface HogSetMissionCommand {
+      /** New mission. */
+      mission: string;
+      /**
+         * Mission the person edited. A different current mission rejects the change.
+         * @nullable
+         */
+      expected?: string | null;
+      /** Command kind. */
+      kind: HogSetMissionCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogSetGoalInsightCommandKind = typeof HogSetGoalInsightCommandKind[keyof typeof HogSetGoalInsightCommandKind];
+
+
+    export const HogSetGoalInsightCommandKind = {
+      SetGoalInsight: 'SetGoalInsight',
+    } as const;
+
+    /**
+     * Link a saved insight to an existing goal.
+     */
+    export interface HogSetGoalInsightCommand {
+      /** Goal ID. */
+      goal: string;
+      /**
+         * Short ID of a saved insight in the project.
+         * @maxLength 12
+         */
+      insight_short_id: string;
+      /** Command kind. */
+      kind: HogSetGoalInsightCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogSetGoalDirectionCommandKind = typeof HogSetGoalDirectionCommandKind[keyof typeof HogSetGoalDirectionCommandKind];
+
+
+    export const HogSetGoalDirectionCommandKind = {
+      SetGoalDirection: 'SetGoalDirection',
+    } as const;
+
+    /**
+     * Choose what counts as an improvement for a goal.
+     */
+    export interface HogSetGoalDirectionCommand {
+      /** Goal ID. */
+      goal: string;
+      better_when: HogGoalDirectionEnum;
+      /** Command kind. */
+      kind: HogSetGoalDirectionCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogRemoveGoalCommandKind = typeof HogRemoveGoalCommandKind[keyof typeof HogRemoveGoalCommandKind];
+
+
+    export const HogRemoveGoalCommandKind = {
+      RemoveGoal: 'RemoveGoal',
+    } as const;
+
+    /**
+     * Remove a goal.
+     */
+    export interface HogRemoveGoalCommand {
+      /** Goal ID. */
+      goal: string;
+      /** Command kind. */
+      kind: HogRemoveGoalCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogDismissSetupCommandKind = typeof HogDismissSetupCommandKind[keyof typeof HogDismissSetupCommandKind];
+
+
+    export const HogDismissSetupCommandKind = {
+      DismissSetup: 'DismissSetup',
+    } as const;
+
+    /**
+     * Close the proposed setup without applying it.
+     */
+    export interface HogDismissSetupCommand {
+      /** Thread with the proposed setup. */
+      thread: string;
+      /**
+         * Review version from the thread.
+         * @minimum 0
+         */
+      expected_review: number;
+      /** Command kind. */
+      kind: HogDismissSetupCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogSetBudgetCommandKind = typeof HogSetBudgetCommandKind[keyof typeof HogSetBudgetCommandKind];
+
+
+    export const HogSetBudgetCommandKind = {
+      SetBudget: 'SetBudget',
+    } as const;
+
+    /**
+     * Set the Hog’s weekly budget.
+     */
+    export interface HogSetBudgetCommand {
+      /**
+         * Weekly limit of at least $1. Null means no limit.
+         * @minimum 1
+         * @nullable
+         */
+      weekly_usd: number | null;
+      /** Command kind. */
+      kind: HogSetBudgetCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogRemoveRuleCommandKind = typeof HogRemoveRuleCommandKind[keyof typeof HogRemoveRuleCommandKind];
+
+
+    export const HogRemoveRuleCommandKind = {
+      RemoveRule: 'RemoveRule',
+    } as const;
+
+    /**
+     * Remove a rule.
+     */
+    export interface HogRemoveRuleCommand {
+      /** Rule to remove. */
+      rule: string;
+      /** Command kind. */
+      kind: HogRemoveRuleCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogRemoveContextSourceCommandKind = typeof HogRemoveContextSourceCommandKind[keyof typeof HogRemoveContextSourceCommandKind];
+
+
+    export const HogRemoveContextSourceCommandKind = {
+      RemoveContextSource: 'RemoveContextSource',
+    } as const;
+
+    /**
+     * Unlink a source.
+     */
+    export interface HogRemoveContextSourceCommand {
+      /** Source link to remove. */
+      source: string;
+      /** Command kind. */
+      kind: HogRemoveContextSourceCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogReceiveReportCommandKind = typeof HogReceiveReportCommandKind[keyof typeof HogReceiveReportCommandKind];
+
+
+    export const HogReceiveReportCommandKind = {
+      ReceiveReport: 'ReceiveReport',
+    } as const;
+
+    /**
+     * File a report in the inbox.
+     */
+    export interface HogReceiveReportCommand {
+      /** Thread ID for the report. */
+      thread: string;
+      /** Message ID for the report. */
+      message: string;
+      /** Report ID in its provider. */
+      report_id: string;
+      /** Report title. */
+      title: string;
+      /** Report summary. */
+      summary: string;
+      /** Link to the report. */
+      url: string;
+      /** When the report was filed. */
+      at: string;
+      /** Command kind. */
+      kind: HogReceiveReportCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogMarkSeenCommandKind = typeof HogMarkSeenCommandKind[keyof typeof HogMarkSeenCommandKind];
+
+
+    export const HogMarkSeenCommandKind = {
+      MarkSeen: 'MarkSeen',
+    } as const;
+
+    /**
+     * Mark a thread as seen.
+     */
+    export interface HogMarkSeenCommand {
+      /** Thread to mark. */
+      thread: string;
+      /** Command kind. */
+      kind: HogMarkSeenCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogRemoveFactCommandKind = typeof HogRemoveFactCommandKind[keyof typeof HogRemoveFactCommandKind];
+
+
+    export const HogRemoveFactCommandKind = {
+      RemoveFact: 'RemoveFact',
+    } as const;
+
+    /**
+     * Remove a fact.
+     */
+    export interface HogRemoveFactCommand {
+      /** Fact to remove. */
+      fact: string;
+      /** Command kind. */
+      kind: HogRemoveFactCommandKind;
+    }
+
+    export interface HogRoutineBinding {
+      /** Routine ID. */
+      id: string;
+      /** Display name of the routine. */
+      name: string;
+      /** When the routine runs. */
+      trigger: string;
+      /** System that runs the routine. Only 'posthog' is accepted. */
+      backend: string;
+      /** ID of the routine in its backend. */
+      external_id: string;
+      /** Whether the routine runs on its trigger. */
+      enabled?: boolean;
+    }
+
+    /**
+     * Command kind.
+     */
+    export type HogSetRoutineCommandKind = typeof HogSetRoutineCommandKind[keyof typeof HogSetRoutineCommandKind];
+
+
+    export const HogSetRoutineCommandKind = {
+      SetRoutine: 'SetRoutine',
+    } as const;
+
+    /**
+     * Link or update a routine.
+     */
+    export interface HogSetRoutineCommand {
+      /** The routine. */
+      routine: HogRoutineBinding;
+      /** Command kind. */
+      kind: HogSetRoutineCommandKind;
+    }
+
+    export type HogCommand = HogCreateTopicCommand | HogCreateTopicWithoutSortCommand | HogRenameTopicCommand | HogSetTopicIconCommand | HogArchiveTopicCommand | HogUnarchiveTopicCommand | HogDeleteTopicCommand | HogDeleteTaskCommand | HogArchiveThreadCommand | HogDeleteFileCommand | HogRestoreFactCommand | HogRestoreRuleCommand | HogSetReportVerdictCommand | HogAddConfiguredTaskCommand | HogAnswerCommand | HogApproveCommand | HogDeclineFollowUpCommand | HogSendBackCommand | HogCancelRunCommand | HogMoveTaskCommand | HogStartTaskCommand | HogStartTaskWithInputCommand | HogSetMissionCommand | HogAddGoalCommand | HogSetGoalInsightCommand | HogSetGoalDirectionCommand | HogRemoveGoalCommand | HogApproveSetupCommand | HogDismissSetupCommand | HogSetBudgetCommand | HogAddRuleCommand | HogRemoveRuleCommand | HogAddContextSourceCommand | HogRemoveContextSourceCommand | HogReceiveReportCommand | HogMarkSeenCommand | HogAddFactCommand | HogRemoveFactCommand | HogChatCommand | HogSetRoutineCommand;
+
+    export interface HogCommandEnvelope {
+      /** Command ID. Reuse it when you retry the same command. */
+      id: string;
+      /** Hog the command changes. */
+      topic: string;
+      /** The change, tagged by kind. */
+      command: HogCommand;
+      /** For a Chat command sent while the Hog is answering: deliver it to the running reply now instead of waiting for the reply to finish. */
+      steer?: boolean;
+    }
+
+    /**
+     * * `applied` - Applied
+     * * `retry` - Retry
+     * * `rejected` - Rejected
+     */
+    export type HogCommandStatusEnum = typeof HogCommandStatusEnum[keyof typeof HogCommandStatusEnum];
+
+
+    export const HogCommandStatusEnum = {
+      Applied: 'applied',
+      Retry: 'retry',
+      Rejected: 'rejected',
+    } as const;
+
+    export interface HogCommandReceipt {
+      /** 'applied' when saved, 'retry' when the Hog is busy, 'rejected' with a reason.
+       *
+       * * `applied` - Applied
+       * * `retry` - Retry
+       * * `rejected` - Rejected */
+      status: HogCommandStatusEnum;
+      /** Command ID. */
+      id: string;
+      /** Hog the command changed, when applied. */
+      topic?: string;
+      /** Hog revision after the command, when applied. */
+      revision?: number;
+      /** Why the command was not applied. */
+      reason?: string;
+    }
+
+    export interface HogCommandsRequest {
+      /** Commands to apply, in order. */
+      commands: HogCommandEnvelope[];
+    }
+
+    export interface HogCommandsResponse {
+      /** One receipt per command, in order. */
+      results: HogCommandReceipt[];
+    }
 
     /**
      * * `boolean` - Boolean (Pass/Fail)
@@ -68720,6 +70763,92 @@ export namespace Schemas {
       version?: number | null;
     }
 
+    /**
+     * * `stopped` - stopped
+     * * `stopping` - stopping
+     * * `unavailable` - unavailable
+     */
+    export type HogStopStatusEnum = typeof HogStopStatusEnum[keyof typeof HogStopStatusEnum];
+
+
+    export const HogStopStatusEnum = {
+      Stopped: 'stopped',
+      Stopping: 'stopping',
+      Unavailable: 'unavailable',
+    } as const;
+
+    export interface HogStop {
+      /** Whether the runs stopped, are still stopping, or the request could not be saved.
+       *
+       * * `stopped` - stopped
+       * * `stopping` - stopping
+       * * `unavailable` - unavailable */
+      status: HogStopStatusEnum;
+      /** What happened if the runs could not stop immediately. */
+      reason?: string;
+    }
+
+    export interface HogTaskAttempt {
+      /** Run ID. */
+      id: string;
+      /** PostHog task that ran. */
+      task_id: string;
+      /**
+         * When the run started.
+         * @nullable
+         */
+      started_at: string | null;
+      /**
+         * When the run finished or stopped.
+         * @nullable
+         */
+      finished_at: string | null;
+      /** Whether the run is the first one of its task. */
+      initial: boolean;
+      /** Run log as JSON lines. */
+      logs: string;
+      /**
+         * Final answer of the run.
+         * @nullable
+         */
+      reply: string | null;
+      /**
+         * Pending follow-up message.
+         * @nullable
+         */
+      followup: string | null;
+      /**
+         * Follow-up the person sent to start this run.
+         * @nullable
+         */
+      followup_text: string | null;
+      /** Run status, such as 'in_progress', 'completed' or 'cancelled'. */
+      status: string;
+    }
+
+    export interface HogTaskConversation {
+      /** Status of the latest run. */
+      status: string;
+      /** Brief the first run started from. */
+      brief: string;
+      /** Runs, oldest first. */
+      attempts: HogTaskAttempt[];
+    }
+
+    export interface HogTaskMessage {
+      /**
+         * Follow-up message for the task.
+         * @maxLength 32000
+         */
+      text: string;
+      /**
+         * Model for a new run of the task.
+         * @maxLength 255
+         * @nullable
+         */
+      model?: string | null;
+    }
+
     export interface HoglakeConnect {
       /** The hoglake catalog (warehouse) these credentials reach */
       catalog: string;
@@ -68822,6 +70951,35 @@ export namespace Schemas {
     }
 
     /**
+     * * `start-follow-up` - start-follow-up
+     * * `user-reply` - user-reply
+     * * `topic-reply` - topic-reply
+     * * `slack-reply` - slack-reply
+     * * `slack-post-general` - slack-post-general
+     * * `github-reply` - github-reply
+     * * `linear-reply` - linear-reply
+     * * `jira-reply` - jira-reply
+     * * `gitlab-reply` - gitlab-reply
+     * * `posthog-reply` - posthog-reply
+     */
+    export type HogsContextAddActionEnum = typeof HogsContextAddActionEnum[keyof typeof HogsContextAddActionEnum];
+
+
+    export const HogsContextAddActionEnum = {
+      StartFollowUp: 'start-follow-up',
+      UserReply: 'user-reply',
+      TopicReply: 'topic-reply',
+      SlackReply: 'slack-reply',
+      SlackPostGeneral: 'slack-post-general',
+      GithubReply: 'github-reply',
+      LinearReply: 'linear-reply',
+      JiraReply: 'jira-reply',
+      GitlabReply: 'gitlab-reply',
+      PosthogReply: 'posthog-reply',
+    } as const;
+
+    export const HogsContextAddAction = {...HogsContextAddActionEnum,...BlankEnum,} as const
+    /**
      * * `mission` - mission
      * * `goal` - goal
      * * `fact` - fact
@@ -68870,30 +71028,39 @@ export namespace Schemas {
          */
       source_url?: string;
       /**
-         * Fact only: the name a person sees for the evidence, such as the insight name.
+         * Fact only: the name of the evidence, such as the insight name or a source the person named. You can give a name without a URL.
          * @maxLength 120
          */
       source_label?: string;
-      /** Goal only: the latest measured value. */
-      current?: number;
-      /** Goal only: the value to reach or stay under. */
-      target?: number;
       /**
-         * Goal only: the unit, such as 'per week'.
-         * @maxLength 40
+         * Required for a goal. Find or create a saved insight and give its short ID.
+         * @maxLength 12
          */
-      unit?: string;
+      insight_short_id?: string;
+      /** Goal only. Use up if a higher value is better or down if a lower value is better.
+       *
+       * * `up` - Higher is better
+       * * `down` - Lower is better */
+      better_when?: HogGoalDirectionEnum;
       /** Rule only: ask first, allow, or deny.
        *
        * * `ask` - ask
        * * `allow` - allow
        * * `deny` - deny */
       effect?: HogsRuleEffectEnum;
-      /**
-         * Rule only: the kind of action, such as 'feature-flag-change'.
-         * @maxLength 80
-         */
-      action?: string;
+      /** Required for a rule. Choose an action Hogs can enforce.
+       *
+       * * `start-follow-up` - start-follow-up
+       * * `user-reply` - user-reply
+       * * `topic-reply` - topic-reply
+       * * `slack-reply` - slack-reply
+       * * `slack-post-general` - slack-post-general
+       * * `github-reply` - github-reply
+       * * `linear-reply` - linear-reply
+       * * `jira-reply` - jira-reply
+       * * `gitlab-reply` - gitlab-reply
+       * * `posthog-reply` - posthog-reply */
+      action?: typeof HogsContextAddAction[keyof typeof HogsContextAddAction];
     }
 
     export interface HogsConversationBinding {
@@ -69065,6 +71232,7 @@ export namespace Schemas {
     /**
      * * `started` - started
      * * `needs_approval` - needs_approval
+     * * `budget_used` - budget used
      */
     export type HogsTaskStartStatusEnum = typeof HogsTaskStartStatusEnum[keyof typeof HogsTaskStartStatusEnum];
 
@@ -69072,6 +71240,7 @@ export namespace Schemas {
     export const HogsTaskStartStatusEnum = {
       Started: 'started',
       NeedsApproval: 'needs_approval',
+      BudgetUsed: 'budget_used',
     } as const;
 
     export interface HogsTaskStartOutcome {
@@ -69087,11 +71256,14 @@ export namespace Schemas {
          * @nullable
          */
       run_id: string | null;
-      /** started: the task runs now. needs_approval: a rule asks the person to approve new tasks, so the task waits in Needs you and has no run yet. It starts when the person approves it.
+      /** started: the task runs now. needs_approval: a rule asks the person to approve new tasks, so the task waits in Needs you and has no run yet. budget_used: the task waits in Needs you because the weekly budget is used.
        *
        * * `started` - started
-       * * `needs_approval` - needs_approval */
+       * * `needs_approval` - needs_approval
+       * * `budget_used` - budget used */
       status: HogsTaskStartStatusEnum;
+      /** Why the task could not start. */
+      reason?: string;
     }
 
     export interface HogsTaskStartResult {
@@ -80712,18 +82884,6 @@ export namespace Schemas {
       /** The files and builds with the most frames missing symbols, most frames first. */
       results: MissingSymbolsExample[];
     }
-
-    /**
-     * * `claude` - claude
-     * * `codex` - codex
-     */
-    export type RuntimeAdapterEnum = typeof RuntimeAdapterEnum[keyof typeof RuntimeAdapterEnum];
-
-
-    export const RuntimeAdapterEnum = {
-      Claude: 'claude',
-      Codex: 'codex',
-    } as const;
 
     /**
      * One model a run may use. Reads a `ModelChoice` straight off the catalogue facade.
@@ -121572,6 +123732,15 @@ export namespace Schemas {
       reference: RoleExternalReference | null;
     }
 
+    export interface RoutineDetails {
+      /** Whether the person may run the routine now. */
+      manual_run_allowed: boolean;
+      /** Whether the workflow runs on its trigger. */
+      enabled: boolean;
+      /** When the workflow runs. */
+      trigger: string;
+    }
+
     export interface RunFailureLogs {
       /** Failed CI jobs of this run with their thinned failure logs, grouped by job. */
       jobs: CIJobFailureLog[];
@@ -126009,6 +128178,33 @@ export namespace Schemas {
       region_url?: string | null;
     }
 
+    export interface SourceCandidate {
+      /** Connection that owns the source. */
+      connection: string;
+      /** Kind of source. */
+      kind: string;
+      /** Identifier of the source in its connection. */
+      key: string;
+      /** Display name of the source. */
+      label: string;
+      /** Extra detail, such as a path. */
+      detail: string;
+    }
+
+    export interface ServerSearch {
+      /** Search status: 'ok', 'no_search', 'unreadable', 'upstream_error', or the tool call status, such as 'needs_approval'. */
+      status: string;
+      /** Why the search did not return items. */
+      detail: string;
+      /**
+         * Tool that ran the search, if any.
+         * @nullable
+         */
+      tool: string | null;
+      /** Matching sources. */
+      items: SourceCandidate[];
+    }
+
     export interface ServiceAccountAPIKey {
       /** Identifier of the API key. */
       readonly id: string;
@@ -130087,6 +132283,31 @@ export namespace Schemas {
          * @nullable
          */
       error: string | null;
+    }
+
+    export interface SourceProvider {
+      /** Integration ID. */
+      id: number;
+      /** Integration kind: 'slack', 'linear', 'jira' or 'gitlab'. */
+      provider: string;
+      /** Display name of the integration. */
+      name: string;
+    }
+
+    export interface SourceServer {
+      /** Host of the connected app. */
+      host: string;
+      /** Display name of the app. */
+      name: string;
+      /** Connection kind. */
+      connection: string;
+      /** Installation ID of the app. */
+      installation_id: string;
+      /**
+         * Search tool of the app, if any.
+         * @nullable
+         */
+      tool: string | null;
     }
 
     /**
@@ -155877,6 +158098,46 @@ export namespace Schemas {
      * @maxLength 1024
      */
     path: string;
+    };
+
+    export type HogsV1ChangesParams = {
+    /**
+     * Return each changed Hog once, in one page. Use it for the first load.
+     */
+    compact?: boolean;
+    /**
+     * Cursor from the previous page. Use 0 for the first load.
+     * @minimum 0
+     * @maximum 2147483647
+     */
+    cursor?: number;
+    };
+
+    export type HogsV1SourcesPosthogParams = {
+    /**
+     * Comma-separated kinds, such as 'dashboard,insight'.
+     */
+    kinds?: string;
+    /**
+     * Text to search for.
+     * @maxLength 200
+     */
+    q?: string;
+    };
+
+    export type HogsV1SourcesServerSearchParams = {
+    /**
+     * Text to search for.
+     * @maxLength 200
+     */
+    q?: string;
+    };
+
+    export type HogsV1FileReadParams = {
+    /**
+     * Revision to read. Defaults to the current revision.
+     */
+    revision?: number;
     };
 
     export type IdentityMatchingLinksListParams = {

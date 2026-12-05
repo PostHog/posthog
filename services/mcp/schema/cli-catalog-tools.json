@@ -28047,16 +28047,12 @@
                     "key": "source_label"
                 },
                 {
-                    "param": "current",
-                    "key": "current"
+                    "param": "insight_short_id",
+                    "key": "insight_short_id"
                 },
                 {
-                    "param": "target",
-                    "key": "target"
-                },
-                {
-                    "param": "unit",
-                    "key": "unit"
+                    "param": "better_when",
+                    "key": "better_when"
                 },
                 {
                     "param": "effect",

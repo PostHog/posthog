@@ -13,8 +13,9 @@ import {
 
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
+import type { HogFactApi } from './generated/api.schemas'
 import type { FactChoice, FactReview } from './hogFactReviews'
-import { Fact, hogUrl } from './hogSections'
+import { hogUrl } from './hogSections'
 import { HogTime } from './HogTime'
 
 const withdrawals = new Set(['KeepDependent', 'RetireDependent'])
@@ -53,7 +54,7 @@ export function HogFactConflict({
     onAnswer,
 }: {
     review: FactReview
-    facts: Fact[]
+    facts: HogFactApi[]
     hog: string
     highlight?: string | null
     answerable: boolean

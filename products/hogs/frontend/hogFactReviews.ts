@@ -1,5 +1,4 @@
-import type { Fact, HogContext } from './hogSections'
-import { type Variant, variantName } from './hogWorkState'
+import type { HogFactApi, HogPendingQuestionApiSuggestionsItem, HogTopicStateApi } from './generated/api.schemas'
 
 export type FactReviewStatus = 'active' | 'queued'
 
@@ -17,34 +16,25 @@ export interface FactChoice {
     changed: string
     other: string
     resolution: string
-    suggestion: Variant
+    suggestion: HogPendingQuestionApiSuggestionsItem
 }
 
 const withdrawals = new Set(['RetireDependent', 'KeepDependent'])
 
-function isCurrent(fact: Fact | undefined): fact is Fact {
+function isCurrent(fact: HogFactApi | undefined): fact is HogFactApi {
     return !!fact && !fact.superseded_by && !fact.invalidated_by && !fact.withdrawn_at
 }
 
-function factChoice(suggestion: Variant): FactChoice | null {
-    if (variantName(suggestion) !== 'ResolveFacts' || typeof suggestion !== 'object') {
-        return null
-    }
-    const { changed, other, resolution } = (suggestion.ResolveFacts ?? {}) as Record<string, unknown>
-    if (typeof changed !== 'string' || typeof other !== 'string' || typeof resolution !== 'string') {
-        return null
-    }
-    return { changed, other, resolution, suggestion }
+function factChoice(suggestion: HogPendingQuestionApiSuggestionsItem): FactChoice | null {
+    const resolve = typeof suggestion === 'object' ? suggestion.ResolveFacts : undefined
+    return resolve ? { ...resolve, suggestion } : null
 }
 
-function seenRemoval(context: HogContext, id: string): boolean {
-    return (context.history ?? []).some(({ kind }) => {
-        const entries = kind && typeof kind === 'object' ? Object.entries(kind) : []
-        return entries.length === 1 && entries[0][0] === 'FactRemoved' && entries[0][1] === id
-    })
+function seenRemoval(context: HogTopicStateApi, id: string): boolean {
+    return context.history.some(({ kind }) => typeof kind === 'object' && kind.FactRemoved === id)
 }
 
-function resolvable(context: HogContext, facts: Map<string, Fact>, choice: FactChoice): boolean {
+function resolvable(context: HogTopicStateApi, facts: Map<string, HogFactApi>, choice: FactChoice): boolean {
     const { changed, other, resolution } = choice
     if (changed === other || !isCurrent(facts.get(other))) {
         return false
@@ -55,9 +45,9 @@ function resolvable(context: HogContext, facts: Map<string, Fact>, choice: FactC
     return isCurrent(facts.get(changed))
 }
 
-export function factReviews(context: HogContext): FactReview[] {
-    const facts = new Map((context.topic.facts ?? []).map((fact) => [fact.id, fact]))
-    const archived = new Set(context.archived_threads ?? [])
+export function factReviews(context: HogTopicStateApi): FactReview[] {
+    const facts = new Map(context.topic.facts.map((fact) => [fact.id, fact]))
+    const archived = new Set(context.archived_threads)
     const reviews: FactReview[] = []
     for (const thread of context.threads) {
         const active = typeof thread.state === 'object' ? thread.state.NeedsYou : undefined

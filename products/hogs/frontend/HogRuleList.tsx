@@ -2,18 +2,20 @@ import './hogsWorkspace.scss'
 import './hogKnowledge.scss'
 import './hogWork.scss'
 
+import { useAsyncActions, useValues } from 'kea'
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
 
-import { IconPlus, IconTrash } from '@posthog/icons'
+import { IconChevronRight, IconPlus, IconTrash } from '@posthog/icons'
 import { Badge, Button } from '@posthog/quill'
 
+import type { HogTopicStateApi } from './generated/api.schemas'
+import { hogCommandLogic } from './hogCommandLogic'
 import { HogFloat } from './HogFloat'
 import { HogRuleForm } from './HogRuleForm'
-import { type RuleDecision, type RuleRow, actionName, ruleRows } from './hogRules'
-import { HogContext, HogSectionProps } from './hogSections'
+import { type EnforcedRuleRow, type RuleDecision, actionName, enforcedRuleRows } from './hogRules'
+import { HogSectionProps } from './hogSections'
 import { HogTime } from './HogTime'
-import { useHogCommand } from './useHogCommand'
 import { useHogHeaderActions } from './useHogHeaderActions'
 
 const decisionBadges: Record<RuleDecision, { label: string; variant: 'success' | 'default' | 'destructive' }> = {
@@ -33,7 +35,7 @@ function RuleLine({
     onRemove,
     onOpen,
 }: {
-    row: RuleRow
+    row: EnforcedRuleRow
     busy: boolean
     onRemove: () => void
     onOpen: (id: string) => void
@@ -45,12 +47,20 @@ function RuleLine({
         </>
     )
     return (
-        <div className="HogsListRow" data-muted={overriddenBy || !permission ? '' : undefined}>
+        <div className="HogsListRow" data-muted={overriddenBy ? '' : undefined}>
             <div className="HogsListRow__head">
                 <div className="HogsListRow__main">
                     <span className="HogsKnowledgeRow__body">
-                        <span className="HogsKnowledgeRow__text">
-                            {permission ? scopeTitle(permission.kind) : rule.text}
+                        <span className="HogsKnowledgeRow__text HogsRuleTitle">
+                            {scopeTitle(permission.kind)}
+                            <Badge
+                                variant={overriddenBy ? 'default' : decisionBadges[permission.decision].variant}
+                                data-decision={permission.decision}
+                                data-overridden={overriddenBy ? '' : undefined}
+                            >
+                                {decisionBadges[permission.decision].label}
+                                {overriddenBy && ' (replaced)'}
+                            </Badge>
                         </span>
                         {overriddenBy && (
                             <span className="HogsKnowledgeRow__meta">
@@ -66,29 +76,14 @@ function RuleLine({
                             </span>
                         )}
                         <span className="HogsKnowledgeRow__meta">
-                            {permission ? (
-                                <>
-                                    Written as “{rule.text}” · {credit}
-                                </>
-                            ) : (
-                                credit
-                            )}
+                            Written as “{rule.text}” · {credit}
                         </span>
                     </span>
                 </div>
-                {permission && (
-                    <Badge
-                        variant={overriddenBy ? 'default' : decisionBadges[permission.decision].variant}
-                        data-decision={permission.decision}
-                        data-overridden={overriddenBy ? '' : undefined}
-                    >
-                        {decisionBadges[permission.decision].label}
-                        {overriddenBy && ' (replaced)'}
-                    </Badge>
-                )}
                 <Button
                     size="icon-sm"
                     variant="link-muted"
+                    className="HogsListRow__action"
                     aria-label="Remove rule"
                     tooltip="Remove rule"
                     data-attr="hogs-rule-remove"
@@ -108,18 +103,19 @@ export function HogRuleList({
     hog,
     item,
     onItem,
-}: HogSectionProps & { context: HogContext }): JSX.Element {
-    const { run, busy, error } = useHogCommand(project, hog)
+}: HogSectionProps & { context: HogTopicStateApi }): JSX.Element {
+    const commandLogic = hogCommandLogic({ project, hog, intent: 'rules' })
+    const { busy, error } = useValues(commandLogic)
+    const { runCommand: run } = useAsyncActions(commandLogic)
     const header = useHogHeaderActions()
     const [adding, setAdding] = useState(false)
-    const rows = ruleRows(context.topic.rules ?? [])
+    const rows = enforcedRuleRows(context.topic.rules)
     const focused = rows.some((row) => row.rule.id === item)
     const shown = focused ? rows.filter((row) => row.rule.id === item) : rows
-    const active = shown.filter((row) => row.permission && !row.overriddenBy).reverse()
-    const replaced = shown.filter((row) => row.permission && row.overriddenBy).reverse()
-    const other = shown.filter((row) => !row.permission)
-    const removed = Object.values(context.removed_rules ?? {}).map(([, , rule]) => rule)
-    const line = (row: RuleRow): JSX.Element => (
+    const active = shown.filter((row) => !row.overriddenBy).reverse()
+    const replaced = shown.filter((row) => row.overriddenBy).reverse()
+    const removed = Object.values(context.removed_rules).map(([, , rule]) => rule)
+    const line = (row: EnforcedRuleRow): JSX.Element => (
         <RuleLine
             key={row.rule.id}
             row={row}
@@ -133,7 +129,7 @@ export function HogRuleList({
             {header &&
                 rows.length > 0 &&
                 createPortal(
-                    <Button size="sm" variant="outline" data-attr="hogs-rule-new" onClick={() => setAdding(true)}>
+                    <Button variant="outline" data-attr="hogs-rule-new" onClick={() => setAdding(true)}>
                         <IconPlus /> New rule
                     </Button>,
                     header
@@ -159,16 +155,11 @@ export function HogRuleList({
                     {active.length > 0 && <div className="HogsKnowledgeList">{active.map(line)}</div>}
                     {replaced.length > 0 && (
                         <details className="HogsKnowledgeMore" open={focused}>
-                            <summary data-attr="hogs-rules-replaced-toggle">Replaced · {replaced.length}</summary>
-                            <div className="HogsKnowledgeList">{replaced.map(line)}</div>
-                        </details>
-                    )}
-                    {other.length > 0 && (
-                        <details className="HogsKnowledgeMore" open={focused}>
-                            <summary data-attr="hogs-rules-other-toggle">
-                                Not used for approvals · {other.length}
+                            <summary data-attr="hogs-rules-replaced-toggle">
+                                <IconChevronRight className="HogsGroupChevron" />
+                                Replaced <small>{replaced.length}</small>
                             </summary>
-                            <div className="HogsKnowledgeList">{other.map(line)}</div>
+                            <div className="HogsKnowledgeList">{replaced.map(line)}</div>
                         </details>
                     )}
                 </>
@@ -185,7 +176,10 @@ export function HogRuleList({
             )}
             {removed.length > 0 && (
                 <details className="HogsKnowledgeMore">
-                    <summary data-attr="hogs-rules-removed-toggle">Recently removed · {removed.length}</summary>
+                    <summary data-attr="hogs-rules-removed-toggle">
+                        <IconChevronRight className="HogsGroupChevron" />
+                        Recently removed <small>{removed.length}</small>
+                    </summary>
                     <div className="HogsKnowledgeList">
                         {removed.map((entry) => (
                             <div className="HogsKnowledgeRow" key={entry.id}>

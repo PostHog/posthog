@@ -255,14 +255,11 @@ const hogsTopicAddContext = (): ToolBase<ReturnType<typeof HogsTopicAddContextSc
         if (params.source_label !== undefined) {
             body['source_label'] = params.source_label
         }
-        if (params.current !== undefined) {
-            body['current'] = params.current
+        if (params.insight_short_id !== undefined) {
+            body['insight_short_id'] = params.insight_short_id
         }
-        if (params.target !== undefined) {
-            body['target'] = params.target
-        }
-        if (params.unit !== undefined) {
-            body['unit'] = params.unit
+        if (params.better_when !== undefined) {
+            body['better_when'] = params.better_when
         }
         if (params.effect !== undefined) {
             body['effect'] = params.effect

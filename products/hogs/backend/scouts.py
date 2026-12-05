@@ -7,17 +7,23 @@ from uuid import UUID, uuid4, uuid5
 from django.conf import settings
 from django.db import transaction
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 
-from rest_framework.exceptions import NotFound, PermissionDenied
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied
 from rest_framework.request import Request
 
 from posthog.models import Team, User
 
+from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
+from products.hogs.backend.budget import check_budget
 from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.models import CommandReceipt, Topic
+from products.hogs.backend.setup import SETUP_LOCKED, topic_scout_names
+from products.hogs.backend.topic_domain.commands import timestamp
+from products.hogs.backend.topic_domain.setup import normalized_label
 from products.signals.backend.facade import api as signals
 from products.signals.backend.facade.taxonomy import SignalSourceProduct
 from products.tasks.backend.facade.api import task_control_runtime_and_origin
@@ -101,6 +107,7 @@ def _open_reports(topic: Topic, rows: list[dict[str, Any]]) -> None:
                     "url": f"{settings.SITE_URL}/project/{topic.team_id}/inbox/{report['id']}",
                     "at": report["filed_at"],
                 },
+                verify_replay=False,
             )
 
 
@@ -139,6 +146,8 @@ def bound_topic(team: Team, user: User, task_id: UUID, topic_id: UUID) -> Topic:
         (topic.conversation_id == task_id and topic.turns.exists()) or topic.board_runs.filter(task_id=task_id).exists()
     ):
         raise PermissionDenied("This task cannot change this topic.")
+    if topic.conversation_id == task_id and topic.state.get("setup_run"):
+        raise PermissionDenied(SETUP_LOCKED)
     return topic
 
 
@@ -155,6 +164,28 @@ def create_topic_scout(
     request: Request,
 ) -> tuple[dict[str, str | bool], bool]:
     topic = _bound_topic(team, user, task_id, topic_id)
+    return _create_scout(topic, name, instructions, cron, request)
+
+
+def validate_scout_creator(topic: Topic) -> None:
+    canonical_team = topic.team.parent_team or topic.team
+    if not authorization.check(
+        resource=Resource(type=ResourceType.SIGNAL_SCOUT, project_id=canonical_team.pk),
+        action=Action.EDIT,
+        subject=Subject(user_id=topic.owner_id),
+    ) or not UserAccessControl(user=topic.owner, team=canonical_team).check_access_level_for_resource(
+        "llm_skill", "editor"
+    ):
+        raise PermissionDenied("Creating a scout requires editor access to scouts and skills.")
+    if not canonical_team.organization.is_ai_data_processing_approved:
+        raise PermissionDenied("Enable AI data processing for this project to run scouts.")
+    check_budget(topic)
+
+
+def _create_scout(
+    topic: Topic, name: str, instructions: str, cron: str | None, request: Request
+) -> tuple[dict[str, str | bool], bool]:
+    team = topic.team
     canonical_team = team.parent_team or team
     if canonical_team.organization.is_ai_data_processing_approved is not True:
         raise PermissionDenied("Enable AI data processing for this project to run scouts.")
@@ -176,9 +207,10 @@ def create_topic_scout(
             "name": existing.display_name or name,
             "enabled": existing.enabled,
         }, False
+    check_budget(topic)
     result = signals.create_scout_for_source(
         team=canonical_team,
-        user=user,
+        user=topic.owner,
         name=skill_name,
         display_name=name,
         description=name,
@@ -204,6 +236,42 @@ def create_topic_scout(
 
 
 @transaction.atomic
+def create_approved_scouts(
+    team_id: int, owner_id: int, topic_id: UUID, thread_id: str, scouts: list[dict], request: Request
+) -> None:
+    lock_owner(owner_id)
+    topic = (
+        Topic.objects.for_team(team_id).filter(pk=topic_id, owner_id=owner_id, archived=False, deleted=False).first()
+    )
+    if not topic:
+        return
+    thread = next((thread for thread in topic.state["threads"] if thread["id"] == thread_id), None)
+    if thread is None:
+        return
+    counts = thread["setup_applied"]
+    names = {normalized_label(name) for name in topic_scout_names(topic)}
+    errors = []
+    for scout in scouts:
+        name = normalized_label(scout["name"])
+        if name in names:
+            counts["already_present"]["scouts"] += 1
+            continue
+        try:
+            with transaction.atomic():
+                _, created = _create_scout(topic, scout["name"], scout["instructions"], None, request)
+        except APIException:
+            errors.append(f"Couldn’t create the scout “{scout['name']}”. Try creating it again.")
+        else:
+            names.add(name)
+            counts["applied" if created else "already_present"]["scouts"] += 1
+    if errors:
+        thread["outcomes"].append({"Reply": {"to": "User", "text": "\n".join(errors), "at": timestamp(timezone.now())}})
+    topic.revision += 1
+    topic.save(update_fields=["state", "revision"])
+    CommandReceipt.objects.create(topic=topic, command_id=uuid4(), revision=topic.revision)
+
+
+@transaction.atomic
 def set_topic_scout_enabled(
     *,
     team: Team,
@@ -218,6 +286,8 @@ def set_topic_scout_enabled(
     canonical_team = team.parent_team or team
     if enabled and canonical_team.organization.is_ai_data_processing_approved is not True:
         raise PermissionDenied("Enable AI data processing for this project to run scouts.")
+    if enabled:
+        check_budget(topic)
     scout = signals.set_source_scout_enabled(
         team=canonical_team,
         user=user,

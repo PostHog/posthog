@@ -1,0 +1,69 @@
+.HogsBudget {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px 16px 14px;
+    margin: 4px 0 0;
+    border-top: 1px solid var(--hogs-border);
+}
+
+.HogsBudget__line {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 20px;
+}
+
+.HogsBudget__amount {
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    color: var(--foreground);
+}
+
+.HogsBudget__bar [data-slot='progress-track'] {
+    height: 3px;
+}
+
+.HogsBudget__note {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--hogs-muted);
+
+    [data-reached] > & {
+        color: var(--color-text-warning);
+    }
+}
+
+.HogsBudget__skeleton {
+    width: 60%;
+    height: 14px;
+}
+
+.HogsBudgetControl {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+}
+
+.HogsBudgetControl__amount {
+    flex: 1 1 140px;
+    max-width: 200px;
+
+    input {
+        appearance: textfield;
+    }
+
+    input::-webkit-inner-spin-button,
+    input::-webkit-outer-spin-button {
+        margin: 0;
+        appearance: none;
+    }
+}
+
+.HogsBudgetPopover {
+    width: 340px;
+    max-width: calc(100vw - 32px);
+}

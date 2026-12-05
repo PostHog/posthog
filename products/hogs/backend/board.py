@@ -8,17 +8,21 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
 import requests
+import structlog
 from pydantic import JsonValue
 from rest_framework.exceptions import NotFound, ValidationError
 
 from posthog.models import User
 
+from products.hogs.backend.budget import BUDGET_USED, budget_blocked, check_budget
 from products.hogs.backend.chat import check_access, environment, failed_run_text, run_answer, stop_turn
 from products.hogs.backend.domain import transition
 from products.hogs.backend.github import selected_repositories
 from products.hogs.backend.locks import lock_owner
+from products.hogs.backend.model_selection import resolve_run_model
 from products.hogs.backend.models import BoardRun, ChatTurn, CommandReceipt, Topic
 from products.hogs.backend.task_profiles import HOGS, HOGS_MCP_SCOPES, agent_instructions, rule_instructions
+from products.hogs.backend.tasks import schedule_topic_reconciliation
 from products.hogs.backend.topic_domain.commands import timestamp
 from products.tasks.backend.facade import api
 from products.tasks.backend.facade.profiles import TaskRunOptions
@@ -26,18 +30,12 @@ from products.tasks.backend.facade.profiles import TaskRunOptions
 QUESTION_MARKER = "\n\nYou asked: "
 ANSWER_MARKER = "\n\nThe person answered: "
 RETRY_MESSAGE = "The person asked you to try this task again. Continue from where you stopped."
+TASK_START_NO_RUN = "No run was created for this task. Try starting it again."
+logger = structlog.get_logger(__name__)
 
 
 def stopped_time(value: object) -> datetime | None:
     return datetime.fromisoformat(value) if isinstance(value, str) else None
-
-
-def run_model(topic: Topic, item: dict) -> tuple[str | None, str | None]:
-    model = item.get("model") or topic.chat_model or None
-    effort = item.get("reasoning_effort")
-    if not effort and model == (topic.chat_model or None):
-        effort = topic.chat_effort
-    return model, effort or None
 
 
 def task_conversation(team_id: int, owner_id: int, topic_id: UUID, item_id: UUID) -> dict[str, JsonValue]:
@@ -133,17 +131,31 @@ def person_followup(text: object) -> str | None:
     return text
 
 
-def stop_board_run(run_id: UUID, task_id: UUID, topic: Topic) -> None:
+def stop_board_run(run_id: UUID, task_id: UUID, topic: Topic) -> bool:
     from products.tasks.backend.facade import cancellation  # noqa: PLC0415
 
-    cancellation.cancel_task_run(
-        run_id,
-        task_id,
-        topic.team_id,
-        source="hogs",
-        requested_by_user_id=topic.owner_id,
-        requested_by_distinct_id=topic.owner.distinct_id,
+    try:
+        outcome, _ = cancellation.cancel_task_run(
+            run_id,
+            task_id,
+            topic.team_id,
+            source="hogs",
+            requested_by_user_id=topic.owner_id,
+            requested_by_distinct_id=topic.owner.distinct_id,
+        )
+    except Exception:
+        logger.exception("hogs_board_stop_delivery_failed", run_id=str(run_id), team_id=topic.team_id)
+        return False
+    return outcome in ("accepted", "already_terminal", "not_found")
+
+
+def dispatch_board_stop(run_id: UUID, team_id: int) -> None:
+    jobs = BoardRun.objects.filter(
+        run_id=run_id, topic__team_id=team_id, finished=False, cancel_requested_at__isnull=False
     )
+    job = jobs.select_related("topic", "topic__owner").first()
+    if job is not None and stop_board_run(job.run_id, job.task_id, job.topic):
+        jobs.update(finished=True)
 
 
 def resume_board_run(
@@ -158,6 +170,7 @@ def resume_board_run(
 ) -> BoardRun | None:
     from products.hogs.backend.replication import apply_command  # noqa: PLC0415 — replication imports board actions
 
+    check_budget(topic)
     apply_command(
         topic.team_id,
         owner,
@@ -167,6 +180,31 @@ def resume_board_run(
     )
     item = next((t for t in topic.state.get("tasks", []) if t["id"] == str(previous.item_id)), {})
     return resume_run(topic, previous, item, text, model=model, request_id=request_id, by_person=by_person)
+
+
+def _person_resume_source(topic: Topic, previous: BoardRun) -> UUID:
+    candidates = (
+        topic.board_runs.filter(
+            item_id=previous.item_id,
+            task_id=previous.task_id,
+            pk__lte=previous.pk,
+            finished=True,
+            cancel_requested_at__isnull=True,
+        )
+        .order_by("-pk")
+        .values_list("run_id", flat=True)
+    )
+    for run_id in candidates.iterator():
+        run = api.get_task_run(run_id, topic.team_id)
+        if (
+            run
+            and run.task_id == previous.task_id
+            and run.created_by_id == topic.owner_id
+            and run.status == "completed"
+            and (run_answer(run) or run.state.get("snapshot_external_id"))
+        ):
+            return run_id
+    return previous.run_id
 
 
 def resume_run(
@@ -179,19 +217,21 @@ def resume_run(
     request_id: UUID | None = None,
     by_person: bool = False,
 ) -> BoardRun | None:
-    chosen, effort = run_model(topic, item)
-    if model and model != chosen:
-        chosen, effort = model, None
+    configured_model = item.get("model") or topic.chat_model or None
+    effort = item.get("reasoning_effort") if not model or model == configured_model else None
+    chosen, adapter, effort = resolve_run_model(topic, model or configured_model, effort)
+    resume_from = _person_resume_source(topic, previous) if by_person else previous.run_id
     result = api.run_task(
         previous.task_id,
         topic.team_id,
         topic.owner_id,
         validated_data={
-            "resume_from_run_id": str(previous.run_id),
+            "resume_from_run_id": str(resume_from),
             "pending_user_message": text,
             "mode": "background",
-            **({"model": chosen} if chosen else {}),
-            **({"reasoning_effort": effort} if effort else {}),
+            "model": chosen,
+            "runtime_adapter": adapter,
+            "reasoning_effort": effort,
         },
     )
     if result is None or result.run_id is None:
@@ -208,7 +248,8 @@ def resume_run(
 
 @transaction.atomic
 def send_task_message(team_id: int, owner_id: int, topic_id: UUID, item_id: UUID, text: str, model: str | None) -> None:
-    owner = User.objects.select_for_update().get(pk=owner_id)
+    lock_owner(owner_id)
+    owner = User.objects.get(pk=owner_id)
     topic = get_object_or_404(
         Topic.objects.for_team(team_id).select_for_update(),
         pk=topic_id,
@@ -226,10 +267,10 @@ def send_task_message(team_id: int, owner_id: int, topic_id: UUID, item_id: UUID
     run = api.get_task_run(job.run_id, team_id)
     if run is None or run.task_id != job.task_id or run.created_by_id != owner_id:
         raise NotFound()
-    if job.finished and not run.is_terminal:
-        stop_board_run(job.run_id, job.task_id, topic)
-        raise ValidationError("The task is still stopping. Send your message again in a moment.")
     if not run.is_terminal:
+        if job.finished or job.cancel_requested_at is not None:
+            stop_board_run(job.run_id, job.task_id, topic)
+            raise ValidationError("The task is still stopping. Send your message again in a moment.")
         if model and model != run.state.get("model"):
             raise ValidationError("Wait for the current run to finish before changing its model.")
         if api.signal_task_run_user_message(
@@ -239,6 +280,14 @@ def send_task_message(team_id: int, owner_id: int, topic_id: UUID, item_id: UUID
         raise ValidationError("The run just stopped. Try sending the message again.")
     finish_board(job.run_id, team_id)
     topic.refresh_from_db(fields=["state"])
+    if budget_blocked(topic):
+        state = _budget_block(topic.state, str(item_id))
+        if state != topic.state:
+            topic.state = state
+            topic.revision += 1
+            topic.save(update_fields=["state", "revision"])
+            CommandReceipt.objects.create(topic=topic, command_id=uuid4(), revision=topic.revision)
+        return
     item = next((t for t in topic.state.get("tasks", []) if t["id"] == str(item_id)), item)
     if item.get("input_question"):
         text = (
@@ -260,23 +309,25 @@ def check_child_capacity(topic: Topic) -> None:
 
 
 def stop_jobs(topic: Topic, state: dict, jobs: list[BoardRun]) -> None:
-    stopped_at = timestamp(timezone.now())
+    stopped_at = timezone.now()
     for job in jobs:
-        transaction.on_commit(
-            lambda run_id=job.run_id, task_id=job.task_id: stop_board_run(run_id, task_id, topic), robust=True
-        )
-        job.finished = True
+        transaction.on_commit(lambda run_id=job.run_id: dispatch_board_stop(run_id, topic.team_id), robust=True)
+        if job.cancel_requested_at is not None:
+            continue
+        job.cancel_requested_at = stopped_at
         job.notified = True
-        job.save(update_fields=["finished", "notified"])
+        job.save(update_fields=["cancel_requested_at", "notified"])
         item = next((t for t in state["tasks"] if t["id"] == str(job.item_id)), None)
         if item is not None:
-            item["stopped_runs"] = {**(item.get("stopped_runs") or {}), str(job.run_id): stopped_at}
+            item["stopped_runs"] = {**(item.get("stopped_runs") or {}), str(job.run_id): timestamp(stopped_at)}
 
 
 def send_back(topic: Topic, state: dict, item_id: str, note: str) -> dict:
     item = next(t for t in state["tasks"] if t["id"] == item_id)
     if item["column"] != "InProgress" or item.get("assignment") == "ChatAnswer":
         return state
+    if budget_blocked(topic):
+        return _budget_block(state, item_id)
     previous = topic.board_runs.filter(item_id=item_id).order_by("-id").first()
     if previous is None:
         return start_run(topic, state, item_id, note=note)
@@ -292,6 +343,22 @@ def send_back(topic: Topic, state: dict, item_id: str, note: str) -> dict:
     return state
 
 
+def checked_repositories(topic: Topic, state: dict, clone: tuple[str, ...]) -> list[str]:
+    linked = {name.lower(): name for name in selected_repositories(state)}
+    unknown = [name for name in clone if name.lower() not in linked]
+    if unknown:
+        raise ValidationError(f"Link {', '.join(unknown)} to this topic before a task clones it.")
+    repositories = [linked[name.lower()] for name in dict.fromkeys(name.lower() for name in clone)]
+    for repository in repositories:
+        if not api.personal_repository_available(topic.owner_id, repository):
+            raise ValidationError(f"{repository} is unavailable through your connected GitHub account.")
+    return repositories
+
+
+def _budget_block(state: dict, item_id: str) -> dict:
+    return transition("board", state, {"id": item_id, "text": BUDGET_USED, "stage": "budget"})
+
+
 def start_run(
     topic: Topic,
     state: dict,
@@ -302,6 +369,8 @@ def start_run(
     note: str = "",
     request_id: UUID | None = None,
 ) -> dict:
+    if budget_blocked(topic):
+        return _budget_block(state, item_id)
     item = next(t for t in state["tasks"] if t["id"] == item_id)
     if item.get("billing") == "own-subscription":
         raise ValidationError("Select PostHog gateway billing for this task.")
@@ -309,25 +378,18 @@ def start_run(
         check_child_capacity(topic)
     check_access(topic.team, topic.owner)
     state = transition("board", state, {"id": item_id, "text": "Starting PostHog task", "stage": "start"})
-    linked = {name.lower(): name for name in selected_repositories(state)}
-    unknown = [name for name in clone if name.lower() not in linked]
-    if unknown:
-        raise ValidationError(f"Link {', '.join(unknown)} to this topic before a task clones it.")
-    repositories = [linked[name.lower()] for name in dict.fromkeys(name.lower() for name in clone)]
-    for repository in repositories:
-        if not api.personal_repository_available(topic.owner_id, repository):
-            raise ValidationError(f"{repository} is unavailable through your connected GitHub account.")
+    repositories = checked_repositories(topic, state, clone)
     brief = item.get("instructions") or ""
     if note.strip():
         brief = f"{brief}\n\nThe person sent this task back with this note: {note.strip()}"
-    model, effort = run_model(topic, item)
+    model, adapter, effort = resolve_run_model(topic, item.get("model"), item.get("reasoning_effort"))
     created = api.create_and_run_task(
         team=topic.team,
         user_id=topic.owner_id,
         profile=HOGS,
         repositories=repositories or None,
         create_pr=False,
-        title=item["title"],
+        title=item["title"][:255] if item.get("goal_id") else item["title"],
         description=(
             f"{agent_instructions()}\n\nInvestigate this task for topic {topic.pk}.\nMission: {topic.mission}\n"
             f"{rule_instructions(state)}\n\n"
@@ -350,6 +412,7 @@ def start_run(
         },
         options=TaskRunOptions(
             mcp_scopes=[scope for scope in HOGS_MCP_SCOPES if scope != "hogs_task:write"],
+            adapter=adapter,
             model=model,
             reasoning_effort=effort,
             output_schema={
@@ -364,7 +427,7 @@ def start_run(
         ),
     )
     if not created.latest_run:
-        raise RuntimeError("PostHog did not create the board run.")
+        raise ValidationError(TASK_START_NO_RUN)
     BoardRun.objects.create(
         topic=topic,
         item_id=item_id,
@@ -422,6 +485,8 @@ def apply_board_action(
     if kind not in ("StartTask", "StartTaskWithInput", "AddConfiguredTask") or command.get("start") is False:
         return state
     if next(t for t in state["tasks"] if t["id"] == item_id).get("review_before_start"):
+        if command.get("by_agent") and budget_blocked(topic):
+            return _budget_block(state, item_id)
         return state
     return start_run(topic, state, item_id, delegated_parent=delegated_parent, clone=clone)
 
@@ -435,26 +500,29 @@ def finish_board(run_id: UUID, team_id: int) -> None:
     if run is not None and (not run.is_terminal or run.task_id != job.task_id):
         return
     lock_owner(job.topic.owner_id)
-    if not BoardRun.objects.filter(pk=job.pk, finished=False).update(finished=True):
+    job = BoardRun.objects.filter(pk=job.pk, finished=False).first()
+    if job is None or not BoardRun.objects.filter(pk=job.pk, finished=False).update(finished=True):
+        return
+    if job.cancel_requested_at is not None:
         return
     topic = Topic.objects.for_team(team_id).select_for_update().get(pk=job.topic_id)
-    if (
-        topic.deleted
-        or topic.archived
-        or not any(t["id"] == str(job.item_id) and t["column"] == "InProgress" for t in topic.state["tasks"])
-    ):
+    item = next((t for t in topic.state["tasks"] if t["id"] == str(job.item_id)), None)
+    if topic.deleted or topic.archived or item is None or item["column"] != "InProgress":
         return
     output = run.output if run and isinstance(run.output, dict) else {}
     answer = run_answer(run)
     answered = run is not None and run.status == "completed" and answer is not None
     asks_person = answered and output.get("needs_input") is True and job.parent_turn_id is None
     success = answered and not output.get("needs_input")
+    stage = (
+        "question" if asks_person else "review" if answered and item.get("goal_id") else "done" if success else "failed"
+    )
     topic.state = transition(
         "board",
         topic.state,
         {
             "id": job.item_id,
-            "stage": "question" if asks_person else "done" if success else "failed",
+            "stage": stage,
             "text": answer or failed_run_text(run, task=True),
         },
     )
@@ -462,9 +530,7 @@ def finish_board(run_id: UUID, team_id: int) -> None:
     topic.save(update_fields=["state", "revision"])
     CommandReceipt.objects.create(topic=topic, command_id=uuid4(), revision=topic.revision)
     if job.parent_turn_id:
-        from products.hogs.backend.tasks import reconcile_topic_tasks  # noqa: PLC0415
-
-        transaction.on_commit(lambda: reconcile_topic_tasks.delay(team_id, str(topic.pk)), robust=True)
+        transaction.on_commit(lambda: schedule_topic_reconciliation(team_id, topic.pk), robust=True)
 
 
 def topic_artifacts(team_id: int, owner_id: int, topic_id: UUID) -> list[dict[str, JsonValue]]:

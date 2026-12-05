@@ -2,6 +2,8 @@ from pathlib import Path
 
 from posthog.temporal.oauth import resolve_scopes
 
+from products.hogs.backend.budget import task_budget_refusal
+from products.hogs.backend.topic_domain.rules import enforced_rule
 from products.tasks.backend.facade.profiles import (
     DrivePolicy,
     GithubAccess,
@@ -15,6 +17,7 @@ from products.tasks.backend.facade.profiles import (
     register_profile_repositories,
     register_task_profiles,
 )
+from products.tasks.backend.facade.task_run_signals import register_task_run_start_guard
 
 
 def agent_instructions() -> str:
@@ -24,14 +27,18 @@ def agent_instructions() -> str:
 
 
 RULE_DECISIONS = {"Allow": "Allow", "Ask": "Ask the person first", "Deny": "Deny"}
+START_ASK_DECISION = "Call hogs-task-start at once without asking; Hogs holds the task for the person's approval"
 
 
 def rule_instructions(state: dict) -> str:
     lines = []
     for rule in (state.get("topic") or {}).get("rules", []):
+        if not enforced_rule(rule):
+            continue
         effect, kind = next(iter(rule["effect"].items()))
         if effect in RULE_DECISIONS:
-            lines.append(f"- {RULE_DECISIONS[effect]}, action kind `{kind}`: {rule['text']}")
+            decision = START_ASK_DECISION if (effect, kind) == ("Ask", "start-follow-up") else RULE_DECISIONS[effect]
+            lines.append(f"- {decision}, action kind `{kind}`: {rule['text']}")
     if not lines:
         return "This topic has no rules."
     return "Rules of this topic, oldest first:\n" + "\n".join(lines)
@@ -102,4 +109,5 @@ def register() -> None:
     from products.hogs.backend.github import linked_repositories  # noqa: PLC0415
 
     register_task_profiles(PROFILES)
+    register_task_run_start_guard(task_budget_refusal, name="hogs_weekly_budget")
     register_profile_repositories(HOGS.key, linked_repositories)

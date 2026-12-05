@@ -40,6 +40,40 @@ export interface HogsTopicDetailsApi {
 }
 
 /**
+ * * `start-follow-up` - start-follow-up
+ * * `user-reply` - user-reply
+ * * `topic-reply` - topic-reply
+ * * `slack-reply` - slack-reply
+ * * `slack-post-general` - slack-post-general
+ * * `github-reply` - github-reply
+ * * `linear-reply` - linear-reply
+ * * `jira-reply` - jira-reply
+ * * `gitlab-reply` - gitlab-reply
+ * * `posthog-reply` - posthog-reply
+ */
+export type HogsContextAddActionEnumApi = (typeof HogsContextAddActionEnumApi)[keyof typeof HogsContextAddActionEnumApi]
+
+export const HogsContextAddActionEnumApi = {
+    StartFollowUp: 'start-follow-up',
+    UserReply: 'user-reply',
+    TopicReply: 'topic-reply',
+    SlackReply: 'slack-reply',
+    SlackPostGeneral: 'slack-post-general',
+    GithubReply: 'github-reply',
+    LinearReply: 'linear-reply',
+    JiraReply: 'jira-reply',
+    GitlabReply: 'gitlab-reply',
+    PosthogReply: 'posthog-reply',
+} as const
+
+export type BlankEnumApi = (typeof BlankEnumApi)[keyof typeof BlankEnumApi]
+
+export const BlankEnumApi = {
+    '': '',
+} as const
+
+export const HogsContextAddApiAction = { ...HogsContextAddActionEnumApi, ...BlankEnumApi } as const
+/**
  * * `mission` - mission
  * * `goal` - goal
  * * `fact` - fact
@@ -52,6 +86,17 @@ export const HogsContextKindEnumApi = {
     Goal: 'goal',
     Fact: 'fact',
     Rule: 'rule',
+} as const
+
+/**
+ * * `up` - Higher is better
+ * * `down` - Lower is better
+ */
+export type HogGoalDirectionEnumApi = (typeof HogGoalDirectionEnumApi)[keyof typeof HogGoalDirectionEnumApi]
+
+export const HogGoalDirectionEnumApi = {
+    Up: 'up',
+    Down: 'down',
 } as const
 
 /**
@@ -86,30 +131,39 @@ export interface HogsContextAddApi {
      */
     source_url?: string
     /**
-     * Fact only: the name a person sees for the evidence, such as the insight name.
+     * Fact only: the name of the evidence, such as the insight name or a source the person named. You can give a name without a URL.
      * @maxLength 120
      */
     source_label?: string
-    /** Goal only: the latest measured value. */
-    current?: number
-    /** Goal only: the value to reach or stay under. */
-    target?: number
     /**
-     * Goal only: the unit, such as 'per week'.
-     * @maxLength 40
+     * Required for a goal. Find or create a saved insight and give its short ID.
+     * @maxLength 12
      */
-    unit?: string
+    insight_short_id?: string
+    /** Goal only. Use up if a higher value is better or down if a lower value is better.
+     *
+     * * `up` - Higher is better
+     * * `down` - Lower is better */
+    better_when?: HogGoalDirectionEnumApi
     /** Rule only: ask first, allow, or deny.
      *
      * * `ask` - ask
      * * `allow` - allow
      * * `deny` - deny */
     effect?: HogsRuleEffectEnumApi
-    /**
-     * Rule only: the kind of action, such as 'feature-flag-change'.
-     * @maxLength 80
-     */
-    action?: string
+    /** Required for a rule. Choose an action Hogs can enforce.
+     *
+     * * `start-follow-up` - start-follow-up
+     * * `user-reply` - user-reply
+     * * `topic-reply` - topic-reply
+     * * `slack-reply` - slack-reply
+     * * `slack-post-general` - slack-post-general
+     * * `github-reply` - github-reply
+     * * `linear-reply` - linear-reply
+     * * `jira-reply` - jira-reply
+     * * `gitlab-reply` - gitlab-reply
+     * * `posthog-reply` - posthog-reply */
+    action?: (typeof HogsContextAddApiAction)[keyof typeof HogsContextAddApiAction]
 }
 
 export interface HogsContextApi {
@@ -296,12 +350,14 @@ export interface HogsTaskStartApi {
 /**
  * * `started` - started
  * * `needs_approval` - needs_approval
+ * * `budget_used` - budget used
  */
 export type HogsTaskStartStatusEnumApi = (typeof HogsTaskStartStatusEnumApi)[keyof typeof HogsTaskStartStatusEnumApi]
 
 export const HogsTaskStartStatusEnumApi = {
     Started: 'started',
     NeedsApproval: 'needs_approval',
+    BudgetUsed: 'budget_used',
 } as const
 
 export interface HogsTaskStartOutcomeApi {
@@ -317,11 +373,14 @@ export interface HogsTaskStartOutcomeApi {
      * @nullable
      */
     run_id: string | null
-    /** started: the task runs now. needs_approval: a rule asks the person to approve new tasks, so the task waits in Needs you and has no run yet. It starts when the person approves it.
+    /** started: the task runs now. needs_approval: a rule asks the person to approve new tasks, so the task waits in Needs you and has no run yet. budget_used: the task waits in Needs you because the weekly budget is used.
      *
      * * `started` - started
-     * * `needs_approval` - needs_approval */
+     * * `needs_approval` - needs_approval
+     * * `budget_used` - budget used */
     status: HogsTaskStartStatusEnumApi
+    /** Why the task could not start. */
+    reason?: string
 }
 
 export interface HogsTaskWaitApi {
@@ -342,6 +401,2278 @@ export interface HogsTaskWaitResultApi {
     status: string
     /** The selected board item IDs. */
     item_ids: string[]
+}
+
+export interface HogIconApi {
+    /** Portrait name, such as 'classic' or 'wizard'. */
+    hedgehog: string
+    /** Background color name, such as 'ink' or 'teal'. */
+    color: string
+}
+
+export interface HogGoalInsightApi {
+    /** Short ID of the saved insight. */
+    short_id: string
+    /** Name of the saved insight. */
+    name: string
+}
+
+/**
+ * * `better` - Better
+ * * `worse` - Worse
+ * * `flat` - Flat
+ * * `unknown` - Unknown
+ */
+export type HogGoalTrendDirectionEnumApi =
+    (typeof HogGoalTrendDirectionEnumApi)[keyof typeof HogGoalTrendDirectionEnumApi]
+
+export const HogGoalTrendDirectionEnumApi = {
+    Better: 'better',
+    Worse: 'worse',
+    Flat: 'flat',
+    Unknown: 'unknown',
+} as const
+
+export interface HogGoalTrendApi {
+    direction: HogGoalTrendDirectionEnumApi
+    /** @nullable */
+    current: number | null
+    /** @nullable */
+    previous: number | null
+    /**
+     * Relative change. For example, 0.1 means 10%.
+     * @nullable
+     */
+    change_pct: number | null
+    /** @minimum 1 */
+    period_days: number
+    checked_at: string
+    reason?: string
+}
+
+export interface HogGoalApi {
+    /** Goal ID. */
+    id: string
+    /** What the goal asks for, in the person's words. */
+    text: string
+    /** Saved insight that measures the goal. Older goals may have no insight. */
+    insight?: HogGoalInsightApi
+    better_when: HogGoalDirectionEnumApi
+    trend: HogGoalTrendApi | null
+}
+
+export interface HogFactSourceApi {
+    /** Link to the evidence, or empty for a named source. */
+    url: string
+    /** Display name for the evidence link. */
+    label: string
+}
+
+export interface HogFactProvenanceApi {
+    /** Who stated the fact, such as 'You' or 'Topic agent'. */
+    author: string
+    /** Channel the fact came from, such as 'user', 'topic chat' or a connection name. */
+    via: string
+    /** When the fact was stated. */
+    at: string
+    /**
+     * Conversation thread the fact came from.
+     * @nullable
+     */
+    thread?: string | null
+    /** Evidence link, when the agent attached one. */
+    source?: HogFactSourceApi
+}
+
+export interface HogFactApi {
+    /** Fact ID. */
+    id: string
+    /** The fact, as one sentence. */
+    text: string
+    /** Who stated the fact, where and when. */
+    provenance: HogFactProvenanceApi
+    /**
+     * ID of the newer fact that replaces this one.
+     * @nullable
+     */
+    superseded_by: string | null
+    /**
+     * ID of the fact that made this one false.
+     * @nullable
+     */
+    invalidated_by?: string | null
+    /**
+     * When the fact was withdrawn.
+     * @nullable
+     */
+    withdrawn_at?: string | null
+}
+
+/**
+ * Allow, Ask, or Deny for an action Hogs can enforce.
+ */
+export type HogRuleApiEffect = {
+    Allow?:
+        | 'start-follow-up'
+        | 'user-reply'
+        | 'topic-reply'
+        | 'slack-reply'
+        | 'slack-post-general'
+        | 'github-reply'
+        | 'linear-reply'
+        | 'jira-reply'
+        | 'gitlab-reply'
+        | 'posthog-reply'
+        | string
+    Ask?:
+        | 'start-follow-up'
+        | 'user-reply'
+        | 'topic-reply'
+        | 'slack-reply'
+        | 'slack-post-general'
+        | 'github-reply'
+        | 'linear-reply'
+        | 'jira-reply'
+        | 'gitlab-reply'
+        | 'posthog-reply'
+        | string
+    Deny?:
+        | 'start-follow-up'
+        | 'user-reply'
+        | 'topic-reply'
+        | 'slack-reply'
+        | 'slack-post-general'
+        | 'github-reply'
+        | 'linear-reply'
+        | 'jira-reply'
+        | 'gitlab-reply'
+        | 'posthog-reply'
+        | string
+}
+
+export interface HogRuleApi {
+    /** Rule ID. */
+    id: string
+    /** The rule, in the person's words. */
+    text: string
+    /** Allow, Ask, or Deny for an action Hogs can enforce. */
+    effect: HogRuleApiEffect
+    /**
+     * Task whose approval created the rule.
+     * @nullable
+     */
+    from_task: string | null
+    /** When the rule was added. */
+    created_at: string
+}
+
+/**
+ * Last known run health, such as 'Unknown' or 'Ok'.
+ */
+export type HogRoutineApiHealth = string | { [key: string]: unknown }
+
+export interface HogRoutineApi {
+    /** Routine ID, such as 'workflow-<uuid>'. */
+    id: string
+    /** Display name of the routine. */
+    name: string
+    /** When the routine runs, such as 'Every day at 09:00 UTC'. */
+    trigger: string
+    /** System that runs the routine, such as 'posthog' or 'system'. */
+    backend: string
+    /** ID of the routine in its backend, such as a workflow ID. */
+    external_id: string
+    /** Whether the routine runs on its trigger. */
+    enabled: boolean
+    /** Last known run health, such as 'Unknown' or 'Ok'. */
+    health: HogRoutineApiHealth
+}
+
+export interface HogContextSourceApi {
+    /** Source link ID. */
+    id: string
+    /** Connection that owns the source, such as 'posthog' or 'github'. */
+    connection: string
+    /** Kind of source, such as 'dashboard', 'insight' or 'repository'. */
+    kind: string
+    /** Identifier of the source in its connection. */
+    key: string
+    /** Display name of the source. */
+    label: string
+}
+
+export interface HogBudgetLimitApi {
+    /**
+     * Weekly limit in US dollars. Null means no limit.
+     * @minimum 0
+     * @nullable
+     */
+    weekly_usd: number | null
+}
+
+export interface HogTopicApi {
+    /** Hog ID. */
+    id: string
+    /** Hog name. Empty for a deleted Hog. */
+    name: string
+    /** What the Hog works toward. */
+    mission: string
+    /** When the Hog was created. */
+    created_at: string
+    /** Portrait and color of the Hog. */
+    icon?: HogIconApi
+    /** Goals under the mission. */
+    goals: HogGoalApi[]
+    /** Facts the Hog knows, including replaced ones. */
+    facts: HogFactApi[]
+    /** Rules the agent follows, in the order they were added. */
+    rules: HogRuleApi[]
+    /** Routines linked to the Hog. */
+    routines: HogRoutineApi[]
+    /** Sources linked to the Hog. */
+    context_sources: HogContextSourceApi[]
+    /** The Hog’s weekly budget. */
+    budget: HogBudgetLimitApi
+}
+
+export type HogPendingQuestionApiSuggestionsItem =
+    | 'AnswerInChat'
+    | 'Investigate'
+    | 'Leave'
+    | {
+          SortAgain?: {
+              message: string
+          }
+          DraftReply?: {
+              draft: string
+              task_title: string
+          }
+          MakeTask?: {
+              title: string
+          }
+          Setup?: {
+              goals: {
+                  text: string
+                  insight: {
+                      short_id: string
+                      name: string
+                  }
+                  better_when?: 'up' | 'down'
+              }[]
+              sources: {
+                  connection: string
+                  kind: string
+                  key: string
+                  label: string
+              }[]
+              facts: {
+                  text: string
+                  source_label: string
+                  source_url: string
+              }[]
+              scouts: {
+                  name: string
+                  instructions: string
+              }[]
+              summary: string
+          }
+          AcceptEvidence?: {
+              message: string
+              task?: string | null
+              fact?: string | null
+          }
+          LinkRepository?: {
+              repository: string
+              previous?: string | null
+          }
+          ChooseFileRevision?: {
+              path: string
+              current: number
+              candidate: number
+              use_candidate: boolean
+          }
+          ResolveFacts?: {
+              changed: string
+              other: string
+              resolution: 'KeepChanged' | 'KeepExisting' | 'KeepBoth' | 'KeepDependent' | 'RetireDependent'
+          }
+      }
+
+export interface HogPendingQuestionApi {
+    /** Short summary of the question. */
+    summary: string
+    /** Why the agent asks. */
+    reason: string
+    /** Choices offered to the person. */
+    suggestions: HogPendingQuestionApiSuggestionsItem[]
+}
+
+export interface HogReportVerdictApi {
+    /** 'Resolved' or 'Dismissed'. */
+    outcome: string
+    /** Why the report was closed. */
+    reason: string
+}
+
+export interface HogReportExternalApi {
+    /** Report ID in its provider. */
+    id: string
+    /** Link to the report. */
+    url?: string
+}
+
+export interface HogReportSourcesApi {
+    /** IDs of messages the report cites. */
+    references: string[]
+    /** How the person closed the report. */
+    verdict?: HogReportVerdictApi
+    /** Report in an external system. */
+    external?: HogReportExternalApi | null
+    /** Report priority, such as 'P1'. Only older reports carry it. Lower sorts first. */
+    priority?: string
+}
+
+export interface HogSetupCountsApi {
+    /**
+     * Number of goals.
+     * @minimum 0
+     */
+    goals: number
+    /**
+     * Number of linked sources.
+     * @minimum 0
+     */
+    sources: number
+    /**
+     * Number of facts.
+     * @minimum 0
+     */
+    facts: number
+    /**
+     * Number of scouts.
+     * @minimum 0
+     */
+    scouts: number
+}
+
+export interface HogSetupAppliedApi {
+    /** Selected items that this approval added to the Hog. */
+    applied: HogSetupCountsApi
+    /** Selected items that the Hog already had at approval. */
+    already_present: HogSetupCountsApi
+}
+
+export interface HogMessageOriginApi {
+    /** Connection the message came from, such as 'user'. */
+    connection: string
+    /** Channel in the connection. */
+    channel: string
+    /** Display name of the author. */
+    author: string
+    /** When the message was sent. */
+    at: string
+}
+
+/**
+ * What produced the message, such as 'User', 'System' or a routine.
+ */
+export type HogMessageApiProducer = string | { [key: string]: unknown }
+
+export interface HogMessageApi {
+    /** Message ID. */
+    id: string
+    /** What produced the message, such as 'User', 'System' or a routine. */
+    producer: HogMessageApiProducer
+    /** External origin of the message, if any. */
+    origin: HogMessageOriginApi | null
+    /** Display name of the author. */
+    author: string
+    /** When the message arrived. */
+    at: string
+    /** Message text, in Markdown. */
+    text: string
+}
+
+/**
+ * Thread state: 'Sorting', 'Handled', NeedsYou with a question, or Skipped.
+ */
+export type HogThreadApiState =
+    | string
+    | {
+          NeedsYou?: {
+              reason: string
+              suggestions: (
+                  | 'AnswerInChat'
+                  | 'Investigate'
+                  | 'Leave'
+                  | {
+                        SortAgain?: {
+                            message: string
+                        }
+                        DraftReply?: {
+                            draft: string
+                            task_title: string
+                        }
+                        MakeTask?: {
+                            title: string
+                        }
+                        Setup?: {
+                            goals: {
+                                text: string
+                                insight: {
+                                    short_id: string
+                                    name: string
+                                }
+                                better_when?: 'up' | 'down'
+                            }[]
+                            sources: {
+                                connection: string
+                                kind: string
+                                key: string
+                                label: string
+                            }[]
+                            facts: {
+                                text: string
+                                source_label: string
+                                source_url: string
+                            }[]
+                            scouts: {
+                                name: string
+                                instructions: string
+                            }[]
+                            summary: string
+                        }
+                        AcceptEvidence?: {
+                            message: string
+                            task?: string | null
+                            fact?: string | null
+                        }
+                        LinkRepository?: {
+                            repository: string
+                            previous?: string | null
+                        }
+                        ChooseFileRevision?: {
+                            path: string
+                            current: number
+                            candidate: number
+                            use_candidate: boolean
+                        }
+                        ResolveFacts?: {
+                            changed: string
+                            other: string
+                            resolution:
+                                | 'KeepChanged'
+                                | 'KeepExisting'
+                                | 'KeepBoth'
+                                | 'KeepDependent'
+                                | 'RetireDependent'
+                        }
+                    }
+              )[]
+          }
+          Skipped?: {
+              reason?: string
+              rule?: string | null
+          }
+      }
+
+export type HogThreadApiOutcomesItem =
+    | string
+    | {
+          Reply?: {
+              to: string | { [key: string]: unknown }
+              text: string
+              at?: string
+              run?: string
+              system?: boolean
+          }
+          Task?: string
+          Fact?: string
+      }
+
+export interface HogThreadApi {
+    /** Thread ID. For a chat thread, the ID of its first message. */
+    id: string
+    /** Thread key. A file review uses 'file-review/<revision>/<path>'. */
+    key: string
+    /** First line of the thread. */
+    subject: string
+    /** Current summary of the thread. */
+    summary: string
+    /** Thread state: 'Sorting', 'Handled', NeedsYou with a question, or Skipped. */
+    state: HogThreadApiState
+    /** Version of the open question. Commands send it back. */
+    review_version: number
+    /**
+     * Task that started the thread.
+     * @nullable
+     */
+    parent_task?: string | null
+    /** Questions that wait behind the open one. */
+    pending_questions?: HogPendingQuestionApi[]
+    /** Report details, for an agent report. */
+    report_sources?: HogReportSourcesApi
+    /** What happened when the person approved setup. */
+    setup_applied?: HogSetupAppliedApi
+    /** Messages in the thread, oldest first. */
+    messages: HogMessageApi[]
+    /** Replies, tasks and facts that came from it. */
+    outcomes: HogThreadApiOutcomesItem[]
+    /** Whether the thread changed since the person opened it. */
+    unseen: boolean
+    /** When the thread started. */
+    created_at: string
+    /** When the thread last changed. */
+    updated_at: string
+}
+
+/**
+ * * `Todo` - To do
+ * * `InProgress` - In progress
+ * * `NeedsYou` - Needs you
+ * * `Done` - Done
+ */
+export type HogTaskColumnEnumApi = (typeof HogTaskColumnEnumApi)[keyof typeof HogTaskColumnEnumApi]
+
+export const HogTaskColumnEnumApi = {
+    Todo: 'Todo',
+    InProgress: 'InProgress',
+    NeedsYou: 'NeedsYou',
+    Done: 'Done',
+} as const
+
+export interface HogTaskActionApi {
+    /** Kind of action that needs approval, such as 'send-email'. */
+    kind: string
+    /** What the agent asks to do. */
+    label: string
+}
+
+export interface HogTaskLogEntryApi {
+    /** When the entry was written. */
+    at: string
+    /** What happened. */
+    text: string
+}
+
+/**
+ * Who added the task: 'User', 'Agent', or a Routine with its ID.
+ */
+export type HogTaskApiAddedBy = string | { [key: string]: unknown }
+
+/**
+ * Who does the task, such as 'ChatAnswer', 'Human' or a Routine with its ID.
+ */
+export type HogTaskApiAssignment = string | { [key: string]: unknown } | null
+
+export interface HogTaskApi {
+    /** Goal that prompted this investigation. */
+    goal_id?: string
+    /** Task ID. */
+    id: string
+    /** Task title. */
+    title: string
+    /** Board column of the task.
+     *
+     * * `Todo` - To do
+     * * `InProgress` - In progress
+     * * `NeedsYou` - Needs you
+     * * `Done` - Done */
+    column: HogTaskColumnEnumApi
+    /** Who added the task: 'User', 'Agent', or a Routine with its ID. */
+    added_by: HogTaskApiAddedBy
+    /** Who does the task, such as 'ChatAnswer', 'Human' or a Routine with its ID. */
+    assignment?: HogTaskApiAssignment
+    /**
+     * Thread that started the task.
+     * @nullable
+     */
+    from_thread: string | null
+    /**
+     * Parent task, for a subtask.
+     * @nullable
+     */
+    parent?: string | null
+    /** Whether the task waits to start. */
+    queued: boolean
+    /** Whether the task waits for approval before it starts. */
+    review_before_start: boolean
+    /** Whether the budget stopped this task from starting. */
+    budget_blocked?: boolean
+    /** Version of the open review. Commands send it back. */
+    review_version: number
+    /**
+     * Current worker status text, such as 'Revising'.
+     * @nullable
+     */
+    worker: string | null
+    /** Action that waits for approval, if any. */
+    action: HogTaskActionApi | null
+    /** Brief the agent works from. */
+    instructions?: string
+    /**
+     * Question the agent asks the person.
+     * @nullable
+     */
+    input_question?: string | null
+    /**
+     * Result text, in Markdown.
+     * @nullable
+     */
+    result: string | null
+    /**
+     * Draft reply for the person to check.
+     * @nullable
+     */
+    draft: string | null
+    /** Model the task runs with. */
+    model?: string
+    /** Task history, oldest first. */
+    log: HogTaskLogEntryApi[]
+    /** When the task was added. */
+    created_at: string
+    /** When the task last changed. */
+    updated_at: string
+}
+
+/**
+ * Who did it: 'User', 'Agent', or an Inbox thread.
+ */
+export type HogActivityApiActor = string | { [key: string]: unknown }
+
+/**
+ * What changed: 'Topic', or a Task, Thread, Fact or Rule with its ID.
+ */
+export type HogActivityApiSubject =
+    | string
+    | {
+          Task?: string
+          Thread?: string
+          Fact?: string
+          Rule?: string
+          Goal?: string
+      }
+
+export interface HogActivityApi {
+    /** When it happened. */
+    at: string
+    /** Who did it: 'User', 'Agent', or an Inbox thread. */
+    actor: HogActivityApiActor
+    /** What changed: 'Topic', or a Task, Thread, Fact or Rule with its ID. */
+    subject: HogActivityApiSubject
+    /** What happened. */
+    text: string
+}
+
+/**
+ * The change, such as TaskMoved or FactRemoved with its details.
+ */
+export type HogHistoryEntryApiKind =
+    | string
+    | {
+          TaskAdded?: string
+          TaskUpdated?: string
+          TaskMoved?: {
+              task: string
+              from: string
+              to: string
+          }
+          TaskApproved?: {
+              task: string
+              offer_always: boolean
+          }
+          FactAdded?: string
+          FactRemoved?: string
+          /**
+           * @minItems 2
+           * @maxItems 2
+           */
+          FactSuperseded?: string[]
+          /**
+           * @minItems 2
+           * @maxItems 2
+           */
+          FactInvalidated?: string[]
+          GoalAdded?: string
+          RuleAdded?: string
+          RuleRemoved?: string
+          ThreadOpened?: string
+          ThreadUpdated?: string
+          ThreadSkipped?: string
+          /**
+           * @minItems 2
+           * @maxItems 2
+           */
+          MessageReceived?: string[]
+          TopicUpdated?: string
+      }
+
+export interface HogHistoryEntryApi {
+    /** When the change happened. */
+    at: string
+    /** The change, such as TaskMoved or FactRemoved with its details. */
+    kind: HogHistoryEntryApiKind
+}
+
+export interface HogScoutReportApi {
+    /** Report ID. */
+    id: string
+    /** Report title. */
+    title: string
+    /** Report summary. */
+    summary: string
+    /** When the scout filed the report. */
+    filed_at: string
+}
+
+export interface HogScoutApi {
+    /** Scout ID. */
+    id: string
+    /** Skill the scout runs. */
+    skill_name: string
+    /** Display name of the scout. */
+    name: string
+    /** Whether the scout runs. */
+    enabled: boolean
+    /** Reports the scout filed. */
+    reports: HogScoutReportApi[]
+}
+
+/**
+ * Deleted file paths, with the revision at deletion.
+ */
+export type HogTopicStateApiDeletedFiles = { [key: string]: number }
+
+/**
+ * Removed facts, by ID.
+ */
+export type HogTopicStateApiRemovedFacts = { [key: string]: HogFactApi }
+
+/**
+ * Removed rules, by ID: [removed at, position, rule].
+ */
+export type HogTopicStateApiRemovedRules = { [key: string]: [string, number, HogRuleApi] }
+
+export interface HogTopicStateApi {
+    /** Name, mission and knowledge of the Hog. */
+    topic: HogTopicApi
+    /** Whether the Hog is archived. */
+    archived: boolean
+    /** Whether the Hog is deleted. */
+    deleted: boolean
+    /** IDs of archived threads. */
+    archived_threads: string[]
+    /** Deleted file paths, with the revision at deletion. */
+    deleted_files: HogTopicStateApiDeletedFiles
+    /** Removed facts, by ID. */
+    removed_facts: HogTopicStateApiRemovedFacts
+    /** Removed rules, by ID: [removed at, position, rule]. */
+    removed_rules: HogTopicStateApiRemovedRules
+    /** Chat threads, inbox items and agent reports. */
+    threads: HogThreadApi[]
+    /** Tasks on the board, including chat answer tasks. */
+    tasks: HogTaskApi[]
+    /** Activity log, oldest first. */
+    activity: HogActivityApi[]
+    /** Change history, oldest first. */
+    history: HogHistoryEntryApi[]
+    /** Linked scouts, when the Hog has any. */
+    scouts?: HogScoutApi[]
+}
+
+export interface HogLiveApi {
+    /** Chat threads with a running reply. */
+    threads: string[]
+    /** Tasks with a running run. */
+    tasks: string[]
+}
+
+export interface HogSnapshotApi {
+    /** Revision of the Hog. A higher revision is newer. */
+    revision: number
+    /** Full state of the Hog. */
+    state: HogTopicStateApi
+    /** Replies and tasks that run now. */
+    live: HogLiveApi
+}
+
+export interface HogChangesApi {
+    /** Hogs that changed after the cursor, at their latest revision. */
+    topics: HogSnapshotApi[]
+    /** Cursor for the next request. */
+    cursor: number
+    /** Whether more changes wait. Request again with the new cursor. */
+    more: boolean
+}
+
+/**
+ * Command kind.
+ */
+export type HogCreateTopicCommandApiKind =
+    (typeof HogCreateTopicCommandApiKind)[keyof typeof HogCreateTopicCommandApiKind]
+
+export const HogCreateTopicCommandApiKind = {
+    CreateTopic: 'CreateTopic',
+} as const
+
+/**
+ * Create the Hog and post its mission as the first chat message.
+ */
+export interface HogCreateTopicCommandApi {
+    /** Hog name. */
+    name: string
+    /** What the Hog works toward. */
+    mission: string
+    /**
+     * Weekly limit of at least $1. Null means no limit.
+     * @minimum 1
+     * @nullable
+     */
+    weekly_usd?: number | null
+    /** Command kind. */
+    kind: HogCreateTopicCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogCreateTopicWithoutSortCommandApiKind =
+    (typeof HogCreateTopicWithoutSortCommandApiKind)[keyof typeof HogCreateTopicWithoutSortCommandApiKind]
+
+export const HogCreateTopicWithoutSortCommandApiKind = {
+    CreateTopicWithoutSort: 'CreateTopicWithoutSort',
+} as const
+
+/**
+ * Create the Hog without starting a conversation.
+ */
+export interface HogCreateTopicWithoutSortCommandApi {
+    /** Hog name. */
+    name: string
+    /** What the Hog works toward. */
+    mission: string
+    /**
+     * Weekly limit of at least $1. Null means no limit.
+     * @minimum 1
+     * @nullable
+     */
+    weekly_usd?: number | null
+    /** Command kind. */
+    kind: HogCreateTopicWithoutSortCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogRenameTopicCommandApiKind =
+    (typeof HogRenameTopicCommandApiKind)[keyof typeof HogRenameTopicCommandApiKind]
+
+export const HogRenameTopicCommandApiKind = {
+    RenameTopic: 'RenameTopic',
+} as const
+
+/**
+ * Rename the Hog.
+ */
+export interface HogRenameTopicCommandApi {
+    /** New name. */
+    name: string
+    /** Command kind. */
+    kind: HogRenameTopicCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogSetTopicIconCommandApiKind =
+    (typeof HogSetTopicIconCommandApiKind)[keyof typeof HogSetTopicIconCommandApiKind]
+
+export const HogSetTopicIconCommandApiKind = {
+    SetTopicIcon: 'SetTopicIcon',
+} as const
+
+/**
+ * Change the portrait and color.
+ */
+export interface HogSetTopicIconCommandApi {
+    /** New icon. */
+    icon: HogIconApi
+    /** Command kind. */
+    kind: HogSetTopicIconCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogArchiveTopicCommandApiKind =
+    (typeof HogArchiveTopicCommandApiKind)[keyof typeof HogArchiveTopicCommandApiKind]
+
+export const HogArchiveTopicCommandApiKind = {
+    ArchiveTopic: 'ArchiveTopic',
+} as const
+
+/**
+ * Archive the Hog and stop its work.
+ */
+export interface HogArchiveTopicCommandApi {
+    /** Command kind. */
+    kind: HogArchiveTopicCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogUnarchiveTopicCommandApiKind =
+    (typeof HogUnarchiveTopicCommandApiKind)[keyof typeof HogUnarchiveTopicCommandApiKind]
+
+export const HogUnarchiveTopicCommandApiKind = {
+    UnarchiveTopic: 'UnarchiveTopic',
+} as const
+
+/**
+ * Restore an archived Hog.
+ */
+export interface HogUnarchiveTopicCommandApi {
+    /** Command kind. */
+    kind: HogUnarchiveTopicCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogDeleteTopicCommandApiKind =
+    (typeof HogDeleteTopicCommandApiKind)[keyof typeof HogDeleteTopicCommandApiKind]
+
+export const HogDeleteTopicCommandApiKind = {
+    DeleteTopic: 'DeleteTopic',
+} as const
+
+/**
+ * Delete the Hog and stop its work.
+ */
+export interface HogDeleteTopicCommandApi {
+    /** Command kind. */
+    kind: HogDeleteTopicCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogDeleteTaskCommandApiKind = (typeof HogDeleteTaskCommandApiKind)[keyof typeof HogDeleteTaskCommandApiKind]
+
+export const HogDeleteTaskCommandApiKind = {
+    DeleteTask: 'DeleteTask',
+} as const
+
+/**
+ * Delete a task.
+ */
+export interface HogDeleteTaskCommandApi {
+    /** Task to delete. */
+    task: string
+    /** Command kind. */
+    kind: HogDeleteTaskCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogArchiveThreadCommandApiKind =
+    (typeof HogArchiveThreadCommandApiKind)[keyof typeof HogArchiveThreadCommandApiKind]
+
+export const HogArchiveThreadCommandApiKind = {
+    ArchiveThread: 'ArchiveThread',
+} as const
+
+/**
+ * Archive an inbox item.
+ */
+export interface HogArchiveThreadCommandApi {
+    /** Thread to archive. */
+    thread: string
+    /** Command kind. */
+    kind: HogArchiveThreadCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogDeleteFileCommandApiKind = (typeof HogDeleteFileCommandApiKind)[keyof typeof HogDeleteFileCommandApiKind]
+
+export const HogDeleteFileCommandApiKind = {
+    DeleteFile: 'DeleteFile',
+} as const
+
+/**
+ * Delete a file.
+ */
+export interface HogDeleteFileCommandApi {
+    /** Path of the file. */
+    path: string
+    /** Command kind. */
+    kind: HogDeleteFileCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogRestoreFactCommandApiKind =
+    (typeof HogRestoreFactCommandApiKind)[keyof typeof HogRestoreFactCommandApiKind]
+
+export const HogRestoreFactCommandApiKind = {
+    RestoreFact: 'RestoreFact',
+} as const
+
+/**
+ * Restore a removed fact.
+ */
+export interface HogRestoreFactCommandApi {
+    /** Fact to restore. */
+    fact: string
+    /** Command kind. */
+    kind: HogRestoreFactCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogRestoreRuleCommandApiKind =
+    (typeof HogRestoreRuleCommandApiKind)[keyof typeof HogRestoreRuleCommandApiKind]
+
+export const HogRestoreRuleCommandApiKind = {
+    RestoreRule: 'RestoreRule',
+} as const
+
+/**
+ * Restore a removed rule.
+ */
+export interface HogRestoreRuleCommandApi {
+    /** Rule to restore. */
+    rule: string
+    /** Command kind. */
+    kind: HogRestoreRuleCommandApiKind
+}
+
+/**
+ * * `Resolved` - Resolved
+ * * `Dismissed` - Dismissed
+ */
+export type HogSetReportVerdictCommandOutcomeEnumApi =
+    (typeof HogSetReportVerdictCommandOutcomeEnumApi)[keyof typeof HogSetReportVerdictCommandOutcomeEnumApi]
+
+export const HogSetReportVerdictCommandOutcomeEnumApi = {
+    Resolved: 'Resolved',
+    Dismissed: 'Dismissed',
+} as const
+
+/**
+ * Command kind.
+ */
+export type HogSetReportVerdictCommandApiKind =
+    (typeof HogSetReportVerdictCommandApiKind)[keyof typeof HogSetReportVerdictCommandApiKind]
+
+export const HogSetReportVerdictCommandApiKind = {
+    SetReportVerdict: 'SetReportVerdict',
+} as const
+
+/**
+ * Resolve, dismiss or reopen an agent report.
+ */
+export interface HogSetReportVerdictCommandApi {
+    /** Report thread. */
+    thread: string
+    /** Verdict, or null to reopen.
+     *
+     * * `Resolved` - Resolved
+     * * `Dismissed` - Dismissed */
+    outcome: HogSetReportVerdictCommandOutcomeEnumApi | null
+    /** Why. */
+    reason: string
+    /** Command kind. */
+    kind: HogSetReportVerdictCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogAddConfiguredTaskCommandApiKind =
+    (typeof HogAddConfiguredTaskCommandApiKind)[keyof typeof HogAddConfiguredTaskCommandApiKind]
+
+export const HogAddConfiguredTaskCommandApiKind = {
+    AddConfiguredTask: 'AddConfiguredTask',
+} as const
+
+/**
+ * Add a task, and start it unless start is false.
+ */
+export interface HogAddConfiguredTaskCommandApi {
+    /** Start the task now. */
+    start?: boolean
+    /** Task ID. Generate a new one. */
+    id: string
+    /** Task title. */
+    title: string
+    /**
+     * Model for the task.
+     * @nullable
+     */
+    model?: string | null
+    /**
+     * Reasoning effort for the task.
+     * @nullable
+     */
+    reasoning_effort?: string | null
+    /**
+     * Brief for the agent.
+     * @nullable
+     */
+    instructions?: string | null
+    /**
+     * Billing for the task.
+     * @nullable
+     */
+    billing?: string | null
+    /** Let the agent name the task. */
+    untitled?: boolean
+    /** Whether the agent added the task. */
+    by_agent?: boolean
+    /** Command kind. */
+    kind: HogAddConfiguredTaskCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogAnswerCommandApiKind = (typeof HogAnswerCommandApiKind)[keyof typeof HogAnswerCommandApiKind]
+
+export const HogAnswerCommandApiKind = {
+    Answer: 'Answer',
+} as const
+
+/**
+ * The chosen suggestion.
+ */
+export type HogAnswerCommandApiSuggestion =
+    | 'AnswerInChat'
+    | 'Investigate'
+    | 'Leave'
+    | {
+          SortAgain?: {
+              message: string
+          }
+          DraftReply?: {
+              draft: string
+              task_title: string
+          }
+          MakeTask?: {
+              title: string
+          }
+          Setup?: {
+              goals: {
+                  text: string
+                  insight: {
+                      short_id: string
+                      name: string
+                  }
+                  better_when?: 'up' | 'down'
+              }[]
+              sources: {
+                  connection: string
+                  kind: string
+                  key: string
+                  label: string
+              }[]
+              facts: {
+                  text: string
+                  source_label: string
+                  source_url: string
+              }[]
+              scouts: {
+                  name: string
+                  instructions: string
+              }[]
+              summary: string
+          }
+          AcceptEvidence?: {
+              message: string
+              task?: string | null
+              fact?: string | null
+          }
+          LinkRepository?: {
+              repository: string
+              previous?: string | null
+          }
+          ChooseFileRevision?: {
+              path: string
+              current: number
+              candidate: number
+              use_candidate: boolean
+          }
+          ResolveFacts?: {
+              changed: string
+              other: string
+              resolution: 'KeepChanged' | 'KeepExisting' | 'KeepBoth' | 'KeepDependent' | 'RetireDependent'
+          }
+      }
+
+/**
+ * Answer an open question with one of its suggestions.
+ */
+export interface HogAnswerCommandApi {
+    /** Thread with the question. */
+    thread: string
+    /**
+     * Review version from the thread.
+     * @minimum 0
+     * @nullable
+     */
+    expected_review?: number | null
+    /** The chosen suggestion. */
+    suggestion: HogAnswerCommandApiSuggestion
+    /** ID for a task the answer may create. Generate a new one. */
+    task_id: string
+    /** Command kind. */
+    kind: HogAnswerCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogApproveCommandApiKind = (typeof HogApproveCommandApiKind)[keyof typeof HogApproveCommandApiKind]
+
+export const HogApproveCommandApiKind = {
+    Approve: 'Approve',
+} as const
+
+/**
+ * Approve the action a task waits on.
+ */
+export interface HogApproveCommandApi {
+    /** Task to approve. */
+    task: string
+    /**
+     * Review version from the task. A stale version is rejected.
+     * @minimum 0
+     * @nullable
+     */
+    expected_review?: number | null
+    /**
+     * Edited draft to send instead of the agent's draft.
+     * @nullable
+     */
+    edited_draft?: string | null
+    /** Also add a rule that allows this kind of action. */
+    always: boolean
+    /** ID for the rule that always creates. Generate a new one. */
+    rule_id: string
+    /** Command kind. */
+    kind: HogApproveCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogDeclineFollowUpCommandApiKind =
+    (typeof HogDeclineFollowUpCommandApiKind)[keyof typeof HogDeclineFollowUpCommandApiKind]
+
+export const HogDeclineFollowUpCommandApiKind = {
+    DeclineFollowUp: 'DeclineFollowUp',
+} as const
+
+/**
+ * Decline a follow-up task.
+ */
+export interface HogDeclineFollowUpCommandApi {
+    /** Task to decline. */
+    task: string
+    /**
+     * Review version from the task.
+     * @minimum 0
+     */
+    expected_review: number
+    /** Command kind. */
+    kind: HogDeclineFollowUpCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogSendBackCommandApiKind = (typeof HogSendBackCommandApiKind)[keyof typeof HogSendBackCommandApiKind]
+
+export const HogSendBackCommandApiKind = {
+    SendBack: 'SendBack',
+} as const
+
+/**
+ * Send a task back to the agent with a note.
+ */
+export interface HogSendBackCommandApi {
+    /** Task to send back. */
+    task: string
+    /**
+     * Review version from the task. A stale version is rejected.
+     * @minimum 0
+     * @nullable
+     */
+    expected_review?: number | null
+    /** What to change. */
+    note: string
+    /** Command kind. */
+    kind: HogSendBackCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogCancelRunCommandApiKind = (typeof HogCancelRunCommandApiKind)[keyof typeof HogCancelRunCommandApiKind]
+
+export const HogCancelRunCommandApiKind = {
+    CancelRun: 'CancelRun',
+} as const
+
+/**
+ * Stop the run of a task.
+ */
+export interface HogCancelRunCommandApi {
+    /** Task to stop. */
+    task: string
+    /** Command kind. */
+    kind: HogCancelRunCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogMoveTaskCommandApiKind = (typeof HogMoveTaskCommandApiKind)[keyof typeof HogMoveTaskCommandApiKind]
+
+export const HogMoveTaskCommandApiKind = {
+    MoveTask: 'MoveTask',
+} as const
+
+/**
+ * Move a task to another column.
+ */
+export interface HogMoveTaskCommandApi {
+    /** Task to move. */
+    task: string
+    /** Target column.
+     *
+     * * `Todo` - To do
+     * * `InProgress` - In progress
+     * * `NeedsYou` - Needs you
+     * * `Done` - Done */
+    column: HogTaskColumnEnumApi
+    /** Command kind. */
+    kind: HogMoveTaskCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogStartTaskCommandApiKind = (typeof HogStartTaskCommandApiKind)[keyof typeof HogStartTaskCommandApiKind]
+
+export const HogStartTaskCommandApiKind = {
+    StartTask: 'StartTask',
+} as const
+
+/**
+ * Start a queued task.
+ */
+export interface HogStartTaskCommandApi {
+    /** Task to start. */
+    task: string
+    /** Command kind. */
+    kind: HogStartTaskCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogStartTaskWithInputCommandApiKind =
+    (typeof HogStartTaskWithInputCommandApiKind)[keyof typeof HogStartTaskWithInputCommandApiKind]
+
+export const HogStartTaskWithInputCommandApiKind = {
+    StartTaskWithInput: 'StartTaskWithInput',
+} as const
+
+/**
+ * Start a task with extra input from the person.
+ */
+export interface HogStartTaskWithInputCommandApi {
+    /** Task to start. */
+    task: string
+    /** Input for the agent. */
+    message: string
+    /**
+     * Model for the run.
+     * @nullable
+     */
+    model?: string | null
+    /** Command kind. */
+    kind: HogStartTaskWithInputCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogSetMissionCommandApiKind = (typeof HogSetMissionCommandApiKind)[keyof typeof HogSetMissionCommandApiKind]
+
+export const HogSetMissionCommandApiKind = {
+    SetMission: 'SetMission',
+} as const
+
+/**
+ * Change the mission.
+ */
+export interface HogSetMissionCommandApi {
+    /** New mission. */
+    mission: string
+    /**
+     * Mission the person edited. A different current mission rejects the change.
+     * @nullable
+     */
+    expected?: string | null
+    /** Command kind. */
+    kind: HogSetMissionCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogAddGoalCommandApiKind = (typeof HogAddGoalCommandApiKind)[keyof typeof HogAddGoalCommandApiKind]
+
+export const HogAddGoalCommandApiKind = {
+    AddGoal: 'AddGoal',
+} as const
+
+/**
+ * Add a goal measured by a saved insight.
+ */
+export interface HogAddGoalCommandApi {
+    /**
+     * What the goal asks for.
+     * @maxLength 500
+     */
+    text: string
+    better_when?: HogGoalDirectionEnumApi
+    /**
+     * Short ID of a saved insight in the project.
+     * @maxLength 12
+     */
+    insight_short_id: string
+    /** Command kind. */
+    kind: HogAddGoalCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogSetGoalInsightCommandApiKind =
+    (typeof HogSetGoalInsightCommandApiKind)[keyof typeof HogSetGoalInsightCommandApiKind]
+
+export const HogSetGoalInsightCommandApiKind = {
+    SetGoalInsight: 'SetGoalInsight',
+} as const
+
+/**
+ * Link a saved insight to an existing goal.
+ */
+export interface HogSetGoalInsightCommandApi {
+    /** Goal ID. */
+    goal: string
+    /**
+     * Short ID of a saved insight in the project.
+     * @maxLength 12
+     */
+    insight_short_id: string
+    /** Command kind. */
+    kind: HogSetGoalInsightCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogSetGoalDirectionCommandApiKind =
+    (typeof HogSetGoalDirectionCommandApiKind)[keyof typeof HogSetGoalDirectionCommandApiKind]
+
+export const HogSetGoalDirectionCommandApiKind = {
+    SetGoalDirection: 'SetGoalDirection',
+} as const
+
+/**
+ * Choose what counts as an improvement for a goal.
+ */
+export interface HogSetGoalDirectionCommandApi {
+    /** Goal ID. */
+    goal: string
+    better_when: HogGoalDirectionEnumApi
+    /** Command kind. */
+    kind: HogSetGoalDirectionCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogRemoveGoalCommandApiKind = (typeof HogRemoveGoalCommandApiKind)[keyof typeof HogRemoveGoalCommandApiKind]
+
+export const HogRemoveGoalCommandApiKind = {
+    RemoveGoal: 'RemoveGoal',
+} as const
+
+/**
+ * Remove a goal.
+ */
+export interface HogRemoveGoalCommandApi {
+    /** Goal ID. */
+    goal: string
+    /** Command kind. */
+    kind: HogRemoveGoalCommandApiKind
+}
+
+export interface HogSetupSelectionsApi {
+    /**
+     * Selected goal indices.
+     * @maxItems 3
+     * @items.minimum 0
+     */
+    goals: number[]
+    /**
+     * Selected source indices.
+     * @maxItems 5
+     * @items.minimum 0
+     */
+    sources: number[]
+    /**
+     * Selected fact indices.
+     * @maxItems 5
+     * @items.minimum 0
+     */
+    facts: number[]
+    /**
+     * Selected scout indices.
+     * @maxItems 2
+     * @items.minimum 0
+     */
+    scouts: number[]
+}
+
+/**
+ * Command kind.
+ */
+export type HogApproveSetupCommandApiKind =
+    (typeof HogApproveSetupCommandApiKind)[keyof typeof HogApproveSetupCommandApiKind]
+
+export const HogApproveSetupCommandApiKind = {
+    ApproveSetup: 'ApproveSetup',
+} as const
+
+/**
+ * Apply the selected items from the current proposal.
+ */
+export interface HogApproveSetupCommandApi {
+    /** Thread with the proposed setup. */
+    thread: string
+    /**
+     * Review version from the thread.
+     * @minimum 0
+     */
+    expected_review: number
+    /** Selected zero-based indices for each group. */
+    accepted: HogSetupSelectionsApi
+    /** Command kind. */
+    kind: HogApproveSetupCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogDismissSetupCommandApiKind =
+    (typeof HogDismissSetupCommandApiKind)[keyof typeof HogDismissSetupCommandApiKind]
+
+export const HogDismissSetupCommandApiKind = {
+    DismissSetup: 'DismissSetup',
+} as const
+
+/**
+ * Close the proposed setup without applying it.
+ */
+export interface HogDismissSetupCommandApi {
+    /** Thread with the proposed setup. */
+    thread: string
+    /**
+     * Review version from the thread.
+     * @minimum 0
+     */
+    expected_review: number
+    /** Command kind. */
+    kind: HogDismissSetupCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogSetBudgetCommandApiKind = (typeof HogSetBudgetCommandApiKind)[keyof typeof HogSetBudgetCommandApiKind]
+
+export const HogSetBudgetCommandApiKind = {
+    SetBudget: 'SetBudget',
+} as const
+
+/**
+ * Set the Hog’s weekly budget.
+ */
+export interface HogSetBudgetCommandApi {
+    /**
+     * Weekly limit of at least $1. Null means no limit.
+     * @minimum 1
+     * @nullable
+     */
+    weekly_usd: number | null
+    /** Command kind. */
+    kind: HogSetBudgetCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogAddRuleCommandApiKind = (typeof HogAddRuleCommandApiKind)[keyof typeof HogAddRuleCommandApiKind]
+
+export const HogAddRuleCommandApiKind = {
+    AddRule: 'AddRule',
+} as const
+
+/**
+ * Add a rule.
+ */
+export interface HogAddRuleCommandApi {
+    /** The rule. */
+    rule: HogRuleApi
+    /** Command kind. */
+    kind: HogAddRuleCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogRemoveRuleCommandApiKind = (typeof HogRemoveRuleCommandApiKind)[keyof typeof HogRemoveRuleCommandApiKind]
+
+export const HogRemoveRuleCommandApiKind = {
+    RemoveRule: 'RemoveRule',
+} as const
+
+/**
+ * Remove a rule.
+ */
+export interface HogRemoveRuleCommandApi {
+    /** Rule to remove. */
+    rule: string
+    /** Command kind. */
+    kind: HogRemoveRuleCommandApiKind
+}
+
+export interface HogSourceLinkApi {
+    /** Source link ID. Generate a new one. */
+    id: string
+    /** Connection that owns the source, such as 'posthog' or 'github'. */
+    connection: string
+    /** Kind of source, such as 'dashboard' or 'repository'. */
+    kind: string
+    /** Identifier of the source in its connection. */
+    key: string
+    /** Display name of the source. */
+    label: string
+}
+
+/**
+ * Command kind.
+ */
+export type HogAddContextSourceCommandApiKind =
+    (typeof HogAddContextSourceCommandApiKind)[keyof typeof HogAddContextSourceCommandApiKind]
+
+export const HogAddContextSourceCommandApiKind = {
+    AddContextSource: 'AddContextSource',
+} as const
+
+/**
+ * Link a source.
+ */
+export interface HogAddContextSourceCommandApi {
+    /** The source. */
+    source: HogSourceLinkApi
+    /** Whether the agent linked the source. */
+    by_agent?: boolean
+    /** Command kind. */
+    kind: HogAddContextSourceCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogRemoveContextSourceCommandApiKind =
+    (typeof HogRemoveContextSourceCommandApiKind)[keyof typeof HogRemoveContextSourceCommandApiKind]
+
+export const HogRemoveContextSourceCommandApiKind = {
+    RemoveContextSource: 'RemoveContextSource',
+} as const
+
+/**
+ * Unlink a source.
+ */
+export interface HogRemoveContextSourceCommandApi {
+    /** Source link to remove. */
+    source: string
+    /** Command kind. */
+    kind: HogRemoveContextSourceCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogReceiveReportCommandApiKind =
+    (typeof HogReceiveReportCommandApiKind)[keyof typeof HogReceiveReportCommandApiKind]
+
+export const HogReceiveReportCommandApiKind = {
+    ReceiveReport: 'ReceiveReport',
+} as const
+
+/**
+ * File a report in the inbox.
+ */
+export interface HogReceiveReportCommandApi {
+    /** Thread ID for the report. */
+    thread: string
+    /** Message ID for the report. */
+    message: string
+    /** Report ID in its provider. */
+    report_id: string
+    /** Report title. */
+    title: string
+    /** Report summary. */
+    summary: string
+    /** Link to the report. */
+    url: string
+    /** When the report was filed. */
+    at: string
+    /** Command kind. */
+    kind: HogReceiveReportCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogMarkSeenCommandApiKind = (typeof HogMarkSeenCommandApiKind)[keyof typeof HogMarkSeenCommandApiKind]
+
+export const HogMarkSeenCommandApiKind = {
+    MarkSeen: 'MarkSeen',
+} as const
+
+/**
+ * Mark a thread as seen.
+ */
+export interface HogMarkSeenCommandApi {
+    /** Thread to mark. */
+    thread: string
+    /** Command kind. */
+    kind: HogMarkSeenCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogAddFactCommandApiKind = (typeof HogAddFactCommandApiKind)[keyof typeof HogAddFactCommandApiKind]
+
+export const HogAddFactCommandApiKind = {
+    AddFact: 'AddFact',
+} as const
+
+/**
+ * Add a fact.
+ */
+export interface HogAddFactCommandApi {
+    /** The fact. */
+    fact: HogFactApi
+    /** Command kind. */
+    kind: HogAddFactCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogRemoveFactCommandApiKind = (typeof HogRemoveFactCommandApiKind)[keyof typeof HogRemoveFactCommandApiKind]
+
+export const HogRemoveFactCommandApiKind = {
+    RemoveFact: 'RemoveFact',
+} as const
+
+/**
+ * Remove a fact.
+ */
+export interface HogRemoveFactCommandApi {
+    /** Fact to remove. */
+    fact: string
+    /** Command kind. */
+    kind: HogRemoveFactCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
+export type HogChatCommandApiKind = (typeof HogChatCommandApiKind)[keyof typeof HogChatCommandApiKind]
+
+export const HogChatCommandApiKind = {
+    Chat: 'Chat',
+} as const
+
+/**
+ * Send a chat message.
+ */
+export interface HogChatCommandApi {
+    /** Message ID. Generate a new one. */
+    message_id: string
+    /** Message text, from 1 to 32000 characters. */
+    text: string
+    /** ID for the chat answer task. Generate a new one. */
+    task_id: string
+    /** Queue the message behind the running reply. */
+    queue?: boolean
+    /** Command kind. */
+    kind: HogChatCommandApiKind
+}
+
+export interface HogRoutineBindingApi {
+    /** Routine ID. */
+    id: string
+    /** Display name of the routine. */
+    name: string
+    /** When the routine runs. */
+    trigger: string
+    /** System that runs the routine. Only 'posthog' is accepted. */
+    backend: string
+    /** ID of the routine in its backend. */
+    external_id: string
+    /** Whether the routine runs on its trigger. */
+    enabled?: boolean
+}
+
+/**
+ * Command kind.
+ */
+export type HogSetRoutineCommandApiKind = (typeof HogSetRoutineCommandApiKind)[keyof typeof HogSetRoutineCommandApiKind]
+
+export const HogSetRoutineCommandApiKind = {
+    SetRoutine: 'SetRoutine',
+} as const
+
+/**
+ * Link or update a routine.
+ */
+export interface HogSetRoutineCommandApi {
+    /** The routine. */
+    routine: HogRoutineBindingApi
+    /** Command kind. */
+    kind: HogSetRoutineCommandApiKind
+}
+
+export type HogCommandApi =
+    | HogCreateTopicCommandApi
+    | HogCreateTopicWithoutSortCommandApi
+    | HogRenameTopicCommandApi
+    | HogSetTopicIconCommandApi
+    | HogArchiveTopicCommandApi
+    | HogUnarchiveTopicCommandApi
+    | HogDeleteTopicCommandApi
+    | HogDeleteTaskCommandApi
+    | HogArchiveThreadCommandApi
+    | HogDeleteFileCommandApi
+    | HogRestoreFactCommandApi
+    | HogRestoreRuleCommandApi
+    | HogSetReportVerdictCommandApi
+    | HogAddConfiguredTaskCommandApi
+    | HogAnswerCommandApi
+    | HogApproveCommandApi
+    | HogDeclineFollowUpCommandApi
+    | HogSendBackCommandApi
+    | HogCancelRunCommandApi
+    | HogMoveTaskCommandApi
+    | HogStartTaskCommandApi
+    | HogStartTaskWithInputCommandApi
+    | HogSetMissionCommandApi
+    | HogAddGoalCommandApi
+    | HogSetGoalInsightCommandApi
+    | HogSetGoalDirectionCommandApi
+    | HogRemoveGoalCommandApi
+    | HogApproveSetupCommandApi
+    | HogDismissSetupCommandApi
+    | HogSetBudgetCommandApi
+    | HogAddRuleCommandApi
+    | HogRemoveRuleCommandApi
+    | HogAddContextSourceCommandApi
+    | HogRemoveContextSourceCommandApi
+    | HogReceiveReportCommandApi
+    | HogMarkSeenCommandApi
+    | HogAddFactCommandApi
+    | HogRemoveFactCommandApi
+    | HogChatCommandApi
+    | HogSetRoutineCommandApi
+
+export interface HogCommandEnvelopeApi {
+    /** Command ID. Reuse it when you retry the same command. */
+    id: string
+    /** Hog the command changes. */
+    topic: string
+    /** The change, tagged by kind. */
+    command: HogCommandApi
+    /** For a Chat command sent while the Hog is answering: deliver it to the running reply now instead of waiting for the reply to finish. */
+    steer?: boolean
+}
+
+export interface HogCommandsRequestApi {
+    /** Commands to apply, in order. */
+    commands: HogCommandEnvelopeApi[]
+}
+
+/**
+ * * `applied` - Applied
+ * * `retry` - Retry
+ * * `rejected` - Rejected
+ */
+export type HogCommandStatusEnumApi = (typeof HogCommandStatusEnumApi)[keyof typeof HogCommandStatusEnumApi]
+
+export const HogCommandStatusEnumApi = {
+    Applied: 'applied',
+    Retry: 'retry',
+    Rejected: 'rejected',
+} as const
+
+export interface HogCommandReceiptApi {
+    /** 'applied' when saved, 'retry' when the Hog is busy, 'rejected' with a reason.
+     *
+     * * `applied` - Applied
+     * * `retry` - Retry
+     * * `rejected` - Rejected */
+    status: HogCommandStatusEnumApi
+    /** Command ID. */
+    id: string
+    /** Hog the command changed, when applied. */
+    topic?: string
+    /** Hog revision after the command, when applied. */
+    revision?: number
+    /** Why the command was not applied. */
+    reason?: string
+}
+
+export interface HogCommandsResponseApi {
+    /** One receipt per command, in order. */
+    results: HogCommandReceiptApi[]
+}
+
+export interface RoutineDetailsApi {
+    /** Whether the person may run the routine now. */
+    manual_run_allowed: boolean
+    /** Whether the workflow runs on its trigger. */
+    enabled: boolean
+    /** When the workflow runs. */
+    trigger: string
+}
+
+export interface SourceCandidateApi {
+    /** Connection that owns the source. */
+    connection: string
+    /** Kind of source. */
+    kind: string
+    /** Identifier of the source in its connection. */
+    key: string
+    /** Display name of the source. */
+    label: string
+    /** Extra detail, such as a path. */
+    detail: string
+}
+
+export interface SourceProviderApi {
+    /** Integration ID. */
+    id: number
+    /** Integration kind: 'slack', 'linear', 'jira' or 'gitlab'. */
+    provider: string
+    /** Display name of the integration. */
+    name: string
+}
+
+export interface SourceServerApi {
+    /** Host of the connected app. */
+    host: string
+    /** Display name of the app. */
+    name: string
+    /** Connection kind. */
+    connection: string
+    /** Installation ID of the app. */
+    installation_id: string
+    /**
+     * Search tool of the app, if any.
+     * @nullable
+     */
+    tool: string | null
+}
+
+export interface ServerSearchApi {
+    /** Search status: 'ok', 'no_search', 'unreadable', 'upstream_error', or the tool call status, such as 'needs_approval'. */
+    status: string
+    /** Why the search did not return items. */
+    detail: string
+    /**
+     * Tool that ran the search, if any.
+     * @nullable
+     */
+    tool: string | null
+    /** Matching sources. */
+    items: SourceCandidateApi[]
+}
+
+export interface HogArtifactApi {
+    /** Task that produced the file. */
+    task: string
+    /** Run that produced the file. */
+    run: string
+    /** Artifact ID. */
+    id: string
+    /** File name. */
+    name: string
+    /** Artifact kind, such as 'output'. */
+    kind: string
+    /**
+     * Size in bytes, if known.
+     * @nullable
+     */
+    size: number | null
+    /**
+     * Media type, if known.
+     * @nullable
+     */
+    content_type: string | null
+    /**
+     * When the file was uploaded, if known.
+     * @nullable
+     */
+    updated_at: string | null
+}
+
+export interface HogBudgetApi {
+    /** Measured spend this week in US dollars. */
+    spent_usd: number
+    /**
+     * Weekly limit in US dollars, or null for no limit.
+     * @nullable
+     */
+    limit_usd: number | null
+    /** Whether all runs in this week are measured. */
+    complete: boolean
+    /** Start of this week, Monday at 00:00 UTC. */
+    week_start: string
+    /** Start of next week, Monday at 00:00 UTC. */
+    resets_at: string
+}
+
+export interface GoalCheckResultApi {
+    checked: number
+    updated: number
+    investigations: number
+}
+
+/**
+ * * `claude` - claude
+ * * `codex` - codex
+ */
+export type RuntimeAdapterEnumApi = (typeof RuntimeAdapterEnumApi)[keyof typeof RuntimeAdapterEnumApi]
+
+export const RuntimeAdapterEnumApi = {
+    Claude: 'claude',
+    Codex: 'codex',
+} as const
+
+/**
+ * * `low` - low
+ * * `medium` - medium
+ * * `high` - high
+ * * `xhigh` - xhigh
+ * * `max` - max
+ * * `ultracode` - ultracode
+ */
+export type ReasoningEffortEnumApi = (typeof ReasoningEffortEnumApi)[keyof typeof ReasoningEffortEnumApi]
+
+export const ReasoningEffortEnumApi = {
+    Low: 'low',
+    Medium: 'medium',
+    High: 'high',
+    Xhigh: 'xhigh',
+    Max: 'max',
+    Ultracode: 'ultracode',
+} as const
+
+export interface HogChatModelApi {
+    /** Runtime that drives this model, such as 'claude' or 'codex'.
+     *
+     * * `claude` - claude
+     * * `codex` - codex */
+    runtime_adapter: RuntimeAdapterEnumApi
+    /** Model ID. */
+    model: string
+    /** Display name of the model. */
+    display_name: string
+    /** Reasoning efforts the model accepts, in ascending order. */
+    supported_efforts: ReasoningEffortEnumApi[]
+    /**
+     * Per-token cost against the baseline, such as '2.5x'.
+     * @nullable
+     */
+    cost_multiplier?: string | null
+    /** Largest context window, in tokens. */
+    context_window?: number
+    /** Whether the plan may run this model. */
+    allowed?: boolean
+}
+
+/**
+ * * `posthog-gateway` - PostHog credits
+ * * `own-subscription` - Own subscription
+ */
+export type HogBillingEnumApi = (typeof HogBillingEnumApi)[keyof typeof HogBillingEnumApi]
+
+export const HogBillingEnumApi = {
+    PosthogGateway: 'posthog-gateway',
+    OwnSubscription: 'own-subscription',
+} as const
+
+export interface HogChatModelsApi {
+    /** Models the Hog chat may use. */
+    models: HogChatModelApi[]
+    /**
+     * Chosen model, or null for the default.
+     * @nullable
+     */
+    selected: string | null
+    /**
+     * Chosen reasoning effort, or null for the default.
+     * @nullable
+     */
+    effort: string | null
+    /**
+     * Model the first run uses with no selection.
+     * @nullable
+     */
+    default_model: string | null
+    /**
+     * Reasoning effort for that default model.
+     * @nullable
+     */
+    default_effort: string | null
+    /** How the chat is billed.
+     *
+     * * `posthog-gateway` - PostHog credits
+     * * `own-subscription` - Own subscription */
+    billing: HogBillingEnumApi
+}
+
+export interface HogChatModelChoiceApi {
+    /**
+     * Model to use, or null for the default.
+     * @maxLength 255
+     * @nullable
+     */
+    model?: string | null
+    /** How to bill the chat, or null for PostHog credits.
+     *
+     * * `posthog-gateway` - PostHog credits
+     * * `own-subscription` - Own subscription */
+    billing?: HogBillingEnumApi | null
+    /**
+     * Reasoning effort, or null for the default.
+     * @maxLength 255
+     * @nullable
+     */
+    effort?: string | null
+}
+
+export interface HogTaskAttemptApi {
+    /** Run ID. */
+    id: string
+    /** PostHog task that ran. */
+    task_id: string
+    /**
+     * When the run started.
+     * @nullable
+     */
+    started_at: string | null
+    /**
+     * When the run finished or stopped.
+     * @nullable
+     */
+    finished_at: string | null
+    /** Whether the run is the first one of its task. */
+    initial: boolean
+    /** Run log as JSON lines. */
+    logs: string
+    /**
+     * Final answer of the run.
+     * @nullable
+     */
+    reply: string | null
+    /**
+     * Pending follow-up message.
+     * @nullable
+     */
+    followup: string | null
+    /**
+     * Follow-up the person sent to start this run.
+     * @nullable
+     */
+    followup_text: string | null
+    /** Run status, such as 'in_progress', 'completed' or 'cancelled'. */
+    status: string
+}
+
+export interface HogTaskConversationApi {
+    /** Status of the latest run. */
+    status: string
+    /** Brief the first run started from. */
+    brief: string
+    /** Runs, oldest first. */
+    attempts: HogTaskAttemptApi[]
+}
+
+export interface HogTaskMessageApi {
+    /**
+     * Follow-up message for the task.
+     * @maxLength 32000
+     */
+    text: string
+    /**
+     * Model for a new run of the task.
+     * @maxLength 255
+     * @nullable
+     */
+    model?: string | null
+}
+
+/**
+ * * `stopped` - stopped
+ * * `stopping` - stopping
+ * * `unavailable` - unavailable
+ */
+export type HogStopStatusEnumApi = (typeof HogStopStatusEnumApi)[keyof typeof HogStopStatusEnumApi]
+
+export const HogStopStatusEnumApi = {
+    Stopped: 'stopped',
+    Stopping: 'stopping',
+    Unavailable: 'unavailable',
+} as const
+
+export interface HogStopApi {
+    /** Whether the runs stopped, are still stopping, or the request could not be saved.
+     *
+     * * `stopped` - stopped
+     * * `stopping` - stopping
+     * * `unavailable` - unavailable */
+    status: HogStopStatusEnumApi
+    /** What happened if the runs could not stop immediately. */
+    reason?: string
 }
 
 export type HogsTopicsListParams = {
@@ -382,4 +2713,44 @@ export type HogsTopicsReadFileParams = {
      * @maxLength 1024
      */
     path: string
+}
+
+export type HogsV1ChangesParams = {
+    /**
+     * Return each changed Hog once, in one page. Use it for the first load.
+     */
+    compact?: boolean
+    /**
+     * Cursor from the previous page. Use 0 for the first load.
+     * @minimum 0
+     * @maximum 2147483647
+     */
+    cursor?: number
+}
+
+export type HogsV1SourcesPosthogParams = {
+    /**
+     * Comma-separated kinds, such as 'dashboard,insight'.
+     */
+    kinds?: string
+    /**
+     * Text to search for.
+     * @maxLength 200
+     */
+    q?: string
+}
+
+export type HogsV1SourcesServerSearchParams = {
+    /**
+     * Text to search for.
+     * @maxLength 200
+     */
+    q?: string
+}
+
+export type HogsV1FileReadParams = {
+    /**
+     * Revision to read. Defaults to the current revision.
+     */
+    revision?: number
 }

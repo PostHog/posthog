@@ -1,32 +1,22 @@
+import type { HogPendingQuestionApiSuggestionsItem, HogTopicStateApi } from './generated/api.schemas'
 import { factReviews } from './hogFactReviews'
-import type { Fact, HogContext } from './hogSections'
-import type { Variant, WorkThread } from './hogWorkState'
+import { hogFact as fact, hogState, hogThread as thread } from './hogTestFixtures'
 
-const fact = (id: string, extra: Partial<Fact> = {}): Fact => ({
-    id,
-    text: id,
-    provenance: { author: 'Topic agent', via: 'topic chat', at: '2026-12-01T00:00:00Z' },
-    ...extra,
-})
+type Resolution = NonNullable<Exclude<HogPendingQuestionApiSuggestionsItem, string>['ResolveFacts']>['resolution']
 
-const resolve = (changed: string, other: string, resolution = 'KeepChanged'): Variant => ({
+const resolve = (
+    changed: string,
+    other: string,
+    resolution: Resolution = 'KeepChanged'
+): HogPendingQuestionApiSuggestionsItem => ({
     ResolveFacts: { changed, other, resolution },
 })
 
-const thread = (id: string, extra: Partial<WorkThread>): WorkThread => ({
-    id,
-    subject: id,
-    summary: id,
-    updated_at: '2026-12-01T00:00:00Z',
-    unseen: false,
-    review_version: 0,
-    state: 'Handled',
-    messages: [],
-    ...extra,
-})
-
-const context = (facts: Fact[], threads: WorkThread[], extra: Partial<HogContext> = {}): HogContext =>
-    ({ topic: { facts }, threads, ...extra }) as unknown as HogContext
+const context = (
+    facts: ReturnType<typeof fact>[],
+    threads: ReturnType<typeof thread>[],
+    extra: Partial<HogTopicStateApi> = {}
+): HogTopicStateApi => hogState({ topic: { facts }, threads, ...extra })
 
 const pair = [fact('new'), fact('old')]
 
@@ -54,7 +44,12 @@ describe('factReviews', () => {
             name: 'unrelated needs-you questions and settled threads mark nothing',
             input: context(pair, [
                 thread('evidence', {
-                    state: { NeedsYou: { reason: 'r', suggestions: [{ AcceptEvidence: { fact: 'x' } }, 'Leave'] } },
+                    state: {
+                        NeedsYou: {
+                            reason: 'r',
+                            suggestions: [{ AcceptEvidence: { message: 'm', fact: 'x' } }, 'Leave'],
+                        },
+                    },
                 }),
                 thread('handled', { state: 'Handled' }),
             ]),
@@ -103,14 +98,17 @@ describe('factReviews', () => {
         {
             name: 'a withdrawal review counts a fact removed only in history and marks the dependent fact',
             input: context([fact('old')], [withdrawal], {
-                history: [{ kind: { FactAdded: 'removed' } }, { kind: { FactRemoved: 'removed' } }],
+                history: [
+                    { at: '2026-12-01T00:00:00Z', kind: { FactAdded: 'removed' } },
+                    { at: '2026-12-01T00:00:00Z', kind: { FactRemoved: 'removed' } },
+                ],
             }),
             expected: [['t', 'active', false, ['old']]],
         },
         {
             name: 'a withdrawal review is stale when the removal was never recorded',
             input: context([fact('old')], [withdrawal], {
-                history: [{ kind: { FactAdded: 'removed' } }],
+                history: [{ at: '2026-12-01T00:00:00Z', kind: { FactAdded: 'removed' } }],
                 removed_facts: { removed: fact('removed') },
             }),
             expected: [],

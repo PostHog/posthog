@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useActions, useValues } from 'kea'
+import { useEffect, useMemo, useState } from 'react'
 
-import { chatRunBinding } from './chatRunBinding'
+import { hogRunsLogic } from './hogRunsLogic'
+import { hogTurnsLogic } from './hogTurnsLogic'
 import { HogTurnWork } from './HogTurnWork'
 import { emptyWork, readRunWork } from './runLog'
-import { rememberLiveTurn } from './turnWorkCache'
-import { useHogsResource } from './useHogsResource'
 import { useRunStream } from './useRunStream'
 
 function LiveTurn({
@@ -24,9 +24,10 @@ function LiveTurn({
     const logged = useMemo(() => readRunWork(logs ?? ''), [logs])
     const work = stream.failed ? logged : stream.work
     const [open, setOpen] = useState(false)
+    const { rememberLiveTurn } = useActions(hogTurnsLogic)
     useEffect(() => {
         rememberLiveTurn(run, work, startedAt, open)
-    }, [run, work, startedAt, open])
+    }, [rememberLiveTurn, run, work, startedAt, open])
     return <HogTurnWork work={work} live startedAt={startedAt} onOpenChange={setOpen} />
 }
 
@@ -43,24 +44,19 @@ export function HogChatActivity({
     revision: number
     status?: string
 }): JSX.Element {
-    const binding = useHogsResource(
-        useCallback(
-            (signal: AbortSignal) => chatRunBinding(project, hog, thread, signal, revision),
-            [project, hog, thread, revision]
-        ),
-        thread
-    )
-    const run = binding.value?.attempts.at(-1)
+    const { binding } = useValues(hogRunsLogic({ project, hog, item: thread, revision }))
+    const run = binding?.attempts.at(-1)
+    const liveRun = run && !run.finished_at ? run : undefined
     return (
         <div aria-label="Run activity" aria-live="polite">
-            {run && !run.finished_at && binding.value ? (
+            {liveRun && binding ? (
                 <LiveTurn
-                    key={run.id}
+                    key={liveRun.id}
                     project={project}
-                    task={binding.value.task}
-                    run={run.id}
-                    startedAt={run.started_at ?? undefined}
-                    logs={run.logs}
+                    task={binding.task}
+                    run={liveRun.id}
+                    startedAt={liveRun.started_at ?? undefined}
+                    logs={liveRun.logs}
                 />
             ) : (
                 <HogTurnWork work={emptyWork()} live status={status} />
