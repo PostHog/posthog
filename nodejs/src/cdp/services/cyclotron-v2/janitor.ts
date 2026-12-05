@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon'
-import { Pool } from 'pg'
+import { Pool, QueryResult } from 'pg'
 import { Counter, Gauge } from 'prom-client'
 
 import { logger } from '~/common/utils/logger'
@@ -626,17 +626,19 @@ export class CyclotronV2Janitor {
     }
 
     async measureFutureScheduledDepths(): Promise<Map<string, number>> {
-        const result = await this.pool.query<{ queue_name: string; count: string }>(FUTURE_SCHEDULED_DEPTHS_SQL)
+        const results = (await this.pool.query(FUTURE_SCHEDULED_DEPTHS_SQL)) as unknown as QueryResult<{
+            queue_name: string
+            count: string
+        }>[]
 
         const counts = new Map<string, number>()
-        for (const row of result.rows) {
+        for (const row of results[results.length - 1].rows) {
             const count = parseInt(row.count, 10)
             counts.set(row.queue_name, count)
             this.seenFutureQueues.add(row.queue_name)
             queueFutureScheduledGauge.labels({ queue: row.queue_name }).set(count)
         }
 
-        // Same reason as measureQueueDepths: a queue whose waiting jobs all came due has no row.
         for (const queue of this.seenFutureQueues) {
             if (!counts.has(queue)) {
                 queueFutureScheduledGauge.labels({ queue }).set(0)

@@ -118,16 +118,18 @@ CROSS JOIN LATERAL (
 WHERE due.count > 0
 GROUP BY c.queue_name`
 
-// Unlike the due-row counts above, this reads every waiting row it counts. The cap bounds the read per (queue, priority) class.
 export const FUTURE_SCHEDULED_COUNT_CAP = 250_000
+export const FUTURE_SCHEDULED_TIMEOUT_MS = 5_000
 
-export const FUTURE_SCHEDULED_DEPTHS_SQL = `WITH RECURSIVE ${QUEUE_CLASSES_CTE}
+export const FUTURE_SCHEDULED_DEPTHS_SQL = `SET LOCAL statement_timeout = ${FUTURE_SCHEDULED_TIMEOUT_MS};
+WITH RECURSIVE ${QUEUE_CLASSES_CTE}
 SELECT c.queue_name, LEAST(SUM(future.count), ${FUTURE_SCHEDULED_COUNT_CAP}) AS count
 FROM queue_classes c
 CROSS JOIN LATERAL (
     SELECT COUNT(*) AS count FROM (
         SELECT 1 FROM cyclotron_jobs j
         WHERE j.status = 'available' AND j.queue_name = c.queue_name AND j.priority = c.priority AND j.scheduled > NOW()
+        ORDER BY j.scheduled
         LIMIT ${FUTURE_SCHEDULED_COUNT_CAP}
     ) capped
 ) future
