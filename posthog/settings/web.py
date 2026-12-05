@@ -1064,6 +1064,14 @@ FIRECRAWL_EGRESS_PER_MINUTE_BUDGET = get_from_env("FIRECRAWL_EGRESS_PER_MINUTE_B
 FIRECRAWL_EGRESS_HOURLY_BUDGET = get_from_env("FIRECRAWL_EGRESS_HOURLY_BUDGET", 1000, type_cast=int)
 
 ####
+# DataForSEO, on PostHog's own account (see posthog/egress/dataforseo/)
+DATAFORSEO_LOGIN = get_from_env("DATAFORSEO_LOGIN", "")
+DATAFORSEO_PASSWORD = get_from_env("DATAFORSEO_PASSWORD", "")
+# Sized to DataForSEO's limit of 30 simultaneous requests per account, which binds long before its per-minute one.
+DATAFORSEO_EGRESS_PER_MINUTE_BUDGET = get_from_env("DATAFORSEO_EGRESS_PER_MINUTE_BUDGET", 60, type_cast=int)
+DATAFORSEO_EGRESS_HOURLY_BUDGET = get_from_env("DATAFORSEO_EGRESS_HOURLY_BUDGET", 2000, type_cast=int)
+
+####
 # TypeSafe (System One judgments from the Jev model, see posthog/egress/typesafe/)
 TYPESAFE_API_KEY = get_from_env("TYPESAFE_API_KEY", "")
 # Half of TypeSafe's published per-minute request limit, which can change without notice.
@@ -1590,6 +1598,9 @@ AEO_ANTHROPIC_MODEL = get_from_env("AEO_ANTHROPIC_MODEL", "claude-sonnet-5")
 # Setup's site research and prompt writing. A faster model than the Claude engine's, since a person waits on it.
 AEO_SETUP_MODEL = get_from_env("AEO_SETUP_MODEL", "claude-haiku-5-5")
 AEO_OPENAI_MODEL = get_from_env("AEO_OPENAI_MODEL", "gpt-6-luna")
+# One fixed market for every project, so nothing about a project reaches DataForSEO. 2840 is the United States.
+AEO_DATAFORSEO_LOCATION_CODE = get_from_env("AEO_DATAFORSEO_LOCATION_CODE", 2840, type_cast=int)
+AEO_DATAFORSEO_LANGUAGE_CODE = get_from_env("AEO_DATAFORSEO_LANGUAGE_CODE", "en")
 # A full daily run covers the whole prompt set, so the cap only guards against a runaway import.
 AEO_MAX_PROMPTS_PER_RUN = get_from_env("AEO_MAX_PROMPTS_PER_RUN", 2000, type_cast=int)
 AEO_RUN_CONCURRENCY = get_from_env("AEO_RUN_CONCURRENCY", 16, type_cast=int)

@@ -35,6 +35,14 @@ const NO_SEARCH_ENGINES = new Set(['claude-no-search', 'openai-no-search'])
 
 export const isNoSearchEngine = (engine: string): boolean => NO_SEARCH_ENGINES.has(engine)
 
+/** Engines whose answers PostHog gets from DataForSEO, which runs the prompt on the assistant's own app or page. */
+const DATAFORSEO_ENGINES = new Set<string>([])
+
+export const isDataForSeoEngine = (engine: string): boolean => DATAFORSEO_ENGINES.has(engine)
+
+export const DATAFORSEO_ANSWERS_NOTE = 'Answers for this engine come from a third-party data provider (DataForSEO).'
+export const PROMPT_PERSONAL_DATA_NOTE = "Prompts shouldn't contain personal data."
+
 // Matched on the id's prefix, so a new engine from the same assistant (a no-search variant, say) gets
 // its mark and color without an entry here.
 const ENGINE_BRANDS: { prefix: string; mark: BrandMarkName; lab?: AiLab }[] = [
