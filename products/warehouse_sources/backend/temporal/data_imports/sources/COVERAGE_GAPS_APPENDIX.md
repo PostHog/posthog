@@ -7583,7 +7583,7 @@ Re-audited 2026-11-19 against <https://api.humanitix.com/v1/documentation/json>:
 
 ## Huntr — gaps
 
-Today (11): `actions`, `activities`, `activity_categories`, `advisors`, `candidate_action_metrics`, `candidates`, `employers`, `job_posts`, `jobs`, `members`, `tags`
+Today (15): `actions`, `activities`, `activity_categories`, `advisors`, `candidate_action_metrics`, `candidates`, `employers`, `goals`, `job_posts`, `jobs`, `member_fields`, `member_groups`, `member_notes`, `members`, `tags`
 
 Diffed against: <https://docs.huntr.co>
 
@@ -7591,10 +7591,10 @@ Diffed against: <https://docs.huntr.co>
 - [x] `/org/activity-categories` — lookup resolving the category ID on every activity row we already sync (high). Added as `activity_categories`.
 - [x] `/org/tags` — lookup resolving tag IDs applied across members, jobs and candidates (high). Added as `tags`.
 - [x] `/org/candidates/{id}/action-metrics` — per-candidate activity metrics - the engagement measure for candidates we already sync (high). Added as `candidate_action_metrics` (fan-out over `candidates`, one row per candidate and action type).
-- [ ] `/org/goals` — goal definitions and targets that member progress is measured against (medium)
-- [ ] `/org/member-groups` — cohort/group membership for the members table, the main breakdown dimension (medium)
-- [ ] `/org/member-fields (and /org/members/{id}/member-fields)` — custom field definitions plus per-member values, the org's own segmentation attributes (medium)
-- [ ] `/org/notes/members` — advisor notes attached to members, useful qualitative history (medium)
+- [x] `/org/goals` — goal definitions and targets that member progress is measured against (medium). Added as `goals` (requests `includeInactive=true` so inactive goals are kept).
+- [x] `/org/member-groups` — cohort/group membership for the members table, the main breakdown dimension (medium). Added as `member_groups` (the group definitions; the endpoint returns no per-member membership).
+- [x] `/org/member-fields (and /org/members/{id}/member-fields)` — custom field definitions plus per-member values, the org's own segmentation attributes (medium). Added as `member_fields` (definitions). The per-member route is PUT only; per-member values already sync in `members.memberFieldValues`.
+- [x] `/org/notes/members` — advisor notes attached to members, useful qualitative history (medium). Added as `member_notes`.
 - [ ] `/org/board-templates` — lookup resolving board/stage template IDs referenced by jobs (low)
 
 Note: docs.huntr.co is a single-page Slate reference; parsed every https://api.huntr.co/org/\* URL and its HTTP verb out of the rendered HTML. Verified against products/warehouse_sources/.../huntr/settings.py, which uses a static 8-endpoint map.
