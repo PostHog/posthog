@@ -26,6 +26,7 @@ from products.event_definitions.backend.models import PropertyDefinition
 from products.event_definitions.backend.models.property_definition import PropertyType
 
 STAR_EVENTS = "(SELECT * FROM events)"
+BLOB_EVENTS = "(SELECT properties FROM events)"
 EMAIL_MAP = "map('email', JSONExtractRaw(events.properties, 'email'))"
 
 
@@ -126,6 +127,42 @@ class TestExportedProperties(BaseTest):
                 f"WITH c1 AS (SELECT {EMAIL_MAP} AS properties",
                 "JSONExtractRaw(c8.properties['email'])",
             ),
+            (
+                "json_function",
+                f"SELECT JSONExtractString(properties, 'email') FROM {BLOB_EVENTS}",
+                f"{EMAIL_MAP} AS properties",
+                "JSONExtractString(ifNull(properties['email'], ''))",
+            ),
+            (
+                "json_function_in_a_cte_filter",
+                "WITH e AS (SELECT event, properties FROM events) SELECT count() FROM e WHERE JSONHas(properties, 'email')",
+                f"WITH e AS (SELECT events.event AS event, {EMAIL_MAP} AS properties",
+                "WHERE JSONHas(ifNull(e.properties['email'], ''))",
+            ),
+            (
+                "json_function_on_to_string",
+                f"SELECT JSONExtractString(toString(properties), 'email') FROM {BLOB_EVENTS}",
+                f"{EMAIL_MAP} AS properties",
+                "JSONExtractString(ifNull(properties['email'], ''))",
+            ),
+            (
+                "json_function_with_a_deeper_path",
+                f"SELECT JSONExtractInt(properties, 'a', 'b', 1) FROM {BLOB_EVENTS}",
+                "map('a', JSONExtractRaw(events.properties, 'a')) AS properties",
+                "JSONExtractInt(ifNull(properties['a'], ''), 'b', 1)",
+            ),
+            (
+                "typed_json_extract",
+                f"SELECT JSONExtract(properties, 'email', 'Array(Nullable(String))') FROM {BLOB_EVENTS}",
+                f"{EMAIL_MAP} AS properties",
+                "JSONExtract(ifNull(properties['email'], ''), 'Array(Nullable(String))')",
+            ),
+            (
+                "json_function_and_key_read",
+                f"SELECT properties.utm_source, JSONExtractString(properties, 'email') FROM {BLOB_EVENTS}",
+                "map('email', JSONExtractRaw(events.properties, 'email'), 'utm_source', JSONExtractRaw(events.properties, 'utm_source')) AS properties",
+                "JSONExtractString(ifNull(properties['email'], ''))",
+            ),
         ]
     )
     def test_exports_only_the_keys_read(self, _name: str, select: str, exported: str, read: str) -> None:
@@ -137,7 +174,31 @@ class TestExportedProperties(BaseTest):
     @parameterized.expand(
         [
             ("blob_and_key", "SELECT properties, properties.email FROM (SELECT properties FROM events)"),
-            ("json_function_on_the_blob", "SELECT JSONHas(properties, 'x') FROM (SELECT properties FROM events)"),
+            (
+                "json_function_with_a_computed_key",
+                "SELECT JSONHas(properties, event) FROM (SELECT event, properties FROM events)",
+            ),
+            ("json_function_without_a_key", f"SELECT JSONLength(properties) FROM {BLOB_EVENTS}"),
+            ("json_function_by_position", f"SELECT JSONExtractString(properties, 1) FROM {BLOB_EVENTS}"),
+            ("json_type_tells_a_float_from_an_integer", f"SELECT JSONType(properties, 'x') FROM {BLOB_EVENTS}"),
+            (
+                "json_extract_bool_tells_a_float_from_an_integer",
+                f"SELECT JSONExtractBool(properties, 'x') FROM {BLOB_EVENTS}",
+            ),
+            (
+                "typed_json_extract_that_keeps_the_number_type",
+                f"SELECT JSONExtract(properties, 'x', 'Dynamic') FROM {BLOB_EVENTS}",
+            ),
+            ("typed_json_extract_without_a_key", f"SELECT JSONExtract(properties, 'String') FROM {BLOB_EVENTS}"),
+            (
+                "json_function_in_a_column_named_by_its_text",
+                f"SELECT * FROM (SELECT upper(JSONExtractString(properties, 'x')) FROM {BLOB_EVENTS})",
+            ),
+            (
+                "native_flag_key_in_a_json_function",
+                f"SELECT JSONExtractRaw(properties, '$feature/test') FROM {BLOB_EVENTS}",
+                True,
+            ),
             ("distinct_inner", "SELECT properties.email FROM (SELECT DISTINCT properties FROM events)"),
             ("inner_order_by_alias", "SELECT p.email FROM (SELECT properties AS p FROM events ORDER BY p)"),
             (
@@ -208,9 +269,16 @@ class TestExportedProperties(BaseTest):
             assert "events.distinct_id AS distinct_id" not in optimized, optimized
             assert self._print(select, native=native, pruning=False) == unoptimized
 
-    @parameterized.expand([("legacy", False), ("native", True)])
-    def test_narrowing_kill_switch_keeps_the_blob_and_the_pruning(self, _name: str, native: bool) -> None:
-        select = f"SELECT properties.email FROM {STAR_EVENTS}"
+    @parameterized.expand(
+        [
+            ("legacy", False, "properties.email"),
+            ("native", True, "properties.email"),
+            ("legacy_json_function", False, "JSONExtractString(properties, 'email')"),
+            ("native_json_function", True, "JSONExtractString(properties, 'email')"),
+        ]
+    )
+    def test_narrowing_kill_switch_keeps_the_blob_and_the_pruning(self, _name: str, native: bool, read: str) -> None:
+        select = f"SELECT {read} FROM {STAR_EVENTS}"
         with override_instance_config("HOGQL_PROPERTIES_NARROWING_ENABLED", False):
             printed = self._print(select, native=native)
         assert "map('email', " not in printed, printed
@@ -226,21 +294,30 @@ class TestExportedProperties(BaseTest):
 
     @parameterized.expand(
         [
-            ("legacy_key", False, "email", "properties.email", True),
-            ("legacy_nested", False, "obj.secret", "properties.obj.visible", True),
-            ("native_key", True, "email", "properties.email", False),
-            ("native_nested", True, "obj.secret", "properties.obj.visible", False),
+            ("legacy_key", False, "email", "properties.email", "email", True),
+            ("legacy_nested", False, "obj.secret", "properties.obj.visible", "obj", True),
+            ("native_key", True, "email", "properties.email", "email", False),
+            ("native_nested", True, "obj.secret", "properties.obj.visible", "obj", False),
+            ("legacy_json_function", False, "email", "JSONExtractString(properties, 'email')", "email", True),
+            ("native_json_function", True, "email", "JSONExtractString(properties, 'email')", "email", False),
+            (
+                "native_json_function_nested",
+                True,
+                "obj.secret",
+                "JSONExtractString(properties, 'obj', 'visible')",
+                "obj",
+                False,
+            ),
         ]
     )
     def test_restricted_path_reads_the_masked_blob(
-        self, _name: str, native: bool, restricted: str, read: str, narrowed: bool
+        self, _name: str, native: bool, restricted: str, read: str, first_key: str, narrowed: bool
     ) -> None:
         printed = self._print(
             f"SELECT {read}, properties.utm_source FROM {STAR_EVENTS}",
             native=native,
             restricted={RestrictedProperty(name=restricted, property_type=PropertyDefinition.Type.EVENT)},
         )
-        first_key = read.split(".")[1]
         assert ("map(" in printed) is narrowed, printed
         assert "JSONDropKeysPool(" in printed, printed
         assert f"JSONExtractRaw(events.properties, '{first_key}')" not in printed, printed
@@ -268,7 +345,11 @@ class TestExportedPropertiesExecution(ClickhouseTestMixin, APIBaseTest):
             ("2024-01-02T10:00:00", "$pageview", {"utm_source": "google", "amount": 2, "email": "a@example.com"}),
             ("2024-01-02T11:00:00", "$pageview", {"utm_source": "", "amount": "7.5", "email": None}),
             ("2024-01-03T10:00:00", "$pageview", {"amount": None, "nested": {"a": {"b": "deep"}}}),
-            ("2024-01-03T11:00:00", "signup", {"utm_source": "bing", "n": 1.50, "t": True}),
+            (
+                "2024-01-03T11:00:00",
+                "signup",
+                {"utm_source": "bing", "n": 1.50, "t": True, "whole": 2.0, "tags": ["a", 2, 2.0, None]},
+            ),
             ("2024-01-03T12:00:00", "signup", {"utm_source": 'say "hi"\\now', "email": "b@example.com"}),
             (
                 "2024-01-03T13:00:00",
@@ -362,6 +443,48 @@ class TestExportedPropertiesExecution(ClickhouseTestMixin, APIBaseTest):
                 "filled_rows_read_as_missing",
                 "SELECT d, event, properties.email FROM (SELECT toDate(timestamp) AS d, event, properties FROM events ORDER BY d WITH FILL) "
                 "WHERE event = '$pageview' ORDER BY d, event, 3",
+            ),
+            (
+                "json_functions_on_string_empty_null_and_missing_values",
+                "SELECT JSONHas(properties, 'utm_source'), JSONExtractString(properties, 'utm_source'), "
+                "JSONExtractRaw(properties, 'utm_source'), JSONHas(properties, 'email'), "
+                "JSONExtractString(properties, 'email'), JSONExtractRaw(properties, 'email'), JSONLength(properties, 'email') "
+                f"FROM {STAR_EVENTS} ORDER BY timestamp",
+            ),
+            (
+                "json_functions_on_number_and_bool_values",
+                "SELECT JSONExtractInt(properties, 'amount'), JSONExtractUInt(properties, 'amount'), "
+                "JSONExtractFloat(properties, 'amount'), JSONExtractString(properties, 'amount'), "
+                "JSONExtractRaw(properties, 'amount'), JSONExtractFloat(properties, 'n'), JSONExtractInt(properties, 'whole'), "
+                "JSONExtractRaw(properties, 'whole'), JSONExtractString(properties, 't'), JSONExtractRaw(properties, 't'), "
+                f"JSONHas(properties, 't') FROM {STAR_EVENTS} ORDER BY timestamp",
+            ),
+            (
+                "json_functions_on_object_and_array_values",
+                "SELECT JSONExtractString(properties, 'nested', 'a', 'b'), JSONExtractRaw(properties, 'nested', 'a'), "
+                "JSONHas(properties, 'nested', 'a', 'b'), JSONLength(properties, 'nested'), JSONExtractKeys(properties, 'nested'), "
+                "JSONExtractKeysAndValuesRaw(properties, 'nested'), JSONExtractString(properties, 'nested'), "
+                "JSONExtractArrayRaw(properties, 'tags'), JSONExtractRaw(properties, 'tags', 2), "
+                f"JSONExtractFloat(properties, 'tags', -2), JSONLength(properties, 'tags') FROM {STAR_EVENTS} ORDER BY timestamp",
+            ),
+            (
+                "typed_json_extract",
+                "SELECT JSONExtract(properties, 'utm_source', 'String'), JSONExtract(properties, 'email', 'Nullable(String)'), "
+                "JSONExtract(properties, 'amount', 'Float64'), JSONExtract(properties, 'amount', 'Nullable(Int64)'), "
+                "JSONExtract(properties, 'whole', 'Int64'), JSONExtract(properties, 'whole', 'String'), "
+                "JSONExtract(properties, 'tags', 'Array(Nullable(String))'), JSONExtract(properties, 'nested', 'a', 'b', 'String') "
+                f"FROM {STAR_EVENTS} ORDER BY timestamp",
+            ),
+            (
+                "json_function_filters_from_a_cte",
+                "WITH e AS (SELECT event, properties FROM events) SELECT count(), countIf(JSONHas(properties, 'email')) FROM e "
+                "WHERE JSONExtractString(toString(properties), 'utm_source') = 'google'",
+            ),
+            (
+                "json_functions_on_filled_rows",
+                "SELECT d, JSONExtractString(properties, 'email'), JSONHas(properties, 'email'), "
+                "JSONExtract(properties, 'email', 'Nullable(String)') "
+                "FROM (SELECT toDate(timestamp) AS d, properties FROM events ORDER BY d WITH FILL) ORDER BY d, 2, 3",
             ),
         ]
     )
