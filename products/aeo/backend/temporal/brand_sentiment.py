@@ -1,11 +1,10 @@
 """Scores brand sentiment for one citation run.
 
-The ONNX sentiment model and its dependencies are only in the LLM analytics image,
-which the AEO Temporal queue's worker runs, so the runner cannot classify inline: it starts this
-workflow, and the activity reads the run's answers back from Postgres, scores the
-sentences that name the brand, and writes the label and score to the check rows.
-With time left, it scores the sentences that name each other catalog brand the same way,
-and writes those labels to the answer's brand rows.
+The aspect sentiment model and its ONNX dependencies are only in the AEO worker image, so the runner cannot
+classify inline: it starts this workflow, and the activity reads the run's answers back from Postgres, scores each
+sentence about the brand as a (sentence, brand) pair, and writes the label and score to the check rows. With time
+left, it scores the sentences that name each other catalog brand the same way, and writes those labels to the
+answer's brand rows.
 """
 
 from __future__ import annotations
@@ -20,30 +19,33 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
-from django.db import DatabaseError, transaction
-from django.db.models import Q
+from django.db import transaction
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 import structlog
-from psycopg import errors as psycopg_errors
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy, WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from posthog.exceptions_capture import capture_exception
+from posthog.models.team import Team
 from posthog.onnx_model_integrity import ModelIntegrityError
 from posthog.sync import database_sync_to_async
 from posthog.temporal.common.base import PostHogWorkflow
 from posthog.temporal.common.client import sync_connect
 from posthog.temporal.common.utils import close_db_connections
+from posthog.token_bucket import BucketDecision, BucketUnavailable, Budget, consume, peek
 
-from products.aeo.backend import sentiment_shadow
-from products.aeo.backend.brand import brand_pattern, brand_regex
+from products.aeo.backend import aspect_model, sentiment_shadow
+from products.aeo.backend.brand import brand_names, brand_pattern, brand_regex
 from products.aeo.backend.catalog import own_domains
+from products.aeo.backend.check_brands import MAX_STORED_MENTIONS
 from products.aeo.backend.engines import own_domains_key
 from products.aeo.backend.facade.contracts import BrandKind
 from products.aeo.backend.models import AEOCheckBrand, AEOCitationCheck
 from products.aeo.backend.sentiment import (
+    SENTIMENT_LABELER,
     UNSCORABLE,
     AnswerSentiment,
     BrandSentence,
@@ -51,6 +53,7 @@ from products.aeo.backend.sentiment import (
     aggregate_sentiment,
     brand_sentences,
     mention_sentences,
+    name_sentences,
     sentence_sentiment,
     stored_mention_spans,
 )
@@ -67,7 +70,6 @@ CLASSIFY_TIMEOUT = dt.timedelta(minutes=15)
 SCORING_BUDGET = dt.timedelta(minutes=10)
 # Each answer's score is saved as soon as it is classified, so progress shows up while a pass runs.
 ANSWERS_PER_WRITE = 1
-CLASSIFY_BATCH = 32
 # Brand rows are short, a few sentences each, so they are saved in larger groups.
 BRANDS_PER_WRITE = 20
 # Answers scored before the setting was turned on, or missed by a failed run, are picked up from
@@ -76,6 +78,11 @@ BACKLOG_WINDOW = dt.timedelta(days=30)
 MAX_ROWS_PER_RUN = 2000
 # The shadow labelers stop this long before the activity's timeout, so the pass always returns in time.
 SHADOW_TIMEOUT_MARGIN = dt.timedelta(minutes=2)
+# Answers and brand rows each team may send to the model outside its own runs' answers, shared by every pass. Each
+# pass continues as new with a fresh time budget, so without this a team whose rows keep going stale, such as by
+# editing a brand's aliases over and over, could hold the worker. A labeler bump rescores a large team's window over
+# days, newest first. The run's own answers don't count: the citation run that produced them is already metered.
+INFERENCE_BUDGET = Budget(burst=2 * MAX_ROWS_PER_RUN, per_hour=2000)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -89,8 +96,12 @@ class AEOBrandSentimentInputs:
 class _PendingAnswer:
     check_id: str
     sentences: list[BrandSentence]
-    # The own brand's name as the answer writes it, for the shadow labelers that read a brand by name.
+    # Per sentence, the own brand's name as the answer writes it, which the model reads that sentence against.
+    aspects: list[str]
+    # The same name for the shadow labelers, or "" when the answer names more than one own brand.
     brand: str = ""
+    # From the run that started the pass, so it is not charged to the inference budget.
+    in_run: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -115,11 +126,17 @@ class _PendingBatch:
     answers: list[_PendingAnswer]
     # The own domains the sentences were picked for. A score is written only while a check still carries it.
     own_domains_key: str
+    # Checks that name the brand only inside links. They are marked, so the next pass moves past them.
+    unscorable: list[str] = dataclasses.field(default_factory=list)
 
 
 def _load_pending(inputs: AEOBrandSentimentInputs) -> _PendingBatch:
-    """The run's unscored answers, then the team's other unscored answers from the backlog window,
-    oldest first, capped so one activity never scans an unbounded history.
+    """The run's answers to score, then the team's other answers to score from the backlog window, newest first,
+    capped so one activity never scans an unbounded history. An answer waits to be scored until the current
+    labeler has read it, so a new labeler rescores the window on its own.
+
+    Newest first keeps the recent days complete when there is more to score than a pass can do: the oldest rows
+    leave the window before anyone reads them.
 
     Only answers that name the brand count toward the cap: an answer without a mention stays NULL
     forever, so letting it fill the slice would starve newer answers that can be scored.
@@ -133,10 +150,8 @@ def _load_pending(inputs: AEOBrandSentimentInputs) -> _PendingBatch:
     if regex is None:
         return _PendingBatch(answers=[], own_domains_key=key)
     # A check with another key waits for the own-citation reconcile, which clears what it scored before.
-    # A check that has a label but no sentences was scored before the sentences were stored, so it
-    # is scored again to fill them in.
     unscored = AEOCitationCheck.objects.for_team(inputs.team_id).filter(
-        Q(brand_sentiment__isnull=True) | Q(brand_sentiment_sentences__isnull=True),
+        Q(brand_sentiment_labeler__isnull=True) | ~Q(brand_sentiment_labeler=SENTIMENT_LABELER),
         check_failed=False,
         own_domains_key=key,
         answer_text__iregex=regex,
@@ -148,19 +163,63 @@ def _load_pending(inputs: AEOBrandSentimentInputs) -> _PendingBatch:
         backlog = unscored.exclude(run_id=inputs.run_id)
     backlog_rows = list(
         backlog.filter(created_at__gte=timezone.now() - BACKLOG_WINDOW)
-        .order_by("created_at")
+        .order_by("-created_at")
         .values_list("id", "answer_text")[: max(0, MAX_ROWS_PER_RUN - len(own_rows))]
     )
     pattern = brand_pattern(target_domains)
+    fallback = brand_names(target_domains)[0]
     pending = []
+    unscorable = []
+    run_ids = {check_id for check_id, _ in own_rows}
     for check_id, text in [*own_rows, *backlog_rows]:
         sentences = brand_sentences(text, target_domains)
         if not sentences:
+            unscorable.append(str(check_id))
             continue
         pending.append(
-            _PendingAnswer(check_id=str(check_id), sentences=sentences, brand=_shadow_brand(sentences, pattern))
+            _PendingAnswer(
+                check_id=str(check_id),
+                sentences=sentences,
+                aspects=_own_aspects(text or "", sentences, pattern, fallback),
+                brand=_shadow_brand(sentences, pattern),
+                in_run=check_id in run_ids,
+            )
         )
-    return _PendingBatch(answers=pending, own_domains_key=key)
+    return _PendingBatch(answers=pending, own_domains_key=key, unscorable=unscorable)
+
+
+def _own_aspects(
+    text: str, sentences: Sequence[BrandSentence], pattern: re.Pattern[str] | None, fallback: str
+) -> list[str]:
+    """Per sentence, the own brand's name the model reads it against: the first one the sentence writes, so an
+    answer about two own brands judges each sentence for the brand it names. A sentence under a brand heading may
+    not repeat the name, so it takes the name of the sentence before it, or the answer's first name."""
+    names = (pattern.search(text, sentence.start, sentence.end) for sentence in sentences) if pattern else iter(())
+    current = next((match.group(0) for match in names if match), fallback)
+    aspects = []
+    for sentence in sentences:
+        if pattern and (match := pattern.search(text, sentence.start, sentence.end)):
+            current = match.group(0)
+        aspects.append(current)
+    return aspects
+
+
+def _mark_checks_unscorable(team_id: int, own_domains_key: str, check_ids: list[str]) -> int:
+    """Record that the current labeler read these checks and found no sentence outside links, so the next pass
+    moves past them. A label an older labeler gave goes too, since the current one would not give it."""
+    with transaction.atomic():
+        marked = (
+            AEOCitationCheck.objects.for_team(team_id)
+            .filter(id__in=check_ids, own_domains_key=own_domains_key)
+            .update(
+                brand_sentiment=None,
+                brand_sentiment_score=None,
+                brand_sentiment_sentences=[],
+                brand_sentiment_labeler=SENTIMENT_LABELER,
+            )
+        )
+        bump_data_version_on_commit(team_id)
+    return marked
 
 
 def _shadow_brand(sentences: Sequence[BrandSentence], pattern: re.Pattern[str] | None) -> str:
@@ -193,11 +252,15 @@ def _write_scores(team_id: int, own_domains_key: str, scored: Sequence[_ScoredAn
                 brand_sentiment=answer.sentiment.label,
                 brand_sentiment_score=answer.sentiment.score,
                 brand_sentiment_sentences=[dataclasses.asdict(sentence) for sentence in answer.sentences],
+                brand_sentiment_labeler=SENTIMENT_LABELER,
             )
             for answer in scored
             if answer.check_id in current
         ]
-        checks.bulk_update(rows, ["brand_sentiment", "brand_sentiment_score", "brand_sentiment_sentences"])
+        checks.bulk_update(
+            rows,
+            ["brand_sentiment", "brand_sentiment_score", "brand_sentiment_sentences", "brand_sentiment_labeler"],
+        )
         bump_data_version_on_commit(team_id)
     return len(rows)
 
@@ -209,29 +272,44 @@ class _PendingBrands:
     unscorable: list[str]
 
 
-def _load_pending_brands(team_id: int) -> _PendingBrands:
-    """The recent brand rows that name a brand other than the own one and have no score yet, oldest first,
-    capped like the answers. The own brand's sentiment is on the check, so its rows are skipped. The sentences
-    are the ones that hold the mentions the row stored, by their offsets, so a name with punctuation such as
-    `Dr. Martens` stays whole."""
-    rows = list(
+def _brand_rows_to_score(team_id: int) -> QuerySet[AEOCheckBrand]:
+    """The window's brand rows of other brands that the current labeler has not read."""
+    return (
         AEOCheckBrand.objects.for_team(team_id)
-        .filter(created_at__gte=timezone.now() - BACKLOG_WINDOW, mentioned=True, sentiment__isnull=True)
+        .filter(
+            Q(sentiment_labeler__isnull=True) | ~Q(sentiment_labeler=SENTIMENT_LABELER),
+            created_at__gte=timezone.now() - BACKLOG_WINDOW,
+            mentioned=True,
+        )
         .exclude(mentions=[])
         .exclude(brand__kind=BrandKind.OWN)
-        .order_by("created_at", "id")
-        .values_list("id", "citation_check_id", "mentions", "brand__name")[:MAX_ROWS_PER_RUN]
     )
+
+
+def _load_pending_brands(team_id: int) -> _PendingBrands:
+    """The brand rows to score, competitors first, then the other catalog brands, each newest first, capped like
+    the answers. Rankings reads only the competitors, and they are a small share of the rows, so they never wait
+    behind the other brands an answer happens to name. The own brand's sentiment is on the check, so its rows are
+    skipped. The sentences are the ones that hold the mentions the row stored, by their offsets, so a name with
+    punctuation such as `Dr. Martens` stays whole. A row stores only the first mentions, so when all of those sit in
+    links, the sentences are the ones that name the brand anywhere outside links."""
+    to_score = _brand_rows_to_score(team_id).order_by("-created_at", "id")
+    fields = ("id", "citation_check_id", "mentions", "brand__name", "brand__aliases")
+    rows = list(to_score.filter(brand__kind=BrandKind.COMPETITOR).values_list(*fields)[:MAX_ROWS_PER_RUN])
+    if len(rows) < MAX_ROWS_PER_RUN:
+        rows += to_score.exclude(brand__kind=BrandKind.COMPETITOR).values_list(*fields)[: MAX_ROWS_PER_RUN - len(rows)]
     texts = dict(
         AEOCitationCheck.objects.for_team(team_id)
-        .filter(id__in={check_id for _, check_id, _, _ in rows}, check_failed=False)
+        .filter(id__in={row[1] for row in rows}, check_failed=False)
         .values_list("id", "answer_text")
     )
     brands: list[_PendingBrand] = []
     unscorable: list[str] = []
-    for row_id, check_id, mentions, brand_name in rows:
+    for row_id, check_id, mentions, brand_name, aliases in rows:
         text = texts.get(check_id) or ""
         sentences = mention_sentences(text, stored_mention_spans(text, mentions))
+        if not sentences and len(mentions) >= MAX_STORED_MENTIONS:
+            sentences = name_sentences(text, [brand_name, *(aliases or [])])
         if sentences:
             brands.append(
                 _PendingBrand(check_brand_id=str(row_id), sentences=sentences, check_id=str(check_id), brand=brand_name)
@@ -243,9 +321,9 @@ def _load_pending_brands(team_id: int) -> _PendingBrands:
 
 def _mark_unscorable(team_id: int, row_ids: list[str]) -> int:
     return (
-        AEOCheckBrand.objects.for_team(team_id)
-        .filter(id__in=row_ids, sentiment__isnull=True)
-        .update(sentiment=UNSCORABLE)
+        _brand_rows_to_score(team_id)
+        .filter(id__in=row_ids)
+        .update(sentiment=UNSCORABLE, sentiment_score=None, sentiment_labeler=SENTIMENT_LABELER)
     )
 
 
@@ -253,23 +331,64 @@ def _write_brand_scores(team_id: int, scored: Mapping[str, AnswerSentiment]) -> 
     """Write the scores of brand rows. A row that a re-resolve replaced while the model ran is gone, so
     its score lands nowhere and the new row waits for the next pass."""
     rows = [
-        AEOCheckBrand(id=row_id, sentiment=sentiment.label, sentiment_score=sentiment.score)
+        AEOCheckBrand(
+            id=row_id, sentiment=sentiment.label, sentiment_score=sentiment.score, sentiment_labeler=SENTIMENT_LABELER
+        )
         for row_id, sentiment in scored.items()
     ]
     with transaction.atomic():
-        written = AEOCheckBrand.objects.for_team(team_id).bulk_update(rows, ["sentiment", "sentiment_score"])
+        written = AEOCheckBrand.objects.for_team(team_id).bulk_update(
+            rows, ["sentiment", "sentiment_score", "sentiment_labeler"]
+        )
         bump_data_version_on_commit(team_id)
     return written
 
 
-async def _classify(texts: list[str]) -> list[Mapping[str, float]]:
-    import posthog.temporal.ai_observability.sentiment.model as sentiment_model  # noqa: PLC0415 -- ONNX deps
+def _scoring_can_run(team_id: int) -> bool:
+    # The tasks module starts this workflow, so the import cannot sit at the top.
+    from products.aeo.backend.tasks.tasks import sentiment_scoring_can_run  # noqa: PLC0415 -- import cycle
 
-    scores: list[Mapping[str, float]] = []
-    for offset in range(0, len(texts), CLASSIFY_BATCH):
-        results = await sentiment_model.classify_in_executor(texts[offset : offset + CLASSIFY_BATCH])
-        scores.extend(result.scores for result in results)
-    return scores
+    team = Team.objects.select_related("organization").filter(id=team_id).first()
+    return team is not None and sentiment_scoring_can_run(team)
+
+
+def _inference_budget_key(team_id: int) -> str:
+    return f"aeo_sentiment_inference:{team_id}"
+
+
+async def _inference_budget_spent(team_id: int) -> bool:
+    """Whether the budget holds less than one group of brand rows. A backlog pass then stops before it reads
+    anything, so the chain ends instead of continuing as new each time a few tokens refill. The charges below
+    still enforce the budget, since this read can race a concurrent pass."""
+    decision = await asyncio.to_thread(peek, _inference_budget_key(team_id), INFERENCE_BUDGET)
+    return isinstance(decision, BucketDecision) and decision.remaining < BRANDS_PER_WRITE
+
+
+async def _within_inference_budget(team_id: int, cost: int) -> bool:
+    """Charge `cost` rows to the team's inference budget, and say whether the pass may classify them. When Redis
+    cannot answer, the pass goes on: the time budget still bounds it."""
+    if cost == 0:
+        return True
+    decision = await asyncio.to_thread(consume, _inference_budget_key(team_id), INFERENCE_BUDGET, cost)
+    if isinstance(decision, BucketUnavailable):
+        return True
+    if not decision.allowed:
+        logger.info("aeo_brand_sentiment_budget_exhausted", team_id=team_id, retry_after=decision.retry_after)
+    return decision.allowed
+
+
+async def _classify(sentences: Sequence[BrandSentence], aspect: str) -> list[dict[str, float]]:
+    return await aspect_model.classify_in_executor([sentence.text for sentence in sentences], aspect)
+
+
+async def _classify_each(sentences: Sequence[BrandSentence], aspects: Sequence[str]) -> list[dict[str, float]]:
+    """Per sentence, its scores against its own aspect, with one model call per aspect."""
+    scores: dict[int, dict[str, float]] = {}
+    for aspect in dict.fromkeys(aspects):
+        indexes = [index for index, sentence_aspect in enumerate(aspects) if sentence_aspect == aspect]
+        results = await _classify([sentences[index] for index in indexes], aspect)
+        scores.update(zip(indexes, results))
+    return [scores[index] for index in range(len(sentences))]
 
 
 @activity.defn
@@ -282,29 +401,29 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
     the activity reports it and leaves the rows unscored instead of retrying: the next run picks nothing up
     either, and the rows read as "not scored yet" until the worker image carries the model."""
     started = time.monotonic()
+    if not await database_sync_to_async(_scoring_can_run, thread_sensitive=False)(inputs.team_id):
+        logger.info("aeo_brand_sentiment_ineligible", team_id=inputs.team_id, run_id=inputs.run_id)
+        return {"scored": 0, "answers": 0, "brands_scored": 0, "skipped": "ineligible"}
+    if inputs.run_id is None and await _inference_budget_spent(inputs.team_id):
+        return {"scored": 0, "answers": 0, "brands_scored": 0, "skipped": "budget"}
     batch = await database_sync_to_async(_load_pending, thread_sensitive=False)(inputs)
     pending = batch.answers
-    brands: list[_PendingBrand] = []
-    try:
-        pending_brands = await database_sync_to_async(_load_pending_brands, thread_sensitive=False)(inputs.team_id)
-        brands = pending_brands.brands
-        if pending_brands.unscorable:
-            await database_sync_to_async(_mark_unscorable, thread_sensitive=False)(
-                inputs.team_id, pending_brands.unscorable
-            )
-    except DatabaseError as error:
-        if not _is_permission_denied(error):
-            raise
-        # Stopgap until the worker's role can read and write the brand rows: skip the other brands, so the
-        # own brand's answers below are still scored.
-        _warn_brand_rows_denied(inputs, error)
-        brands = []
+    pending_brands = await database_sync_to_async(_load_pending_brands, thread_sensitive=False)(inputs.team_id)
+    brands = pending_brands.brands
+    if batch.unscorable:
+        await database_sync_to_async(_mark_checks_unscorable, thread_sensitive=False)(
+            inputs.team_id, batch.own_domains_key, batch.unscorable
+        )
+    if pending_brands.unscorable:
+        await database_sync_to_async(_mark_unscorable, thread_sensitive=False)(
+            inputs.team_id, pending_brands.unscorable
+        )
     if not pending and not brands:
         return {"scored": 0, "answers": 0, "brands_scored": 0}
 
-    # Fails fast when the worker image lacks the ONNX dependencies, before any answer is classified.
+    # Fails fast when the worker image lacks the model or its ONNX dependencies, before any answer is classified.
     try:
-        import posthog.temporal.ai_observability.sentiment.model  # noqa: F401, PLC0415 -- ONNX deps
+        await asyncio.to_thread(aspect_model.load)
     except (ImportError, FileNotFoundError, ModelIntegrityError) as error:
         return _model_unavailable(inputs, pending, error)
 
@@ -317,15 +436,14 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
         if start and time.monotonic() > deadline:
             break
         group = pending[start : start + ANSWERS_PER_WRITE]
-        try:
-            all_scores = await _classify([sentence.text for answer in group for sentence in answer.sentences])
-        except (ImportError, FileNotFoundError, ModelIntegrityError) as error:
-            return _model_unavailable(inputs, pending, error)
+        if not await _within_inference_budget(inputs.team_id, sum(not answer.in_run for answer in group)):
+            break
         scored: list[_ScoredAnswer] = []
-        position = 0
         for answer in group:
-            sentence_scores = all_scores[position : position + len(answer.sentences)]
-            position += len(answer.sentences)
+            try:
+                sentence_scores = await _classify_each(answer.sentences, answer.aspects)
+            except (ImportError, FileNotFoundError, ModelIntegrityError) as error:
+                return _model_unavailable(inputs, pending, error)
             sentiment = aggregate_sentiment(sentence_scores)
             if sentiment is not None:
                 scored.append(
@@ -351,26 +469,19 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
         if (start or classified) and time.monotonic() > deadline:
             break
         group_brands = brands[start : start + BRANDS_PER_WRITE]
-        try:
-            all_scores = await _classify([sentence.text for brand in group_brands for sentence in brand.sentences])
-        except (ImportError, FileNotFoundError, ModelIntegrityError) as error:
-            return _model_unavailable(inputs, pending, error)
+        if not await _within_inference_budget(inputs.team_id, len(group_brands)):
+            break
         brand_scores: dict[str, AnswerSentiment] = {}
-        position = 0
         for brand in group_brands:
-            sentiment = aggregate_sentiment(all_scores[position : position + len(brand.sentences)])
-            position += len(brand.sentences)
+            try:
+                sentiment = aggregate_sentiment(await _classify(brand.sentences, brand.brand))
+            except (ImportError, FileNotFoundError, ModelIntegrityError) as error:
+                return _model_unavailable(inputs, pending, error)
             if sentiment is not None:
                 brand_scores[brand.check_brand_id] = sentiment
-        try:
-            brands_written += await database_sync_to_async(_write_brand_scores, thread_sensitive=False)(
-                inputs.team_id, brand_scores
-            )
-        except DatabaseError as error:
-            if not _is_permission_denied(error):
-                raise
-            _warn_brand_rows_denied(inputs, error)
-            break
+        brands_written += await database_sync_to_async(_write_brand_scores, thread_sensitive=False)(
+            inputs.team_id, brand_scores
+        )
         shadow_mentions.extend(
             _brand_shadow_mention(brand, brand_scores[brand.check_brand_id])
             for brand in group_brands
@@ -435,21 +546,6 @@ def _brand_shadow_mention(brand: _PendingBrand, sentiment: AnswerSentiment) -> s
     )
 
 
-def _is_permission_denied(error: DatabaseError) -> bool:
-    # Django wraps the driver's error, so the SQLSTATE 42501 class is on the cause.
-    return isinstance(error.__cause__, psycopg_errors.InsufficientPrivilege)
-
-
-def _warn_brand_rows_denied(inputs: AEOBrandSentimentInputs, error: DatabaseError) -> None:
-    logger.warning(
-        "aeo_brand_sentiment_brand_rows_denied",
-        team_id=inputs.team_id,
-        run_id=inputs.run_id,
-        error=str(error),
-        message="The worker's database role cannot use posthog_aeo_check_brand, so only the own brand was scored",
-    )
-
-
 def _model_unavailable(
     inputs: AEOBrandSentimentInputs, pending: Sequence[_PendingAnswer], error: Exception
 ) -> dict[str, Any]:
@@ -468,12 +564,22 @@ class AEOBrandSentimentWorkflow(PostHogWorkflow):
 
     @workflow.run
     async def run(self, inputs: AEOBrandSentimentInputs) -> dict[str, Any]:
-        return await workflow.execute_activity(
+        result = await workflow.execute_activity(
             classify_aeo_brand_sentiment,
             inputs,
             start_to_close_timeout=CLASSIFY_TIMEOUT,
             retry_policy=RetryPolicy(maximum_attempts=3, initial_interval=dt.timedelta(seconds=30)),
         )
+        if backlog_continues(inputs, result):
+            workflow.continue_as_new(inputs)
+        return result
+
+
+def backlog_continues(inputs: AEOBrandSentimentInputs, result: Mapping[str, Any]) -> bool:
+    """Whether a backlog pass starts the next one at once. A pass stops at its time budget, and waiting for the
+    next beat would leave the worker idle half the time while rows wait. It goes on while a pass writes scores, and
+    stops once one finds nothing left or fails, so the beat picks it up again."""
+    return inputs.run_id is None and "error" not in result and (result["scored"] + result["brands_scored"]) > 0
 
 
 def _start(

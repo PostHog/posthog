@@ -6286,6 +6286,10 @@ receiver-direction	products.feature_flags.backend.models.team_feature_flag_polic
 receiver-direction	products.surveys.backend.models.Survey	core	posthog.models.remote_config	1
 receiver-direction	products.tasks.backend.models.TaskRun	autoresearch	products.autoresearch.backend.apps	1
 receiver-direction	products.warehouse_sources.backend.models.external_data_source.ExternalDataSource	data_warehouse	products.data_warehouse.backend.models.revenue_analytics_config	1
+removed:public-surface	aeo	posthog.temporal.ai_observability.sentiment.constants.MODEL_NAME	1
+removed:public-surface	aeo	posthog.temporal.ai_observability.sentiment.model	1
+removed:public-surface	aeo	posthog.temporal.ai_observability.sentiment.model.classify	1
+removed:public-surface	aeo	posthog.temporal.ai_observability.sentiment.schema.SentimentResult	1
 removed:public-surface	ai_training	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
 removed:public-surface	ai_training	products.session_replay.backend.facade.testing.produce_replay_summary	1
 removed:public-surface	dashboards	products.session_replay.backend.utils.filter_from_params_to_query	1

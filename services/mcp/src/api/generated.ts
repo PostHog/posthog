@@ -892,12 +892,12 @@ export namespace Schemas {
          */
       prompt_version: number | null;
       /**
-         * Sentiment of the sentences that name the brand: 'positive', 'neutral' or 'negative'. Null until scored, and when the answer never names the brand.
+         * Sentiment of the sentences about the brand: 'positive', 'neutral' or 'negative'. An answer that both praises and criticizes the brand is 'positive'. Null until scored, and when the answer never names the brand.
          * @nullable
          */
       brand_sentiment?: string | null;
       /**
-         * Classifier confidence (0-1) in 'brand_sentiment'. Null when 'brand_sentiment' is null.
+         * Model confidence (0-1) behind 'brand_sentiment': the strongest positive or negative sentence, or the mean neutral probability. Null when 'brand_sentiment' is null.
          * @nullable
          */
       brand_sentiment_score?: number | null;
@@ -961,12 +961,12 @@ export namespace Schemas {
          */
       prompt_version: number | null;
       /**
-         * Sentiment of the sentences that name the brand: 'positive', 'neutral' or 'negative'. Null until scored, and when the answer never names the brand.
+         * Sentiment of the sentences about the brand: 'positive', 'neutral' or 'negative'. An answer that both praises and criticizes the brand is 'positive'. Null until scored, and when the answer never names the brand.
          * @nullable
          */
       brand_sentiment?: string | null;
       /**
-         * Classifier confidence (0-1) in 'brand_sentiment'. Null when 'brand_sentiment' is null.
+         * Model confidence (0-1) behind 'brand_sentiment': the strongest positive or negative sentence, or the mean neutral probability. Null when 'brand_sentiment' is null.
          * @nullable
          */
       brand_sentiment_score?: number | null;
