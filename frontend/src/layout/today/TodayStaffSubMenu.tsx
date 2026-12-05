@@ -8,7 +8,7 @@ import { todayMenuLinkItem } from './todayMenuLinkItem'
 export function TodayStaffSubMenu(): JSX.Element {
     return (
         <DropdownMenuSub>
-            <DropdownMenuSubTrigger data-attr="today-rail-staff-menu">Staff</DropdownMenuSubTrigger>
+            <DropdownMenuSubTrigger data-attr="today-rail-staff-menu">Staff (lucky you!)</DropdownMenuSubTrigger>
             <DropdownMenuSubContent>
                 <DropdownMenuItem
                     render={todayMenuLinkItem('/admin/', { disableClientSideRouting: true })}

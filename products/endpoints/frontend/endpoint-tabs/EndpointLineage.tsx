@@ -51,7 +51,7 @@ export function EndpointLineage({ savedQueryId }: { savedQueryId: string }): JSX
                     <LemonButton
                         type="secondary"
                         size="small"
-                        to={urls.models('lineage')}
+                        to={urls.dataCatalog('lineage')}
                         tooltip="Open the full graph"
                         icon={<IconExternal />}
                     />
