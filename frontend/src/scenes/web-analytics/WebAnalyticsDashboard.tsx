@@ -65,6 +65,7 @@ import { InsightLogicProps, OnboardingStepKey, TeamPublicType, TeamType } from '
 
 import { AgentAnalytics } from 'products/web_analytics/frontend/agent_analytics/AgentAnalytics'
 import { AgentAnalyticsFilters } from 'products/web_analytics/frontend/agent_analytics/AgentAnalyticsFilters'
+import { AI_VISIBILITY_STAGE } from 'products/web_analytics/frontend/contentAutopilot/aiVisibilityStage'
 import { ContentAutopilot } from 'products/web_analytics/frontend/contentAutopilot/ContentAutopilot'
 import { MarketingAnalyticsFilterHint } from 'products/web_analytics/frontend/marketing/MarketingAnalyticsFilterHint'
 import { PageReportsTabLabel } from 'products/web_analytics/frontend/pageReports/PageReportsTabLabel'
@@ -801,8 +802,8 @@ const contentAutopilotTab = (
             label: (
                 <div className="flex items-center gap-1">
                     AI visibility
-                    <LemonTag type="completion" className="uppercase">
-                        Alpha
+                    <LemonTag type={AI_VISIBILITY_STAGE === 'beta' ? 'warning' : 'completion'} className="uppercase">
+                        {AI_VISIBILITY_STAGE === 'beta' ? 'Beta' : 'Alpha'}
                     </LemonTag>
                 </div>
             ),
