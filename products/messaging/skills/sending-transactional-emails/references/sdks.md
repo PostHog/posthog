@@ -1,6 +1,6 @@
 # PostHog SDKs for transactional email
 
-Read the section for the backend's language. Each SDK sends both of the skill's **Send forms** with one `send` call, and a batch with one batch call, and each section below gives the fields' names in that SDK and the minimum version that takes every field named here. Every SDK also takes an idempotency key, retries network errors, rate limits and a `503` with that key, and doesn't retry a `not_found` from a status read.
+Read the section for the backend's language. Each SDK sends both of the skill's **Send forms** with one `send` call, and every SDK but Node.js sends a batch with one batch call. Each section below gives the fields' names in that SDK and the minimum version that takes every field named here. Every SDK also takes an idempotency key, retries network errors, rate limits and a `503` with that key, and doesn't retry a `not_found` from a status read.
 
 The **Scheduled send** and **Batch** lines give the version that each needs, which is later than the send's. Every SDK refuses a scheduled send with `scheduling_requires_cloud` when the app host isn't PostHog Cloud, and reports `schedule_not_confirmed` with the message ID when PostHog didn't confirm the time. A batch result holds one result per recipient, in order, each with its position, `to`, idempotency key, status (`queued`, `failed` or `unconfirmed`), message ID and error. When PostHog refuses the batch as a whole, the SDK's batch error still holds every recipient's result.
 
