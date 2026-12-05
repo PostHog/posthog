@@ -53,6 +53,10 @@ export const ContentAutopilotPromptsOverview = (): JSX.Element => {
     if (overviewError === 'forbidden') {
         return <ContentAutopilotPromptsDisabled />
     }
+    // The wizard reads only the setup context, so an overview failure must not hide it mid-setup.
+    if (wizardStep) {
+        return <AiVisibilitySetupWizard step={wizardStep} />
+    }
     if (overviewError === 'failed') {
         return (
             <AiVisibilityBanner
@@ -62,9 +66,6 @@ export const ContentAutopilotPromptsOverview = (): JSX.Element => {
                 Couldn't load the overview. Try again, and if it keeps happening contact support.
             </AiVisibilityBanner>
         )
-    }
-    if (wizardStep) {
-        return <AiVisibilitySetupWizard step={wizardStep} />
     }
     if (!setupContext || !overview || !visibilityChart || !visibilityQuery || !sourcesQuery) {
         return <ContentAutopilotPromptsOverviewSkeleton />
