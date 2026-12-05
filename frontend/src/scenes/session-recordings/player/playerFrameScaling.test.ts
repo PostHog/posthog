@@ -43,23 +43,47 @@ describe('getPlayerFrameScale', () => {
             { width: 855, height: 500 },
             { width: 1710, height: 881 },
             { scale: 0.5, transform: 'scale(0.5)' },
+            undefined,
         ],
         [
-            'drops the transform when no shrink is needed, so Chrome does not paint outside the clip',
-            { width: 1920, height: 1080 },
+            'drops the transform when the recording fits exactly, so Chrome does not paint outside the clip',
+            { width: 1710, height: 881 },
             { width: 1710, height: 881 },
             { scale: 1, transform: null },
+            undefined,
         ],
         [
             'picks the height ratio when that axis is the tighter fit',
             { width: 1710, height: 440 },
             { width: 1710, height: 880 },
             { scale: 0.5, transform: 'scale(0.5)' },
+            undefined,
         ],
-    ] as [string, PlayerFrameDimensions, PlayerFrameDimensions, PlayerFrameScale][])(
+        [
+            'grows a recording smaller than the player to fill it',
+            { width: 1500, height: 900 },
+            { width: 1000, height: 500 },
+            { scale: 1.5, transform: 'scale(1.5)' },
+            undefined,
+        ],
+        [
+            'stops growing at the default cap, so a phone screenshot does not blur',
+            { width: 1600, height: 1800 },
+            { width: 390, height: 844 },
+            { scale: 2, transform: 'scale(2)' },
+            undefined,
+        ],
+        [
+            'respects a lower cap, which exports use to render at the recorded size',
+            { width: 1920, height: 1080 },
+            { width: 1000, height: 500 },
+            { scale: 1, transform: null },
+            1,
+        ],
+    ] as [string, PlayerFrameDimensions, PlayerFrameDimensions, PlayerFrameScale, number | undefined][])(
         '%s',
-        (_, parent, recorded, expected) => {
-            expect(getPlayerFrameScale(parent, recorded)).toEqual(expected)
+        (_, parent, recorded, expected, maxScale) => {
+            expect(getPlayerFrameScale(parent, recorded, maxScale)).toEqual(expected)
         }
     )
 })
