@@ -302,6 +302,11 @@ _CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
     # network blip mid-handshake — and recovers on reconnect. Never the unsupported-SSL signal,
     # which is the distinct "server does not support SSL" message.
     "ssl syscall error",
+    # The plain-TCP form of the same socket-level drop: libpq reports a reset while it opens the
+    # connection as "connection to server at ... failed: Connection reset by peer". A pooler,
+    # firewall or load balancer that resets one connection lets the next one through. The retry is
+    # bounded, so a firewall that resets every connection still fails once the attempts run out.
+    "connection reset by peer",
     "no connection to the server",
     "terminating connection due to",
     # psycopg's own message when libpq finds the socket already gone (PGconn.socket
