@@ -36,7 +36,7 @@ def no_detected_pr() -> Iterator[None]:
     # on and these tests pass or fail depending on whether that branch has a PR. The gh
     # route is covered in test_pr_upload, so these pin the pr-assets route.
     with (
-        patch.object(pr_upload, "_open_pull_request", return_value=None),
+        patch.object(pr_upload, "_open_pull_request", return_value=pr_upload.PullRequestLookup(number=None)),
         patch.object(pr_upload, "_gh_with_attach", return_value=None),
     ):
         yield

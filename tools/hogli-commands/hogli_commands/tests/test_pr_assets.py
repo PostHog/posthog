@@ -215,3 +215,97 @@ def test_validate_rejects_oversized_file(tmp_path: Path, png: Path) -> None:
     with pytest.raises(click.ClickException, match="exceeds the 1 MB limit"):
         pr_assets.validate(big, _PNG_ONLY, 1)
     assert pr_assets.validate(png, _PNG_ONLY, 1) == "png"
+
+
+class _FakeRestRepo:
+    """The REST git data API of pr-assets, as far as the upload uses it."""
+
+    def __init__(self, *, races: int = 0, signed: bool = True, refuse_ref_update: bool = False) -> None:
+        self.head = "head0"
+        self.races = races
+        self.signed = signed
+        self.refuse_ref_update = refuse_ref_update
+        self.blobs: list[str] = []
+        self.trees: dict[str, dict[str, Any]] = {}
+        self.commits: dict[str, dict[str, Any]] = {}
+
+    def request(self, method: str, url: str, *, json: Any = None, **_: Any) -> SimpleNamespace:
+        path = url.removeprefix(pr_assets._REST_REPO)
+        if (method, path) == ("GET", ""):
+            return _resp({"default_branch": "main"})
+        if (method, path) == ("GET", "/git/ref/heads/main"):
+            return _resp({"object": {"sha": self.head}})
+        if method == "GET" and path.startswith("/git/commits/"):
+            return _resp({"tree": {"sha": f"tree-of-{path.rsplit('/', 1)[1]}"}})
+        if (method, path) == ("POST", "/git/blobs"):
+            self.blobs.append(json["content"])
+            return _resp({"sha": f"blob{len(self.blobs)}"}, 201)
+        if (method, path) == ("POST", "/git/trees"):
+            sha = f"tree{len(self.trees)}"
+            self.trees[sha] = json
+            return _resp({"sha": sha}, 201)
+        if (method, path) == ("POST", "/git/commits"):
+            sha = f"commit{len(self.commits)}"
+            self.commits[sha] = json
+            verification = {"verified": self.signed, "reason": "valid" if self.signed else "unsigned"}
+            return _resp({"sha": sha, "verification": verification}, 201)
+        if (method, path) == ("PATCH", "/git/refs/heads/main"):
+            if self.races:
+                self.races -= 1
+                self.head = f"{self.head}-moved"
+                return _resp({"message": "Update is not a fast forward"}, 422)
+            if self.refuse_ref_update:
+                return _resp({"message": "Repository rule violations found"}, 422)
+            assert self.commits[json["sha"]]["parents"] == [self.head] and json["force"] is False
+            self.head = json["sha"]
+            return _resp({"object": {"sha": self.head}})
+        raise AssertionError(f"unexpected {method} {path}")
+
+
+@contextmanager
+def _graphql_refused(repo: _FakeRestRepo) -> Iterator[None]:
+    session = Mock()
+    session.post.return_value = _resp({"message": "GitHub GraphQL is not available"}, 403)
+    session.request.side_effect = repo.request
+    with patch.object(pr_assets.requests, "Session", return_value=session):
+        yield
+
+
+def test_graphql_refusal_commits_every_file_once_through_rest(png: Path, tmp_path: Path, token: None) -> None:
+    second = tmp_path / "after.png"
+    second.write_bytes(b"\x89PNG second")
+    repo = _FakeRestRepo()
+
+    with _graphql_refused(repo):
+        urls = pr_assets.publish([png, second], message="add screenshot")
+
+    assert repo.head == "commit0"
+    paths = [entry["path"] for entry in repo.trees["tree0"]["tree"]]
+    assert urls == [f"https://raw.githubusercontent.com/PostHog/pr-assets/commit0/{path}" for path in paths]
+    assert repo.blobs == [base64.b64encode(path.read_bytes()).decode() for path in (png, second)]
+    assert repo.trees["tree0"]["base_tree"] == "tree-of-head0"
+
+
+def test_rest_commit_is_rebuilt_on_the_head_that_moved_under_it(png: Path, token: None) -> None:
+    repo = _FakeRestRepo(races=2)
+
+    with _graphql_refused(repo):
+        urls = pr_assets.publish([png], message="add screenshot")
+
+    assert "/commit2/" in urls[0]
+    assert repo.commits["commit2"]["parents"] == ["head0-moved-moved"]
+    assert len(repo.blobs) == 1
+
+
+@pytest.mark.parametrize(
+    ("signed", "expected"),
+    [(False, "The commit is unsigned"), (True, r"Repository rule violations found$")],
+    ids=["unsigned_names_the_cause", "signed_keeps_github_reason"],
+)
+def test_refused_rest_ref_update_says_why(png: Path, token: None, signed: bool, expected: str) -> None:
+    # A personal token makes unsigned REST commits, which the signature ruleset refuses.
+    repo = _FakeRestRepo(signed=signed, refuse_ref_update=True)
+
+    with _graphql_refused(repo), pytest.raises(click.ClickException, match=expected):
+        pr_assets.publish([png], message="add screenshot")
+    assert repo.head == "head0"
