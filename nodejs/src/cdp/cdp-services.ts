@@ -755,9 +755,19 @@ export function createCdpCoreServices(
     )
     const hogFlowInvocationRunner = new HogFlowInvocationRunner(recipientPreferencesService)
 
+    // Bounces and complaints for a deactivated organization's workflows keep arriving after it stops sending.
+    // They must still count under its workflows, or the sending tier sweep reads its complaint rate as clean.
+    const feedbackHogFlowManager = config.CDP_SKIP_DEACTIVATED_ORGANIZATIONS
+        ? new HogFlowManagerService(
+              deps.postgres,
+              deps.pubSub,
+              deps.encryptedFields,
+              config.CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN
+          )
+        : hogFlowManager
     const emailTrackingService = new EmailTrackingService(
         hogFunctionManager,
-        hogFlowManager,
+        feedbackHogFlowManager,
         hogFunctionMonitoringService,
         capturedEventsService,
         teamWorkflowsConfigService,
