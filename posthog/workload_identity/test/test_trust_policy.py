@@ -889,6 +889,21 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
         cached = load_jwks(f"{_CUSTOM_ISSUER}/keys", max_keys=CUSTOM_OIDC.jwks_max_keys)
         assert [key.key_id for key in cached.keys] == expected_keys
 
+    def test_a_retry_within_a_minute_of_a_failed_read_is_refused(self) -> None:
+        with time_machine.travel(timezone.now(), tick=False) as traveller:
+            created = self.client.post(self.url, _custom_payload(), format="json").json()
+            self.client.patch(f"{self.url}{created['id']}/", {"enabled": False}, format="json")
+            traveller.shift(61)
+            self.discovery_document["issuer"] = "https://idp.other.example.com"
+            self.client.patch(f"{self.url}{created['id']}/", {"enabled": True}, format="json")
+            self.discovery_document["issuer"] = _CUSTOM_ISSUER
+
+            response = self.client.patch(f"{self.url}{created['id']}/", {"enabled": True}, format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert "Try again in a minute" in response.json()["detail"]
+        assert WorkloadTrustPolicy.objects.for_team(self.team.id).get(pk=created["id"]).enabled is False
+
     def test_a_registry_policy_cannot_become_a_custom_issuer_policy(self) -> None:
         policy = WorkloadTrustPolicy.objects.for_team(self.team.id).create(
             team=self.team, provider=FAKE_WORKLOAD_PROVIDER.key, **_payload()
