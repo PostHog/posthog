@@ -12768,8 +12768,8 @@ Diffed against: <https://guides.rubygems.org/rubygems-org-api/>
 - [x] `gems/{name}/reverse_dependencies.json` — downstream adoption of a gem, the main ecosystem-impact question (medium) → `reverse_dependencies` (full refresh, per configured gem)
 - [x] `activity/just_updated.json and activity/latest.json` — feed of newly released and newly updated gems for ecosystem tracking (medium) → `just_updated_gems`, `latest_gems` (full refresh, ecosystem-wide)
 - [x] `timeframe_versions.json` — all versions published in a time window, an ecosystem-wide release feed with a natural incremental cursor (medium) → `timeframe_versions` (incremental on `created_at`, 7-day first sync)
-- [ ] `owners/{handle}/gems.json` — inverse of the owners join, lists every gem for a maintainer (low)
-- [ ] `profiles/{handle}.json` — lookup resolving owner handles to profile metadata (low)
+- [x] `owners/{handle}/gems.json` — inverse of the owners join, lists every gem for a maintainer (low) → `owner_gems` (full refresh, per distinct owner of a configured gem, off by default)
+- [ ] `profiles/{handle}.json` — lookup resolving owner handles to profile metadata (low) Skipped: returns only id, handle and public email, which the `owners` table already holds.
 
 Note: Per-version download counts are already included in the synced `versions` table, so the /api/v1/downloads endpoints are largely redundant. The API is small overall and the two synced tables cover the main objects; `search` was excluded as a query interface rather than a table, and web_hooks / api_key as plumbing.
 
