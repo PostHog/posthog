@@ -17,7 +17,7 @@ class OrganizationProvisioningQuerySet(models.QuerySet["OrganizationProvisioning
     def paid_by_partner(self) -> "OrganizationProvisioningQuerySet":
         # A join would turn the UPDATE into `pk IN (SELECT ...)`, which Postgres doesn't re-check after a row-lock wait.
         paying = OAuthApplication.objects.filter(_provisioning_config__pays_for_customers=True).values("id")
-        return self.filter(application_id__in=paying)
+        return self.filter(application_id__in=paying, is_test=False)
 
 
 class OrganizationProvisioning(models.Model):
@@ -45,6 +45,9 @@ class OrganizationProvisioning(models.Model):
         related_name="provisioned_organizations",
     )
     created_at = models.DateTimeField(auto_now_add=True)
+    # Set only when the organization is created. A partner never pays for a test organization, so a
+    # partner that could set this later could stop paying for a customer it already pays for.
+    is_test = models.BooleanField(default=False, db_default=False)
     # Set while billing says a partner pays for the organization. A partner-paid organization still
     # gets its own Stripe customer, so this keeps the billing lock on after billing fills customer_id.
     partner_paid_since = models.DateTimeField(null=True, blank=True)

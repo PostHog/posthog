@@ -92,6 +92,7 @@ TEST_PARTNER_PROVISIONING: dict[str, bool] = {
     "can_create_accounts": True,
     "can_provision_resources": True,
     "can_issue_deep_links": True,
+    "can_create_test_organizations": True,
     # Stands in for the one grandfathered app that still mints a provisioned PAT.
     "issues_personal_api_key": True,
 }

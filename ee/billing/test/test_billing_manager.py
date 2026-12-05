@@ -1169,7 +1169,9 @@ class TestBillingManager(BaseTest):
         organization.refresh_from_db()
         assert organization.has_active_subscription is expected
 
-    def _provision_by_partner(self, *, partner_pays: bool = True, marked: bool = False) -> OAuthApplication:
+    def _provision_by_partner(
+        self, *, partner_pays: bool = True, marked: bool = False, is_test: bool = False
+    ) -> OAuthApplication:
         partner = _create_partner_app()
         partner.update_provisioning(pays_for_customers=partner_pays)
         OrganizationProvisioning.objects.create(
@@ -1177,6 +1179,7 @@ class TestBillingManager(BaseTest):
             partner=OrganizationProvisioning.Partner.PROVISIONING_API,
             application=partner,
             partner_paid_since=timezone.now() if marked else None,
+            is_test=is_test,
         )
         return partner
 
@@ -1189,6 +1192,7 @@ class TestBillingManager(BaseTest):
             ("partner_that_does_not_pay_never_locks", None, False, True, False, False),
             ("older_billing_without_the_flag_leaves_a_mark", "cus_synced", True, None, True, True),
             ("older_billing_without_the_flag_leaves_no_mark", "cus_synced", False, None, True, False),
+            ("test_organization_never_locks", None, False, True, True, False, True),
         ]
     )
     def test_update_org_details_takes_the_partner_lock_from_billing(
@@ -1199,8 +1203,9 @@ class TestBillingManager(BaseTest):
         paid_by_partner: bool | None,
         partner_pays: bool,
         expect_lock: bool,
+        is_test: bool = False,
     ) -> None:
-        partner = self._provision_by_partner(partner_pays=partner_pays, marked=marked_before)
+        partner = self._provision_by_partner(partner_pays=partner_pays, marked=marked_before, is_test=is_test)
         self.organization.customer_id = customer_id_before
         self.organization.save()
         customer: dict[str, Any] = {"customer_id": "cus_synced"}

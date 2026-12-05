@@ -89,6 +89,13 @@ class ProvisioningConfig(BaseModel):
             "own billing. A provisioning partner needs private_key_jwt client authentication before it can pay."
         ),
     )
+    can_create_test_organizations: bool = Field(
+        default=False,
+        description=(
+            "The partner can mark a new organization as a test organization. PostHog never bills the partner for a "
+            "test organization. Turn this on only for an app the partner tests with."
+        ),
+    )
 
     # Per-endpoint hourly overrides, keyed by rate-limit endpoint name. An absent key
     # means the tier-derived budget applies; UNLIMITED_OVERRIDE disables the limit.
