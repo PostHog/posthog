@@ -94,7 +94,7 @@ function telemetryEvents(
     result: HogRun
 ): { event: string; distinct_id: string; properties: Record<string, unknown> }[] {
     return result.requests
-        .filter((request) => request.url === 'https://us.i.posthog.com/batch/')
+        .filter((request) => request.url === 'https://us.i.posthog.com/i/v1/analytics/events')
         .flatMap((request: any) => request.body.batch)
 }
 

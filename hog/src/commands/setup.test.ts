@@ -27,7 +27,7 @@ import { fakeRuntime, readJson, runHog, type HogRun } from '@/testing'
 import { VERSION } from '@/version'
 
 const EU = 'https://eu.posthog.com'
-const TELEMETRY = 'https://us.i.posthog.com/batch/'
+const TELEMETRY = 'https://us.i.posthog.com/i/v1/analytics/events'
 const START = Date.UTC(2026, 0, 1)
 const AGENT = { CLAUDECODE: '1' }
 const TOKEN = 'phc_example_project_token'
