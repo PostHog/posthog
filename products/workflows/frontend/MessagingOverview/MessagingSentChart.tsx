@@ -69,7 +69,12 @@ export function MessagingSentChart({ overview }: { overview: MessagingOverviewAp
                     </div>
                     <div>
                         <Tooltip title="Email clicks divided by deliveries. Repeat clicks count, so it can pass 100%.">
-                            <div className="text-xs text-tertiary underline decoration-dotted">Click rate</div>
+                            <span
+                                tabIndex={0}
+                                className="cursor-help text-xs text-tertiary underline decoration-dotted"
+                            >
+                                Click rate
+                            </span>
                         </Tooltip>
                         <div className="text-base font-semibold tabular-nums">
                             {rate === null ? '-' : percentage(rate, 1)}

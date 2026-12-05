@@ -8,6 +8,7 @@ import { expectLogic } from 'kea-test-utils'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
+import { placeLinkAvailable } from '~/layout/today/places/todayPlaces'
 import { AUTOMATE_PANE } from '~/layout/today/todayAutomate'
 import { isPaneProductShown, paneProducts } from '~/layout/today/todayPaneProducts'
 import { useMocks } from '~/mocks/jest'
@@ -64,7 +65,13 @@ function optionsFor(ids: string[]): MessagingFilterOptionApi[] {
     }))
 }
 
-function overviewFor(range: string, options: MessagingFilterOptionApi[], workflowIds: string[]): MessagingOverviewApi {
+function overviewFor(
+    range: string,
+    options: MessagingFilterOptionApi[],
+    workflowIds: string[],
+    offset: number,
+    limit: number
+): MessagingOverviewApi {
     const { buckets, interval, hours } = RANGES[range]
     const labels = Array.from({ length: buckets }, (_, i) =>
         new Date(END - (buckets - i) * hours * 3_600_000).toISOString()
@@ -109,7 +116,7 @@ function overviewFor(range: string, options: MessagingFilterOptionApi[], workflo
             drafts: 0,
         },
         count: sending.length,
-        messages: sending.slice(0, 25).map(({ workflow_id, name }) => ({
+        messages: sending.slice(offset, offset + limit).map(({ workflow_id, name }) => ({
             workflow_id,
             name,
             kind: 'workflow' as const,
@@ -186,14 +193,31 @@ describe('MessagingOverviewScene', () => {
                         await held
                         return [500, { detail: 'Server error' }]
                     }
-                    return [200, overviewFor(params.date_from, options, params.workflow_ids?.split(',') ?? [])]
+                    return [
+                        200,
+                        overviewFor(
+                            params.date_from,
+                            options,
+                            params.workflow_ids?.split(',') ?? [],
+                            Number(params.offset),
+                            Number(params.limit)
+                        ),
+                    ]
                 },
                 '/api/projects/:team_id/workflow_setup/status/': () => {
                     setupRequests += 1
                     return [
                         200,
                         {
-                            steps: [],
+                            steps: [
+                                {
+                                    key: 'channel',
+                                    done: false,
+                                    title: 'Connect a channel',
+                                    next_step: 'Connect an email channel to send from.',
+                                    app_url: '/workflows/channels',
+                                },
+                            ],
                             ready_to_send_email: false,
                             email_sending_paused: false,
                             next_open_step: 'channel',
@@ -317,9 +341,15 @@ describe('MessagingOverviewScene', () => {
     })
 
     it.each([
-        ['an editor the setup steps', AccessControlLevel.Editor, 'Set up a channel to send from', 1],
-        ['a viewer an empty state without asking for setup', AccessControlLevel.Viewer, 'No messages to show', 0],
-    ])('shows a project with no messages to %s', async (_, level, heading, expectedSetupRequests) => {
+        ['an editor the setup steps', AccessControlLevel.Editor, 'Set up a channel to send from', 1, true],
+        [
+            'a viewer an empty state without asking for setup',
+            AccessControlLevel.Viewer,
+            'No messages to show',
+            0,
+            false,
+        ],
+    ])('shows a project with no messages to %s', async (_, level, heading, expectedSetupRequests, showsNextStep) => {
         const priorAppContext = window.POSTHOG_APP_CONTEXT
         window.POSTHOG_APP_CONTEXT = {
             ...priorAppContext,
@@ -335,19 +365,27 @@ describe('MessagingOverviewScene', () => {
             expect(await screen.findByText(heading)).toBeInTheDocument()
             await expectLogic(messagingOverviewLogic).toFinishAllListeners()
             expect(setupRequests).toEqual(expectedSetupRequests)
+            expect(
+                document.querySelector('[data-attr="messaging-overview-onboarding-next-step"]')?.getAttribute('href')
+            ).toEqual(showsNextStep ? expect.stringMatching(/\/workflows\/channels$/) : undefined)
         } finally {
             window.POSTHOG_APP_CONTEXT = priorAppContext
         }
     })
 
     it.each([
-        ['leads the Automate pane with its flag on', { [FEATURE_FLAGS.EMAIL_MESSAGING_HOME]: true }, 'messaging'],
-        ['stays out of the Automate pane with its flag off', {}, 'workflows'],
+        [
+            'leads the Automate pane and its saved place with its flag on',
+            { [FEATURE_FLAGS.EMAIL_MESSAGING_HOME]: true },
+            'messaging',
+        ],
+        ['stays out of the Automate pane and its saved place with its flag off', {}, 'workflows'],
     ])('%s', (_, flags, firstKey) => {
         const shown = paneProducts(AUTOMATE_PANE).lead.filter((product) => isPaneProductShown(product, flags))
 
         expect(shown[0]?.key).toEqual(firstKey)
         expect(shown.some((product) => product.href === '/messaging')).toBe(firstKey === 'messaging')
+        expect(placeLinkAvailable('/messaging', flags)).toBe(firstKey === 'messaging')
     })
 
     it('sends a person without the flag to workflows and never requests the overview', async () => {
