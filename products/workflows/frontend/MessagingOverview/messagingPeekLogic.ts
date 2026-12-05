@@ -187,6 +187,9 @@ export interface messagingPeekLogicActions {
     setLogsPage: (page: number) => {
         page: number
     }
+    setLogsUntil: (until: string) => {
+        until: string
+    }
     setPeekTab: (tab: MessagingPeekTab) => {
         tab: MessagingPeekTab
     }
@@ -204,6 +207,7 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
         closePeek: true,
         setPeekTab: (tab: MessagingPeekTab) => ({ tab }),
         setLogsPage: (page: number) => ({ page }),
+        setLogsUntil: (until: string) => ({ until }),
         duplicateMessage: true,
         setDuplicatingId: (id: string | null) => ({ id }),
     }),
@@ -233,7 +237,8 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
         logsUntil: [
             '',
             {
-                openPeek: () => dayjs().toISOString(),
+                openPeek: () => '',
+                setLogsUntil: (_, { until }) => until,
             },
         ],
         duplicatingId: [
@@ -314,10 +319,11 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
             cache.peek = (cache.peek ?? 0) + 1
         },
         setPeekTab: ({ tab }) => {
-            if (tab === 'logs' && values.logs === null) {
+            if (tab === 'logs' && values.logs === null && !values.logsLoading) {
+                actions.setLogsUntil(dayjs().toISOString())
                 actions.loadLogs()
             }
-            if (tab === 'workflow' && values.inFlight === null) {
+            if (tab === 'workflow' && values.inFlight === null && !values.inFlightLoading) {
                 actions.loadInFlight()
             }
         },
@@ -328,6 +334,9 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
                 return
             }
             const peek = cache.peek
+            // Leaving the overview unmounts this logic without a closePeek. A later mount gets a new manager.
+            const disposables = cache.disposables
+            const current = (): boolean => !disposables.isDisposed && cache.peek === peek
             actions.setDuplicatingId(source.id)
             try {
                 const created = await hogFlowsCreate(
@@ -337,17 +346,19 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
                     >[1]
                 )
                 lemonToast.success(`Duplicated ${source.name ?? 'the message'}`)
-                if (cache.peek === peek) {
+                if (current()) {
                     actions.closePeek()
                     router.actions.push(urls.workflow(created.id, 'workflow'))
                 }
             } catch {
                 lemonToast.error("Couldn't duplicate the message. Try again, or duplicate it from its editor.")
-                if (cache.peek === peek) {
+                if (current()) {
                     actions.closePeek()
                 }
             } finally {
-                actions.setDuplicatingId(null)
+                if (!disposables.isDisposed) {
+                    actions.setDuplicatingId(null)
+                }
             }
         },
     })),

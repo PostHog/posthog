@@ -15,6 +15,19 @@ import { messagingPeekLogic } from './messagingPeekLogic'
 const FLOW_1 = '01a24731-0000-4000-8000-000000000001'
 const FLOW_2 = '01a24731-0000-4000-8000-000000000002'
 const FLOW_COPY = '01a24731-0000-4000-8000-0000000000c0'
+const OPENED_AT = '2026-12-02T09:00:00.000Z'
+const LOGS_OPENED_AT = '2026-12-02T09:05:00.000Z'
+const IN_FLIGHT = { count: 3, by_action: { email: 2, delay: 1 }, position_unknown: 0 }
+const SENDS = Array.from({ length: 25 }, (_, index) => ({
+    invocation_id: `run-${index + 1}`,
+    action_id: 'email',
+    recipient: `person-${index + 1}@example.com`,
+    subject: 'Welcome',
+    status: 'delivered',
+    sent_at: '2026-12-01T00:00:00Z',
+    opened: false,
+    clicked: false,
+}))
 
 const MESSAGE: MessagingMessageApi = {
     workflow_id: FLOW_1,
@@ -67,7 +80,7 @@ describe('messagingPeekLogic', () => {
     let inFlightRequests: number
 
     const recordLogRequest =
-        (endpoint: string, body: (offset: string | null) => Record<string, unknown>) =>
+        (endpoint: string, body: (offset: number, limit: number) => Record<string, unknown>) =>
         ({ request }: { request: Request }): [number, Record<string, unknown>] => {
             const params = new URL(request.url).searchParams
             logRequests.push({
@@ -76,7 +89,7 @@ describe('messagingPeekLogic', () => {
                 offset: params.get('offset'),
                 until: params.get('date_to'),
             })
-            return [200, body(params.get('offset'))]
+            return [200, body(Number(params.get('offset')), Number(params.get('limit')))]
         }
 
     beforeEach(() => {
@@ -84,20 +97,9 @@ describe('messagingPeekLogic', () => {
         inFlightRequests = 0
         useMocks({
             get: {
-                '/api/projects/:team_id/workflow_email_log/': recordLogRequest('workflow', (offset) => ({
-                    results: [
-                        {
-                            invocation_id: `run-${offset}`,
-                            action_id: 'email',
-                            recipient: `person-${offset}@example.com`,
-                            subject: 'Welcome',
-                            status: 'delivered',
-                            sent_at: '2026-12-01T00:00:00Z',
-                            opened: false,
-                            clicked: false,
-                        },
-                    ],
-                    has_more: true,
+                '/api/projects/:team_id/workflow_email_log/': recordLogRequest('workflow', (offset, limit) => ({
+                    results: SENDS.slice(offset, offset + limit),
+                    has_more: offset + limit < SENDS.length,
                     engagement_events_enabled: true,
                 })),
                 '/api/projects/:team_id/transactional_email_log/': recordLogRequest('transactional', () => ({
@@ -107,7 +109,7 @@ describe('messagingPeekLogic', () => {
                 '/api/projects/:team_id/hog_flows/:id/': () => [200, { id: FLOW_1, name: 'Welcome' }],
                 '/api/projects/:team_id/hog_flows/:id/in_flight/': () => {
                     inFlightRequests += 1
-                    return [200, { count: 0 }]
+                    return [200, IN_FLIGHT]
                 },
             },
         })
@@ -120,7 +122,10 @@ describe('messagingPeekLogic', () => {
         logic.mount()
     })
 
-    afterEach(() => logic.unmount())
+    afterEach(() => {
+        logic.unmount()
+        jest.useRealTimers()
+    })
 
     it.each<[string, Partial<MessagingMessageApi>, boolean, string[], string]>([
         [
@@ -153,8 +158,11 @@ describe('messagingPeekLogic', () => {
         expect(logic.values.logs?.state).toEqual(state)
     })
 
-    it('pages the log over a fixed window and starts a newly opened message from its first page', async () => {
+    it('pages the log over a window fixed when the log first loads, and starts a newly opened message from its first page', async () => {
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate', 'setTimeout', 'setInterval'] })
+        jest.setSystemTime(new Date(OPENED_AT))
         logic.actions.openPeek(MESSAGE)
+        jest.setSystemTime(new Date(LOGS_OPENED_AT))
         logic.actions.setPeekTab('logs')
         await expectLogic(logic).toFinishAllListeners()
         logic.actions.setLogsPage(2)
@@ -165,14 +173,13 @@ describe('messagingPeekLogic', () => {
         logic.actions.setPeekTab('logs')
         await expectLogic(logic).toFinishAllListeners()
 
-        expect(secondPage).toEqual(['person-20@example.com'])
+        expect(secondPage).toEqual(SENDS.slice(20).map((send) => send.recipient))
         expect(logRequests.map(({ workflowId, offset }) => [workflowId, offset])).toEqual([
             [FLOW_1, '0'],
             [FLOW_1, '20'],
             [FLOW_2, '0'],
         ])
-        expect(logRequests[0].until).toBeTruthy()
-        expect(logRequests[1].until).toEqual(logRequests[0].until)
+        expect([logRequests[0].until, logRequests[1].until]).toEqual([LOGS_OPENED_AT, LOGS_OPENED_AT])
     })
 
     it.each<[number, string]>([
@@ -213,21 +220,55 @@ describe('messagingPeekLogic', () => {
         expect([logic.values.message?.workflow_id, logic.values.logs]).toEqual([nextWorkflowId, null])
     })
 
-    it('loads the in-flight count only when the sender opens the Workflow tab', async () => {
+    it('loads the in-flight count once, and only when the sender opens the Workflow tab', async () => {
+        const { held, release } = heldResponse()
+        useMocks({
+            get: {
+                '/api/projects/:team_id/hog_flows/:id/in_flight/': async () => {
+                    inFlightRequests += 1
+                    await held
+                    return [200, IN_FLIGHT]
+                },
+            },
+        })
         logic.actions.openPeek(MESSAGE)
         await expectLogic(logic).toFinishAllListeners()
         const onOpen = inFlightRequests
         logic.actions.setPeekTab('workflow')
+        await waitFor(() => expect(inFlightRequests).toBe(1))
+        logic.actions.setPeekTab('audience')
+        logic.actions.setPeekTab('workflow')
+        release()
         await expectLogic(logic).toFinishAllListeners()
 
-        expect([onOpen, inFlightRequests, logic.values.inFlight]).toEqual([0, 1, { count: 0 }])
+        expect([onOpen, inFlightRequests, logic.values.inFlight]).toEqual([0, 1, IN_FLIGHT])
     })
 
-    it('stays on the overview when the sender closed the peek before a duplicate finished', async () => {
+    it.each<[string, string, () => void]>([
+        [
+            'opened another message',
+            '/messaging',
+            () => {
+                logic.actions.closePeek()
+                logic.actions.openPeek({ ...MESSAGE, workflow_id: FLOW_2 })
+            },
+        ],
+        [
+            'left for the editor',
+            `/workflows/${FLOW_1}/workflow`,
+            () => {
+                router.actions.push(`/workflows/${FLOW_1}/workflow`)
+                logic.unmount()
+                logic.mount()
+            },
+        ],
+    ])('stays where the sender went when they %s before a duplicate finished', async (_, path, leave) => {
         const { held, release } = heldResponse()
+        let creates = 0
         useMocks({
             post: {
                 '/api/projects/:team_id/hog_flows/': async () => {
+                    creates += 1
                     await held
                     return [201, { id: FLOW_COPY, name: 'Welcome (copy)' }]
                 },
@@ -238,24 +279,21 @@ describe('messagingPeekLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         logic.actions.duplicateMessage()
-        logic.actions.closePeek()
-        logic.actions.openPeek({ ...MESSAGE, workflow_id: FLOW_2 })
+        await waitFor(() => expect(creates).toBe(1))
+        leave()
         release()
         await expectLogic(logic).toFinishAllListeners()
 
-        expect([router.values.location.pathname.includes(FLOW_COPY), logic.values.message?.workflow_id]).toEqual([
-            false,
-            FLOW_2,
-        ])
+        expect(router.values.location.pathname).toMatch(new RegExp(`${path}$`))
     })
 
     it('makes one copy when the sender reopens a message whose copy is still being made', async () => {
         const { held, release } = heldResponse()
-        let creates = 0
+        const copies: { name: string; status: string }[] = []
         useMocks({
             post: {
-                '/api/projects/:team_id/hog_flows/': async () => {
-                    creates += 1
+                '/api/projects/:team_id/hog_flows/': async ({ request }) => {
+                    copies.push((await request.json()) as { name: string; status: string })
                     await held
                     return [201, { id: FLOW_COPY, name: 'Welcome (copy)' }]
                 },
@@ -273,6 +311,10 @@ describe('messagingPeekLogic', () => {
         release()
         await expectLogic(logic).toFinishAllListeners()
 
-        expect([creates, busyWhilePending, logic.values.duplicatingId]).toEqual([1, FLOW_1, null])
+        expect([copies, busyWhilePending, logic.values.duplicatingId]).toEqual([
+            [expect.objectContaining({ name: 'Welcome (copy)', status: 'draft' })],
+            FLOW_1,
+            null,
+        ])
     })
 })

@@ -110,7 +110,8 @@ const COLUMNS: LemonTableColumns<MessagingMessageApi> = [
     {
         title: 'Bounce',
         key: 'bounce',
-        tooltip: 'Emails that bounced, per email sent. For push only messages, sends with no eligible device.',
+        tooltip:
+            'Emails that bounced, per email sent. For push only messages, sends with no eligible device. The trend line shows bounces per send.',
         render: (_, message) => {
             const pushOnly = !message.channels.includes('email')
             return (
@@ -125,7 +126,7 @@ const COLUMNS: LemonTableColumns<MessagingMessageApi> = [
     {
         title: 'Open rate',
         key: 'open',
-        tooltip: 'Email opens per email delivered, plus push opens per push sent.',
+        tooltip: 'Email opens per email delivered, plus push opens per push sent. The trend line shows opens per send.',
         render: (_, message) => (
             <MessagingMetricCell
                 value={rateText(openRate(message.counts))}
@@ -136,7 +137,7 @@ const COLUMNS: LemonTableColumns<MessagingMessageApi> = [
     {
         title: 'Click rate',
         key: 'click',
-        tooltip: 'Email link clicks per email delivered.',
+        tooltip: 'Email link clicks per email delivered. The trend line shows clicks per send.',
         render: (_, message) => (
             <MessagingMetricCell
                 value={rateText(clickRate(message.counts))}
