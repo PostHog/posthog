@@ -176,13 +176,16 @@ def source_supports_column_selection(source_type: str) -> bool:
 
 
 def source_supports_row_filters(source_type: str) -> bool:
+    """Every registered source supports row filters via source pushdown or PipelineV3 filtering.
+
+    Direct-query sources and CDC schemas stay excluded via `unsupported_row_filter_reason`.
+    """
     try:
-        source = SourceRegistry.get_source(source_type)
+        SourceRegistry.get_source(source_type)
     except Exception as e:
         capture_exception(e)
         return False
-    # `bool()` guards against test mocks whose attribute access returns a Mock — orjson can't serialize.
-    return bool(source.supports_row_filters)
+    return True
 
 
 ON_DEMAND_SYNC_ERROR = "This table syncs only when its data changes, so its sync schedule can't be turned on."
@@ -368,17 +371,49 @@ def xmin_unavailable_errors(
 
 
 def source_row_filter_columns(source_type: str, schema_name: str) -> tuple[Any, ...] | None:
-    """The columns a row filter on this schema may use, or None when any column of the table may.
+    """Columns pushed down to the source for this schema.
 
-    Each column has `name`, `data_type` and `operators`. The class stays inside the sources
-    package, so this layer does not name it.
+    Returns `None` when every filter pushes down to the source query (SQL sources, ClickHouse),
+    a non-empty tuple when only those `(column, operator)` pairs push down, or an empty tuple
+    when no filters push down and all filters run in `PipelineV3` after extraction.
     """
     try:
         source = SourceRegistry.get_source(source_type)
     except Exception as e:
         capture_exception(e)
-        return None
+        return ()
+    if not bool(source.supports_row_filters):
+        return ()
     return source.row_filter_columns_for_schema(schema_name)
+
+
+def _source_has_managed_hogql_schema(source_type: str) -> bool:
+    try:
+        source = SourceRegistry.get_source(source_type)
+    except Exception:
+        return False
+    return bool(source.has_managed_hogql_schema)
+
+
+def _effective_row_filter_metadata(instance: ExternalDataSchema) -> dict[str, Any] | None:
+    """Column metadata for validating row filters on `instance`.
+
+    SQL sources require exact upstream metadata from `schema_metadata`. Non-SQL sources fall back
+    to raw synced table columns until the next sync writes observed Arrow metadata into
+    `schema_metadata`.
+    """
+    metadata = instance.schema_metadata
+    if isinstance(metadata, dict) and isinstance(metadata.get("columns"), list) and metadata["columns"]:
+        return metadata
+    try:
+        source = SourceRegistry.get_source(instance.source.source_type)
+    except Exception:
+        return metadata
+    if not source.supports_column_selection and instance.table is not None:
+        raw_columns = instance.table.get_user_facing_columns(raw_names=True)
+        if raw_columns:
+            return {"columns": raw_columns}
+    return metadata
 
 
 def source_requires_exact_column_metadata(source_type: str) -> bool:
@@ -1249,20 +1284,23 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         required=False,
         allow_null=True,
         help_text=(
-            "Predicates ANDed onto the source query so only matching rows sync. Each is "
+            "Predicates ANDed together so only matching rows sync. Each is "
             "`{column, operator, value}`; `null`/empty (default) syncs all rows. The operator "
             'must be one of `> >= < <= = != IN "NOT IN"` and the value must match the column\'s '
             "type (for `IN`/`NOT IN`, a comma-separated list like `1, 2, 3` or `'a','b'`). "
-            "Applied on the next sync — not retroactive to already-synced rows."
+            "Matching source-supported filters push down to the source query or API; other filters "
+            "run in the sync pipeline after extraction. Applied on the next sync, not retroactive to "
+            "already-synced rows."
         ),
     )
     row_filter_columns = serializers.SerializerMethodField(
         read_only=True,
         help_text=(
-            "Columns a row filter on this schema may use, with the operators each accepts. `null` means "
-            "any column in `available_columns` with any operator, which is the case for SQL sources. "
-            "A list means the source can filter on these columns only; an empty list means this "
-            "schema accepts no row filter."
+            "Columns and operators pushed down to the source for this schema. `null` means every "
+            "filter on any column in `available_columns` pushes down to the source query. A non-empty "
+            "list means only those `(column, operator)` pairs push down and other filters on "
+            "`available_columns` run in the sync pipeline after extraction. An empty list means no "
+            "filters push down and all filters run in the sync pipeline after extraction."
         ),
     )
     api_version = serializers.CharField(
@@ -1285,8 +1323,14 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
     available_columns = serializers.SerializerMethodField(
         read_only=True,
         help_text="Column metadata (name, data type, nullable) for this schema. For SQL sources this is the "
-        "source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back "
-        "to the synced table's columns. Empty only before the first successful sync/refresh.",
+        "source-side schema discovered via `refresh_schemas`; for managed-schema sources (and once synced) "
+        "it uses the synced table's visible columns so Descriptions keep matching annotations. Empty only "
+        "before the first successful sync/refresh.",
+    )
+    row_filter_available_columns = serializers.SerializerMethodField(
+        read_only=True,
+        help_text="Raw column metadata for row filtering when a managed-schema source renames columns in "
+        "HogQL. Null when `available_columns` already uses raw column names.",
     )
     source_column_metadata_available = serializers.SerializerMethodField(
         read_only=True,
@@ -1367,6 +1411,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "row_filters",
             "row_filter_columns",
             "available_columns",
+            "row_filter_available_columns",
             "source_column_metadata_available",
             "history_table_name",
             "drop_history_table",
@@ -1396,6 +1441,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "description",
             "row_filter_columns",
             "available_columns",
+            "row_filter_available_columns",
             "source_column_metadata_available",
             "history_table_name",
             "registered_history_table_name",
@@ -1415,6 +1461,22 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         table = registered_history_table(schema)
         return table.name if table is not None else None
 
+    def _serialized_metadata_columns(self, schema: ExternalDataSchema) -> list[dict[str, Any]]:
+        metadata = schema.schema_metadata or {}
+        columns = metadata.get("columns") if isinstance(metadata, dict) else None
+        if not isinstance(columns, list):
+            return []
+        return [
+            {
+                "name": column["name"],
+                "data_type": column.get("data_type"),
+                "is_nullable": column.get("is_nullable"),
+                "sensitivity": classify_column_sensitivity(column["name"], column.get("data_type")),
+            }
+            for column in columns
+            if isinstance(column, dict) and isinstance(column.get("name"), str)
+        ]
+
     @extend_schema_field(
         {
             "type": "array",
@@ -1431,30 +1493,54 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         }
     )
     def get_available_columns(self, schema: ExternalDataSchema) -> list[dict[str, Any]]:
-        metadata = schema.schema_metadata or {}
-        columns = metadata.get("columns") if isinstance(metadata, dict) else None
-        if isinstance(columns, list):
-            sql_columns = [
-                {
-                    "name": column["name"],
-                    "data_type": column.get("data_type"),
-                    "is_nullable": column.get("is_nullable"),
-                    "sensitivity": classify_column_sensitivity(column["name"], column.get("data_type")),
-                }
-                for column in columns
-                if isinstance(column, dict) and isinstance(column.get("name"), str)
+        table = schema.table
+        # Managed-schema sources (Stripe/Paddle/Zendesk) rename columns in HogQL (e.g. `created` -> `created_at`).
+        # Keep `available_columns` keyed by HogQL-visible names once synced so column descriptions stay matched;
+        # raw filter names are exposed via `row_filter_available_columns`.
+        if table is not None and _source_has_managed_hogql_schema(schema.source.source_type):
+            return [
+                {**column, "sensitivity": classify_column_sensitivity(column["name"], column.get("data_type"))}
+                for column in table.get_user_facing_columns()
             ]
-            if sql_columns:
-                return sql_columns
+        metadata_columns = self._serialized_metadata_columns(schema)
+        if metadata_columns:
+            return metadata_columns
         # `schema_metadata` is only written on source creation and explicit schema reload
         # (`refresh_schemas`) — never by background schema discovery or the data sync, and never for
         # non-SQL sources. So it's empty for non-SQL sources and for SQL schemas discovered/added later
         # or not yet reloaded. Fall back to the synced table's universal column store so the Descriptions
         # UI can still list columns (and surface their existing annotations) and let users edit them.
-        table = schema.table
         return [
             {**column, "sensitivity": classify_column_sensitivity(column["name"], column.get("data_type"))}
             for column in (table.get_user_facing_columns() if table is not None else [])
+        ]
+
+    @extend_schema_field(
+        {
+            "type": "array",
+            "nullable": True,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "data_type": {"type": "string"},
+                    "is_nullable": {"type": "boolean"},
+                    "sensitivity": SENSITIVITY_SCHEMA,
+                },
+                "required": ["name"],
+            },
+        }
+    )
+    def get_row_filter_available_columns(self, schema: ExternalDataSchema) -> list[dict[str, Any]] | None:
+        if not _source_has_managed_hogql_schema(schema.source.source_type):
+            return None
+        metadata_columns = self._serialized_metadata_columns(schema)
+        if metadata_columns:
+            return metadata_columns
+        table = schema.table
+        return [
+            {**column, "sensitivity": classify_column_sensitivity(column["name"], column.get("data_type"))}
+            for column in (table.get_user_facing_columns(raw_names=True) if table is not None else [])
         ]
 
     def get_source_column_metadata_available(self, schema: ExternalDataSchema) -> bool:
@@ -1880,8 +1966,6 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
 
         # Validate against the schema's columns; raw filters are persisted as-is and re-coerced at sync time.
         if "row_filters" in validated_data and validated_data["row_filters"] is not None:
-            # Only sources that push filters into their query (SQL WHERE) can honor them — a
-            # saved-but-ignored filter would silently sync unfiltered rows.
             if not source_supports_row_filters(instance.source.source_type):
                 raise ValidationError("Row filters are not supported for this source type.")
             incoming_sync_type = data.get("sync_type")
@@ -1895,7 +1979,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             try:
                 validate_and_coerce_row_filters(
                     validated_data["row_filters"],
-                    instance.schema_metadata,
+                    _effective_row_filter_metadata(instance),
                     source_row_filter_columns(instance.source.source_type, instance.name),
                 )
             except RowFilterValidationError as e:

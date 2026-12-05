@@ -1238,7 +1238,8 @@ class ExternalDataSchema(  # nosemgrep: semgrep.rules.security.prefer-uuid7-djan
 
         `owner_run_uuid` is the run whose queue rows the value describes, for finalizing a later
         zero-batch continuation. It defaults to `run_uuid`, the common case of an attempt that just
-        queued the batch the value describes.
+        queued the batch the value describes. An empty string (`""`) marks a batchless checkpoint
+        from an attempt that filtered out every row before queuing any batch.
         """
         self._stage_cursor_values(
             run_uuid,
@@ -1716,7 +1717,8 @@ def staged_handoff_resume_point(config: dict[str, Any], workflow_run_id: str | N
     staged the entry: an attempt that only inherited the value, without queuing a batch of its own
     yet, stages it under its own `run_uuid` for parking purposes but records the earlier run as the
     owner. A caller that finalizes a zero-batch continuation needs the owner, since that is the run
-    whose queue rows still need the final marker.
+    whose queue rows still need the final marker. When the checkpoint came from a batchless attempt
+    that filtered every row before queuing any batch, the returned owner is `""`.
     """
     if not workflow_run_id:
         return None
@@ -1727,7 +1729,8 @@ def staged_handoff_resume_point(config: dict[str, Any], workflow_run_id: str | N
             newest, newest_attempt = staged, attempt
     if newest is None:
         return None
-    owner_run_uuid = newest.get(STAGED_RESUME_OWNER_KEY) or newest["run_uuid"]
+    raw_owner = newest.get(STAGED_RESUME_OWNER_KEY)
+    owner_run_uuid = "" if raw_owner == "" else (raw_owner or newest["run_uuid"])
     return owner_run_uuid, newest.get(STAGED_RESUME_VALUE_KEY)
 
 

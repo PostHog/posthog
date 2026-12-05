@@ -504,6 +504,26 @@ export const ExternalDataSchemaApiAvailableColumnsItemSensitivity = {
     CardNumber: 'card_number',
 } as const
 
+/**
+ * The kind of personal or secret data the column's name and type suggest, or null.
+ * @nullable
+ */
+export type ExternalDataSchemaApiRowFilterAvailableColumnsItemSensitivity =
+    | (typeof ExternalDataSchemaApiRowFilterAvailableColumnsItemSensitivity)[keyof typeof ExternalDataSchemaApiRowFilterAvailableColumnsItemSensitivity]
+    | null
+
+export const ExternalDataSchemaApiRowFilterAvailableColumnsItemSensitivity = {
+    Email: 'email',
+    Phone: 'phone',
+    Name: 'name',
+    Address: 'address',
+    DateOfBirth: 'date_of_birth',
+    IpAddress: 'ip_address',
+    Token: 'token',
+    Secret: 'secret',
+    CardNumber: 'card_number',
+} as const
+
 export interface ExternalDataSourceApiVersionDeprecationApi {
     /** The deprecated vendor API version this source is pinned to. */
     version: string
@@ -538,6 +558,17 @@ export type ExternalDataSchemaApiAvailableColumnsItem = {
      * @nullable
      */
     sensitivity?: ExternalDataSchemaApiAvailableColumnsItemSensitivity
+}
+
+export type ExternalDataSchemaApiRowFilterAvailableColumnsItem = {
+    name: string
+    data_type?: string
+    is_nullable?: boolean
+    /**
+     * The kind of personal or secret data the column's name and type suggest, or null.
+     * @nullable
+     */
+    sensitivity?: ExternalDataSchemaApiRowFilterAvailableColumnsItemSensitivity
 }
 
 /**
@@ -702,17 +733,22 @@ export interface ExternalDataSchemaApi {
      */
     masked_columns?: string[] | null
     /**
-     * Predicates ANDed onto the source query so only matching rows sync. Each is `{column, operator, value}`; `null`/empty (default) syncs all rows. The operator must be one of `> >= < <= = != IN "NOT IN"` and the value must match the column's type (for `IN`/`NOT IN`, a comma-separated list like `1, 2, 3` or `'a','b'`). Applied on the next sync — not retroactive to already-synced rows.
+     * Predicates ANDed together so only matching rows sync. Each is `{column, operator, value}`; `null`/empty (default) syncs all rows. The operator must be one of `> >= < <= = != IN "NOT IN"` and the value must match the column's type (for `IN`/`NOT IN`, a comma-separated list like `1, 2, 3` or `'a','b'`). Matching source-supported filters push down to the source query or API; other filters run in the sync pipeline after extraction. Applied on the next sync, not retroactive to already-synced rows.
      * @nullable
      */
     row_filters?: ExternalDataSchemaApiRowFiltersItem[] | null
     /**
-     * Columns a row filter on this schema may use, with the operators each accepts. `null` means any column in `available_columns` with any operator, which is the case for SQL sources. A list means the source can filter on these columns only; an empty list means this schema accepts no row filter.
+     * Columns and operators pushed down to the source for this schema. `null` means every filter on any column in `available_columns` pushes down to the source query. A non-empty list means only those `(column, operator)` pairs push down and other filters on `available_columns` run in the sync pipeline after extraction. An empty list means no filters push down and all filters run in the sync pipeline after extraction.
      * @nullable
      */
     readonly row_filter_columns: readonly RowFilterColumnApi[] | null
-    /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back to the synced table's columns. Empty only before the first successful sync/refresh. */
+    /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for managed-schema sources (and once synced) it uses the synced table's visible columns so Descriptions keep matching annotations. Empty only before the first successful sync/refresh. */
     readonly available_columns: readonly ExternalDataSchemaApiAvailableColumnsItem[]
+    /**
+     * Raw column metadata for row filtering when a managed-schema source renames columns in HogQL. Null when `available_columns` already uses raw column names.
+     * @nullable
+     */
+    readonly row_filter_available_columns: readonly ExternalDataSchemaApiRowFilterAvailableColumnsItem[] | null
     /** Whether exact source-side column metadata is available for safe source-query projection. */
     readonly source_column_metadata_available: boolean
     /**
@@ -798,6 +834,37 @@ export type PatchedExternalDataSchemaApiAvailableColumnsItem = {
      * @nullable
      */
     sensitivity?: PatchedExternalDataSchemaApiAvailableColumnsItemSensitivity
+}
+
+/**
+ * The kind of personal or secret data the column's name and type suggest, or null.
+ * @nullable
+ */
+export type PatchedExternalDataSchemaApiRowFilterAvailableColumnsItemSensitivity =
+    | (typeof PatchedExternalDataSchemaApiRowFilterAvailableColumnsItemSensitivity)[keyof typeof PatchedExternalDataSchemaApiRowFilterAvailableColumnsItemSensitivity]
+    | null
+
+export const PatchedExternalDataSchemaApiRowFilterAvailableColumnsItemSensitivity = {
+    Email: 'email',
+    Phone: 'phone',
+    Name: 'name',
+    Address: 'address',
+    DateOfBirth: 'date_of_birth',
+    IpAddress: 'ip_address',
+    Token: 'token',
+    Secret: 'secret',
+    CardNumber: 'card_number',
+} as const
+
+export type PatchedExternalDataSchemaApiRowFilterAvailableColumnsItem = {
+    name: string
+    data_type?: string
+    is_nullable?: boolean
+    /**
+     * The kind of personal or secret data the column's name and type suggest, or null.
+     * @nullable
+     */
+    sensitivity?: PatchedExternalDataSchemaApiRowFilterAvailableColumnsItemSensitivity
 }
 
 /**
@@ -962,17 +1029,22 @@ export interface PatchedExternalDataSchemaApi {
      */
     masked_columns?: string[] | null
     /**
-     * Predicates ANDed onto the source query so only matching rows sync. Each is `{column, operator, value}`; `null`/empty (default) syncs all rows. The operator must be one of `> >= < <= = != IN "NOT IN"` and the value must match the column's type (for `IN`/`NOT IN`, a comma-separated list like `1, 2, 3` or `'a','b'`). Applied on the next sync — not retroactive to already-synced rows.
+     * Predicates ANDed together so only matching rows sync. Each is `{column, operator, value}`; `null`/empty (default) syncs all rows. The operator must be one of `> >= < <= = != IN "NOT IN"` and the value must match the column's type (for `IN`/`NOT IN`, a comma-separated list like `1, 2, 3` or `'a','b'`). Matching source-supported filters push down to the source query or API; other filters run in the sync pipeline after extraction. Applied on the next sync, not retroactive to already-synced rows.
      * @nullable
      */
     row_filters?: PatchedExternalDataSchemaApiRowFiltersItem[] | null
     /**
-     * Columns a row filter on this schema may use, with the operators each accepts. `null` means any column in `available_columns` with any operator, which is the case for SQL sources. A list means the source can filter on these columns only; an empty list means this schema accepts no row filter.
+     * Columns and operators pushed down to the source for this schema. `null` means every filter on any column in `available_columns` pushes down to the source query. A non-empty list means only those `(column, operator)` pairs push down and other filters on `available_columns` run in the sync pipeline after extraction. An empty list means no filters push down and all filters run in the sync pipeline after extraction.
      * @nullable
      */
     readonly row_filter_columns?: readonly RowFilterColumnApi[] | null
-    /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back to the synced table's columns. Empty only before the first successful sync/refresh. */
+    /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for managed-schema sources (and once synced) it uses the synced table's visible columns so Descriptions keep matching annotations. Empty only before the first successful sync/refresh. */
     readonly available_columns?: readonly PatchedExternalDataSchemaApiAvailableColumnsItem[]
+    /**
+     * Raw column metadata for row filtering when a managed-schema source renames columns in HogQL. Null when `available_columns` already uses raw column names.
+     * @nullable
+     */
+    readonly row_filter_available_columns?: readonly PatchedExternalDataSchemaApiRowFilterAvailableColumnsItem[] | null
     /** Whether exact source-side column metadata is available for safe source-query projection. */
     readonly source_column_metadata_available?: boolean
     /**

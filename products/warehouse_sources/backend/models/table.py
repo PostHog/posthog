@@ -683,7 +683,7 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
             return HIDDEN_COLUMNS | HISTORY_HIDDEN_COLUMNS
         return HIDDEN_COLUMNS
 
-    def get_user_facing_columns(self) -> list[dict[str, Any]]:
+    def get_user_facing_columns(self, *, raw_names: bool = False) -> list[dict[str, Any]]:
         """Synced columns as `[{name, data_type, is_nullable}]`, skipping internal plumbing columns.
 
         Reads the universal `columns` store (populated after every sync for every source type), so it
@@ -693,11 +693,13 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
 
         Curated sources (Stripe, etc.) rename or wrap some raw columns when exposing them via HogQL
         (`created` -> `created_at`, `customer` -> `customer_id`), so `name` is the HogQL-visible name
-        callers surface to users and the AI agent — not the raw synced column. To recover the raw ->
-        visible mapping (e.g. to match canonical descriptions keyed by raw name), call
+        callers surface to users and the AI agent — not the raw synced column. Pass `raw_names=True`
+        to keep the raw synced column names (for pipeline row-filter validation before observed
+        `schema_metadata` exists). To recover the raw -> visible mapping (e.g. to match canonical
+        descriptions keyed by raw name), call
         `get_hogql_column_name_mapping(self.table_name_without_prefix())` directly.
         """
-        hogql_by_raw = get_hogql_column_name_mapping(self.table_name_without_prefix())
+        hogql_by_raw = {} if raw_names else get_hogql_column_name_mapping(self.table_name_without_prefix())
         hidden = self.hidden_columns()
         result: list[dict[str, Any]] = []
         for name, definition in (self.columns or {}).items():

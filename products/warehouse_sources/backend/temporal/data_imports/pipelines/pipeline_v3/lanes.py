@@ -13,6 +13,7 @@ single-table runs the loader already knows how to finish.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 import pyarrow as pa
@@ -46,6 +47,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.cursor import SourceCursorManager
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.resumable import ResumableSourceManager
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.predicates import ValidatedRowFilter
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import (
     OutputLane,
     ResumableData,
@@ -109,6 +111,7 @@ class LanedPipelineV3(PipelineV3[ResumableData]):
         ride_out: RideOutConfig | None = None,
         progress: DurableProgress | None = None,
         shutdown_grace_seconds: float = 0.0,
+        pipeline_row_filters: Sequence[ValidatedRowFilter] = (),
     ) -> None:
         if not source_response.lanes:
             raise ValueError(f"{source_response.name} declares no lanes; run it on PipelineV3")
@@ -133,6 +136,7 @@ class LanedPipelineV3(PipelineV3[ResumableData]):
             ride_out=ride_out,
             progress=progress,
             shutdown_grace_seconds=shutdown_grace_seconds,
+            pipeline_row_filters=pipeline_row_filters,
         )
 
         # The base built the first lane; it shares the base's batch list so the two never disagree.

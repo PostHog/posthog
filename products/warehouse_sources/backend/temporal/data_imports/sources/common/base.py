@@ -292,9 +292,8 @@ class _BaseSource(ABC, Generic[ConfigType]):
     # captures the observed columns into `schema_metadata` after the first sync.
     supports_column_selection: bool = False
 
-    # `True` only for sources that push `row_filters` into their query (SQL WHERE).
-    # Sources without pushdown must reject filters — a saved-but-ignored filter would
-    # silently sync unfiltered rows.
+    # `True` for sources that push matching `row_filters` into their query or vendor API request.
+    # Sources left `False` still accept row filters and evaluate them in `PipelineV3` after extraction.
     supports_row_filters: bool = False
 
     # `True` only for sources whose discovery reads primary keys off the table itself, so an
@@ -388,10 +387,11 @@ class _BaseSource(ABC, Generic[ConfigType]):
         return self.history_lookback
 
     def row_filter_columns_for_schema(self, schema_name: str) -> tuple["RowFilterColumn", ...] | None:
-        """The columns a row filter on one schema may use, or None for every column of the table.
+        """Pushdown columns and operators for one schema, or None when every filter pushes down.
 
-        Override in a source whose API filters on a fixed set of fields. An empty tuple means the
-        schema accepts no row filter. Only read when `supports_row_filters` is True.
+        Override in a source whose API pushes down a fixed set of fields. An empty tuple means the
+        schema pushes no filters and runs them in `PipelineV3` instead. Only read when
+        `supports_row_filters` is True.
         """
         return None
 

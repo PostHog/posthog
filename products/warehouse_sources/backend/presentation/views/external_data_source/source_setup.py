@@ -2139,17 +2139,6 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                 schema_metadata = {**schema_metadata, **source_schema.schema_metadata}
 
             if row_filters is not None:
-                # Only sources that push filters into their query (SQL WHERE) can honor them — a
-                # saved-but-ignored filter would silently sync unfiltered rows.
-                if not source.supports_row_filters:
-                    self._delete_new_source(new_source_model, cdc_adapter if cdc_enabled else None)
-                    return Response(
-                        status=status.HTTP_400_BAD_REQUEST,
-                        data={
-                            "message": f"Row filter not allowed for schema '{schema_name}': "
-                            "row filters are not supported for this source type."
-                        },
-                    )
                 if reason := unsupported_row_filter_reason(
                     is_direct_query=new_source_model.is_direct_query, is_cdc=sync_type == "cdc"
                 ):
@@ -2158,10 +2147,11 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                         status=status.HTTP_400_BAD_REQUEST,
                         data={"message": f"Row filter not allowed for schema '{schema_name}': {reason}"},
                     )
+                pushdown_columns = (
+                    source.row_filter_columns_for_schema(schema_name) if bool(source.supports_row_filters) else ()
+                )
                 try:
-                    validate_and_coerce_row_filters(
-                        row_filters, schema_metadata, source.row_filter_columns_for_schema(schema_name)
-                    )
+                    validate_and_coerce_row_filters(row_filters, schema_metadata, pushdown_columns)
                 except RowFilterValidationError as e:
                     self._delete_new_source(new_source_model, cdc_adapter if cdc_enabled else None)
                     return Response(
