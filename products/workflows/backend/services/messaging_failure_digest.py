@@ -4,7 +4,7 @@ from urllib.parse import urlencode
 from uuid import UUID
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 import structlog
@@ -74,15 +74,22 @@ def _digest_email(user_id: int, entries: list[MessagingFailureDigestEntry], clai
     return message
 
 
+def _user_entries(user_id: int, entry_ids: list[UUID]) -> QuerySet[MessagingFailureDigestEntry]:
+    # nosemgrep: idor-lookup-without-team -- cross-project per-user digest; ids were locked for this user_id.
+    return MessagingFailureDigestEntry.objects.unscoped().filter(user_id=user_id, id__in=entry_ids)
+
+
 def _queue(message: EmailMessage, user_id: int, entry_ids: list[UUID], claimed_at: datetime) -> None:
     try:
         message.send()
     except Exception:
-        MessagingFailureDigestEntry.objects.unscoped().filter(
-            user_id=user_id, id__in=entry_ids, sent_at=claimed_at
-        ).update(sent_at=None)
+        _user_entries(user_id, entry_ids).filter(sent_at=claimed_at).update(sent_at=None)
         capture_exception()
         logger.exception("messaging_failure_digest_queue_failed", user_id=user_id)
+    else:
+        _user_entries(user_id, entry_ids).filter(sent_at=claimed_at).update(
+            resource_name="", fix_url="", failed=None, total=None
+        )
 
 
 def _send_for_user(user_id: int, due: Q, now: datetime) -> bool:
@@ -105,11 +112,9 @@ def _send_for_user(user_id: int, due: Q, now: datetime) -> bool:
         entry_ids = [entry.id for entry in entries]
         message = _digest_email(user_id, entries, claim_day)
         if message is None:
-            MessagingFailureDigestEntry.objects.unscoped().filter(user_id=user_id, id__in=entry_ids).delete()
+            _user_entries(user_id, entry_ids).delete()
             return False
-        MessagingFailureDigestEntry.objects.unscoped().filter(user_id=user_id, id__in=entry_ids).update(
-            sent_at=claimed_at
-        )
+        _user_entries(user_id, entry_ids).update(sent_at=claimed_at)
         transaction.on_commit(partial(_queue, message, user_id, entry_ids, claimed_at))
         return True
 

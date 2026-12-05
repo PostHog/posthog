@@ -2,13 +2,20 @@ import re
 from collections.abc import Mapping
 from typing import Any, cast
 
+from django.db.models import Q
+
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.request import Request
 
-from posthog.models import User
+from posthog.models import Team, User
 from posthog.models.organization_notification_lock import GovernedSetting, notification_locks_for_users
 from posthog.models.user import Notifications
-from posthog.permissions import check_team_within_credential_scope
+from posthog.permissions import (
+    credential_admits_team,
+    get_personal_api_key_blocked_organization_ids,
+    get_request_reachable_organization_ids,
+)
 
 from products.notifications.backend.facade.api import NotificationType
 
@@ -76,7 +83,7 @@ def _validate_team_ids(incoming: dict, merged: dict) -> None:
     for team_id in incoming:
         if not isinstance(team_id, str) or not _PROJECT_ID_PATTERN.fullmatch(team_id):
             raise serializers.ValidationError(
-                f"messaging_failures_disabled keys must be project ids, got {team_id!r}", code="invalid_input"
+                f"messaging_failures_disabled keys must be project or team ids, got {team_id!r}", code="invalid_input"
             )
     for team_id in [team_id for team_id, muted in merged.items() if not muted]:
         del merged[team_id]
@@ -94,6 +101,14 @@ _DICT_KEY_VALIDATORS = {
 }
 
 
+def _changed_numeric_ids(stored: Mapping[str, object], incoming: Mapping[str, object]) -> set[int]:
+    return {
+        int(team_id)
+        for team_id, muted in incoming.items()
+        if stored.get(team_id) != muted and _PROJECT_ID_PATTERN.fullmatch(str(team_id))
+    }
+
+
 def _reject_projects_outside_the_credential(
     request: Request | None, incoming: Notifications, current: Notifications
 ) -> None:
@@ -101,13 +116,30 @@ def _reject_projects_outside_the_credential(
         return
     stored_bells: dict = (current.get("realtime_notifications_disabled") or {}).get(_WORKFLOW_FAILING_BELL) or {}
     incoming_bells: dict = (incoming.get("realtime_notifications_disabled") or {}).get(_WORKFLOW_FAILING_BELL) or {}
-    for stored, changes in (
-        (current.get("messaging_failures_disabled") or {}, incoming.get("messaging_failures_disabled") or {}),
-        (stored_bells, incoming_bells),
-    ):
-        for team_id, muted in changes.items():
-            if stored.get(team_id) != muted and _PROJECT_ID_PATTERN.fullmatch(str(team_id)):
-                check_team_within_credential_scope(request, int(team_id))
+    changed_email_ids = _changed_numeric_ids(
+        current.get("messaging_failures_disabled") or {}, incoming.get("messaging_failures_disabled") or {}
+    )
+    changed_ids = changed_email_ids | _changed_numeric_ids(stored_bells, incoming_bells)
+    if not changed_ids:
+        return
+    check_scope = get_request_reachable_organization_ids(request) is not None
+    blocked_orgs = get_personal_api_key_blocked_organization_ids(request)
+    if not check_scope and not blocked_orgs:
+        return
+    rows = list(
+        Team.objects.filter(Q(id__in=changed_ids) | Q(project_id__in=changed_email_ids)).values_list(
+            "id", "project_id", "organization_id"
+        )
+    )
+    orgs_by_team = {team_id: org_id for team_id, _, org_id in rows}
+    required_teams = {(team_id, orgs_by_team.get(team_id)) for team_id in changed_ids} | {
+        (team_id, org_id) for team_id, project_id, org_id in rows if project_id in changed_email_ids
+    }
+    for team_id, organization_id in required_teams:
+        if check_scope and not credential_admits_team(request, team_id, organization_id):
+            raise PermissionDenied("This token cannot access your current project.")
+        if organization_id in blocked_orgs:
+            raise PermissionDenied("Personal API keys are disabled for members in this organization.")
 
 
 def validate_notification_settings(
