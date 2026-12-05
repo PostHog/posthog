@@ -3057,7 +3057,7 @@ Note: Full OpenAPI 3 spec (2 MB, 541 paths) is served unauthenticated at api.cha
 
 ## ChartMogul — gaps
 
-Today (14): `activities`, `contacts`, `customer_subscriptions`, `customers`, `data_sources`, `invoices`, `metrics`, `metrics_mrr`, `opportunities`, `plan_group_plans`, `plan_groups`, `plans`, `subscription_events`, `tasks`
+Today (15): `activities`, `contacts`, `customer_notes`, `customer_subscriptions`, `customers`, `data_sources`, `invoices`, `metrics`, `metrics_mrr`, `opportunities`, `plan_group_plans`, `plan_groups`, `plans`, `subscription_events`, `tasks`
 
 Diffed against: <https://dev.chartmogul.com/sitemap.xml>
 
@@ -3069,9 +3069,9 @@ Diffed against: <https://dev.chartmogul.com/sitemap.xml>
 - [x] `/v1/plan_groups/{plan_group_uuid}/plans` — lookup mapping the already-synced plans to the already-synced plan_groups (medium)
 - ~~`/v1/customers/{customer_uuid}/attributes (custom attributes and tags)` — the segmentation dimensions customers are actually sliced by (medium)~~ — skipped: every `/v1/customers` list entry already carries the same `tags`, `stripe` and `custom` objects under `attributes`, so the `customers` table holds them without one request per customer
 - [x] `/v1/tasks` — CRM tasks per customer for CS workload and follow-up analysis (medium)
-- [ ] `/v1/customer_notes (notes and call logs)` — logged calls and notes per customer, joinable to churn outcomes (low)
+- [x] `/v1/customer_notes (notes and call logs)` — logged calls and notes per customer, joinable to churn outcomes (low)
 
-Note: No machine-readable spec is published; I enumerated the full /reference/\* resource tree from the sitemap (182 URLs) and then fetched the individual reference pages to confirm the concrete api.chartmogul.com paths (e.g. /v1/subscription_events, /v1/opportunities, /v1/customers/{uuid}/subscriptions, /v1/plan_groups/{uuid}/plans). The entire ChartMogul CRM surface and every metrics endpoint were absent at audit time; opportunities, subscription events, customer subscriptions, the metrics timeseries, contacts, tasks and plan group plans are now synced, and notes remain.
+Note: No machine-readable spec is published; I enumerated the full /reference/\* resource tree from the sitemap (182 URLs) and then fetched the individual reference pages to confirm the concrete api.chartmogul.com paths (e.g. /v1/subscription_events, /v1/opportunities, /v1/customers/{uuid}/subscriptions, /v1/plan_groups/{uuid}/plans). The entire ChartMogul CRM surface and every metrics endpoint were absent at audit time; opportunities, subscription events, customer subscriptions, the metrics timeseries, contacts, tasks, plan group plans and notes are now synced.
 
 ## Chatwoot — gaps
 
@@ -4173,10 +4173,10 @@ Diffed against: <https://docs.cortex.io/llms.txt>
 - [x] `GET /api/v1/catalog/{tagOrId}/groups` — entity group membership junction - the tagging dimension most scorecard filters use (medium)
 - [x] `GET /api/v1/teams/relationships (team hierarchies)` — parent/child team edges; teams sync today with no hierarchy to roll up by (medium)
 - [ ] `Custom metrics data points (Eng Intelligence)` — per-entity time series for custom KPIs alongside scorecard scores (medium). Not buildable: the data points live at `/eng-intel/custom-metrics/{customMetricKey}/entity/{tagOrId}`, and no endpoint enumerates a workspace's custom metric keys — they are created in the UI — so there is no parent to fan out from, and the key would have to be user-supplied per workspace.
-- [ ] `GET /api/v1/catalog/{tagOrId}/packages` — package and library inventory per entity, for dependency and vulnerability rollups (medium)
-- [ ] `Audit logs (retrieve audit logs)` — who changed catalog, scorecards and settings over time (medium)
-- [ ] `GET /api/v1/catalog/{tagOrId}/custom-data` — per-entity custom key/value data - user-defined dimensions for slicing entities (medium)
-- [ ] `GET /api/v1/catalog/{tagOrId}/integrations/oncall/current` — on-call ownership per entity, needed to join incidents to responders (medium)
+- [x] `GET /api/v1/catalog/{tagOrId}/packages` — package and library inventory per entity, for dependency and vulnerability rollups (medium)
+- [x] `Audit logs (retrieve audit logs)` — who changed catalog, scorecards and settings over time (medium)
+- [x] `GET /api/v1/catalog/{tagOrId}/custom-data` — per-entity custom key/value data - user-defined dimensions for slicing entities (medium)
+- [x] `GET /api/v1/catalog/{tagOrId}/integrations/oncall/current` — on-call ownership per entity, needed to join incidents to responders (medium)
 
 Note: Cortex publishes an llms.txt index and every API page has a .md variant embedding the OpenAPI fragment (e.g. https://docs.cortex.io/api/readme/deploys.md); I read the operation lists from those. Catalog/scorecard coverage is good; the gaps are the per-entity event and inventory streams, which all require fanning out over the entities table by tagOrId.
 
@@ -4603,7 +4603,7 @@ Diffed against: <https://api.letsdeel.com/openapi/rest/definitions>
 - [x] `/it/clearance-requests` — device clearance requests raised by the organization (low)
 - [x] `/time-offs/policy` — organization time-off policies, the configuration behind time-off requests (medium)
 - [x] `/equity-awards` — equity awards granted by the organization (medium)
-- [ ] `/ats/hires` — ATS applications mapped to the HRIS profiles they were hired into; Beta-only (needs `X-Beta: true`), revisit once Deel promotes it to stable (low)
+- [ ] `/ats/hires` — ATS applications mapped to the HRIS profiles they were hired into; Beta-only (needs `X-Beta: true`), revisit once Deel promotes it to stable (low) Skipped: still beta in the spec (`X-Beta: true` required, stable planned for 2027-01-01).
 
 Note: The public spec is served from api.letsdeel.com (linked from developer.deel.com); it has hundreds of paths across ATS, EOR, payroll, HRIS, time tracking and IT modules, so the synced tables still cover a small slice.
 Sub-endpoints of the ticked lines that were deliberately not given their own table: `/contracts/{contract_id}/timesheets` returns the same rows as `/timesheets` filtered to one contract; `/time_offs/dailies` is a date-range query for holidays and work schedules with no row identity, whose absence dailies already arrive nested on `/time_offs` rows; and `/lookups/time-off-types` returns a bare array of enum strings with no object shape or row identity, and those same values already arrive on `/time_offs` rows.
@@ -4614,16 +4614,16 @@ The amendments line became two tables, `contract_amendments` (contractor and Glo
 
 ## Deepgram — gaps
 
-Today (11): `balances`, `billing_breakdown`, `billing_fields`, `invites`, `keys`, `members`, `models`, `projects`, `requests`, `usage_breakdown`, `usage_fields`
+Today (12): `balances`, `billing_breakdown`, `billing_fields`, `invites`, `keys`, `members`, `models`, `projects`, `purchases`, `requests`, `usage_breakdown`, `usage_fields`
 
 Diffed against: <https://developers.deepgram.com/openapi.json>
 
 - [x] `/v1/projects/{project_id}/usage (+ /usage/breakdown)` — the headline metric: transcription/TTS usage per project, sliced by model and feature (high)
 - [x] `/v1/projects/{project_id}/billing/breakdown` — spend broken down per project — pairs with balances to explain credit burn (high)
 - [x] `/v1/models and /v1/projects/{project_id}/models` — lookup table resolving the model IDs that appear on synced request rows (high)
-- [ ] `/v1/projects/{project_id}/purchases` — credit purchase transactions behind the balance (medium)
+- [x] `/v1/projects/{project_id}/purchases` — credit purchase transactions behind the balance (medium)
 - [x] `/v1/projects/{project_id}/usage/fields and /billing/fields` — the set of models, methods and features seen in a period — breakdown dimensions for usage (medium)
-- [ ] `/v1/projects/{project_id}/members/{member_id}/scopes` — membership permissions per project member (low)
+- [ ] `/v1/projects/{project_id}/members/{member_id}/scopes` — membership permissions per project member (low). Skipped: returns only the scopes array already included on each row of the members table.
 
 Note: The Management API is only ~28 GET operations; the missing pieces are almost entirely the usage/billing analytics half of it. Agent configuration endpoints (/agents, /agent-variables) were excluded as config. Of the ticked entries, `/v1/projects/{project_id}/usage` itself was left out: its response carries only the requested window and resolution, with no results payload, and the vendor points at `/usage/breakdown` for the numbers. `/v1/models` was covered by the project-scoped variant, which returns the same models plus the project's non-public ones.
 
@@ -5557,10 +5557,10 @@ Diffed against: <https://ezo.io/ezofficeinventory/developers/>
 - [ ] `GET /task_types.api` — work order type lookup, the primary breakdown dimension for work orders (medium). Not added: v2 has no task types resource and the v1 docs give no response envelope. Each `work_orders` row already carries `task_type` and `task_type_id`.
 - [x] `GET /reservation_requests.api and /checkout_requests/filter.api` — reservations and booking requests - forward-looking demand against the asset pool (medium) — added as `reservation_requests` (fan-out over members, v2 `/api/v2/members/{id}/reservation_requests`). `/checkout_requests/filter.api` is v1 only and returns requests that start on one given date, so it is not a table.
 - [ ] `GET /baskets.api (carts)` — cart records grouping multi-item checkouts, needed to reconstruct a checkout event from its line items (medium). Not added: v2 has no carts resource and the v1 docs give no response envelope. Reservation and history rows carry `basket_id`.
-- [ ] `GET /bundles.api` — asset bundle definitions and their membership, a grouping dimension for utilization (medium)
-- [ ] `GET /projects.api` — projects that assets, carts and checkouts are linked to - a cost-attribution dimension (medium)
-- [ ] `GET /depreciation_methods.api` — depreciation method lookup for asset valuation reporting (medium)
-- [ ] `GET /retire_reasons.api` — lookup resolving the retire reason code on retired assets (low)
+- [x] `GET /bundles.api` — asset bundle definitions and their membership, a grouping dimension for utilization (medium) — added as `bundles` (v2 `/api/v2/bundle`). The list returns bundle definitions only; item membership is on the per-bundle detail route, so it is not synced.
+- [x] `GET /projects.api` — projects that assets, carts and checkouts are linked to - a cost-attribution dimension (medium) — added as `projects` (v2 `/api/v2/projects`)
+- [x] `GET /depreciation_methods.api` — depreciation method lookup for asset valuation reporting (medium) — added as `depreciation_methods` (v2 `/api/v2/depreciation_methods`)
+- [x] `GET /retire_reasons.api` — lookup resolving the retire reason code on retired assets (low) — added as `retire_reasons` (v2 `/api/v2/retire_reasons`)
 
 Note: Endpoint list extracted from the \*.api URLs on the developers page. Also missing but below the cut: /comments.api, /packages.api, /user_listings.api, /custom_attribute_history.api, /inventory_reservations.api, /reports/list_custom_reports.api, /locations/get_quantity_by_location.api.
 
@@ -6056,7 +6056,7 @@ Today (10): `companies`, `custom_objects`, `group_custom_fields`, `group_members
 Diffed against: <https://developer.folk.app/schemas/2025-06-09.json>
 
 - [x] `List deals and custom objects (GET /v1/groups/{groupId}/{objectType})` — resolve custom object IDs referenced by contacts and report sales pipeline records (high)
-- [ ] `List interactions (GET /v1/interactions)` — measure relationship engagement from email, meetings, calls, and logged contact activity (high)
+- [x] `List interactions (GET /v1/interactions)` — measure relationship engagement from email, meetings, calls, and logged contact activity (high)
 - [x] `List group custom fields (GET /v1/groups/{groupId}/custom-fields/{entityType})` — interpret custom field values with field types and select-option definitions (medium)
 - [x] `List group members (GET /v1/groups/{groupId}/members)` — join workspace users to their groups and membership roles (medium)
 
@@ -6109,9 +6109,9 @@ Note: Read the official framer-api 5.1.0 declarations, the shared API reference,
 
 Re-audited 2026-11-19 against: <https://registry.npmjs.org/framer-api/-/framer-api-5.1.0.tgz>
 
-- [ ] `Managed collections (Server API RPC getManagedCollections())` — CMS collections owned by plugins, which getCollections() does not return; needed for a full content inventory (medium)
-- [ ] `Deployment issues (Server API RPC getDeploymentIssues(deploymentId))` — Optimization issues with severity per synced deployment, for site health tracking; fans out by deployment (medium)
-- [ ] `Branches (Server API RPC getBranches())` — Project branches, to see parallel design work (low)
+- [ ] `Managed collections (Server API RPC getManagedCollections())` — CMS collections owned by plugins, which getCollections() does not return; needed for a full content inventory (medium) Skipped: framer-api 5.1.0 documents that getCollections() returns managed and unmanaged collections (the `Collections` table has `managedBy`), and getManagedCollections() returns only the collections that the calling client manages.
+- [x] `Deployment issues (Server API RPC getDeploymentIssues(deploymentId))` — Optimization issues with severity per synced deployment, for site health tracking; fans out by deployment (medium) → `DeploymentIssues` (full refresh; fans out over the `listDeployments` pages, keyed on deployment id and issue position)
+- [x] `Branches (Server API RPC getBranches())` — Project branches, to see parallel design work (low) → `Branches` (full refresh)
 
 Note (2026-11-19): Read the framer-api 5.1.0 type declarations and compared method names with the 9 synced tables. Design styles, fonts, canvas nodes, code files, custom code and agent methods were excluded as canvas or editing state. Managed collections would need their own item reads; check that getItems works on them.
 
@@ -6499,7 +6499,7 @@ Note: Read-only content-search API with an inherently small analytical surface; 
 
 ## GitBook — gaps
 
-Today (12): `change_requests`, `collections`, `comments`, `members`, `organizations`, `pages`, `site_answers`, `site_questions`, `sites`, `spaces`, `team_members`, `teams`
+Today (14): `change_requests`, `collections`, `comments`, `members`, `organizations`, `pages`, `site_answers`, `site_findings`, `site_questions`, `site_spaces`, `sites`, `spaces`, `team_members`, `teams`
 
 Diffed against: <https://api.gitbook.com/openapi.json>
 
@@ -6507,10 +6507,10 @@ Diffed against: <https://api.gitbook.com/openapi.json>
 - [x] `/orgs/{organizationId}/sites/{siteId}/questions` — questions readers ask GitBook AI on published sites — the headline docs-effectiveness signal (high)
 - [x] `/orgs/{organizationId}/sites/{siteId}/answers` — the answers served for those questions, including whether the docs could answer (high)
 - [x] `/orgs/{organizationId}/teams/{teamId}/members` — join table resolving the members and teams we already sync (high)
-- [ ] `/orgs/{organizationId}/sites/{siteId}/question-stats` — aggregated question volume and resolution rate per site (medium)
-- [ ] `/orgs/{organizationId}/sites/{siteId}/findings` — detected content gaps per site, the actionable output of site scans (medium)
-- [ ] `/orgs/{organizationId}/sites/{siteId}/insights/visitor-segments` — published-site visitor breakdown dimensions (medium)
-- [ ] `/orgs/{organizationId}/sites/{siteId}/site-spaces` — lookup joining sites to the spaces they publish, both of which are already synced (medium)
+- [ ] `/orgs/{organizationId}/sites/{siteId}/question-stats` — aggregated question volume and resolution rate per site (medium). Skipped: one aggregate object per site with no row identity, derivable from site_questions and site_answers.
+- [x] `/orgs/{organizationId}/sites/{siteId}/findings` — detected content gaps per site, the actionable output of site scans (medium)
+- [ ] `/orgs/{organizationId}/sites/{siteId}/insights/visitor-segments` — published-site visitor breakdown dimensions (medium). Skipped: aggregate counts with no identifier and no time window, not warehouse-table material.
+- [x] `/orgs/{organizationId}/sites/{siteId}/site-spaces` — lookup joining sites to the spaces they publish, both of which are already synced (medium)
 - [ ] `/spaces/{spaceId}/change-requests/{changeRequestId}/reviews` — review state and reviewer per change request for docs review-cycle analysis (medium)
 - [ ] `/spaces/{spaceId}/change-requests/{changeRequestId}/changes` — page-level changes inside a change request — the diff granularity of docs edits (medium)
 - [ ] `/orgs/{organizationId}/sites/{siteId}/scans` — scan history behind findings, giving a time dimension to site quality (low)
@@ -6622,10 +6622,10 @@ Diffed against: <https://app.glassfrog.com/api/v3/docs/spec.yaml>
 - [x] `/actions` — next-actions are the operational work items sitting alongside the projects already synced (high)
 - [x] `/proposals` — governance proposals with their responses — the transition record for how roles and circles changed (high)
 - [x] `/governance_meetings` — governance meeting records that timestamp and group structural changes (medium)
-- [ ] `/tactical_meetings` — tactical meeting cadence and attendance, the operational counterpart to governance meetings (medium)
-- [ ] `/agenda_items` — agenda items per meeting — the line items making meeting throughput measurable (medium)
-- [ ] `/domains` — lookup resolving the domains held by the roles and circles already synced (medium)
-- [ ] `/policies` — policies attached to circles and roles, part of the governance record (medium)
+- [x] `/tactical_meetings` — tactical meeting cadence and attendance, the operational counterpart to governance meetings (medium)
+- [x] `/agenda_items` — agenda items per meeting — the line items making meeting throughput measurable (medium)
+- [x] `/domains` — lookup resolving the domains held by the roles and circles already synced (medium)
+- [x] `/policies` — policies attached to circles and roles, part of the governance record (medium)
 - [ ] `/organizations` — top-level org lookup that scopes every other table (medium)
 - [ ] `/triggers` — role triggers (when-then rules) attached to roles and people (low)
 
@@ -7402,13 +7402,13 @@ Note: Static endpoint list; source dir products/warehouse_sources/sources/honeyb
 Re-audited 2026-11-19 against: <https://docs.honeybadger.io/api/v3/openapi.json>
 
 - [ ] `Check-in events (GET /projects/{project_id}/check_ins/{check_in_id}/events)` — run history per cron or heartbeat monitor, the fact table behind the check_ins we sync; fan-out over check_ins (high). Skipped: v3 only, and v3 refuses the v2 personal auth token the source stores.
-- [ ] `Alarms (GET /projects/{project_id}/alarms)` — alarm definitions, the parent that alarm_history fans out over and the lookup for its alarm IDs (medium)
-- [ ] `Teams (GET /teams)` — team lookup, the parent that team_members fans out over (medium)
+- [x] `Alarms (GET /projects/{project_id}/alarms)` — alarm definitions, the parent that alarm_history fans out over and the lookup for its alarm IDs (medium). Added as `alarms` from v2 `GET /projects/{id}/alarms` (fan-out over projects, full refresh; off by default).
+- [x] `Teams (GET /teams)` — team lookup, the parent that team_members fans out over (medium). Added as `teams` from v2 `GET /teams` (full refresh; the embedded `invitations` list is dropped).
 - [x] `Status pages (GET /status_pages)` — status page lookup, parent for the incident tables below (medium). Added as `status_pages` from v2 `GET /accounts/{id}/status_pages` (fan-out over `accounts`, full refresh; off by default).
 - [ ] `Status page incidents (GET /status_pages/{status_page_id}/incidents)` — customer-facing incident history per status page; fan-out over status_pages (medium). Skipped: v3 only, and v3 refuses the v2 personal auth token the source stores.
-- [ ] `Status page incident updates (GET /status_pages/{status_page_id}/incidents/{incident_id}/updates)` — timeline of updates per status page incident; fan-out over incidents (low)
+- [ ] `Status page incident updates (GET /status_pages/{status_page_id}/incidents/{incident_id}/updates)` — timeline of updates per status page incident; fan-out over incidents (low). Skipped: v3 only, and v3 refuses the v2 personal auth token the source stores.
 - [ ] `Account usage (GET /account/usage)` — billing and quota usage for the account, the cost object for plan monitoring (medium). Skipped: v3 only, and v3 refuses the v2 personal auth token the source stores.
-- [ ] `Project stats (GET /projects/{project_id}/stats)` — per-project rollup counts for dashboards (low)
+- [ ] `Project stats (GET /projects/{project_id}/stats)` — per-project rollup counts for dashboards (low). Skipped: v3 only, and v3 refuses the v2 personal auth token the source stores.
 - [ ] `Fault summary (GET /projects/{project_id}/faults/summary)` — fault counts by state per project (low)
 - [ ] `Dashboards (GET /projects/{project_id}/dashboards)` — saved Insights dashboard definitions per project (low)
 
@@ -7583,7 +7583,7 @@ Re-audited 2026-11-19 against <https://api.humanitix.com/v1/documentation/json>:
 
 ## Huntr — gaps
 
-Today (11): `actions`, `activities`, `activity_categories`, `advisors`, `candidate_action_metrics`, `candidates`, `employers`, `job_posts`, `jobs`, `members`, `tags`
+Today (15): `actions`, `activities`, `activity_categories`, `advisors`, `candidate_action_metrics`, `candidates`, `employers`, `goals`, `job_posts`, `jobs`, `member_fields`, `member_groups`, `member_notes`, `members`, `tags`
 
 Diffed against: <https://docs.huntr.co>
 
@@ -7591,10 +7591,10 @@ Diffed against: <https://docs.huntr.co>
 - [x] `/org/activity-categories` — lookup resolving the category ID on every activity row we already sync (high). Added as `activity_categories`.
 - [x] `/org/tags` — lookup resolving tag IDs applied across members, jobs and candidates (high). Added as `tags`.
 - [x] `/org/candidates/{id}/action-metrics` — per-candidate activity metrics - the engagement measure for candidates we already sync (high). Added as `candidate_action_metrics` (fan-out over `candidates`, one row per candidate and action type).
-- [ ] `/org/goals` — goal definitions and targets that member progress is measured against (medium)
-- [ ] `/org/member-groups` — cohort/group membership for the members table, the main breakdown dimension (medium)
-- [ ] `/org/member-fields (and /org/members/{id}/member-fields)` — custom field definitions plus per-member values, the org's own segmentation attributes (medium)
-- [ ] `/org/notes/members` — advisor notes attached to members, useful qualitative history (medium)
+- [x] `/org/goals` — goal definitions and targets that member progress is measured against (medium). Added as `goals` (requests `includeInactive=true` so inactive goals are kept).
+- [x] `/org/member-groups` — cohort/group membership for the members table, the main breakdown dimension (medium). Added as `member_groups` (the group definitions; the endpoint returns no per-member membership).
+- [x] `/org/member-fields (and /org/members/{id}/member-fields)` — custom field definitions plus per-member values, the org's own segmentation attributes (medium). Added as `member_fields` (definitions). The per-member route is PUT only; per-member values already sync in `members.memberFieldValues`.
+- [x] `/org/notes/members` — advisor notes attached to members, useful qualitative history (medium). Added as `member_notes`.
 - [ ] `/org/board-templates` — lookup resolving board/stage template IDs referenced by jobs (low)
 
 Note: docs.huntr.co is a single-page Slate reference; parsed every https://api.huntr.co/org/\* URL and its HTTP verb out of the rendered HTML. Verified against products/warehouse_sources/.../huntr/settings.py, which uses a static 8-endpoint map.
@@ -8302,18 +8302,18 @@ Note: Two API versions in play: the resource endpoints PostHog syncs are /cloud/
 
 ## Kajabi — gaps
 
-Today (16): `contact_offers`, `contact_taggings`, `contact_tags`, `contacts`, `courses`, `customers`, `form_submissions`, `forms`, `offer_products`, `offers`, `order_items`, `orders`, `payouts`, `products`, `purchases`, `transactions`
+Today (20): `contact_notes`, `contact_offers`, `contact_taggings`, `contact_tags`, `contacts`, `courses`, `custom_fields`, `customer_offers`, `customers`, `form_submissions`, `forms`, `offer_products`, `offers`, `order_items`, `orders`, `payouts`, `products`, `purchases`, `sites`, `transactions`
 
 Diffed against: <https://developers.kajabi.com/llms.txt>
 
 - [x] `Forms (GET /v1/forms)` — Lead capture forms, the parent lookup for form submissions (medium)
 - [x] `Form submissions (GET /v1/form_submissions)` — Each lead capture submission, a top of funnel fact table next to contacts (high)
 - [x] `Payouts (GET /v1/kajabi_payments_payouts)` — Payouts from Kajabi Payments, for reconciling revenue against transactions we sync (high)
-- [ ] `Contact notes (GET /v1/contact_notes)` — Notes teammates write on the contacts we sync (medium)
-- [ ] `Custom fields (GET /v1/custom_fields)` — Definitions of custom contact fields, a lookup for custom field values on contacts (medium)
-- [ ] `Customer offers (GET /v1/customers/{customer_id}/relationships/offers)` — Offers each customer holds, fanned out over customers, like the contact_offers table (medium)
+- [x] `Contact notes (GET /v1/contact_notes)` — Notes teammates write on the contacts we sync (medium)
+- [x] `Custom fields (GET /v1/custom_fields)` — Definitions of custom contact fields, a lookup for custom field values on contacts (medium)
+- [x] `Customer offers (GET /v1/customers/{customer_id}/relationships/offers)` — Offers each customer holds, fanned out over customers, like the contact_offers table (medium)
 - [x] `Offer products (GET /v1/offers/{offer_id}/relationships/products)` — Join table from offers to the products and courses they grant (medium)
-- [ ] `Sites (GET /v1/sites)` — Sites in the account, a lookup for the site_id filter and site level analysis (low)
+- [x] `Sites (GET /v1/sites)` — Sites in the account, a lookup for the site_id filter and site level analysis (low)
 - [ ] `Website pages (GET /v1/website_pages)` — Site pages catalog for content inventory (low)
 - [ ] `Landing pages (GET /v1/landing_pages)` — Landing page catalog for marketing analysis (low)
 
@@ -9297,10 +9297,10 @@ Note: Fetched llms.txt, then parsed the linked Returns, Orders, Products, Custom
 
 Re-audited 2026-11-19 against: <https://docs.loopreturns.com/llms.txt>
 
-- [ ] `Blocklist items (GET /blocklists)` — blocked customers, emails and addresses used for fraud rules, to review who is restricted from returns (medium)
-- [ ] `Allowlist items (GET /allowlists)` — trusted customers that skip return rules, to complete the fraud list picture (medium)
-- [ ] `Label requests (GET /label-requests)` — return label requests with status and carrier, to track label failures and shipping cost issues (medium)
-- [ ] `Happy Returns shipments (GET /happy-returns/shipments)` — drop-off shipments with from and to date filters and page paging, for the Happy Returns network (low)
+- [x] `Blocklist items (GET /blocklists)` — blocked customers, emails and addresses used for fraud rules, to review who is restricted from returns (medium)
+- [x] `Allowlist items (GET /allowlists)` — trusted customers that skip return rules, to complete the fraud list picture (medium)
+- [x] `Label requests (GET /label-requests)` — return label requests with status and carrier, to track label failures and shipping cost issues (medium)
+- [x] `Happy Returns shipments (GET /happy-returns/shipments)` — drop-off shipments with from and to date filters and page paging, for the Happy Returns network (low)
 
 Note (2026-11-19): Diffed llms.txt and the per-endpoint OpenAPI pages (served as .md) against the synced tables. Orders, products, variants, customers, locations and inventories are already built. Blocklist and allowlist need the Orders scope, label requests need Label Requests (Read), and Happy Returns shipments need Happy Returns Shipments (Read), so each may be missing for some keys. Excluded draft returns, carts, grading and action endpoints (writes), and the per-return notes already skipped.
 
@@ -9344,10 +9344,10 @@ Diffed against: <https://docs.luma.com/llms.txt>
 - [x] `GET /v1/calendars/event-tags/list` — event tag lookup — person_tags is synced but the event-side equivalent is not, synced as `event_tags` (high)
 - [x] `GET /v1/organizations/calendars/list` — lookup resolving calendar ids that own events and contacts, synced as `calendars` (organization API keys only) (high)
 - [x] `GET /v1/events/coupons/list` — coupon dimension behind discounted ticket orders, synced as `event_coupons` (medium)
-- [ ] `GET /v1/calendars/coupons/list` — calendar-wide coupons applying across events (medium)
-- [ ] `GET /v1/memberships/tiers/list` — membership tier lookup for paid community members (medium)
-- [ ] `GET /v1/calendars/admins/list` — calendar admin/host membership table (medium)
-- [ ] `GET /v1/organizations/events/list` — org-wide event list spanning all calendars, broader than the single-calendar events table (medium)
+- [x] `GET /v1/calendars/coupons/list` — calendar-wide coupons applying across events, synced as `calendar_coupons` (medium)
+- [x] `GET /v1/memberships/tiers/list` — membership tier lookup for paid community members, synced as `membership_tiers` (medium)
+- [x] `GET /v1/calendars/admins/list` — calendar admin/host membership table, synced as `calendar_admins` (medium)
+- [x] `GET /v1/organizations/events/list` — org-wide event list spanning all calendars, broader than the single-calendar events table, synced as `organization_events` (medium)
 - [x] `GET /v1/calendars/get` — the calendar record itself (name, timezone, settings) as a dimension (low)
 - [ ] `GET /v1/organizations/admins/list` — organization admin roster (low)
 - [x] `GET /v1/events/blasts/list` — per-event email blasts with recipient and open counts, synced as `event_blasts` (medium)
@@ -9437,7 +9437,7 @@ Note (2026-11-19): Listed the GET operations from the Mailgun docs sitemap and c
 
 ## Mailjet — gaps
 
-Today (15): `bouncestatistics`, `campaign`, `campaigndraft`, `clickstatistics`, `contact`, `contactdata`, `contactmetadata`, `contactslist`, `listrecipient`, `message`, `messageevent`, `messageinformation`, `openinformation`, `statcounters`, `template`
+Today (17): `bouncestatistics`, `campaign`, `campaigndraft`, `clickstatistics`, `contact`, `contactdata`, `contactmetadata`, `contactslist`, `listrecipient`, `listrecipientstatistics`, `message`, `messageevent`, `messageinformation`, `openinformation`, `sender`, `statcounters`, `template`
 
 Diffed against: <https://dev.mailjet.com/email/reference/messages/>
 
@@ -9449,10 +9449,10 @@ Diffed against: <https://dev.mailjet.com/email/reference/messages/>
 - [x] `contactdata` — Actual custom property values per contact - we sync contactmetadata (the schema) but not the values (high). Added as `contactdata`: full refresh, because the API has no change filter.
 - [ ] `openstatistics` — skipped: Mailjet's OpenAPI spec marks it as a deprecated legacy endpoint and points to `/statcounters`, which we already sync.
 - [x] `messageinformation` — Per-message metadata linking messages to campaigns, senders and spam assassin scores (medium). Added as `messageinformation`: incremental on `CreatedAt` through `FromTS`.
-- [ ] `newsletter` — Newsletter objects that campaign and campaigndraft rows reference (medium)
-- [ ] `sender` — Lookup table resolving the sender IDs carried on campaigns and messages (medium)
-- [ ] `listrecipientstatistics` — Engagement metrics per list subscription, joining to the listrecipient rows we sync (medium)
-- [ ] `toplinkclicked` — Link-level click breakdown per campaign (medium)
+- [ ] `newsletter` — Newsletter objects that campaign and campaigndraft rows reference (medium). Skipped: Mailjet's OpenAPI spec marks it deprecated (legacy template builder objects) and recommends `campaigndraft`, which we already sync.
+- [x] `sender` — Lookup table resolving the sender IDs carried on campaigns and messages (medium). Added as `sender`: full refresh with `ShowDeleted=true`, so the IDs of deleted senders still resolve.
+- [x] `listrecipientstatistics` — Engagement metrics per list subscription, joining to the listrecipient rows we sync (medium). Added as `listrecipientstatistics`: full refresh, because `LastActivityAt` is empty until a recipient's first activity.
+- [ ] `toplinkclicked` — Link-level click breakdown per campaign (medium). Skipped: it returns aggregates for one filter window, so a per-campaign table needs one request per campaign; `clickstatistics` (`Url`, `MessageID`) joined to `messageinformation` (`CampaignID`) gives a close breakdown: count distinct `MessageID` per `Url` for unique clicks, and expect only the clicks that `clickstatistics` keeps.
 
 Note: The dev.mailjet.com Gatsby site 404s on most direct HTML fetches; the full REST resource nav is readable from https://dev.mailjet.com/page-data/email/reference/messages/page-data.json. Cross-checked against the vendor's official PHP wrapper resource registry (https://raw.githubusercontent.com/mailjet/mailjet-apiv3-php/master/src/Mailjet/Resources.php), which enumerates ~90 v3 resources. PostHog exposes 10 static tables; the entire statistics family is absent.
 
@@ -9607,10 +9607,10 @@ Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/medusajs/medus
 - [x] `Return reasons (GET /admin/return-reasons)` — resolve return_reason_id on synced Returns and analyze why items come back (high). Added as `ReturnReasons`.
 - [x] `Refund reasons (GET /admin/refund-reasons)` — resolve refund reason IDs on payment refunds for revenue reconciliation (medium). Added as `RefundReasons` (full refresh: the list route documents no timestamp filters).
 - [x] `Shipping options (GET /admin/shipping-options)` — resolve shipping option IDs on order shipping methods and compare delivery pricing (medium). Added as `ShippingOptions`.
-- [ ] `Tax regions (GET /admin/tax-regions); Tax rates (GET /admin/tax-rates)` — explain tax amounts on orders by country and rate (medium)
-- [ ] `Users (GET /admin/users)` — resolve admin user IDs that appear as creators on orders changes, returns and notes (medium)
-- [ ] `Shipping profiles (GET /admin/shipping-profiles)` — resolve shipping_profile_id on synced Products (low)
-- [ ] `Gift cards (GET /admin/gift-cards)` — track gift card issuance and balances as a liability (low)
+- [x] `Tax regions (GET /admin/tax-regions); Tax rates (GET /admin/tax-rates)` — explain tax amounts on orders by country and rate (medium). Added as `TaxRegions` and `TaxRates`.
+- [x] `Users (GET /admin/users)` — resolve admin user IDs that appear as creators on orders changes, returns and notes (medium). Added as `Users`.
+- [x] `Shipping profiles (GET /admin/shipping-profiles)` — resolve shipping_profile_id on synced Products (low). Added as `ShippingProfiles`.
+- [ ] `Gift cards (GET /admin/gift-cards)` — track gift card issuance and balances as a liability (low). Skipped: the route exists only with the Loyalty Plugin, so a stock Medusa v2 server returns 404.
 - [ ] `Notifications (GET /admin/notifications)` — audit customer emails and messages sent per order (low)
 - [ ] `Currencies (GET /admin/currencies)` — resolve currency codes to symbols and decimal digits for amounts (low)
 
@@ -10600,9 +10600,9 @@ Today (3): `loyalty_earning_rules`, `loyalty_redemption_rules`, `reviews`
 
 Diffed against: <https://docs.okendo.io/docs/open-api/merchant-rest-api/list-customer-activities>
 
-- [ ] `Customer Activities (GET /customers/:customerId/activities)` — analyze customer actions and engagement beyond submitted reviews (medium)
-- [ ] `Customer Profiles (GET /customers/:customerId/profiles)` — segment customers by profile properties when comparing review sentiment and engagement (medium)
-- [ ] `Active Loyalty Coupons (GET /loyalty/coupons)` — measure outstanding rewards and unused coupons alongside redemption rules (medium)
+- [ ] `Customer Activities (GET /customers/:customerId/activities)` — analyze customer actions and engagement beyond submitted reviews (medium). Skipped: needs a customer UUID that only POST /customer_lookup returns for one email; the API has no customer list to fan out over.
+- [ ] `Customer Profiles (GET /customers/:customerId/profiles)` — segment customers by profile properties when comparing review sentiment and engagement (medium). Skipped: needs a customer UUID that only POST /customer_lookup returns for one email; the API has no customer list to fan out over.
+- [x] `Active Loyalty Coupons (GET /loyalty/coupons)` — measure outstanding rewards and unused coupons alongside redemption rules (medium). Added as `loyalty_coupons`.
 
 Note: Read the generated Merchant API reference for version 2025-02-01, including customer and loyalty GET operations. Customer profiles and activities need customer IDs; the reference provides no customer collection endpoint. Excluded webhooks, translation configuration, and write operations.
 
@@ -11295,12 +11295,12 @@ Diffed against: <https://docs.particle.io/reference/cloud-apis/api.md>
 
 - [x] `SIMs (GET /v1/sims)` — cellular SIM inventory with status and last activity, for fleet connectivity and cost tracking (high)
 - [x] `SIM data usage (GET /v1/sims/:iccid/data_usage; GET /v1/products/:productIdOrSlug/sims/data_usage)` — daily cellular data usage per SIM, the main cost driver for a device fleet (high)
-- [ ] `Product firmware releases (GET /v1/products/:productIdOrSlug/firmware)` — firmware versions per product, resolves the firmware version on synced devices (medium)
+- [x] `Product firmware releases (GET /v1/products/:productIdOrSlug/firmware)` — firmware versions per product, resolves the firmware version on synced devices (medium)
 - [x] `Device groups (GET /v1/products/:productIdOrSlug/groups)` — device group names used to segment the product fleet (medium)
-- [ ] `Device locations (GET /v1/products/:productIdOrSlug/locations)` — last known location per device in a product fleet (medium)
+- [x] `Device locations (GET /v1/products/:productIdOrSlug/locations)` — last known location per device in a product fleet (medium)
 - [x] `Last device diagnostics (GET /v1/diagnostics/:deviceId/last)` — latest health vitals per device such as signal and battery, for fleet health analysis (medium)
-- [ ] `Product customers (GET /v1/products/:productIdOrSlug/customers)` — customer accounts that own devices in a product (low)
-- [ ] `Logic functions (GET /v1/logic/functions; GET /v1/logic/functions/:logicFunctionId/runs)` — Logic function definitions and their execution history (low)
+- [x] `Product customers (GET /v1/products/:productIdOrSlug/customers)` — customer accounts that own devices in a product (low)
+- [x] `Logic functions (GET /v1/logic/functions; GET /v1/logic/functions/:logicFunctionId/runs)` — Logic function definitions and their execution history (low)
 - [ ] `Product device orders (GET /v1/products/:productIdOrSlug/device_orders)` — orders of devices added to a product (low)
 
 Note: Parsed the Particle Cloud API reference served as markdown and listed every GET /v1 route. We sync only devices and webhook-fed events. Most product routes need a product ID, and SIM, diagnostics and location routes may fan out per device or ICCID. Excluded: access tokens, clients, secrets, environment variables, libraries, build targets, ledgers, raw event streams (realtime) and write routes.
@@ -11419,10 +11419,10 @@ Re-audited 2026-11-19 against: <https://api.peec.ai/customer/v1/openapi/json>
 - [x] `Domains Report (POST /reports/domains); URLs Report (POST /reports/urls)` — which domains and URLs AI answers cite, with usage and citation counts, the core source-attribution view (high). Added as `domain_report` and `url_report`, one row per domain or URL, day and model channel, incremental on `date`
 - [x] `Products (POST /products/list)` — shopping products with mention count, win count, average position, visibility and share of voice (medium). Added as `products`; the metrics are totals from the start date to the sync date, so it is full refresh
 - [x] `Search Fanout Queries (POST /queries/search)` — the web search queries AI models run behind each prompt, one row per query (medium). Added as `search_fanout_queries` (rows view), keyed on chat and query index, incremental on `date`
-- [ ] `Agent logs (GET /agent-analytics/logs)` — AI bot access log lines from the customer's log provider, with start_date/end_date and bot_ids filters (medium)
-- [ ] `Categories (GET /categories)` — product category tree with path and parent_id, a lookup for the products endpoints (low)
-- [ ] `Facts (GET /facts)` — facts used to fact-check claims in AI answers, with origin and active flag (low)
-- [ ] `Source Tags (GET /source-tags)` — tags a project puts on URLs and domains, separate from prompt tags (low)
+- [x] `Agent logs (GET /agent-analytics/logs)` — AI bot access log lines from the customer's log provider, with start_date/end_date and bot_ids filters (medium). Added as `agent_logs`, one request per day, incremental on `timestamp`; lines have no ID, so `log_id` is a hash of the documented fields
+- [x] `Categories (GET /categories)` — product category tree with path and parent_id, a lookup for the products endpoints (low). Added as `categories`, one unpaginated request, full refresh
+- [x] `Facts (GET /facts)` — facts used to fact-check claims in AI answers, with origin and active flag (low). Added as `facts`, full refresh
+- [x] `Source Tags (GET /source-tags)` — tags a project puts on URLs and domains, separate from prompt tags (low). Added as `source_tags`, full refresh
 - [ ] `Custom domain and URL classifications (GET /classifications/domains; GET /classifications/urls)` — customer-set classification of cited domains and URLs (low)
 
 Note (2026-11-19): Parsed the full OpenAPI JSON. Report endpoints are POST with a required date range and dimension choice, so an implementer must pick a fixed grain and a rolling window. GET /models is deprecated in favour of model-channels, and brand-perception endpoints are aggregates per attribute, so both were excluded. Create, update, delete and suggestion workflow routes were excluded as write actions.
@@ -12420,7 +12420,7 @@ Re-audited 2026-11-19 against <https://docs.recruitee.com/reference/offersoffer_
 
 ## Recurly — gaps
 
-Today (20): `accounts`, `acquisitions`, `add_ons`, `business_entities`, `coupon_redemptions`, `coupons`, `credit_payments`, `dunning_campaigns`, `external_invoices`, `external_subscriptions`, `gift_cards`, `invoices`, `items`, `line_items`, `measured_units`, `plans`, `shipping_methods`, `subscriptions`, `transactions`, `usage`
+Today (23): `account_balances`, `accounts`, `acquisitions`, `add_ons`, `business_entities`, `coupon_redemptions`, `coupons`, `credit_payments`, `dunning_campaigns`, `external_invoices`, `external_products`, `external_subscriptions`, `gift_cards`, `invoices`, `items`, `line_items`, `measured_units`, `plans`, `shipping_methods`, `subscriptions`, `transactions`, `unique_coupon_codes`, `usage`
 
 Diffed against: <https://raw.githubusercontent.com/recurly/recurly-client-python/master/openapi/api.yaml>
 
@@ -12428,14 +12428,16 @@ Diffed against: <https://raw.githubusercontent.com/recurly/recurly-client-python
 - [x] `/business_entities` — lookup resolving the business_entity_id carried on accounts, invoices and subscriptions (high)
 - [x] `/subscriptions/{subscription_id}/add_ons/{add_on_id}/usage` — usage records behind usage-based billing; the metered quantity that produces invoice line items (high)
 - [x] `/external_invoices (and /external_subscriptions/{id}/external_invoices)` — app-store revenue for the external_subscriptions already synced (high)
-- [ ] `/external_products and /external_products/{id}/external_product_references` — lookup resolving the product/reference IDs on external subscriptions (medium)
-- [ ] `/accounts/{account_id}/billing_infos` — payment method type, card brand and expiry per account - drives churn and decline analysis (medium)
-- [ ] `/accounts/{account_id}/balance` — outstanding balance per account in each currency, the standard AR metric (medium)
-- [ ] `/coupons/{coupon_id}/unique_coupon_codes` — resolves the individual redeemed code back to its bulk coupon (medium)
+- [x] `/external_products and /external_products/{id}/external_product_references` — lookup resolving the product/reference IDs on external subscriptions (medium)
+- [ ] `/accounts/{account_id}/billing_infos` — payment method type, card brand and expiry per account - drives churn and decline analysis (medium) Skipped: `accounts` rows already embed the primary `billing_info`; this list only adds extra payment methods on sites with the premium Wallet feature.
+- [x] `/accounts/{account_id}/balance` — outstanding balance per account in each currency, the standard AR metric (medium)
+- [x] `/coupons/{coupon_id}/unique_coupon_codes` — resolves the individual redeemed code back to its bulk coupon (medium)
 - [ ] `/custom_field_definitions` — lookup naming and typing the custom fields embedded on accounts, subscriptions and items (medium)
 - [ ] `/general_ledger_accounts` — lookup for revenue/liability GL codes referenced by items and line items (medium)
 - [ ] `/accounts/{account_id}/shipping_addresses` — geography dimension for shipping-method and tax breakdowns (medium)
 - [ ] `/price_segments` — lookup for the price segment applied to plans and add-ons (low)
+
+Note: `external_products` rows already embed their `external_product_references`, so the per-product references list got no table of its own. `account_balances` (one row per account, no partitioning because the balance object has no timestamps) and `unique_coupon_codes` (only bulk coupons are requested) fan out over their parents and sync as full refresh.
 
 ## ReferralHero — adequate
 
@@ -12766,8 +12768,8 @@ Diffed against: <https://guides.rubygems.org/rubygems-org-api/>
 - [x] `gems/{name}/reverse_dependencies.json` — downstream adoption of a gem, the main ecosystem-impact question (medium) → `reverse_dependencies` (full refresh, per configured gem)
 - [x] `activity/just_updated.json and activity/latest.json` — feed of newly released and newly updated gems for ecosystem tracking (medium) → `just_updated_gems`, `latest_gems` (full refresh, ecosystem-wide)
 - [x] `timeframe_versions.json` — all versions published in a time window, an ecosystem-wide release feed with a natural incremental cursor (medium) → `timeframe_versions` (incremental on `created_at`, 7-day first sync)
-- [ ] `owners/{handle}/gems.json` — inverse of the owners join, lists every gem for a maintainer (low)
-- [ ] `profiles/{handle}.json` — lookup resolving owner handles to profile metadata (low)
+- [x] `owners/{handle}/gems.json` — inverse of the owners join, lists every gem for a maintainer (low) → `owner_gems` (full refresh, per distinct owner of a configured gem, off by default)
+- [ ] `profiles/{handle}.json` — lookup resolving owner handles to profile metadata (low) Skipped: returns only id, handle and public email, which the `owners` table already holds.
 
 Note: Per-version download counts are already included in the synced `versions` table, so the /api/v1/downloads endpoints are largely redundant. The API is small overall and the two synced tables cover the main objects; `search` was excluded as a query interface rather than a table, and web_hooks / api_key as plumbing.
 
@@ -12892,7 +12894,7 @@ Note: Parsed llms.txt from developer.sage.com (the OpenAPI JSON URL is behind a 
 
 ## SageHR — gaps
 
-Today (15): `compensations`, `document_categories`, `documents`, `employees`, `individual_allowances`, `leave_balances`, `leave_policies`, `leave_requests`, `offboarding_categories`, `onboarding_categories`, `positions`, `recruitment_applicants`, `teams`, `terminated_employees`, `termination_reasons`
+Today (17): `compensations`, `document_categories`, `documents`, `employees`, `individual_allowances`, `leave_balances`, `leave_policies`, `leave_requests`, `offboarding_categories`, `onboarding_categories`, `positions`, `recruitment_applicant_actions`, `recruitment_applicants`, `recruitment_positions`, `teams`, `terminated_employees`, `termination_reasons`
 
 Diffed against: <https://jsapi.apiary.io/apis/sagehr.apib>
 
@@ -12900,10 +12902,10 @@ Diffed against: <https://jsapi.apiary.io/apis/sagehr.apib>
 - [x] `employees/{id}/compensations` — salary/compensation history per employee, needed for any pay or cost analysis (high)
 - [x] `employees/{id}/leave-management/balances` — remaining leave per employee per policy; leave_requests alone can't answer balance questions (high)
 - [x] `recruitment/positions/{id}/applicants` — hiring funnel — applicants per open role (high)
-- [ ] `recruitment/positions` — open job requisitions; also the lookup that resolves position ids on applicants (medium)
-- [ ] `timesheets/projects` — lookup resolving the project ids carried on workdays (medium)
-- [ ] `timesheets/working_packages` — lookup resolving work package ids on timesheet entries (medium)
-- [ ] `recruitment/applicants/{id}/actions` — applicant stage-transition history for time-to-hire metrics (medium)
+- [x] `recruitment/positions` — open job requisitions; also the lookup that resolves position ids on applicants (medium)
+- [ ] `timesheets/projects` — lookup resolving the project ids carried on workdays (medium). Skipped: the spec documents no success response for the GET, only an error body.
+- [ ] `timesheets/working_packages` — lookup resolving work package ids on timesheet entries (medium). Skipped: the spec documents no success response for the GET, only an error body, and it needs a project id from timesheets/projects.
+- [x] `recruitment/applicants/{id}/actions` — applicant stage-transition history for time-to-hire metrics (medium)
 - [ ] `performance/goals/quarterly-progress/company-goals` — company goal attainment, a headline performance metric (medium)
 - [ ] `performance/goals/quarterly-progress/team-goals` — per-team goal progress, joins to the teams table already synced (medium)
 - [ ] `performance/goals/quarterly-progress/individual-goals` — per-employee goal progress (medium)
@@ -13455,7 +13457,7 @@ Note (2026-11-19): Parsed the v2 OpenAPI spec and diffed all GET collection rout
 
 ## ShopWired — **thin**
 
-Today (12): `brands`, `categories`, `customers`, `incomplete_orders`, `order_statuses`, `orders`, `payouts`, `product_variations`, `products`, `tags`, `transactions`, `vouchers`
+Today (16): `brands`, `categories`, `customers`, `disputes`, `incomplete_orders`, `order_statuses`, `orders`, `payment_methods`, `payouts`, `product_reviews`, `product_variations`, `products`, `sales`, `tags`, `transactions`, `vouchers`
 
 Diffed against: <https://help.shopwired.co.uk/api>
 
@@ -13463,10 +13465,10 @@ Diffed against: <https://help.shopwired.co.uk/api>
 - [x] `product_variations (GET /products/{product_id}/variations, listproductvariations)` - variations with parent product IDs ([reference](https://shopwired.readme.io/reference/listproductvariations))
 - [x] `incomplete_orders (GET /incomplete-orders, listincompleteorders)` - incomplete orders with optional incremental sync on `created` ([reference](https://shopwired.readme.io/reference/listincompleteorders))
 - [x] `payouts (GET /shopwired-payments/payouts, listpayouts)` - payouts through ShopWired Payments ([reference](https://shopwired.readme.io/reference/listpayouts))
-- [ ] `disputes (GET /disputes, listdisputes)` — chargebacks and their outcomes, a direct revenue leak metric (medium)
-- [ ] `payment-methods (GET /payment-methods, listpaymentmethods)` — lookup table resolving the payment method referenced on synced orders (medium)
-- [ ] `sales (GET /sales, listsales)` — discount campaigns; lookup that explains discounted line prices on synced orders (medium)
-- [ ] `product-reviews (GET /product-reviews, listproductreviews)` — ratings joined to synced products for quality vs conversion analysis (medium)
+- [x] `disputes (GET /disputes, listdisputes)` — chargebacks and their outcomes, a direct revenue leak metric (medium). Built as `disputes` from `GET /shopwired-payments/disputes`, full refresh.
+- [x] `payment-methods (GET /payment-methods, listpaymentmethods)` — lookup table resolving the payment method referenced on synced orders (medium). Built as `payment_methods`, one unpaginated request, full refresh.
+- [x] `sales (GET /sales, listsales)` — discount campaigns; lookup that explains discounted line prices on synced orders (medium). Built as `sales`, full refresh.
+- [x] `product-reviews (GET /product-reviews, listproductreviews)` — ratings joined to synced products for quality vs conversion analysis (medium). Built as `product_reviews` from `GET /products/{product_id}/reviews` per product, full refresh.
 - [ ] `gift-cards (GET /gift-cards, listgiftcards)` — outstanding gift card liability and redemption against orders (medium)
 - [ ] `events (GET /events, get_events)` — store activity/event log — the only transition history the API exposes (medium)
 - [ ] `wishlists (GET /wishlists, get_wishlists)` — purchase-intent signal joinable to customers and products already synced (medium)
@@ -13476,18 +13478,18 @@ Verified the four completed entries against the official V1 reference on 2026-11
 
 ## Shortcut — gaps
 
-Today (19): `categories`, `custom_fields`, `documents`, `entity_templates`, `epic_comments`, `epic_workflow`, `epics`, `files`, `groups`, `iterations`, `labels`, `linked_files`, `members`, `objectives`, `projects`, `repositories`, `stories`, `story_history`, `workflows`
+Today (22): `categories`, `custom_fields`, `documents`, `entity_templates`, `epic_comments`, `epic_health_history`, `epic_workflow`, `epics`, `files`, `groups`, `iterations`, `key_results`, `labels`, `linked_files`, `members`, `objectives`, `projects`, `repositories`, `stories`, `story_comments`, `story_history`, `workflows`
 
 Diffed against: <https://developer.shortcut.com/api/rest/v3/shortcut.swagger.json>
 
 - [x] `epic-workflow (GET /api/v3/epic-workflow)` - `epic_workflow` retains the workflow object and its nested epic states (high)
 - [x] `stories/{id}/history (GET)` - `story_history` reads each story's changes and adds `story_id` (high)
-- [ ] `milestones (GET /api/v3/milestones)` — lookup resolving milestone_id carried on synced epics; the objectives table does not cover legacy milestones (medium)
-- [ ] `stories/{id}/comments (GET)` — collaboration volume and response latency per story (medium)
-- [ ] `key-results/{id} (GET)` — resolves key_result_ids already present on synced objectives; hydrate by id since there is no list endpoint (medium)
+- [ ] `milestones (GET /api/v3/milestones)` — lookup resolving milestone_id carried on synced epics; the objectives table does not cover legacy milestones (medium) Skipped: the v3 spec marks it deprecated in favour of List Objectives, which the objectives table already syncs.
+- [x] `stories/{id}/comments (GET)` — collaboration volume and response latency per story (medium)
+- [x] `key-results/{id} (GET)` — resolves key_result_ids already present on synced objectives; hydrate by id since there is no list endpoint (medium)
 - [x] `documents (GET /api/v3/documents)` - document IDs, titles, and application URLs; content and epic links require separate endpoints (medium)
 - [x] `epics/{id}/comments (GET)` - `epic_comments` retains nested replies and adds `epic_id` (medium)
-- [ ] `epics/{id}/health-history (GET)` — epic health status transitions over time (low)
+- [x] `epics/{id}/health-history (GET)` — epic health status transitions over time (low)
 - [ ] `objectives/{id}/health-history (GET)` — objective health status transitions over time (low)
 
 Note: Coverage of the flat top-level collections is complete — every un-paginated list endpoint in the v3 spec is synced, and stories go through POST /stories/search since there is no GET /stories. The real gaps are all sub-resources and one lookup table.
@@ -14121,17 +14123,17 @@ Re-audited 2026-11-19 against <https://support.speedcurve.com/llms.txt>: no new 
 
 ## SplitIo — gaps
 
-Today (13): `attributes`, `change_requests`, `environments`, `feature_flag_definitions`, `feature_flags`, `flag_sets`, `groups`, `rollout_statuses`, `segment_keys`, `segments`, `traffic_types`, `users`, `workspaces`
+Today (18): `attributes`, `change_requests`, `environments`, `feature_flag_definitions`, `feature_flags`, `flag_sets`, `groups`, `large_segments`, `large_segments_in_environment`, `rollout_statuses`, `rule_based_segments`, `rule_based_segments_in_environment`, `segment_keys`, `segments`, `segments_in_environment`, `traffic_types`, `users`, `workspaces`
 
 Diffed against: <https://docs.split.io/reference>
 
 - [x] `feature flag definitions in environment (list-feature-flag-definitions-in-environment)` — the per-environment targeting rules, treatments, default rule and rollout percentages - the actual flag configuration; today only workspace-level flag metadata is synced (high) — added as `feature_flag_definitions`
 - [x] `segment keys in environment (get-segment-keys-in-environment)` — segment membership rows; the membership table that turns segments into something joinable to your own users (high) — added as `segment_keys`
 - [x] `attributes (get-attributes)` — traffic type attribute definitions; the lookup that resolves attribute keys used in targeting rules and identities (high) — added as `attributes`
-- [ ] `segments in environment (list-segments-in-environment)` — which segments are enabled per environment, plus their per-environment state (medium)
-- [ ] `large segments (listlargesegments, listlargesegmentsinenvironment)` — the large-segment variant is a separate resource entirely absent from the current tables (medium)
-- [ ] `rule-based segments` — rule-based segment definitions, a distinct segment class from the standard segments already synced (medium)
-- [ ] `identities (save/get identity)` — per-key attribute values used for targeting; lets flag exposure be joined to customer records (medium)
+- [x] `segments in environment (list-segments-in-environment)` — which segments are enabled per environment, plus their per-environment state (medium) — added as `segments_in_environment`
+- [x] `large segments (listlargesegments, listlargesegmentsinenvironment)` — the large-segment variant is a separate resource entirely absent from the current tables (medium) — added as `large_segments` and `large_segments_in_environment`
+- [x] `rule-based segments` — rule-based segment definitions, a distinct segment class from the standard segments already synced (medium) — added as `rule_based_segments` and `rule_based_segments_in_environment`
+- [ ] `identities (save/get identity)` — per-key attribute values used for targeting; lets flag exposure be joined to customer records (medium). Skipped: the Admin API documents only save, update and delete operations for identities, with no read or list endpoint.
 - [ ] `restrictions (list-restrictions)` — governance restrictions applied to flags and environments; useful for change-control reporting (low)
 
 Note: Resource list taken from the ReadMe-generated reference index at docs.split.io/reference (119 pages), filtered to GET operations. Split's public Admin API has no impressions or metrics export, so experimentation result data is genuinely unavailable rather than missing from the connector. API keys, events ingestion (write-only) and tag association were excluded as config/plumbing. Identities cannot be synced: the Admin API only saves, updates and deletes them, and has no endpoint that reads an identity back. Segment keys walk the segments active in each environment (`GET /segments/ws/{ws}/environments/{env}`), because keys exist only where a segment is active.
@@ -14414,11 +14416,11 @@ Diffed against: <https://dev.streamelements.com/api/v1/projects/cHJqOjM1MTI2/tab
 - [x] `GET /sessions/{channel}` — live session totals (followers, subs, tips, cheers, hosts, raids for the current stream) - the headline StreamElements dashboard metric (high)
 - [x] `GET /points/{channel}/watchtime` — watchtime leaderboard; the two synced points tables cover loyalty points only, not the watchtime that earns them (high)
 - [ ] `GET /stats/{channel}` — channel-level aggregate statistics, no equivalent in any synced table (high). Skipped: it needs `interval`, `date` and `tz` for each request, and the reference documents no response schema or row key.
-- [ ] `GET /contests/{channel}/history` — completed contests with entries and payouts - a transactional record of channel engagement (medium)
-- [ ] `GET /giveaways/{channel}/history` — completed giveaways with winners, the same for the giveaway feature (medium)
+- [x] `GET /contests/{channel}/history` — completed contests with entries and payouts - a transactional record of channel engagement (medium)
+- [ ] `GET /giveaways/{channel}/history` — completed giveaways with winners, the same for the giveaway feature (medium). Skipped: the reference serves it only on v3 (the source also supports v2) and documents its response as an array of strings, so the row shape cannot be confirmed.
 - [x] `GET /songrequests/{channel}/history` — song request history, an event stream of viewer-driven media requests (medium). The live path is `/songrequest/{channel}/history` (singular); the plural path returns 404.
-- [ ] `GET /chatstats/{username}/stats` — chat message and emote statistics per user, the chat-side counterpart to the activity feed (medium)
-- [ ] `GET /tips/{channel}/leaderboard` — vendor-computed tip leaderboard alongside the raw tips already synced (medium)
+- [x] `GET /chatstats/{username}/stats` — chat message and emote statistics per user, the chat-side counterpart to the activity feed (medium)
+- [ ] `GET /tips/{channel}/leaderboard` — vendor-computed tip leaderboard alongside the raw tips already synced (medium). Skipped: it returns only usernames and avatars, with no amounts or rank, and the synced tips table already holds the amounts.
 - [ ] `GET /sessions/{channel}/top` — top contributors for the current session (top tipper, top cheerer) (medium)
 - [ ] `GET /channels/{channel}/details` — richer channel profile than /channels/me, and resolves channel IDs appearing on other rows (medium)
 - [ ] `GET /contests/{channel}` — currently open contests, to pair with the history table (low)
@@ -15849,11 +15851,11 @@ Diffed against: <https://api.swaggerhub.com/apis/Veracode?limit=100>
 - [x] `GET /appsec/v1/policies` — lookup resolving the policy GUID/name attached to each application we sync (high)
 - [x] `GET /v2/teams (Identity API)` — lookup resolving the team GUIDs on applications, enabling per-team risk rollups (high) — built with `all_for_org=true`, because the endpoint otherwise lists only the teams of the API account
 - [x] `POST /appsec/v1/analytics/report + GET /appsec/v1/analytics/report/{id} (report_type SCANS)` — org-wide scan history — there is no scan/build table at all today, only findings (high) — built on the v2 `POST /analytics/scans/report` endpoint, because Veracode deprecated `report_type` on the v1 endpoint
-- [ ] `POST /appsec/v1/analytics/report (report_type FINDINGS)` — bulk org-wide findings export without per-application fan-out, the vendor's designated warehouse path (medium)
+- [x] `POST /appsec/v1/analytics/report (report_type FINDINGS)` — bulk org-wide findings export without per-application fan-out, the vendor's designated warehouse path (medium) — built as `findings_report` on the v2 `POST /analytics/findings/report` endpoint, because Veracode deprecated `report_type` on the v1 endpoint
 - [x] `GET /v2/business_units (Identity API)` — lookup resolving business unit on applications for org-level breakdowns (medium)
-- [ ] `GET /v2/users (Identity API)` — lookup resolving user ids on annotations, mitigations and application owners (medium)
+- [x] `GET /v2/users (Identity API)` — lookup resolving user ids on annotations, mitigations and application owners (medium) — built with `inactive=true` and `deleted=true`, off by default
 - [x] `GET /v3/workspaces and /v3/workspaces/{id}/issues, /libraries, /projects (SCA Agent API)` — agent-based SCA issues and library inventory, a separate dataset from the appsec SCA findings we sync (medium) — built as `sca_workspaces` plus three per-workspace tables, off by default
-- [ ] `GET /mpt/v1/scans and /mpt/v1/scans/{id}/findings` — manual penetration test scans and their findings, absent from the appsec findings feed (low)
+- [ ] `GET /mpt/v1/scans and /mpt/v1/scans/{id}/findings` — manual penetration test scans and their findings, absent from the appsec findings feed (low) — Skipped: Veracode publishes no spec or response schema for the MPT endpoints, and MPT findings already sync through `findings` (`scan_type=MANUAL`) and `findings_report`.
 
 Note: Veracode has no single spec; it publishes 16 separate OpenAPI specs on SwaggerHub under the Veracode org (applications, findings, identity, policy, summary_report, sca_agent, reporting, sandbox, annotations, etc). Diffed against all of them via the SwaggerHub API. The Annotations API is POST-only (write path) so it cannot be synced. Current coverage is the Applications + Findings + Sandbox specs only; Identity, Policy, Summary Report and Reporting are entirely unrepresented.
 

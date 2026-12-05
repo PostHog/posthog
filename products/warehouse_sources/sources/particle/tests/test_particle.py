@@ -87,6 +87,70 @@ class TestSims:
         assert [row["_id"] for row in result.rows] == ["s1", "s2"]
 
 
+class TestProductLists:
+    @pytest.mark.parametrize(
+        ("schema", "selector", "page_size_param", "key"),
+        [
+            ("customers", "customers", "perPage", "id"),
+            # The locations list takes `per_page`; Particle ignores `perPage` there and pages by 20.
+            ("device_locations", "locations", "per_page", "device_id"),
+        ],
+    )
+    def test_walks_every_page(self, schema, selector, page_size_param, key):
+        result = SourceDriver(ParticleSource(), _config(product_id="31337")).run(
+            schema,
+            [
+                ScriptedResponse(json={selector: [{key: "a"}], "meta": {"page": 1, "total_pages": 2}}),
+                ScriptedResponse(json={selector: [{key: "b"}], "meta": {"page": 2, "total_pages": 2}}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.params("page") == ["1", "2"]
+        assert result.params(page_size_param) == ["100", "100"]
+        assert [row[key] for row in result.rows] == ["a", "b"]
+
+    @pytest.mark.parametrize(
+        ("schema", "path", "body", "key"),
+        [
+            (
+                "device_groups",
+                "/v1/products/31337/groups",
+                {"groups": [{"name": "group_a", "color": "#34495e"}, {"name": "group_b"}]},
+                "name",
+            ),
+            # The firmware list answers with a bare list.
+            (
+                "product_firmware",
+                "/v1/products/31337/firmware",
+                [{"_id": "fw1", "version": 1}, {"_id": "fw2", "version": 2, "groups": ["beta"]}],
+                "_id",
+            ),
+        ],
+    )
+    def test_single_page_lists(self, schema, path, body, key):
+        result = SourceDriver(ParticleSource(), _config(product_id="31337")).run(schema, [ScriptedResponse(json=body)])
+
+        assert result.raised is None
+        assert result.paths == [path]
+        assert len(result.rows) == 2
+        assert all(row[key] for row in result.rows)
+
+    @pytest.mark.parametrize("schema", ["device_groups", "product_firmware", "device_locations", "customers"])
+    def test_sandbox_has_none_and_says_so_in_the_table_picker(self, schema):
+        result = SourceDriver(ParticleSource(), _config()).run(schema, [])
+
+        assert result.raised is None
+        assert result.rows == []
+        assert result.paths == []
+        permissions = ParticleSource().get_endpoint_permissions(
+            _config(), team_id=1, endpoints=[schema, "sims", "logic_functions"]
+        )
+        assert permissions["sims"] is None
+        assert permissions["logic_functions"] is None
+        assert "product ID" in (permissions[schema] or "")
+
+
 class TestFanOut:
     @pytest.mark.parametrize("product_id", [None, "31337"])
     def test_sim_data_usage_reads_each_sim_and_tags_rows_with_its_iccid(self, product_id):
@@ -172,29 +236,43 @@ class TestFanOut:
         assert [row["deviceID"] for row in result.rows] == ["d1"]
         assert result.rows[0]["payload"] == {"device": {"power": {"battery": {"charge": 88}}}}
 
-
-class TestDeviceGroups:
-    def test_product_groups_are_listed(self):
-        result = SourceDriver(ParticleSource(), _config(product_id="31337")).run(
-            "device_groups",
-            [ScriptedResponse(json={"groups": [{"name": "group_a", "color": "#34495e"}, {"name": "group_b"}]})],
+    @pytest.mark.parametrize("product_id", [None, "31337"])
+    def test_logic_runs_read_each_function(self, product_id):
+        base = f"/v1/products/{product_id}" if product_id else "/v1"
+        result = SourceDriver(ParticleSource(), _config(product_id=product_id)).run(
+            "logic_runs",
+            route(
+                {
+                    f"{base}/logic/functions": [
+                        ScriptedResponse(json={"logic_functions": [{"id": "f1"}, {"id": "f2"}, {"id": "gone"}]})
+                    ],
+                    f"{base}/logic/functions/f1/runs": [
+                        ScriptedResponse(
+                            json={
+                                "logic_runs": [
+                                    {"id": "r1", "logic_function_id": "f1", "status": "Success"},
+                                    {"id": "r2", "logic_function_id": "f1", "status": "Exception"},
+                                ]
+                            }
+                        )
+                    ],
+                    f"{base}/logic/functions/f2/runs": [ScriptedResponse(json={"logic_runs": []})],
+                    # Deleted between the listing and this read.
+                    f"{base}/logic/functions/gone/runs": [ScriptedResponse(status=404, json={"ok": False})],
+                }
+            ),
         )
 
         assert result.raised is None
-        assert result.paths == ["/v1/products/31337/groups"]
-        assert [row["name"] for row in result.rows] == ["group_a", "group_b"]
-
-    def test_sandbox_has_no_groups_and_says_so_in_the_table_picker(self):
-        result = SourceDriver(ParticleSource(), _config()).run("device_groups", [])
-
-        assert result.raised is None
-        assert result.rows == []
-        assert result.paths == []
-        permissions = ParticleSource().get_endpoint_permissions(
-            _config(), team_id=1, endpoints=["device_groups", "sims"]
-        )
-        assert permissions["sims"] is None
-        assert "product ID" in (permissions["device_groups"] or "")
+        assert [(row["logic_function_id"], row["id"], row["status"]) for row in result.rows] == [
+            ("f1", "r1", "Success"),
+            ("f1", "r2", "Exception"),
+        ]
+        assert [path for path in result.paths if path.endswith("/runs")] == [
+            f"{base}/logic/functions/f1/runs",
+            f"{base}/logic/functions/f2/runs",
+            f"{base}/logic/functions/gone/runs",
+        ]
 
 
 class TestSchemas:

@@ -74,33 +74,66 @@ RUN python -c "import owners_yaml, personhog.service.v1.service_pb2_grpc"
 RUN mkdir -p "$TIKTOKEN_CACHE_DIR" && \
     python -c "import tiktoken; [tiktoken.get_encoding(e) for e in ('o200k_base', 'cl100k_base')]"
 
-# Pre-bake the sentiment ONNX model so workers don't download from HuggingFace on startup.
-# Downloads from a pinned HuggingFace revision, exports to ONNX, verifies file integrity
-# via SHA256 checksums, and runs a smoke test to confirm correct inference output.
+# Pre-bake the sentiment ONNX model so workers don't download from Hugging Face on startup.
+# Downloads a fixed list of files at a pinned Hugging Face revision and checks each one against a pinned SHA256
+# before the export reads it. Checks the exported config.json and tokenizer.json against pinned SHA256s, runs a smoke
+# test, and writes a SHA256 manifest of the exported files. The worker checks every model file against that manifest
+# before it loads the model (posthog/onnx_model_integrity.py).
 #
 # To update the model:
-#   1. Update MODEL_REVISION to the new commit SHA from HuggingFace
-#   2. Run the export locally to compute new SHA256 hashes for config.json and tokenizer.json
-#   3. Update EXPECTED_HASHES below
-#   4. Rebuild the image
+#   1. Update MODEL_REVISION to the new commit SHA from Hugging Face
+#   2. Update SOURCE_HASHES to the SHA256 of each file at that revision
+#   3. Run the export locally to compute the new SHA256 of config.json and tokenizer.json for EXPECTED_HASHES
+#   4. Rebuild the image. The manifest of the exported files needs no update, because the bake writes it.
 RUN <<'BAKE_MODEL'
 python -c "
-import hashlib, os, sys, torch
+import hashlib, json, os, sys, torch
+from huggingface_hub import hf_hub_download
 from transformers import AutoTokenizer, pipeline
 from optimum.onnxruntime import ORTModelForSequenceClassification
 
 MODEL_NAME = 'cardiffnlp/twitter-roberta-base-sentiment-latest'
 MODEL_REVISION = '3216a57f2a0d9c45a2e6c20157c20c49fb4bf9c7'
 
+# Every file the export and the tokenizer read, at MODEL_REVISION.
+SOURCE_HASHES = {
+    'config.json': 'd2fba19997da698157196ba16f5fcb30a97a7551cef6845a0f3d743ee19c6129',
+    'merges.txt': '1ce1664773c50f3e0cc8842619a93edc4624525b728b188a9e0be33b7726adc5',
+    'pytorch_model.bin': '4d24a3e32a88ed1c4e5b789fc6644e2e767500554e954b27dccf52a8e762cbae',
+    'special_tokens_map.json': '378eb3bf733eb16e65792d7e3fda5b8a4631387ca04d2015199c4d4f22ae554d',
+    'vocab.json': '06b4d46c8e752d410213d9548eb27a54db70fda0319b6271fb8d59dead5e1cab',
+}
+
+# Exported files whose bytes do not change between builds of the same revision.
 EXPECTED_HASHES = {
     'config.json': '6f9c837680f529dd63871255651ca177bc259fd7c7f64cd5a4d6fcf0c36b8863',
     'tokenizer.json': '727009a8214ddfa5af1deedf1006d4d06e8e51e54aa5f03566263d4e19bfcdce',
 }
 
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as file:
+        for chunk in iter(lambda: file.read(1 << 20), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+def check(label, path, expected_sha):
+    actual_sha = sha256(path)
+    if actual_sha != expected_sha:
+        print(f'{label} HASH MISMATCH for {path}: expected {expected_sha}, got {actual_sha}', file=sys.stderr)
+        sys.exit(1)
+    print(f'  verified {label} {os.path.basename(path)}: {actual_sha}')
+
 cache_dir = os.environ['POSTHOG_SENTIMENT_MODEL_CACHE']
+source_dir = '/tmp/sentiment-model-source'
 os.makedirs(cache_dir, exist_ok=True)
 
-tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME, revision=MODEL_REVISION)
+# Downloads only the files listed above, checks each one, and loads from that directory, so the export and the
+# tokenizer never parse a file that was not checked.
+for filename, expected_sha in SOURCE_HASHES.items():
+    check('source', hf_hub_download(MODEL_NAME, filename, revision=MODEL_REVISION, local_dir=source_dir), expected_sha)
+
+tokenizer = AutoTokenizer.from_pretrained(source_dir, local_files_only=True)
 
 # PyTorch 2.9+ defaults torch.onnx.export to dynamo=True which breaks optimum
 original_export = torch.onnx.export
@@ -109,29 +142,35 @@ def export_with_dynamo_disabled(*args, **kwargs):
     return original_export(*args, **kwargs)
 torch.onnx.export = export_with_dynamo_disabled
 
-model = ORTModelForSequenceClassification.from_pretrained(MODEL_NAME, revision=MODEL_REVISION, export=True)
+model = ORTModelForSequenceClassification.from_pretrained(source_dir, export=True, local_files_only=True)
 torch.onnx.export = original_export
 
 model.save_pretrained(cache_dir)
 tokenizer.save_pretrained(cache_dir)
 
 for filename, expected_sha in EXPECTED_HASHES.items():
-    filepath = os.path.join(cache_dir, filename)
-    actual_sha = hashlib.sha256(open(filepath, 'rb').read()).hexdigest()
-    if actual_sha != expected_sha:
-        print(f'HASH MISMATCH for {filename}:', file=sys.stderr)
-        print(f'  expected: {expected_sha}', file=sys.stderr)
-        print(f'  actual:   {actual_sha}', file=sys.stderr)
-        sys.exit(1)
-    print(f'  verified {filename}: {actual_sha}')
+    check('export', os.path.join(cache_dir, filename), expected_sha)
 
 pipe = pipeline('sentiment-analysis', model=model, tokenizer=tokenizer, top_k=None, truncation=True, max_length=512)
 result = pipe('I love this product')[0]
 labels = {r['label']: r['score'] for r in result}
 assert labels.get('positive', 0) > 0.5, f'Smoke test failed: expected positive > 0.5, got {labels}'
 print(f'  smoke test passed: positive={labels[\"positive\"]:.4f}')
+
+# The worker checks every file against this manifest before it loads the model
+# (posthog/onnx_model_integrity.py, which reads the same file name and format).
+manifest = {}
+for root, _, names in os.walk(cache_dir):
+    for name in names:
+        path = os.path.join(root, name)
+        manifest[os.path.relpath(path, cache_dir)] = sha256(path)
+with open(os.path.join(cache_dir, 'sha256-manifest.json'), 'w') as file:
+    json.dump(manifest, file, indent=2, sort_keys=True)
+print(f'  wrote the manifest for {sorted(manifest)}')
 print(f'Model baked into {cache_dir}')
 "
+# The source directory holds the PyTorch weights the export read; the image keeps only the ONNX copy.
+rm -rf /root/.cache/huggingface /tmp/sentiment-model-source
 BAKE_MODEL
 
 # Copy project files. Must stay below the tiktoken pre-warm and the model bake, which read
@@ -147,5 +186,9 @@ COPY ee ee/
 COPY bin/temporal-django-worker bin/temporal-django-worker
 
 RUN chmod +x bin/temporal-django-worker
+
+# Runs the worker's own manifest check on the model, so a bake that writes a manifest the loader cannot read fails the
+# build instead of every worker start. runpy loads the module without importing the posthog package.
+RUN python -c "import os, pathlib, runpy; runpy.run_path('posthog/onnx_model_integrity.py')['verify_model_files'](pathlib.Path(os.environ['POSTHOG_SENTIMENT_MODEL_CACHE']))"
 
 CMD ["bin/temporal-django-worker"]
