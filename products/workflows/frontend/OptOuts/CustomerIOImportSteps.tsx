@@ -20,6 +20,7 @@ import type { ImportProviderOptionApi } from 'products/messaging/frontend/genera
 
 import { CustomerIOAutomationsImportItem } from './CustomerIOAutomationsImportItem'
 import { CSVImportProgress, customerIOImportLogic } from './customerIOImportLogic'
+import type { ImportSetupNextStep } from './ImportNextActions'
 import { providerImportLogic } from './providerImportLogic'
 import { ProviderImportPanel } from './ProviderImportPanel'
 
@@ -479,7 +480,13 @@ type CustomerIOStep = 'step1' | 'step2' | 'step3' | 'step4'
 const STEPS_WITHOUT_CONTACTS: CustomerIOStep[] = ['step1', 'step2', 'step3', 'step4']
 const STEPS_WITH_CONTACTS: CustomerIOStep[] = ['step1', 'step3', 'step4']
 
-export function CustomerIOImportSteps({ provider }: { provider: ImportProviderOptionApi }): JSX.Element {
+export function CustomerIOImportSteps({
+    provider,
+    setupNextStep,
+}: {
+    provider: ImportProviderOptionApi
+    setupNextStep?: ImportSetupNextStep
+}): JSX.Element {
     const { stepCompletion, syncConfigLoading, syncConfig, latestImportRun } = useValues(customerIOImportLogic)
     const { showsAutomationImport } = useValues(providerImportLogic)
 
@@ -530,6 +537,7 @@ export function CustomerIOImportSteps({ provider }: { provider: ImportProviderOp
                                 storedKeyField={syncConfig?.app_integration_id != null ? <StoredKeyField /> : null}
                                 beforeForm={latestImportRun ? null : <LegacyImportResult />}
                                 apiKeyPlaceholder="Enter your App API key"
+                                setupNextStep={setupNextStep}
                             />
                         ),
                     },
