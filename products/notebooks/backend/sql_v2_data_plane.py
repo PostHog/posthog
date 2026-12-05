@@ -304,11 +304,11 @@ def notebook_sql_v2_data_plane_status(request: HttpRequest, query_id: str) -> Ht
             assert_read_scopes_readable(read_scopes, Team.objects.get(id=claims.team_id), user)
             if not read_scopes.isdisjoint(run_credential_denied_scopes(claims.team_id, claims.run_id)):
                 raise PermissionDenied("The credential that started this run can't read this data.")
+            # The kernel keeps these rows past this response, so its outputs must stay gated on them.
+            if claims.run_id:
+                record_kernel_read_scopes(claims.team_id, claims.run_id, read_scopes)
         except PermissionDenied as error:
             return JsonResponse({"error": str(error.detail)}, status=403)
-        # The kernel keeps these rows past this response, so its outputs must stay gated on them.
-        if claims.run_id:
-            record_kernel_read_scopes(claims.team_id, claims.run_id, read_scopes)
 
     results: dict[str, Any] = status.results or {}
 

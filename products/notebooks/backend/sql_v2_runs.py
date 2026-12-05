@@ -16,6 +16,7 @@ from django.db import transaction
 from django.utils import timezone
 
 import structlog
+from rest_framework.exceptions import PermissionDenied
 
 from posthog.hogql.database.database import access_controlled_posthog_tables
 
@@ -119,16 +120,49 @@ def record_kernel_read_scopes(team_id: int, run_id: str, read_scopes: set[str]) 
         add_kernel_read_scopes(team_id, kernel_runtime_id, read_scopes)
 
 
+KERNEL_RESTRICTED_MESSAGE = (
+    "This notebook's kernel ran code from an API key that can't read this data. Restart the kernel to read it."
+)
+
+
 def add_kernel_read_scopes(team_id: int, kernel_runtime_id: UUID, read_scopes: set[str]) -> None:
+    """Record that the kernel now holds rows gated on `read_scopes`, or raise PermissionDenied if it may not.
+
+    Call it before the rows leave for the kernel, so a refusal means nothing was served.
+    """
     with transaction.atomic():
         # nosemgrep: idor-lookup-without-user-and-team (internal data-plane path; a user filter would skip a kernel another user owns and lift its gate)
         runtime = KernelRuntime.objects.select_for_update().filter(id=kernel_runtime_id, team_id=team_id).first()
+        if runtime is None:
+            return
+        # Checked under the same row lock as restrict_kernel_scopes, so a restricted dispatch and
+        # this read cannot both pass their check against the state before the other wrote.
+        if not read_scopes.isdisjoint(runtime.restricted_scopes or ()):
+            raise PermissionDenied(KERNEL_RESTRICTED_MESSAGE)
         # None is a kernel started before reads were recorded: its history stays unknown, and
         # kernel_read_scopes gates it on everything.
-        if runtime is None or runtime.read_scopes is None or read_scopes.issubset(runtime.read_scopes):
+        if runtime.read_scopes is None or read_scopes.issubset(runtime.read_scopes):
             return
         runtime.read_scopes = sorted(read_scopes.union(runtime.read_scopes or []))
         runtime.save(update_fields=["read_scopes"])
+
+
+def restrict_kernel_scopes(team_id: int, kernel_runtime_id: UUID, denied_scopes: set[str]) -> None:
+    """Bar the kernel from receiving `denied_scopes` until it restarts, or raise PermissionDenied if it already holds them.
+
+    Call it before code from a run whose credential is denied these scopes goes into the kernel.
+    """
+    if not denied_scopes:
+        return
+    with transaction.atomic():
+        # nosemgrep: idor-lookup-without-user-and-team (internal data-plane path; a user filter would skip a kernel another user owns and lift its gate)
+        runtime = KernelRuntime.objects.select_for_update().filter(id=kernel_runtime_id, team_id=team_id).first()
+        if runtime is None or runtime.read_scopes is None or not denied_scopes.isdisjoint(runtime.read_scopes):
+            raise PermissionDenied("This API key can't read data this notebook's kernel holds.")
+        if denied_scopes.issubset(runtime.restricted_scopes or ()):
+            return
+        runtime.restricted_scopes = sorted(denied_scopes.union(runtime.restricted_scopes or []))
+        runtime.save(update_fields=["restricted_scopes"])
 
 
 def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[str]:

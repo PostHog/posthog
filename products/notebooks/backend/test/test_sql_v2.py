@@ -2228,6 +2228,51 @@ class TestSQLV2Activities(APIBaseTest):
         mock_post.assert_not_called()
         self.assertEqual(self._reload(run).status, NotebookNodeRun.Status.FAILED)
 
+    @parameterized.expand([("same_kernel", False, 403), ("restarted_kernel", True, 200)])
+    @patch("products.notebooks.backend.sql_v2_data_plane.get_query_status", return_value=_TRACE_STATUS)
+    @patch("products.notebooks.backend.sql_v2._server_version")
+    @patch("products.notebooks.backend.sql_v2.requests.post")
+    def test_restricted_code_bars_its_kernel_from_data_its_key_cannot_read(
+        self,
+        _name: str,
+        restart: bool,
+        expected: int,
+        mock_post: Mock,
+        mock_version: Mock,
+        _mock_status: Mock,
+    ) -> None:
+        mock_version.return_value = kernel_package_bytes_and_hash()[1]
+        restricted = self._create_run()
+        restricted.credential_denied_scopes = ["tracing"]
+        restricted.save(update_fields=["credential_denied_scopes"])
+        runtime = KernelRuntime.objects.create(
+            team=self.team,
+            notebook=self.notebook,
+            notebook_short_id=self.notebook.short_id,
+            user=self.user,
+            status=KernelRuntime.Status.RUNNING,
+            backend=KernelRuntime.Backend.DOCKER,
+            sandbox_id="sbx-1",
+            server_url="http://localhost:12345",
+            server_connect_token="connect-tok",
+            read_scopes=[],
+        )
+        dispatch_sql_v2_run_activity(replace(self._run_input(restricted), node_type="python"))
+        mock_post.assert_called_once()
+
+        if restart:
+            runtime = KernelRuntime.objects.create(
+                team=self.team, notebook=self.notebook, notebook_short_id=self.notebook.short_id, read_scopes=[]
+            )
+        owner_run = self._create_run()
+        owner_run.kernel_runtime_id = runtime.id
+        owner_run.save(update_fields=["kernel_runtime_id"])
+        token = mint_data_plane_token(self.notebook.short_id, self.team.id, self.user.id, str(owner_run.id))
+        response = self.client.get("/internal/notebooks/data_plane/query/q1/", HTTP_AUTHORIZATION=f"Bearer {token}")
+        self.assertEqual(response.status_code, expected, response.content)
+        runtime.refresh_from_db()
+        self.assertEqual(runtime.read_scopes, [] if expected == 403 else ["tracing"])
+
     def test_mark_failed_activity(self):
         run = self._create_run()
         mark_sql_v2_run_failed_activity(self._run_input(run))
