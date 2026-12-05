@@ -865,7 +865,7 @@ class StaticCohortDeleteRejected(Exception):
 
 def remove_person_from_static_cohort(
     person_uuid: uuid.UUID, cohort_id: int, *, team_id: int, still_removed: Callable[[], bool] | None = None
-):
+) -> None:
     remove_people_from_static_cohort([person_uuid], cohort_id, team_id=team_id, still_removed=still_removed)
 
 
