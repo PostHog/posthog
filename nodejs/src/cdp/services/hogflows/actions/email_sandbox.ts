@@ -59,7 +59,7 @@ export class SandboxEmailActionHandler implements ActionHandler {
             return onSandboxQueue ? this.handBack(result, stored) : this.finish(options, toStepResult(stored))
         }
         if (!this.config.enabled) {
-            this.recordCodeSendStatus(options, SENDING_DISABLED)
+            this.recordTransactionalStatus(options, SENDING_DISABLED)
             return onSandboxQueue
                 ? this.handBack(result, SENDING_DISABLED)
                 : this.finish(options, toStepResult(SENDING_DISABLED))
@@ -100,14 +100,14 @@ export class SandboxEmailActionHandler implements ActionHandler {
 
     private async sendOnSandboxQueue(options: ActionHandlerOptions<SandboxSenderAction>): Promise<ActionHandlerResult> {
         if (!this.sendStep) {
-            this.recordCodeSendStatus(options, WORKER_UNAVAILABLE)
+            this.recordTransactionalStatus(options, WORKER_UNAVAILABLE)
             return this.handBack(options.result, WORKER_UNAVAILABLE)
         }
         const decision = await this.sendStep.send(options)
         if ('retryAt' in decision) {
             return { scheduledAt: decision.retryAt }
         }
-        this.recordCodeSendStatus(options, decision)
+        this.recordTransactionalStatus(options, decision)
         if (decision.outcome === 'accepted') {
             options.result.invocation.state.flowVersion = options.invocation.hogFlow.version
         }
@@ -142,11 +142,11 @@ export class SandboxEmailActionHandler implements ActionHandler {
         return { result: stepResult, nextAction: findContinueAction(options.invocation) }
     }
 
-    private recordCodeSendStatus(
-        { invocation, action, hogExecutorOptions }: ActionHandlerOptions<SandboxSenderAction>,
+    private recordTransactionalStatus(
+        { invocation, hogExecutorOptions }: ActionHandlerOptions<SandboxSenderAction>,
         { outcome, reason }: SandboxEmailOutcome
     ): void {
-        if (hogExecutorOptions?.isTest || action.type !== 'function_email' || !isTransactionalEmailRun(invocation)) {
+        if (hogExecutorOptions?.isTest || !isTransactionalEmailRun(invocation)) {
             return
         }
         this.emailStatus?.queue({
