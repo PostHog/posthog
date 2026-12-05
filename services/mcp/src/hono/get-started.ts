@@ -57,7 +57,7 @@ const FIRST_EVENT = 'PostHog project {project_id} received its first event, so e
 const DATA_CHECK_UNAVAILABLE =
     'PostHog could not check whether project {project_id} has received data. Call get-started again in a minute.'
 const HOG_FALLBACK =
-    'If hog cannot be installed, for example because the environment blocks package installs, add PostHog by hand. {by_hand}'
+    'Add PostHog by hand only if every hog install method above fails. The project token is `{api_token}` and the API host is {api_host}. Project settings show the install code for each platform at {settings_url}. Any code can also send events to the capture API at `{api_host}/i/v0/e/`, with the project token as `api_key`.'
 const REGION_NOTE =
     'The project is on {cloud}. When `hog setup` asks for `--reason` and `--products`, also pass `--region {region}`.'
 const SETUP_AGENT =
@@ -65,6 +65,8 @@ const SETUP_AGENT =
 const GITHUB_CONNECTED = 'This project is connected to GitHub, so {start_call} starts the setup agent on a repository.'
 const GITHUB_NOT_CONNECTED =
     'The user connects GitHub to this project at {github_connect_url}. After that, {start_call} starts the setup agent on a repository.'
+const SETUP_PROMPT_STEP =
+    'A coding agent, such as Claude Code, can also set up PostHog. The user opens the coding agent in the folder of their app and pastes this prompt: `{setup_prompt}`. The coding agent then runs `hog setup`.'
 
 export type GetStartedVariant = 'control' | 'text' | 'card'
 
@@ -274,7 +276,12 @@ async function getStartedText(
 }
 
 function codingAgentSteps(context: Context, project: CachedProject): string {
-    return `${hogSteps(project)}\n\n${formatPrompt(HOG_FALLBACK, { by_hand: byHand(context, project) })}`
+    const fallback = formatPrompt(HOG_FALLBACK, {
+        api_token: project.api_token,
+        api_host: project.api_host,
+        settings_url: settingsUrl(context, String(project.id)),
+    })
+    return `${hogSteps(project)}\n\n${fallback}`
 }
 
 function hogSteps(project: CachedProject): string {
@@ -301,10 +308,13 @@ function byHand(context: Context, project: CachedProject): string {
     })
 }
 
+// The card arm names the card's setup prompt, so the model knows every route the card shows. The prompt is in the
+// text itself, so the step also works on a client that cannot show the card.
 async function chatSteps(context: Context, state: ResolvedState, project: CachedProject): Promise<string> {
     return formatPrompt(CHAT_STEPS, {
         setup_agent: await setupAgentStep(context, state, String(project.id)),
         by_hand: byHand(context, project),
+        setup_prompt: showsCard(state) ? formatPrompt(SETUP_PROMPT_STEP, { setup_prompt: setupPrompt(project) }) : '',
     }).replace(/\n{3,}/g, '\n\n')
 }
 
