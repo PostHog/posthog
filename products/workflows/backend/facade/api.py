@@ -23,7 +23,6 @@ from products.workflows.backend.facade.contracts import (
     RecentWorkflow,
     ReportOutcome,
     SendCalendarBatchJob,
-    SenderNotice,
     TeamUtmDefaults,
     TierDecision,
     TwilioAccount,
@@ -681,17 +680,8 @@ def messaging_failure_notices_enabled(team: Team, *, only_evaluate_locally: bool
 
 
 def report_messaging_failure(failure: MessagingFailure) -> ReportOutcome:
-    """Tell a failing workflow's project admins and creator; `resource_id` is the workflow id. Call it on every check
-    while it fails: it notifies only when an episode opens, its signature changes, or 7 days pass since the last notice."""
     return messaging_failure_notices.report_failure(failure)
 
 
 def report_messaging_recovered(team_id: int, kind: MessagingFailureKind, resource_id: str) -> None:
-    """Close the resource's open episode, so its next failure notifies again."""
     messaging_failure_notices.report_recovered(team_id, kind, resource_id)
-
-
-def send_sender_notice(notice: SenderNotice) -> ReportOutcome:
-    """Send a sender notice now, to the project's admins and the workflow's creator, whatever their mute.
-    With the flag off it sends nothing and returns `notified=False`, so the caller keeps its own path."""
-    return messaging_failure_notices.send_sender_notice(notice)

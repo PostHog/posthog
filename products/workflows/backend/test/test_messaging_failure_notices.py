@@ -6,9 +6,7 @@ import time_machine
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
-from django.core import mail
 from django.db import IntegrityError, connection
-from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
@@ -16,39 +14,17 @@ import posthoganalytics
 from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
-from posthog.dataclasses import frozen
-from posthog.models import OrganizationDomain, OrganizationMembership, Team, User
+from posthog.models import Organization, OrganizationDomain, OrganizationMembership, Team, User
 
 from products.access_control.backend.facade.testing import add_role_member, create_access_control, create_role
 from products.notifications.backend.facade.testing import stored_notifications_for_team
-from products.workflows.backend.facade.api import (
-    report_messaging_failure,
-    report_messaging_recovered,
-    send_sender_notice,
-)
-from products.workflows.backend.facade.contracts import (
-    MessagingFailure,
-    SenderNotice,
-    SenderNoticeBell,
-    SenderNoticeContext,
-)
-from products.workflows.backend.facade.enums import MessagingFailureKind, NoticeSkipReason, SenderNoticeKind
-from products.workflows.backend.models import (
-    HogFlow,
-    MessagingFailureDigest,
-    MessagingFailureDigestEntry,
-    MessagingNotice,
-    MessagingNoticeEpisode,
-)
+from products.workflows.backend.facade.api import report_messaging_failure, report_messaging_recovered
+from products.workflows.backend.facade.contracts import MessagingFailure
+from products.workflows.backend.facade.enums import MessagingFailureKind, NoticeSkipReason
+from products.workflows.backend.models import HogFlow, MessagingFailureDigestEntry, MessagingNoticeEpisode
 from products.workflows.backend.services.messaging_failure_notices import MESSAGING_FAILURE_NOTICES_FLAG
 
 NOW = "2026-12-03T10:00:00Z"
-
-
-@frozen
-class SuspendedContext(SenderNoticeContext):
-    reason: str
-    reputation_path: str
 
 
 class TestMessagingFailureNotices(BaseTest):
@@ -79,27 +55,15 @@ class TestMessagingFailureNotices(BaseTest):
 
     def failure(self, **changes) -> MessagingFailure:
         return MessagingFailure(
-            team_id=self.team.id,
+            team_id=changes.get("team_id", self.team.id),
             kind=changes.get("kind", MessagingFailureKind.WORKFLOW_FAILING),
-            resource_id=str(self.workflow.id),
-            resource_name=changes.get("resource_name", "Welcome"),
+            resource_id=changes.get("resource_id", str(self.workflow.id)),
+            resource_name=changes.get("resource_name", self.workflow.name or ""),
             signature=changes.get("signature", "step_a"),
-            failed=12,
-            total=20,
+            failed=changes.get("failed", 12),
+            total=changes.get("total", 20),
             window_hours=24,
-            fix_url=f"https://app.example.com/project/{self.team.id}/workflows/{self.workflow.id}/logs",
-            creator_user_id=changes.get("creator_user_id", self.creator.id),
-        )
-
-    def sender_notice(self) -> SenderNotice:
-        return SenderNotice(
-            team_id=self.team.id,
-            kind=SenderNoticeKind.EMAIL_SENDING_SUSPENDED,
-            campaign_key=f"email_sending_suspended_{self.team.id}_{NOW}",
-            template_name="email_sending_suspended",
-            subject="Email sending has been suspended",
-            template_context=SuspendedContext(reason="Spam complaints", reputation_path="/workflows/reputation"),
-            bell=SenderNoticeBell(title="Email sending suspended", body="", source_url="/workflows/reputation"),
+            fix_url=f"https://app.example.com/project/{self.team.id}/workflows/{self.workflow.id}/invocations",
         )
 
     def recipients(self) -> set[int]:
@@ -111,9 +75,7 @@ class TestMessagingFailureNotices(BaseTest):
         return admins | {self.creator.id}
 
     def queued_for(self) -> list[int]:
-        return sorted(
-            MessagingFailureDigestEntry.objects.for_team(self.team.id).values_list("digest__user_id", flat=True)
-        )
+        return sorted(MessagingFailureDigestEntry.objects.for_team(self.team.id).values_list("user_id", flat=True))
 
     def test_first_failure_rings_the_bell_and_queues_one_digest_entry_per_recipient(self) -> None:
         outcome = report_messaging_failure(self.failure())
@@ -123,31 +85,52 @@ class TestMessagingFailureNotices(BaseTest):
         assert bell.notification_type == "messaging_workflow_failing"
         assert bell.title == "Workflow 'Welcome' is failing"
         assert bell.body == "12 of 20 runs failed in the last 24 hours."
-        assert bell.source_url == f"/project/{self.team.id}/workflows/{self.workflow.id}/logs"
+        assert bell.source_url == f"/project/{self.team.id}/workflows/{self.workflow.id}/invocations"
         assert set(bell.resolved_user_ids) == self.recipients()
         assert self.queued_for() == sorted(self.recipients())
         assert self.bystander.id not in bell.resolved_user_ids
-        assert list(MessagingNotice.objects.for_team(self.team.id).values_list("kind", "resource_id")) == [
-            ("workflow_failing", str(self.workflow.id))
-        ]
+        assert list(
+            MessagingFailureDigestEntry.objects.for_team(self.team.id).values_list("source_team_id", "digest_date")
+        ) == [(self.team.id, date(2026, 12, 3))] * len(self.recipients())
 
     @parameterized.expand([("latin", "W" * 400), ("letters_with_combining_marks", "\u05d0\u05b7" * 200)])
     def test_a_long_workflow_name_still_fits_the_bell(self, _name: str, name: str) -> None:
-        outcome = report_messaging_failure(self.failure(resource_name=name))
+        self.workflow.name = name
+        self.workflow.save(update_fields=["name"])
+
+        outcome = report_messaging_failure(self.failure())
 
         [bell] = stored_notifications_for_team(self.team.id)
         assert outcome.notified
         assert bell.title.startswith(f"Workflow '{name[:3]}") and len(bell.title) <= 255
 
     def test_a_failed_delivery_rolls_back_the_bell_and_leaves_the_notice_due(self) -> None:
-        # Postgres rejects the negative count in the digest entry, after the bell row is written.
         with self.assertRaises(IntegrityError):
-            report_messaging_failure(replace(self.failure(), failed=-1))
+            report_messaging_failure(self.failure(failed=-1))
 
         assert stored_notifications_for_team(self.team.id) == []
         assert report_messaging_failure(self.failure()).notified
         assert len(stored_notifications_for_team(self.team.id)) == 1
         assert self.queued_for() == sorted(self.recipients())
+
+    @parameterized.expand([("other_team",), ("deleted",), ("malformed_uuid",)])
+    def test_a_workflow_that_does_not_belong_to_the_team_is_ignored(self, case: str) -> None:
+        if case == "other_team":
+            other_org = Organization.objects.create(name="Other")
+            other_team = Team.objects.create(organization=other_org, name="Other")
+            other_flow = HogFlow.objects.create(team=other_team, name="Secret", actions=[])
+            resource_id = str(other_flow.id)
+        elif case == "deleted":
+            resource_id = str(self.workflow.id)
+            self.workflow.delete()
+        else:
+            resource_id = "not-a-uuid"
+
+        outcome = report_messaging_failure(self.failure(resource_id=resource_id, resource_name="Spoofed"))
+
+        assert (outcome.notified, outcome.reason) == (False, NoticeSkipReason.NO_RECIPIENTS)
+        assert stored_notifications_for_team(self.team.id) == []
+        assert self.queued_for() == []
 
     @parameterized.expand([("pending_deletion",), ("deactivated",)])
     def test_a_closed_organization_gets_nothing(self, state: str) -> None:
@@ -170,28 +153,6 @@ class TestMessagingFailureNotices(BaseTest):
         assert len(stored_notifications_for_team(self.team.id)) == 1
         assert len(self.queued_for()) == len(self.recipients())
 
-    def test_an_admin_who_takes_over_mid_failure_is_told_once(self) -> None:
-        report_messaging_failure(self.failure())
-        successor = self.member("successor@example.com", OrganizationMembership.Level.ADMIN)
-        OrganizationMembership.objects.filter(user=self.admin).delete()
-
-        handover = report_messaging_failure(self.failure())
-        repeat = report_messaging_failure(self.failure())
-
-        assert (handover.bell_recipient_ids, handover.email_recipient_ids) == ((successor.id,), (successor.id,))
-        assert repeat.reason == NoticeSkipReason.DEDUPED
-        assert self.queued_for() == sorted([self.admin.id, self.creator.id, successor.id])
-
-    def test_an_admin_who_missed_the_latest_notice_gets_it_on_return(self) -> None:
-        report_messaging_failure(self.failure())
-        OrganizationMembership.objects.filter(user=self.admin).update(level=OrganizationMembership.Level.MEMBER)
-        report_messaging_failure(self.failure(signature="step_b"))
-        OrganizationMembership.objects.filter(user=self.admin).update(level=OrganizationMembership.Level.ADMIN)
-
-        outcome = report_messaging_failure(self.failure(signature="step_b"))
-
-        assert outcome.bell_recipient_ids == (self.admin.id,)
-
     def test_another_spelling_of_the_workflow_id_is_the_same_workflow(self) -> None:
         report_messaging_failure(self.failure())
 
@@ -213,7 +174,8 @@ class TestMessagingFailureNotices(BaseTest):
 
         assert outcome.notified
         assert len(stored_notifications_for_team(self.team.id)) == 2
-        assert MessagingNotice.objects.for_team(self.team.id).count() == 2
+        episode = MessagingNoticeEpisode.objects.for_team(self.team.id).get(resource_id=str(self.workflow.id))
+        assert episode.notices_sent == 2
 
     def test_a_relapse_after_recovery_notifies_again_with_the_same_signature(self) -> None:
         report_messaging_failure(self.failure())
@@ -223,21 +185,6 @@ class TestMessagingFailureNotices(BaseTest):
 
         assert outcome.notified
         assert len(stored_notifications_for_team(self.team.id)) == 2
-
-    @parameterized.expand([("before_the_recovery", timedelta(minutes=-1), True), ("after_it", timedelta(0), False)])
-    def test_a_failure_observed_before_a_recovery_does_not_reopen_it(
-        self, _name: str, observed: timedelta, stale: bool
-    ) -> None:
-        report_messaging_failure(self.failure())
-        report_messaging_recovered(self.team.id, MessagingFailureKind.WORKFLOW_FAILING, str(self.workflow.id))
-
-        outcome = report_messaging_failure(replace(self.failure(), observed_at=timezone.now() + observed))
-
-        assert outcome.reason == (NoticeSkipReason.STALE if stale else None)
-        assert len(stored_notifications_for_team(self.team.id)) == (1 if stale else 2)
-        assert MessagingNoticeEpisode.objects.for_team(self.team.id).filter(closed_at=None).count() == (
-            0 if stale else 1
-        )
 
     def test_with_the_flag_off_nothing_is_sent_and_recovery_still_closes_the_episode(self) -> None:
         report_messaging_failure(self.failure())
@@ -287,7 +234,7 @@ class TestMessagingFailureNotices(BaseTest):
         self.admin.save()
 
         assert unheard.reason == NoticeSkipReason.NO_RECIPIENTS
-        assert MessagingNotice.objects.for_team(self.team.id).count() == 0
+        assert MessagingNoticeEpisode.objects.for_team(self.team.id).count() == 0
         assert report_messaging_failure(self.failure()).notified
 
     def test_a_muted_bell_type_drops_only_the_bell(self) -> None:
@@ -304,15 +251,15 @@ class TestMessagingFailureNotices(BaseTest):
 
     @parameterized.expand([("left_the_organization",), ("deactivated",), ("unknown",)])
     def test_a_departed_creator_gets_nothing(self, departure: str) -> None:
-        creator_id: int | None = self.creator.id
         if departure == "left_the_organization":
             OrganizationMembership.objects.filter(user=self.creator).delete()
         elif departure == "deactivated":
             User.objects.filter(id=self.creator.id).update(is_active=False)
         else:
-            creator_id = None
+            self.workflow.created_by = None
+            self.workflow.save(update_fields=["created_by"])
 
-        outcome = report_messaging_failure(self.failure(creator_user_id=creator_id))
+        outcome = report_messaging_failure(self.failure())
 
         assert self.creator.id not in outcome.bell_recipient_ids
         assert self.creator.id not in self.queued_for()
@@ -368,8 +315,7 @@ class TestMessagingFailureNotices(BaseTest):
         assert kept.id in outcome.email_recipient_ids
 
     @parameterized.expand([("member_rule",), ("role_rule",), ("default_rule",)])
-    @override_settings(EMAIL_HOST="localhost", SITE_URL="https://app.example.com")
-    def test_a_member_a_project_rule_makes_admin_gets_sender_notices(self, rule: str) -> None:
+    def test_a_member_a_project_rule_makes_admin_gets_failure_notices(self, rule: str) -> None:
         self.organization.available_product_features = [
             {"key": feature, "name": feature}
             for feature in (AvailableFeature.ACCESS_CONTROL, AvailableFeature.ROLE_BASED_ACCESS)
@@ -391,9 +337,10 @@ class TestMessagingFailureNotices(BaseTest):
             role_id=role_id,
         )
 
-        outcome = send_sender_notice(self.sender_notice())
+        outcome = report_messaging_failure(self.failure())
 
         assert self.bystander.id in outcome.bell_recipient_ids
+        assert self.bystander.id in outcome.email_recipient_ids
 
     def test_finding_recipients_costs_the_same_however_many_members_join(self) -> None:
         def report_on_a_new_workflow() -> int:
@@ -409,59 +356,16 @@ class TestMessagingFailureNotices(BaseTest):
 
         assert report_on_a_new_workflow() == before
 
-    def test_two_failures_on_one_day_share_one_digest_per_person(self) -> None:
-        other = HogFlow.objects.create(team=self.team, name="Nurture", actions=[], created_by=self.creator)
-        report_messaging_failure(self.failure())
+    @parameterized.expand(
+        [
+            ("before_cutoff", "2026-12-03T14:59:00Z", date(2026, 12, 3)),
+            ("at_cutoff", "2026-12-03T15:00:00Z", date(2026, 12, 4)),
+        ]
+    )
+    def test_digest_date_follows_the_daily_cutoff(self, _name: str, when: str, expected_date: date) -> None:
+        with time_machine.travel(when, tick=False):
+            report_messaging_failure(self.failure())
 
-        report_messaging_failure(replace(self.failure(), resource_id=str(other.id), resource_name="Nurture"))
-
-        entries = MessagingFailureDigestEntry.objects.for_team(self.team.id).filter(digest__user=self.admin)
-        assert entries.count() == 2
-        assert entries.values("digest_id").distinct().count() == 1
-
-    def test_a_failure_after_the_days_digest_went_out_waits_for_the_next_one(self) -> None:
-        other = HogFlow.objects.create(team=self.team, name="Nurture", actions=[], created_by=self.creator)
-        report_messaging_failure(self.failure())
-        MessagingFailureDigest.objects.filter(user=self.admin).update(sent_at=timezone.now())
-
-        report_messaging_failure(replace(self.failure(), resource_id=str(other.id), resource_name="Nurture"))
-
-        late_entry = MessagingFailureDigestEntry.objects.for_team(self.team.id).get(
-            digest__user=self.admin, resource_name="Nurture"
-        )
-        assert late_entry.digest.sent_at is None
-        assert late_entry.digest.digest_date == date(2026, 12, 4)
-
-    @override_settings(EMAIL_HOST="localhost", SITE_URL="https://app.example.com")
-    def test_a_sender_notice_reaches_muted_admins_by_email_and_bell(self) -> None:
-        self.admin.partial_notification_settings = {
-            "messaging_failures_disabled": {str(self.team.id): True},
-            "realtime_notifications_disabled": {"email_reputation": {str(self.team.id): True}},
-        }
-        self.admin.save()
-
-        outcome = send_sender_notice(self.sender_notice())
-
-        emailed = {address for message in mail.outbox for address in message.to}
-        assert self.admin.id in outcome.bell_recipient_ids
-        assert self.bystander.id not in outcome.bell_recipient_ids
-        assert any("admin@example.com" in address for address in emailed)
-        assert not any("bystander@example.com" in address for address in emailed)
-
-    @override_settings(EMAIL_HOST="localhost", SITE_URL="https://app.example.com")
-    def test_a_repeated_sender_notice_is_recorded_once(self) -> None:
-        send_sender_notice(self.sender_notice())
-
-        send_sender_notice(self.sender_notice())
-
-        assert MessagingNotice.objects.for_team(self.team.id).count() == 1
-
-    @parameterized.expand([("empty", ""), ("blank", "  ")])
-    def test_a_sender_notice_without_a_campaign_key_sends_nothing(self, _name: str, key: str) -> None:
-        with self.assertRaises(ValueError):
-            send_sender_notice(replace(self.sender_notice(), campaign_key=key))
-
-        assert stored_notifications_for_team(self.team.id) == []
-        assert mail.outbox == []
-        self.flag_on = False
-        assert send_sender_notice(replace(self.sender_notice(), campaign_key=key)).reason == NoticeSkipReason.FLAG_OFF
+        entry = MessagingFailureDigestEntry.objects.for_team(self.team.id).get(user=self.admin)
+        assert entry.digest_date == expected_date
+        assert entry.sent_at is None

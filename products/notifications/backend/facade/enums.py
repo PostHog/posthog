@@ -31,13 +31,6 @@ class NotificationType(str, Enum):
     MESSAGING_WORKFLOW_FAILING = "messaging_workflow_failing"
 
 
-class DeliveryPolicy(str, Enum):
-    RESPECT_PREFERENCES = "respect_preferences"
-    # Reaches every recipient who may see it, whatever their per-type mute, for notices about work that stays
-    # broken until someone acts.
-    MANDATORY = "mandatory"
-
-
 class Priority(str, Enum):
     NORMAL = "normal"
     CRITICAL = "critical"
