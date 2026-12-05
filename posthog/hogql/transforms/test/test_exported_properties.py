@@ -131,10 +131,16 @@ class TestExportedProperties(BaseTest):
                 "JSONExtractRaw(b.properties['email'])",
             ),
             (
-                "function_column_beside_one_read_by_name",
-                "SELECT `count()` FROM (SELECT count(), uniq(properties.email) FROM (SELECT event, properties FROM events))",
-                f"{EMAIL_MAP} AS properties",
-                "JSONExtractRaw(properties['email'])",
+                "function_column_read_through_a_star",
+                f"WITH e AS {STAR_EVENTS}, agg AS (SELECT uniq(properties['email']) FROM e) SELECT * FROM agg",
+                f"WITH e AS (SELECT {EMAIL_MAP} AS properties",
+                "JSONExtractRaw(e.properties['email']), ''), 'null'), '^\"|\"$', '')) AS `uniq(properties.email)`",
+            ),
+            (
+                "position_under_a_key",
+                f"SELECT properties.arr[1] FROM {STAR_EVENTS}",
+                "map('arr', JSONExtractRaw(events.properties, 'arr')) AS properties",
+                "JSONExtractRaw(properties['arr'], 1)",
             ),
             (
                 "eight_chained_ctes",
@@ -192,9 +198,8 @@ class TestExportedProperties(BaseTest):
                 "SELECT a.email FROM (SELECT properties AS a, properties AS b FROM events UNION ALL SELECT properties AS b, properties AS a FROM events)",
             ),
             ("query_output", "SELECT properties FROM (SELECT properties FROM events)"),
-            ("read_by_position", f"SELECT properties.arr[1] FROM {STAR_EVENTS}"),
+            ("read_by_position", f"WITH e AS {STAR_EVENTS} SELECT properties[1] FROM e"),
             ("bracket_read_of_the_empty_key", f"WITH e AS {STAR_EVENTS} SELECT properties[''] FROM e"),
-            ("aliased_bracket_read_of_the_empty_key", f"WITH e AS {STAR_EVENTS} SELECT properties[''] AS k FROM e"),
             ("native_flag_map", "SELECT properties.$feature_flags FROM (SELECT properties FROM events)", True),
         ]
     )
@@ -285,7 +290,9 @@ class TestExportedProperties(BaseTest):
             team=self.team, name="amount", property_type=PropertyType.Numeric, type=PropertyDefinition.Type.EVENT
         )
         printed = self._print(f"SELECT sum(toFloatOrZero(properties.amount)) FROM {STAR_EVENTS}")
-        assert "toFloat64OrZero(replaceRegexpAll(nullIf(nullIf(JSONExtractRaw(properties['amount'])" in printed, printed
+        assert (
+            "toFloat64OrZero(toString(replaceRegexpAll(nullIf(nullIf(JSONExtractRaw(properties['amount'])" in printed
+        ), printed
         assert "'Float64'" not in printed, printed
 
     def test_hogql_dialect_keeps_the_blob(self) -> None:
@@ -303,7 +310,7 @@ class TestExportedPropertiesExecution(ClickhouseTestMixin, APIBaseTest):
             ("2024-01-02T10:00:00", "$pageview", {"utm_source": "google", "amount": 2, "email": "a@example.com"}),
             ("2024-01-02T11:00:00", "$pageview", {"utm_source": "", "amount": "7.5", "email": None}),
             ("2024-01-03T10:00:00", "$pageview", {"amount": None, "nested": {"a": {"b": "deep"}}}),
-            ("2024-01-03T11:00:00", "signup", {"utm_source": "bing", "n": 1.50, "t": True}),
+            ("2024-01-03T11:00:00", "signup", {"utm_source": "bing", "n": 1.50, "t": True, "tags": ["a", "b"]}),
             ("2024-01-03T12:00:00", "signup", {"utm_source": 'say "hi"\\now', "email": "b@example.com"}),
             (
                 "2024-01-03T13:00:00",
@@ -386,27 +393,13 @@ class TestExportedPropertiesExecution(ClickhouseTestMixin, APIBaseTest):
                 "SELECT * FROM (SELECT toString((SELECT count() FROM (SELECT properties FROM events))))",
             ),
             (
-                "star_over_a_function_column_inside_a_scalar_with_expression",
-                "WITH q AS (SELECT uniq(properties.email) FROM (SELECT properties FROM events)), "
-                "abs((SELECT * FROM q)) AS n SELECT n",
+                "tuple_element_named_after_a_function_column",
+                "WITH e AS (SELECT properties FROM events) "
+                "SELECT tupleElement((SELECT uniq(properties.email), 1 AS n FROM e), 'uniq(properties.email)', 0)",
             ),
             (
-                "scalar_subquery_twins_beside_a_function_column_read_by_name",
-                "WITH e AS (SELECT properties FROM events), "
-                "named AS (SELECT * FROM (SELECT lower(properties.email) FROM e)) "
-                "SELECT tupleElement(v, 'n', 0) FROM ("
-                "SELECT (SELECT uniq(properties.email), 1 AS n FROM e) AS v UNION ALL "
-                "SELECT (SELECT uniq(properties.email), 1 AS n FROM (SELECT properties FROM events)) AS v)",
-            ),
-            (
-                "function_column_read_by_name_beside_a_plain_one",
-                "SELECT `uniq(properties.email)` FROM "
-                "(SELECT count(), uniq(properties.email) FROM (SELECT properties FROM events))",
-            ),
-            (
-                "star_over_an_unnamed_function_column_of_a_union",
-                "SELECT * FROM (SELECT lower(properties.email) FROM (SELECT properties FROM events) UNION ALL "
-                "SELECT upper(properties.utm_source) FROM (SELECT properties FROM events)) ORDER BY 1",
+                "position_under_a_key",
+                f"WITH e AS {STAR_EVENTS} SELECT properties.tags[1], properties['tags'][2] FROM e WHERE event = 'signup' ORDER BY 1, 2",
             ),
             (
                 "union_branches",

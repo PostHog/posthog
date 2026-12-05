@@ -56,7 +56,9 @@ class LogicalPropertyLowering(CloningVisitor):
         base_field_type = property_type.field_type
         # Only lower reads off a JSON blob column (`properties` / `person_properties`). Struct/array warehouse columns
         # resolve to a non-JSON database field and keep their existing printer handling.
-        if not self._reads_json_blob(base_field_type):
+        # A CTE column that `exported_properties` narrowed to a map was such a column, so its reads lower as before.
+        narrowed_cte_column = property_type.from_map and isinstance(base_field_type.table_type, ast.BaseTableType)
+        if not narrowed_cte_column and not self._reads_json_blob(base_field_type):
             return None
 
         # chain[0] is always the top-level property name (a string). Deeper elements keep their Python type: an integer
@@ -75,6 +77,7 @@ class LogicalPropertyLowering(CloningVisitor):
             keys=keys,
             type=ast.StringType(nullable=True),
             as_json=property_type.as_json,
+            from_map=property_type.from_map,
         )
 
     def _reads_json_blob(self, field_type: ast.FieldType) -> bool:

@@ -1150,9 +1150,10 @@ class Resolver(CloningVisitor):
             if isinstance(expr, ast.ColumnsExpr):
                 expanded = self._columns_expr_exprs(expr)
                 for col in expanded:
-                    select_nodes.append(self._visit_select_column(col))
+                    visited_col = self.visit(col)
+                    select_nodes.append(visited_col)
                 continue
-            new_expr = self._visit_select_column(expr)
+            new_expr = self.visit(expr)
             if isinstance(new_expr.type, ast.AsteriskType):
                 # A PIVOT produces output columns named after its IN-list values, which we can't
                 # enumerate at resolve time. Snowflake names them in ways HogQL can't express, so
@@ -2962,7 +2963,7 @@ class Resolver(CloningVisitor):
         node.type = ast.StringType(nullable=True)
         return node
 
-    def visit_array_access(self, node: ast.ArrayAccess) -> ast.Expr:
+    def visit_array_access(self, node: ast.ArrayAccess):
         node = super().visit_array_access(node)
 
         if self.dialect == "clickhouse" and isinstance(node.property, ast.Constant) and node.property.value == 0:
@@ -2989,34 +2990,12 @@ class Resolver(CloningVisitor):
         ):
             array.chain.append(node.property.value)
             array.type = array.type.get_child(node.property.value, self.context)
-            # The hidden alias marks a key read, as `visit_field` marks `properties.key`, so a subquery can export only
-            # that key. A position or an empty key has no alias name, so that read stays bare.
-            if (
-                self.dialect != "hogql"
-                and isinstance(array.type, ast.PropertyType)
-                and all(isinstance(key, str) and key for key in array.type.chain)
-            ):
-                property_alias = "__".join(str(s) for s in array.type.chain)
-                return ast.Alias(
-                    alias=property_alias,
-                    expr=array,
-                    hidden=True,
-                    type=ast.FieldAliasType(alias=property_alias, type=array.type),
-                )
             return array
 
         node.type = infer_array_access_constant_type(
             (node.array.type or ast.UnknownType()).resolve_constant_type(self.context)
         )
         return node
-
-    def _visit_select_column(self, expr: ast.Expr) -> Any:
-        """Visits one select column. A bracket key read stays a bare field here, because its hidden alias would name
-        the column in the execution passes only, and the HogQL pass would export a different column list."""
-        new_expr = self.visit(expr)
-        if isinstance(expr, ast.ArrayAccess) and isinstance(new_expr, ast.Alias) and new_expr.hidden:
-            return new_expr.expr
-        return new_expr
 
     def visit_tuple_access(self, node: ast.TupleAccess):
         node = super().visit_tuple_access(node)

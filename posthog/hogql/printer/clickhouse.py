@@ -814,6 +814,8 @@ class ClickHousePrinter(BasePrinter):
         return f"mapFilter((key, value) -> not(has({placeholder}, key)), {flags})"
 
     def visit_property_access(self, node: ast.PropertyAccess) -> str:
+        if node.from_map:
+            return self._map_key_read(self.visit(node.expr), node.keys)
         first_key = node.keys[0] if node.keys else None
         with self._without_json_drop_keys(self._unmasked_key_read_type(node.expr, first_key)):
             return super().visit_property_access(node)
@@ -1599,7 +1601,14 @@ class ClickHousePrinter(BasePrinter):
     def _get_table_name(self, table: ast.TableType) -> str:
         return table.table.to_printed_clickhouse(self.context)
 
+    def _map_key_read(self, map_sql: str, keys: list[str | int]) -> str:
+        """A key read of a column that `exported_properties` narrowed to a map from each key read to its JSON text."""
+        map_key, *deeper_keys = self._json_property_args(keys)
+        return self._unsafe_json_extract_trim_quotes(f"{map_sql}[{map_key}]", deeper_keys)
+
     def visit_property_type(self, type: ast.PropertyType) -> str:
+        if type.from_map:
+            return self._map_key_read(self.visit(type.field_type), type.chain)
         # Respect the joined-subquery projection: if the property has already been
         # projected through a subquery, defer to base which renders the subquery alias
         # correctly, rather than re-resolving against the original struct column.
