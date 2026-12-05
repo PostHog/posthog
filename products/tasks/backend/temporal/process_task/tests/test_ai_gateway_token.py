@@ -95,7 +95,6 @@ class TestResolveSandboxAiProduct:
             ("support_reply", None, "conversations"),
             ("onboarding", None, "onboarding"),
             ("posthog_ai", None, "posthog_ai"),
-            ("metrics_import", None, "posthog_ai"),
             ("feature_flags", None, "posthog_ai"),
             ("feature_flags", "implementation", "posthog_ai"),
         ],

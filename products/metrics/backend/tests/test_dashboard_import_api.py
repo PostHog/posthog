@@ -538,6 +538,41 @@ class TestDashboardImportAPI(APIBaseTest):
         assert Task.objects.filter(team=self.team).count() == 3
         self.storage.delete.assert_called()
 
+    @parameterized.expand(
+        [
+            ("free_plan_at_the_limit", [], 1, "rate(payments_total[5m])", status.HTTP_429_TOO_MANY_REQUESTS),
+            ("earlier_imports_left_the_window", [], 25, "rate(payments_total[5m])", status.HTTP_201_CREATED),
+            (
+                "teams_or_enterprise_plan",
+                [{"key": "sso_enforcement", "name": "SSO enforcement"}],
+                1,
+                "rate(payments_total[5m])",
+                status.HTTP_201_CREATED,
+            ),
+            ("import_without_an_agent", [], 1, "sum(rate(orders_total[5m]))", status.HTTP_201_CREATED),
+        ]
+    )
+    def test_five_free_agent_imports_per_project_each_day(
+        self, _name: str, features: list[dict[str, str]], hours_ago: int, expr: str, expected_status: int
+    ) -> None:
+        self.organization.available_product_features = features
+        self.organization.save(update_fields=["available_product_features"])
+        other = User.objects.create_and_join(self.organization, "other@example.com", "password")
+        for index in range(5):
+            Task.objects.create(
+                team=self.team,
+                created_by=other,
+                title=f"Import {index}",
+                origin_product=Task.OriginProduct.METRICS_IMPORT,
+                created_at=timezone.now() - timedelta(hours=hours_ago),
+            )
+
+        response = self.client.post(self.url, {"source": "grafana", "grafana_json": _grafana(expr)}, format="json")
+
+        assert response.status_code == expected_status, response.json()
+        started = 1 if expected_status == status.HTTP_201_CREATED and response.json()["id"] else 0
+        assert Task.objects.filter(team=self.team).count() == 5 + started
+
     def test_one_list_request_finalizes_at_most_one_ended_import(self) -> None:
         answer = {
             "dashboard_name": "Orders",

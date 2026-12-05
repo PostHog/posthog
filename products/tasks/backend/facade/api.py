@@ -2403,6 +2403,11 @@ def owner_origin_open_task_ids(*, team_id: int, created_by_id: int, origin_produ
     )
 
 
+def origin_task_count_since(*, team_id: int, origin_product: str, since: datetime) -> int:
+    """Number of the team's tasks of this origin created since ``since``, by any user, deleted tasks included."""
+    return Task.objects.filter(team_id=team_id, origin_product=origin_product, created_at__gte=since).count()
+
+
 def owner_origin_task_ids_with_state_entry(
     *, team_id: int, created_by_id: int, origin_product: str, key: str
 ) -> set[UUID]:
