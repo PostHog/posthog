@@ -4,6 +4,7 @@ import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
+import { UNSUBSCRIBE_SURVEY_ID } from 'lib/constants'
 import { dayjs } from 'lib/dayjs'
 // Imported from the source module rather than the `@posthog/lemon-ui` barrel so the spy below
 // replaces `.error` on the same `lemonToast` singleton the logic calls at runtime (see the same
@@ -314,6 +315,7 @@ describe('billingProductLogic', () => {
                             {
                                 ...billingJson,
                                 subscription_level: subscriptionLevel,
+                                billing_plan: subscriptionLevel === 'custom' ? BillingPlan.Free : BillingPlan.Paid,
                                 products: billingJson.products.map((product) =>
                                     product.type === 'platform_and_support'
                                         ? { ...product, addons: [subscribedScale] }
@@ -334,6 +336,78 @@ describe('billingProductLogic', () => {
                 expect(
                     logic.values.eventsRetentionPlansAfterUnsubscribe?.map((plan) => plan?.plan_key ?? null) ?? null
                 ).toEqual(expected)
+            }
+        )
+
+        const loadBillingAt = async (
+            subscriptionLevel: BillingType['subscription_level'],
+            billingPlan: BillingPlan
+        ): Promise<void> => {
+            useMocks({
+                get: {
+                    '/api/organizations/:organization_id/billing/': () => [
+                        200,
+                        { ...billingJson, subscription_level: subscriptionLevel, billing_plan: billingPlan },
+                    ],
+                },
+            })
+            billingLogic.mount()
+            await expectLogic(billingLogic, () => billingLogic.actions.loadBilling()).toFinishAllListeners()
+        }
+
+        it.each([
+            { subscriptionLevel: 'paid' as const, billingPlan: BillingPlan.Paid, expected: true },
+            { subscriptionLevel: 'custom' as const, billingPlan: BillingPlan.Paid, expected: true },
+            { subscriptionLevel: 'custom' as const, billingPlan: BillingPlan.Scale, expected: true },
+            { subscriptionLevel: 'custom' as const, billingPlan: BillingPlan.Enterprise, expected: false },
+            { subscriptionLevel: 'free' as const, billingPlan: BillingPlan.Free, expected: false },
+        ])(
+            'offers the downgrade card ($expected) to a $subscriptionLevel level org on the $billingPlan plan',
+            async ({ subscriptionLevel, billingPlan, expected }) => {
+                await loadBillingAt(subscriptionLevel, billingPlan)
+
+                expect(billingLogic.values.canDowngradeToFree).toBe(expected)
+            }
+        )
+
+        it.each([
+            {
+                name: 'the downgrade card',
+                subscriptionLevel: 'custom' as const,
+                productType: 'platform_and_support',
+                orgWide: true,
+                expected: 'all_products',
+            },
+            {
+                name: 'the product menu',
+                subscriptionLevel: 'custom' as const,
+                productType: 'platform_and_support',
+                orgWide: false,
+                expected: 'platform_and_support',
+            },
+            {
+                name: 'the product menu',
+                subscriptionLevel: 'custom' as const,
+                productType: 'product_analytics',
+                orgWide: false,
+                expected: 'product_analytics',
+            },
+            {
+                name: 'a paid org',
+                subscriptionLevel: 'paid' as const,
+                productType: 'platform_and_support',
+                orgWide: false,
+                expected: 'all_products',
+            },
+        ])(
+            'deactivates $expected when $name opens the survey for $productType',
+            async ({ subscriptionLevel, productType, orgWide, expected }) => {
+                await loadBillingAt(subscriptionLevel, BillingPlan.Paid)
+                const logic = mountProduct(productType)
+
+                logic.actions.reportSurveyShown(UNSUBSCRIBE_SURVEY_ID, productType, orgWide)
+
+                expect(logic.values.productsToDeactivate).toEqual(expected)
             }
         )
 
