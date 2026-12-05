@@ -5,6 +5,7 @@ from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework import serializers
 from rest_framework.response import Response
 
+from posthog.api.scope_resolution import state_dependent_view
 from posthog.api.user_settings_viewset import UserSettingsViewSet
 from posthog.models import Team, User, UserHomeSettings
 
@@ -90,6 +91,7 @@ class PinnedSceneTabsSerializer(serializers.Serializer):
     )
 
 
+@state_dependent_view()
 @extend_schema(extensions={"x-product": "platform_features"})
 @extend_schema_view(
     retrieve=extend_schema(

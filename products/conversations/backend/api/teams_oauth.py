@@ -15,6 +15,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from posthog.api.scope_resolution import state_dependent_view
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team.team import Team
@@ -126,6 +127,7 @@ def _error_response(next_path: str | None, error_message: str, status_code: int)
     return JsonResponse({"error": error_message}, status=status_code)
 
 
+@state_dependent_view()
 class TeamsAuthorizeView(APIView):
     permission_classes = [IsAuthenticated, IsConversationsAdmin]
 
@@ -165,6 +167,7 @@ class TeamsAuthorizeView(APIView):
         return Response({"url": oauth_url})
 
 
+@state_dependent_view()
 class TeamsDisconnectView(APIView):
     permission_classes = [IsAuthenticated, IsConversationsAdmin]
 

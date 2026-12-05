@@ -9,6 +9,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from posthog.api.scope_resolution import state_dependent_view
 from posthog.egress.limiter.policies import Priority
 from posthog.integrations import IntegrationManager, IntegrationNotFound
 from posthog.models.integration import GitHubIntegration
@@ -20,6 +21,7 @@ from products.conversations.backend.tasks.github import create_github_issue
 logger = structlog.get_logger(__name__)
 
 
+@state_dependent_view()
 class GithubStatusView(APIView):
     permission_classes = [IsAuthenticated, IsConversationsAdmin]
 
@@ -54,6 +56,7 @@ class GithubStatusView(APIView):
         )
 
 
+@state_dependent_view()
 class GithubConnectView(APIView):
     permission_classes = [IsAuthenticated, IsConversationsAdmin]
 
@@ -83,6 +86,7 @@ class GithubConnectView(APIView):
         return Response({"ok": True})
 
 
+@state_dependent_view()
 class GithubDisconnectView(APIView):
     permission_classes = [IsAuthenticated, IsConversationsAdmin]
 
@@ -102,6 +106,7 @@ class GithubDisconnectView(APIView):
         return Response({"ok": True})
 
 
+@state_dependent_view()
 class GithubReposView(APIView):
     permission_classes = [IsAuthenticated, IsConversationsAdmin]
 
@@ -135,6 +140,7 @@ class GithubReposView(APIView):
         )
 
 
+@state_dependent_view()
 class GithubSelectReposView(APIView):
     permission_classes = [IsAuthenticated, IsConversationsAdmin]
 
@@ -169,6 +175,7 @@ class GithubSelectReposView(APIView):
         return Response({"ok": True, "repos": validated})
 
 
+@state_dependent_view()
 class GithubCreateIssueView(APIView):
     permission_classes = [IsAuthenticated, IsConversationsAdmin]
 
