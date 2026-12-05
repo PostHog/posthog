@@ -41,6 +41,7 @@ from products.aeo.backend.facade.contracts import (
     RankedTopicBrand,
     TopicBrandPrompt,
 )
+from products.aeo.backend.head_to_head import head_to_heads
 from products.aeo.backend.models import AEOBrand, AEOCheckBrand, AEOCitationCheck, AEOPrompt
 from products.aeo.backend.page_urls import page_url_sql
 from products.aeo.backend.scope import (
@@ -281,6 +282,14 @@ def get_rankings(
     brand_positive_shares = _brand_positive_shares(
         team_id, answered, [ids[0] for _, ids, is_target in brands if not is_target]
     )
+    head_to_head = head_to_heads(
+        team_id,
+        own_ids=own_ids,
+        rival_ids=[ids[0] for _, ids, is_target in brands if not is_target and ids[0] not in own_ids],
+        since=window_start,
+        until=until,
+        scope=scope,
+    )
 
     ranked_brands = sorted(
         (
@@ -293,6 +302,7 @@ def get_rankings(
                 visibility=_share(*brand_days.current[domain]),
                 previous_visibility=comparable_previous_share(brand_days.current[domain], brand_days.previous[domain]),
                 positive_share=positive_share if is_target else brand_positive_shares.get(ids[0]),
+                head_to_head=None if is_target else head_to_head.get(ids[0]),
             )
             for domain, ids, is_target in brands
         ),

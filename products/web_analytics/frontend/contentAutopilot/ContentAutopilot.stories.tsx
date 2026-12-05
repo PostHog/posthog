@@ -10,11 +10,14 @@ import type { AEOKeywordApi } from '../generated/api.schemas'
 import { ContentAutopilot } from './ContentAutopilot'
 import { type CitationsLookup, contentAutopilotCitationsModalLogic } from './contentAutopilotCitationsModalLogic'
 import { contentAutopilotFiltersLogic } from './contentAutopilotFiltersLogic'
+import { contentAutopilotHeadToHeadModalLogic } from './contentAutopilotHeadToHeadModalLogic'
 import { contentAutopilotKeywordsLogic } from './contentAutopilotKeywordsLogic'
 import { type ContentAutopilotWorkspaceTab, contentAutopilotLogic } from './contentAutopilotLogic'
 import { contentAutopilotPromptDetailLogic } from './contentAutopilotPromptDetailLogic'
 import { contentAutopilotPromptsLogic } from './contentAutopilotPromptsLogic'
+import { contentAutopilotRankingsLogic } from './contentAutopilotRankingsLogic'
 import {
+    EXAMPLE_HEAD_TO_HEAD_PROMPTS,
     EXAMPLE_KEYWORD_MODIFIERS,
     EXAMPLE_KEYWORD_REPORT,
     EXAMPLE_KEYWORDS,
@@ -102,6 +105,14 @@ const workspaceHandlers = ({
                 { ...EXAMPLE_PROMPT_SET_RANKINGS, ...echoedFilters(request.url) },
             ],
             '/api/projects/:team_id/aeo_prompts/topic_brand_prompts/': () => [200, EXAMPLE_TOPIC_BRAND_PROMPTS],
+            '/api/projects/:team_id/aeo_prompts/head_to_head_prompts/': ({ request }) => [
+                200,
+                {
+                    ...EXAMPLE_HEAD_TO_HEAD_PROMPTS,
+                    ...echoedFilters(request.url),
+                    topic: new URL(request.url).searchParams.get('topic') ?? '',
+                },
+            ],
             '/api/projects/:team_id/aeo_prompts/movers/': ({ request }) => [
                 200,
                 { ...EXAMPLE_PROMPT_SET_MOVERS, ...echoedFilters(request.url) },
@@ -243,12 +254,51 @@ const TopicBrandStory = (): JSX.Element => {
     )
 }
 
+const HeadToHeadStory = ({ topic, narrow }: { topic?: string; narrow?: boolean }): JSX.Element => {
+    const { setWorkspaceTab } = useActions(contentAutopilotLogic)
+    const { toggleCompetitor } = useActions(contentAutopilotRankingsLogic)
+    const { openHeadToHead } = useActions(contentAutopilotHeadToHeadModalLogic)
+    useEffect(() => {
+        setWorkspaceTab('rankings')
+        toggleCompetitor('rival.example.org')
+        if (topic) {
+            openHeadToHead({
+                domain: 'rival.example.org',
+                name: 'rival.example.org',
+                topic,
+                dateFrom: EXAMPLE_PROMPT_SET_RANKINGS.window_from,
+                dateTo: EXAMPLE_PROMPT_SET_RANKINGS.window_to,
+                branded: 'non_branded',
+                engine: null,
+            })
+        }
+    }, [setWorkspaceTab, toggleCompetitor, openHeadToHead, topic])
+    return (
+        // A phone's width, so the brands table drops its optional columns.
+        <div className={narrow ? 'w-[390px] p-2' : 'p-6'}>
+            <ContentAutopilot />
+        </div>
+    )
+}
+
 // A cell of the brands by topic matrix opens that topic's prompts, your brand next to the cell's brand.
 export const RankingsTopicBrandPrompts: StoryFn<typeof ContentAutopilot> = () => <TopicBrandStory />
 RankingsTopicBrandPrompts.decorators = [workspaceHandlers()]
 RankingsTopicBrandPrompts.parameters = {
     testOptions: { snapshotBrowsers: [], waitForSelector: '[data-attr="content-autopilot-topic-brand-prompt"]' },
 }
+
+export const RankingsHeadToHead: StoryFn<typeof ContentAutopilot> = () => <HeadToHeadStory />
+RankingsHeadToHead.decorators = [workspaceHandlers()]
+
+export const RankingsHeadToHeadNarrow: StoryFn<typeof ContentAutopilot> = () => <HeadToHeadStory narrow />
+RankingsHeadToHeadNarrow.decorators = [workspaceHandlers()]
+
+export const RankingsHeadToHeadTopic: StoryFn<typeof ContentAutopilot> = () => (
+    <HeadToHeadStory topic="Product analytics" />
+)
+RankingsHeadToHeadTopic.decorators = [workspaceHandlers()]
+RankingsHeadToHeadTopic.parameters = { testOptions: { snapshotBrowsers: [] } }
 
 export const KeywordsTab: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="keywords" />
 KeywordsTab.decorators = [workspaceHandlers()]

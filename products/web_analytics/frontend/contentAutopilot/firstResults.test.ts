@@ -14,6 +14,7 @@ const brand = (domain: string, mentioning: number, isTarget = false): AEOPromptS
     visibility: 0.99,
     previous_visibility: null,
     positive_share: null,
+    head_to_head: null,
 })
 
 const overviewOf = (checks: number, failed: number, mentioned: number, cited: number): AEOPromptSetOverviewApi =>

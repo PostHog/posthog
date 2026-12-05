@@ -26,6 +26,8 @@ import { REPORT_TABLE_PAGE_SIZE } from './aiVisibilityTablePaging'
 import { contentAutopilotBrandDetailLogic } from './contentAutopilotBrandDetailLogic'
 import { ContentAutopilotBrandTopicMatrix } from './ContentAutopilotBrandTopicMatrix'
 import { ContentAutopilotCitationsLink } from './ContentAutopilotCitationsLink'
+import { ContentAutopilotHeadToHead } from './ContentAutopilotHeadToHead'
+import { contentAutopilotHeadToHeadModalLogic } from './contentAutopilotHeadToHeadModalLogic'
 import { ContentAutopilotKpiDelta } from './ContentAutopilotKpiDelta'
 import { contentAutopilotLogic } from './contentAutopilotLogic'
 import { ContentAutopilotPromptsDisabled } from './ContentAutopilotPromptsDisabled'
@@ -114,8 +116,9 @@ const TopicMatrix = (): JSX.Element | null => {
 }
 
 export const ContentAutopilotRankings = (): JSX.Element => {
-    const { rankings, rankingsLoading, rankingsError } = useValues(contentAutopilotRankingsLogic)
-    const { loadRankings } = useActions(contentAutopilotRankingsLogic)
+    const { rankings, rankingsLoading, rankingsError, expandedCompetitor } = useValues(contentAutopilotRankingsLogic)
+    const { loadRankings, toggleCompetitor } = useActions(contentAutopilotRankingsLogic)
+    const { openHeadToHead } = useActions(contentAutopilotHeadToHeadModalLogic)
     const { setWorkspaceTab } = useActions(contentAutopilotLogic)
     const { openBrandDetail } = useActions(contentAutopilotBrandDetailLogic)
 
@@ -204,6 +207,45 @@ export const ContentAutopilotRankings = (): JSX.Element => {
                         dataSource={rankings.brands}
                         rowKey="domain"
                         rowStatus={(brand) => (brand.is_target ? 'highlighted' : null)}
+                        onRow={(brand) =>
+                            brand.head_to_head
+                                ? {
+                                      onClick: (event) => {
+                                          // The brand's own link and buttons keep their click.
+                                          if (!(event.target as HTMLElement).closest('a, button')) {
+                                              toggleCompetitor(brand.domain)
+                                          }
+                                      },
+                                  }
+                                : {}
+                        }
+                        expandable={{
+                            noIndent: true,
+                            rowExpandable: (brand) => brand.head_to_head !== null,
+                            isRowExpanded: (brand) => brand.domain === expandedCompetitor,
+                            onRowExpand: (brand) => toggleCompetitor(brand.domain),
+                            onRowCollapse: (brand) => toggleCompetitor(brand.domain),
+                            expandedRowRender: (brand) =>
+                                brand.head_to_head ? (
+                                    <ContentAutopilotHeadToHead
+                                        headToHead={brand.head_to_head}
+                                        ownName={rankings.brands.find((ranked) => ranked.is_target)?.name ?? 'You'}
+                                        name={rankings.competitors_confirmed ? brand.name : brand.domain}
+                                        domain={brand.domain}
+                                        onOpenTopic={(topic) =>
+                                            openHeadToHead({
+                                                domain: brand.domain,
+                                                name: rankings.competitors_confirmed ? brand.name : brand.domain,
+                                                topic,
+                                                dateFrom: rankings.window_from,
+                                                dateTo: rankings.window_to,
+                                                branded: rankings.branded,
+                                                engine: rankings.engine,
+                                            })
+                                        }
+                                    />
+                                ) : null,
+                        }}
                         columns={[
                             {
                                 title: '#',
