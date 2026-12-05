@@ -2,6 +2,8 @@ import { waitFor } from '@testing-library/react'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
+import { lemonToast } from '@posthog/lemon-ui'
+
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
@@ -19,6 +21,7 @@ const FLOW_HIGHLIGHT = '01a24731-0000-4000-8000-000000000009'
 const FLOW_MISSING = '01a24731-0000-4000-8000-000000000404'
 const FLOW_QUIET = '01a24731-0000-4000-8000-000000000005'
 const OPENED_AT = '2026-12-02T09:00:00.000Z'
+const RANGE = { date_from: '2026-11-02T00:00:00Z', date_to: '2026-12-02T10:00:00Z' }
 const LOGS_OPENED_AT = '2026-12-02T09:05:00.000Z'
 const IN_FLIGHT = { count: 3, by_action: { email: 2, delay: 1 }, position_unknown: 0 }
 const TRIGGER = { id: 'trigger_node', type: 'trigger', name: 'Trigger', config: { type: 'event', filters: {} } }
@@ -92,6 +95,7 @@ function heldResponse(): { held: Promise<void>; release: () => void } {
 describe('messagingPeekLogic', () => {
     let logic: ReturnType<typeof messagingPeekLogic.build>
     let logRequests: { endpoint: string; workflowId: string | null; offset: string | null; until: string | null }[]
+    let lookupRanges: { date_from: string | null; date_to: string | null }[] = []
     let inFlightRequests: number
 
     const recordLogRequest =
@@ -112,6 +116,7 @@ describe('messagingPeekLogic', () => {
 
     beforeEach(() => {
         logRequests = []
+        lookupRanges = []
         inFlightRequests = 0
         useMocks({
             get: {
@@ -128,7 +133,9 @@ describe('messagingPeekLogic', () => {
                     has_more: false,
                 })),
                 '/api/projects/:team_id/hog_flows/messaging_overview/': ({ request }: { request: Request }) => {
-                    const workflowId = new URL(request.url).searchParams.get('workflow_ids')
+                    const params = new URL(request.url).searchParams
+                    const workflowId = params.get('workflow_ids')
+                    lookupRanges.push({ date_from: params.get('date_from'), date_to: params.get('date_to') })
                     return [
                         200,
                         {
@@ -166,6 +173,7 @@ describe('messagingPeekLogic', () => {
     afterEach(() => {
         logic.unmount()
         jest.useRealTimers()
+        jest.restoreAllMocks()
     })
 
     it.each<[string, Partial<MessagingMessageApi>, boolean, string[], string]>([
@@ -291,14 +299,14 @@ describe('messagingPeekLogic', () => {
         expect([onOpen, inFlightRequests, logic.values.inFlight]).toEqual([0, 1, IN_FLIGHT])
     })
 
-    it.each<[string, string, MessagingMessageApi['kind'], number, string | null, string]>([
+    it.each<[string, string, MessagingMessageApi['kind'], number, string | null, string | null]>([
         [
             'opens the peek for a highlight that is not on the current page',
             FLOW_HIGHLIGHT,
             'workflow',
             200,
             FLOW_HIGHLIGHT,
-            '/messaging',
+            null,
         ],
         [
             'opens the peek for a highlight with no sends in the range, which still lists the message',
@@ -306,35 +314,56 @@ describe('messagingPeekLogic', () => {
             'workflow',
             200,
             FLOW_QUIET,
-            '/messaging',
+            null,
         ],
         [
-            'opens the editor when the workflow behind the highlight is gone',
+            'stays on the overview when the workflow behind the highlight is gone',
             FLOW_MISSING,
             'workflow',
             200,
             null,
-            `/workflows/${FLOW_MISSING}`,
+            'This message was deleted, or you no longer have access to it.',
         ],
         [
-            'opens the transactional list when the transactional workflow behind the highlight is gone',
+            'stays on the overview when the transactional workflow behind the highlight is gone',
             FLOW_MISSING,
             'transactional',
             200,
             null,
-            '/transactional',
+            'This message was deleted, or you no longer have access to it.',
         ],
-        ['stays on the overview when the lookup fails', FLOW_HIGHLIGHT, 'workflow', 500, null, '/messaging'],
-    ])('%s', async (_, workflowId, kind, status, peekedId, path) => {
+        [
+            'stays on the overview when the lookup fails',
+            FLOW_HIGHLIGHT,
+            'workflow',
+            500,
+            null,
+            "Couldn't open this message. Try again.",
+        ],
+    ])('%s', async (_, workflowId, kind, status, peekedId, toast) => {
+        const toastError = jest.spyOn(lemonToast, 'error')
         if (status !== 200) {
             useMocks({ get: { '/api/projects/:team_id/hog_flows/messaging_overview/': () => [status, {}] } })
         }
         router.actions.push('/messaging')
-        logic.actions.openPeekForHighlight({ workflow_id: workflowId, name: 'Hidden', kind, value: 3 }, '30d')
+        logic.actions.openPeekForHighlight({ workflow_id: workflowId, name: 'Hidden', kind, value: 3 }, RANGE)
         await expectLogic(logic).toFinishAllListeners()
 
-        expect(logic.values.message?.workflow_id ?? null).toEqual(peekedId)
-        expect(router.values.location.pathname.includes(path)).toBe(true)
+        expect({
+            peeked: logic.values.message?.workflow_id ?? null,
+            onOverview: router.values.location.pathname.endsWith('/messaging'),
+            toasts: toastError.mock.calls.map(([text]) => text),
+        }).toEqual({ peeked: peekedId, onOverview: true, toasts: toast ? [toast] : [] })
+    })
+
+    it('looks a highlight up over the range the overview shows, so an hour rolling over keeps its counts', async () => {
+        logic.actions.openPeekForHighlight(
+            { workflow_id: FLOW_HIGHLIGHT, name: 'Hidden', kind: 'workflow', value: 3 },
+            RANGE
+        )
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(lookupRanges).toEqual([RANGE])
     })
 
     it('keeps the message the sender opened while a highlight lookup was still running', async () => {
@@ -350,7 +379,7 @@ describe('messagingPeekLogic', () => {
 
         logic.actions.openPeekForHighlight(
             { workflow_id: FLOW_HIGHLIGHT, name: 'Hidden', kind: 'workflow', value: 3 },
-            '30d'
+            RANGE
         )
         logic.actions.openPeek(MESSAGE)
         release()
@@ -359,13 +388,17 @@ describe('messagingPeekLogic', () => {
         expect(logic.values.message?.workflow_id).toEqual(FLOW_1)
     })
 
-    it('drops a highlight lookup when the sender changes the range before it returns', async () => {
+    it.each([
+        ['returns', 200],
+        ['fails', 500],
+    ])('drops a highlight lookup that %s after the sender changed the range', async (_, status) => {
+        const toastError = jest.spyOn(lemonToast, 'error')
         const { held, release } = heldResponse()
         useMocks({
             get: {
                 '/api/projects/:team_id/hog_flows/messaging_overview/': async () => {
                     await held
-                    return [200, { messages: [{ ...MESSAGE, workflow_id: FLOW_HIGHLIGHT }] }]
+                    return [status, { messages: [{ ...MESSAGE, workflow_id: FLOW_HIGHLIGHT }] }]
                 },
             },
         })
@@ -374,13 +407,13 @@ describe('messagingPeekLogic', () => {
 
         logic.actions.openPeekForHighlight(
             { workflow_id: FLOW_HIGHLIGHT, name: 'Hidden', kind: 'workflow', value: 3 },
-            '7d'
+            RANGE
         )
         overview.actions.setDateRange('30d')
         release()
         await expectLogic(logic).toFinishAllListeners()
 
-        expect([logic.values.message, logic.values.openingHighlightId]).toEqual([null, null])
+        expect([logic.values.message, logic.values.openingHighlightId, toastError.mock.calls]).toEqual([null, null, []])
         overview.unmount()
     })
 
@@ -398,8 +431,8 @@ describe('messagingPeekLogic', () => {
         })
         const highlight = { workflow_id: FLOW_HIGHLIGHT, name: 'Hidden', kind: 'workflow' as const, value: 3 }
 
-        logic.actions.openPeekForHighlight(highlight, '30d')
-        logic.actions.openPeekForHighlight(highlight, '30d')
+        logic.actions.openPeekForHighlight(highlight, RANGE)
+        logic.actions.openPeekForHighlight(highlight, RANGE)
         const pending = logic.values.openingHighlightId
         release()
         await expectLogic(logic).toFinishAllListeners()

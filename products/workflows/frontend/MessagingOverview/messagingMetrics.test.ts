@@ -33,12 +33,20 @@ describe('messagingMetrics', () => {
         [
             'an event trigger',
             { type: 'event', filters: { events: [{ name: 'signed up' }, { id: '$pageview' }] } },
+            'When an event happens',
             ['signed up', '$pageview'],
         ],
-        ['a draft whose event filter is not a list', { type: 'event', filters: { events: { name: 'signed up' } } }, []],
-        ['a draft with no filters yet', { type: 'event', filters: null }, []],
-    ])('workflowTrigger reads %s', (_, trigger, eventNames) => {
-        expect(workflowTrigger(trigger)).toEqual({ type: 'event', label: 'When an event happens', eventNames })
+        [
+            'a draft whose event filter is not a list',
+            { type: 'event', filters: { events: { name: 'signed up' } } },
+            'When an event happens',
+            [],
+        ],
+        ['a draft with no filters yet', { type: 'event', filters: null }, 'When an event happens', []],
+        ['a trigger type it has no label for', { type: 'sms_reply' }, 'sms_reply', []],
+        ['a trigger type named like an object property', { type: '__proto__' }, '__proto__', []],
+    ])('workflowTrigger reads %s', (_, trigger, label, eventNames) => {
+        expect(workflowTrigger(trigger)).toEqual({ type: trigger.type, label, eventNames })
     })
 
     it.each([

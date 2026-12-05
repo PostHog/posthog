@@ -97,7 +97,7 @@ function spotlightCards(overview: MessagingOverviewApi): SpotlightCard[] {
 export function MessagingSpotlight({ overview }: { overview: MessagingOverviewApi }): JSX.Element {
     const { openPeek, openPeekForHighlight } = useActions(messagingPeekLogic)
     const { openingHighlightId } = useValues(messagingPeekLogic)
-    const { params, overviewLoading, selectionPending } = useValues(messagingOverviewLogic)
+    const { overviewLoading, selectionPending } = useValues(messagingOverviewLogic)
 
     return (
         <section className="grid gap-3 @min-[48rem]/main-content:grid-cols-4" data-attr="messaging-overview-spotlight">
@@ -138,7 +138,12 @@ export function MessagingSpotlight({ overview }: { overview: MessagingOverviewAp
                                           : undefined
                                 }
                                 onClick={() =>
-                                    message ? openPeek(message) : openPeekForHighlight(highlight, params.dateRange)
+                                    message
+                                        ? openPeek(message)
+                                        : openPeekForHighlight(highlight, {
+                                              date_from: overview.date_from,
+                                              date_to: overview.date_to,
+                                          })
                                 }
                                 data-attr={`messaging-overview-spotlight-${card.key}`}
                             >

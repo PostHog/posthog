@@ -348,7 +348,8 @@ describe('MessagingOverviewScene', () => {
                     const flag = (message: MessagingMessageApi): MessagingMessageApi => ({
                         ...message,
                         needs_attention: flagged.has(message.workflow_id),
-                        attention_reasons: flagged.has(message.workflow_id) ? ['bounce_rate_high'] : [],
+                        email_sending_paused: flagged.has(message.workflow_id),
+                        attention_reasons: flagged.has(message.workflow_id) ? ['email_sending_paused'] : [],
                     })
                     if (params.tab === 'needs_attention') {
                         const all = overviewFor(

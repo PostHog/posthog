@@ -127,11 +127,10 @@ export function workflowTrigger(trigger: unknown): MessagingTrigger | null {
         return null
     }
     const filters = 'filters' in trigger ? (trigger.filters as { events?: unknown } | null) : null
-    // A saved draft can hold a half-built filter, so the event list is not always a list.
     const events = Array.isArray(filters?.events) ? (filters.events as { name?: string; id?: string }[]) : []
     return {
         type: trigger.type,
-        label: TRIGGER_LABELS[trigger.type] ?? trigger.type,
+        label: Object.hasOwn(TRIGGER_LABELS, trigger.type) ? TRIGGER_LABELS[trigger.type] : trigger.type,
         eventNames: events.map((event) => event?.name ?? event?.id ?? '').filter(Boolean),
     }
 }
