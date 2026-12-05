@@ -22,6 +22,7 @@ export const ENGINE_LABELS: Record<string, string> = {
     'chatgpt-app': 'ChatGPT app',
     'google-ai-mode': 'Google AI Mode',
     'gemini-app': 'Gemini app',
+    'google-ai-overview': 'Google AI Overviews',
 }
 
 export const engineLabel = (engine: string): string => ENGINE_LABELS[engine] ?? engine
@@ -39,7 +40,7 @@ const NO_SEARCH_ENGINES = new Set(['claude-no-search', 'openai-no-search'])
 export const isNoSearchEngine = (engine: string): boolean => NO_SEARCH_ENGINES.has(engine)
 
 /** Engines whose answers PostHog gets from DataForSEO, which runs the prompt on the assistant's own app or page. */
-const DATAFORSEO_ENGINES = new Set(['chatgpt-app', 'google-ai-mode', 'gemini-app'])
+const DATAFORSEO_ENGINES = new Set(['chatgpt-app', 'google-ai-mode', 'gemini-app', 'google-ai-overview'])
 
 export const isDataForSeoEngine = (engine: string): boolean => DATAFORSEO_ENGINES.has(engine)
 

@@ -17,6 +17,8 @@ export const CHECK_COSTS: Record<string, CheckCost> = {
     'chatgpt-app': { median: 0.004, p90: null },
     'google-ai-mode': { median: 0.004, p90: null },
     'gemini-app': { median: 0.004, p90: null },
+    // The search costs half, and the overview the other half, which DataForSEO refunds when Google shows none.
+    'google-ai-overview': { median: 0.002, p90: 0.004 },
 }
 
 const RUNS_PER_MONTH: Record<CheckFrequencyEnumApi, number> = { daily: 30, every_3_days: 10, weekly: 52 / 12 }

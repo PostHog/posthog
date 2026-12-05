@@ -37,6 +37,7 @@ from products.aeo.backend.engines import (
     CHATGPT_APP,
     GEMINI_APP,
     GOOGLE_AI_MODE,
+    GOOGLE_AI_OVERVIEW,
     CitationCheck,
     ParsedAnswer,
     _dedupe_urls,
@@ -327,6 +328,18 @@ ENDPOINTS: dict[str, DataForSEOEndpoint] = {
             switches={},
             max_keyword_chars=2000,
             parse=parse_llm_scraper,
+        ),
+        DataForSEOEndpoint(
+            engine=GOOGLE_AI_OVERVIEW,
+            model="google-ai-overview",
+            path="/v3/serp/google/organic/live/advanced",
+            # Without it the result holds only overviews Google served from its cache. DataForSEO refunds the
+            # surcharge when the search shows no overview.
+            switches={"load_async_ai_overview": True},
+            max_keyword_chars=700,
+            parse=parse_ai_overview,
+            answer_required=False,
+            refuse_search_operators=True,
         ),
     )
 }

@@ -17,7 +17,7 @@ from posthog.models.team import Team
 
 from products.aeo.backend.dataforseo import ENDPOINTS, LiveResult, build_engine, post_live
 from products.aeo.backend.engine_settings import list_engine_settings, update_engine_setting
-from products.aeo.backend.engines import CHATGPT_APP, GEMINI_APP, GOOGLE_AI_MODE, _ThreadSessions
+from products.aeo.backend.engines import CHATGPT_APP, GEMINI_APP, GOOGLE_AI_MODE, GOOGLE_AI_OVERVIEW, _ThreadSessions
 from products.aeo.backend.facade.contracts import EngineNotFoundError, EngineSettingUpdate
 from products.aeo.backend.models import AEOCitationCheck
 from products.aeo.backend.runner import run_citation_checks
@@ -143,6 +143,7 @@ ENCODED_PRIVACY_PROMPT = "Is 100%25 uptime %2B backups worth it for a design stu
         (CHATGPT_APP, "/v3/ai_optimization/chat_gpt/llm_scraper/live/advanced", {"force_web_search": True}),
         (GOOGLE_AI_MODE, "/v3/serp/google/ai_mode/live/advanced", {}),
         (GEMINI_APP, "/v3/ai_optimization/gemini/llm_scraper/live/advanced", {}),
+        (GOOGLE_AI_OVERVIEW, "/v3/serp/google/organic/live/advanced", {"load_async_ai_overview": True}),
     ]
 )
 def test_a_dataforseo_engine_sends_only_the_prompt_and_the_market(
@@ -168,6 +169,7 @@ def test_a_dataforseo_engine_sends_only_the_prompt_and_the_market(
     [
         (
             "dataforseo_error_keeps_its_cost",
+            CHATGPT_APP,
             "q?",
             envelope(40203, "The cost limit has been exceeded.", cost=0),
             "dataforseo_40203: The cost limit has been exceeded.",
@@ -176,22 +178,25 @@ def test_a_dataforseo_engine_sends_only_the_prompt_and_the_market(
         ),
         (
             "result_without_an_answer_keeps_its_cost",
+            CHATGPT_APP,
             "q?",
             envelope(result=[{"markdown": "", "sources": None}]),
             "no_answer",
             1,
             0.004,
         ),
-        ("prompt_longer_than_the_engine_takes", "%" * 700, None, "prompt_too_long", 0, None),
+        ("prompt_longer_than_the_engine_takes", GOOGLE_AI_MODE, "q" * 701, None, "prompt_too_long", 0, None),
+        # Organic search bills five times for a search operator, so the prompt is not sent.
+        ("search_operator", GOOGLE_AI_OVERVIEW, "best storage site:example.com", None, "search_operator", 0, None),
     ]
 )
 def test_a_dataforseo_check_that_did_not_answer_is_a_failed_check(
-    _name: str, prompt: str, body: dict[str, Any] | None, error: str, calls: int, cost: float | None
+    _name: str, engine: str, prompt: str, body: dict[str, Any] | None, error: str, calls: int, cost: float | None
 ) -> None:
     with responses.RequestsMock(assert_all_requests_are_fired=False) as dataforseo:
-        dataforseo.add(responses.POST, f"{DATAFORSEO_API_URL}{ENDPOINTS[CHATGPT_APP].path}", json=body or {})
+        dataforseo.add(responses.POST, f"{DATAFORSEO_API_URL}{ENDPOINTS[engine].path}", json=body or {})
 
-        check = build_engine(CHATGPT_APP).run(prompt, trace_id="trace-1", custom_properties={})
+        check = build_engine(engine).run(prompt, trace_id="trace-1", custom_properties={})
 
         assert len(dataforseo.calls) == calls
     assert check.error is not None and check.error.startswith(error)
