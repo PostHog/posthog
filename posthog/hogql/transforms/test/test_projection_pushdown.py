@@ -712,6 +712,18 @@ class TestProjectionPushdown(BaseTest):
         base_cols = {self._col_name(col) for col in base_cte.select}
         assert base_cols == {"a", "b", "d"}, f"CTE dropped columns demanded by sibling branches: got {base_cols}"
 
+    def test_cte_column_read_only_inside_a_scalar_with_function_is_kept(self):
+        optimized = self._optimize(
+            "WITH base AS (SELECT * FROM (SELECT 1 AS a, 2 AS b, 3 AS d)), "
+            "toString((SELECT max(b) FROM base)) AS v "
+            "SELECT a, v FROM base"
+        )
+
+        assert optimized.ctes is not None
+        base_cte = optimized.ctes["base"].expr
+        assert isinstance(base_cte, ast.SelectQuery)
+        assert {self._col_name(col) for col in base_cte.select} == {"a", "b"}
+
     @parameterized.expand(
         [
             ("subquery", "SELECT event, properties.foo FROM (SELECT * FROM events) AS sub"),

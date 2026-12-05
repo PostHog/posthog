@@ -594,8 +594,7 @@ class ProjectionPushdownOptimizer(TraversingVisitor):
         """Visit and optimize CTEs. A CTE can only read the ones defined before it, so the last one goes first and
         its demands reach the earlier ones in the same pass."""
         for cte in reversed(list(ctes.values())):
-            if isinstance(cte.expr, ast.SelectQuery | ast.SelectSetQuery):
-                self.visit(cte.expr)
+            self.visit(cte.expr)
 
     def _prune_cte_columns(self, ctes: dict[str, ast.CTE]) -> None:
         """Prune asterisk-expanded columns from CTEs that aren't demanded"""
