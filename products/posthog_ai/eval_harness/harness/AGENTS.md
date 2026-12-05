@@ -91,7 +91,7 @@ Braintrust's `EvalAsync` always dispatches through `eval_async`, and the base `S
 Bootstrap registers teardown on an `ExitStack` as each resource comes up, so a failure halfway through still unwinds what already started.
 `atexit` hooks plus the subprocess manager's signal handlers cover Ctrl-C, where neither stack unwinds.
 
-After any change, a Ctrl-C mid-run must leave no listeners on 18000 / 18080 / 18787 / 18788 / 15051 / 15052, no `task-sandbox-*` containers, no Temporal dev server, and no Tailscale Funnel mappings left enabled on 443 / 8443 / 10000.
+After any change, a Ctrl-C mid-run must leave no listeners on 18000 / 18080 / 18787 / 18788 / 15051 / 15052 / 13001, no `task-sandbox-*` containers, no Temporal dev server, and no Tailscale Funnel mappings left enabled on 443 / 8443 / 10000.
 
 A case can also own a sandbox the harness never created: a notebook python or duckdb cell provisions the notebook kernel through the notebook Temporal workflow.
 Nothing upstream reclaims it — the docker backend ignores `SandboxConfig.ttl_seconds`, and the sweeps below match agent containers by task id, which a kernel container's name never carries.
@@ -126,10 +126,11 @@ Modal evals use the `MODAL_EVALS` backend, whose sandbox class is pinned to the 
 
 `PERSONHOG_ADDR` follows the same rule for the same reason: the personhog client is a cached singleton keyed off settings at its first call, and bootstrap-phase reads run before the async-phase `override_settings`.
 `__main__` therefore sets it in the environment before `django.setup()`, pointing at the harness's own router on 15052 — which also shields the run from a `PERSONHOG_ADDR` leaked out of a sourced dev `.env`, where reads would silently hit the dev persons DB.
+`FEATURE_FLAGS_SERVICE_URL` and `INTERNAL_REQUEST_TOKEN` are set the same way. They point flag test evaluation at the harness's feature-flags service on 13001, with a token generated for each run, so a dev `.env` can't send eval requests to a dev flags service.
 
 Env loading follows the same before-`django.setup()` rule: `__main__` loads the repo-root `.env` via `env_preflight.load_env_file()` (a stdlib parser that decodes `.env`'s quoted/escaped PEM keys, which hogli's line-based parser cannot represent), never overriding variables the shell or hogli's env loading already exported.
 `products/signals/eval/conftest.py` reuses the same loader, so it is the repo's one `.env` parser — keep it dependency-free.
-The explicit `SANDBOX_PROVIDER` / `PERSONHOG_ADDR` assignments come after the load, so they trump any env file on every path.
+The explicit `SANDBOX_PROVIDER` / `PERSONHOG_ADDR` / `FEATURE_FLAGS_SERVICE_URL` / `INTERNAL_REQUEST_TOKEN` assignments come after the load, so they trump any env file on every path.
 
 `setup_django()` also forces `SELF_CAPTURE=0` before `django.setup()`. The ASGI app must not re-enable the global SDK with the local development personal API key during evals; eval trace emission uses the harness's explicit regional client instead.
 Required variables are then validated by `env_preflight.validate_eval_env()` at the top of `lifecycle.run()`, before any infrastructure boots — add new hard env requirements to the per-kind env models there (`SandboxEvalEnv`, `OneShotEvalEnv`), or, for engine-specific keys, to the engine's `required_env()`, which `lifecycle` threads in via the `engine_env` argument — not as ad-hoc checks scattered through bootstrap.

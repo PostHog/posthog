@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 from unittest.mock import MagicMock, patch
 
+from django.conf import settings
 from django.db import InterfaceError, OperationalError
 
 import requests_mock
@@ -25,6 +26,7 @@ from redis.exceptions import (
 from products.aeo.backend.facade.contracts import AI_VISIBILITY_ACCESS_FLAG
 from products.posthog_ai.eval_harness import long_lived_subprocess
 from products.posthog_ai.eval_harness.harness import services
+from products.posthog_ai.eval_harness.harness.ports import FLAGS_SERVICE_PORT, FLAGS_SERVICE_REDIS_URL
 from products.posthog_ai.eval_harness.harness.services import (
     ensure_ai_gateway_binary,
     maintain_ai_gateway_mint_key,
@@ -260,6 +262,53 @@ def test_run_mcp_flag_overrides_rejects_a_malformed_value(monkeypatch: pytest.Mo
 
     with pytest.raises(ValueError, match="EVAL_MCP_FLAG_OVERRIDES"):
         run_mcp_flag_overrides()
+
+
+def test_flags_service_reads_only_the_eval_databases(tmp_path: Path) -> None:
+    stop = MagicMock()
+    eval_database = SimpleNamespace(
+        settings_dict={
+            "USER": "posthog",
+            "PASSWORD": "p@ss",
+            "HOST": "db",
+            "PORT": "5432",
+            "NAME": "test_posthog_ai_eval",
+        }
+    )
+
+    with (
+        patch.dict(
+            os.environ,
+            {
+                "PERSONS_DB_WRITER_URL": "postgres://posthog@db:5432/test_posthog_ai_eval_persons",
+                "FLAGS_REDIS_URL": "redis://redis7:6379/1",
+                "AWS_PROFILE": "a-real-profile",
+                "AWS_SESSION_TOKEN": "a-real-session",
+            },
+        ),
+        patch("products.posthog_ai.eval_harness.harness.services.settings.BASE_DIR", tmp_path),
+        patch("products.posthog_ai.eval_harness.harness.services.settings.INTERNAL_REQUEST_TOKEN", "run-token"),
+        patch("products.posthog_ai.eval_harness.harness.services.connections", {"default": eval_database}),
+        patch(
+            "products.posthog_ai.eval_harness.harness.services.LONG_LIVED_SUBPROCESSES.start",
+            return_value=(MagicMock(), stop),
+        ) as start,
+    ):
+        result = services.start_flags_service()
+
+    env = start.call_args.kwargs["env"]
+    assert start.call_args.kwargs["port"] == FLAGS_SERVICE_PORT
+    assert env["ADDRESS"] == f"127.0.0.1:{FLAGS_SERVICE_PORT}"
+    assert env["READ_DATABASE_URL"] == "postgres://posthog:p%40ss@db:5432/test_posthog_ai_eval"
+    assert env["WRITE_DATABASE_URL"] == env["READ_DATABASE_URL"]
+    assert env["PERSONS_READ_DATABASE_URL"] == "postgres://posthog@db:5432/test_posthog_ai_eval_persons"
+    assert env["PERSONS_WRITE_DATABASE_URL"] == env["PERSONS_READ_DATABASE_URL"]
+    assert {env["REDIS_URL"], env["REDIS_READER_URL"], env["FLAGS_REDIS_URL"]} == {FLAGS_SERVICE_REDIS_URL}
+    assert env["OBJECT_STORAGE_BUCKET"] != settings.OBJECT_STORAGE_BUCKET
+    assert "AWS_PROFILE" not in env
+    assert "AWS_SESSION_TOKEN" not in env
+    assert env["INTERNAL_REQUEST_TOKEN"] == "run-token"
+    assert result is stop
 
 
 @pytest.mark.parametrize("failures,retries,recovers", [(1, 2, True), (3, 2, False), (1, 0, False)])

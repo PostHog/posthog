@@ -70,10 +70,12 @@ from .services import (
     LONG_LIVED_SUBPROCESSES,
     build_local_skills,
     ensure_ai_gateway_binary,
+    ensure_flags_service_binary,
     ensure_personhog_binaries,
     maintain_ai_gateway_mint_key,
     provision_ai_gateway_mint_key,
     start_ai_gateway,
+    start_flags_service,
     start_mcp_server,
     start_personhog,
     start_skill_archive_server,
@@ -263,6 +265,9 @@ class SandboxedEvalHarness:
                 if Infra.PERSONHOG in required:
                     reporter.setup_started("build personhog")
                     ensure_personhog_binaries()
+                if Infra.FLAGS_SERVICE in required:
+                    reporter.setup_started("build feature-flags service")
+                    ensure_flags_service_binary()
                 if Infra.AI_GATEWAY in required:
                     reporter.setup_started("build ai-gateway")
                     ensure_ai_gateway_binary()
@@ -370,6 +375,10 @@ class SandboxedEvalHarness:
             # reads go through the router, and a dead router would poison personhog's 30s
             # negative group-types cache for the rest of the run.
             self._stack.callback(start_personhog())
+
+        if Infra.FLAGS_SERVICE in required:
+            reporter.setup_started("start feature-flags service")
+            self._stack.callback(start_flags_service())
 
         if Infra.LIVE_SERVER in required:
             reporter.setup_started("start Django server")
