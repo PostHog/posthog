@@ -1447,8 +1447,8 @@ class TestCachedCrossProjectEvaluations(ClickhouseTestMixin, APIBaseTest):
             native_teams.add(team_ids[1])
             second = get_cached_evaluations_7d_by_team("my_flag", team_ids, self.organization.id)
 
-        assert first[team_ids[1]] == 9
-        assert second[team_ids[1]] == 7
+        assert first == {team_ids[0]: 0, team_ids[1]: 9, team_ids[2]: 0}
+        assert second == {team_ids[0]: 0, team_ids[1]: 7, team_ids[2]: 0}
 
     def test_cached_returns_empty_dict_when_no_team_ids(self):
         assert get_cached_evaluations_7d_by_team("any_flag", [], self.organization.id) == {}
