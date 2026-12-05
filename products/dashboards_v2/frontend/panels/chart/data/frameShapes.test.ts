@@ -5,6 +5,7 @@ import {
     categoriesFromFrames,
     flameFromFrames,
     flowsFromFrames,
+    hasNoScatterAxis,
     scatterFromFrames,
     slopeFromFrames,
     splitPrevious,
@@ -52,6 +53,19 @@ describe('frameShapes', () => {
             { x: 1000, y: 3 },
             { x: 2000, y: 4 },
         ])
+    })
+
+    it('finds nothing to plot a total against in a scatter chart', () => {
+        const pairs: DataFrame = {
+            fields: [
+                { name: 'x', type: 'number', values: [1] },
+                { name: 'y', type: 'number', values: [2] },
+            ],
+        }
+
+        expect(hasNoScatterAxis([total])).toBe(true)
+        expect(hasNoScatterAxis([series('a', [1])])).toBe(false)
+        expect(hasNoScatterAxis([pairs])).toBe(false)
     })
 
     it('summarizes each frame into interpolated quartiles, and an empty frame into no box', () => {
