@@ -5557,10 +5557,10 @@ Diffed against: <https://ezo.io/ezofficeinventory/developers/>
 - [ ] `GET /task_types.api` — work order type lookup, the primary breakdown dimension for work orders (medium). Not added: v2 has no task types resource and the v1 docs give no response envelope. Each `work_orders` row already carries `task_type` and `task_type_id`.
 - [x] `GET /reservation_requests.api and /checkout_requests/filter.api` — reservations and booking requests - forward-looking demand against the asset pool (medium) — added as `reservation_requests` (fan-out over members, v2 `/api/v2/members/{id}/reservation_requests`). `/checkout_requests/filter.api` is v1 only and returns requests that start on one given date, so it is not a table.
 - [ ] `GET /baskets.api (carts)` — cart records grouping multi-item checkouts, needed to reconstruct a checkout event from its line items (medium). Not added: v2 has no carts resource and the v1 docs give no response envelope. Reservation and history rows carry `basket_id`.
-- [ ] `GET /bundles.api` — asset bundle definitions and their membership, a grouping dimension for utilization (medium)
-- [ ] `GET /projects.api` — projects that assets, carts and checkouts are linked to - a cost-attribution dimension (medium)
-- [ ] `GET /depreciation_methods.api` — depreciation method lookup for asset valuation reporting (medium)
-- [ ] `GET /retire_reasons.api` — lookup resolving the retire reason code on retired assets (low)
+- [x] `GET /bundles.api` — asset bundle definitions and their membership, a grouping dimension for utilization (medium) — added as `bundles` (v2 `/api/v2/bundle`). The list returns bundle definitions only; item membership is on the per-bundle detail route, so it is not synced.
+- [x] `GET /projects.api` — projects that assets, carts and checkouts are linked to - a cost-attribution dimension (medium) — added as `projects` (v2 `/api/v2/projects`)
+- [x] `GET /depreciation_methods.api` — depreciation method lookup for asset valuation reporting (medium) — added as `depreciation_methods` (v2 `/api/v2/depreciation_methods`)
+- [x] `GET /retire_reasons.api` — lookup resolving the retire reason code on retired assets (low) — added as `retire_reasons` (v2 `/api/v2/retire_reasons`)
 
 Note: Endpoint list extracted from the \*.api URLs on the developers page. Also missing but below the cut: /comments.api, /packages.api, /user_listings.api, /custom_attribute_history.api, /inventory_reservations.api, /reports/list_custom_reports.api, /locations/get_quantity_by_location.api.
 
