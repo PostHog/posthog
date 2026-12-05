@@ -23,9 +23,10 @@ from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.models.workload_trust_policy import WorkloadTrustPolicy, WorkloadTrustPolicyRequest
+from posthog.security.json_documents import JSONDocumentFetchError
 from posthog.tasks.email import send_workload_trust_policy_changed
 from posthog.tasks.test.utils_email_tests import mock_email_messages
-from posthog.workload_identity.custom_issuer import discover_jwks_uri
+from posthog.workload_identity.custom_issuer import _DISCOVERY_LOCK_PREFIX, discover_jwks_uri
 from posthog.workload_identity.providers import CUSTOM_OIDC, ConditionCompanions, WorkloadClaim
 from posthog.workload_identity.subjects import (
     ResolvedWorkloadSubject,
@@ -864,13 +865,34 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert (response.json()["subject"], response.json()["subject_name"]) == (expected_subject, expected_subject)
 
-    def test_saving_another_policy_while_the_issuer_is_down_keeps_its_cached_keys(self) -> None:
-        self.client.post(self.url, _custom_payload(), format="json")
-        self.discovery_document["issuer"] = "https://idp.other.example.com"
+    @parameterized.expand(
+        [
+            ("discovery_broken", {"issuer": "https://idp.other.example.com"}),
+            ("new_key_url_broken", {"jwks_uri": f"{_CUSTOM_ISSUER}/new-keys"}),
+        ]
+    )
+    def test_a_failed_save_keeps_the_issuers_cached_key_url(self, _name: str, change: dict[str, str]) -> None:
+        with time_machine.travel(timezone.now(), tick=False) as traveller:
+            self.client.post(self.url, _custom_payload(), format="json")
+            traveller.shift(61)
+            self.discovery_document.update(change)
 
-        self.client.post(self.url, _custom_payload(subject="app:invoices"), format="json")
+            with patch(
+                "posthog.api.oauth.client_assertion.fetch_json_document",
+                side_effect=JSONDocumentFetchError("The JWKS endpoint did not return HTTP 200"),
+            ):
+                response = self.client.post(self.url, _custom_payload(subject="app:invoices"), format="json")
 
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert discover_jwks_uri(_CUSTOM_ISSUER) == f"{_CUSTOM_ISSUER}/keys"
+
+    def test_a_save_while_an_exchange_reads_the_issuer_asks_to_retry(self) -> None:
+        cache.add(f"{_DISCOVERY_LOCK_PREFIX}{_CUSTOM_ISSUER}", True)
+
+        response = self.client.post(self.url, _custom_payload(), format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert "Try again in a minute" in response.json()["detail"]
 
     @parameterized.expand([("a_minute_later", 61, ["k2"]), ("within_the_minute", 0, ["k1"])])
     def test_enabling_a_policy_drops_keys_the_issuer_removed_at_most_once_a_minute(

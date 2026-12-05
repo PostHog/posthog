@@ -40,6 +40,7 @@ _DISCOVERY_LOCK_PREFIX = "workload_custom_issuer_discovery_lock:"
 # has since removed.
 FRESH_READ_INTERVAL_SECONDS = 60
 _FRESH_READ_PREFIX = "workload_custom_issuer_fresh_read:"
+_TRY_AGAIN_MESSAGE = "PostHog is reading this issuer, or couldn't use it a moment ago. Try again in a minute."
 
 
 class CustomIssuerError(Exception):
@@ -152,15 +153,22 @@ def check_custom_issuer(issuer: str) -> None:
     if not cache.add(marker, False, timeout=FRESH_READ_INTERVAL_SECONDS):
         if cache.get(marker):
             return
-        raise CustomIssuerError(
-            "PostHog is reading this issuer, or couldn't use it a moment ago. Try again in a minute."
-        )
-    jwks_uri = _fetch_jwks_uri(issuer)
-    cache.set(_discovery_cache_key(issuer), {"jwks_uri": jwks_uri}, timeout=DISCOVERY_CACHE_TTL_SECONDS)
+        raise CustomIssuerError(_TRY_AGAIN_MESSAGE)
+    # Under the exchanges' discovery lock, so a discovery read an exchange started earlier can't overwrite the
+    # key URL this read stores.
+    lock = f"{_DISCOVERY_LOCK_PREFIX}{issuer}"
+    if not cache.add(lock, True, timeout=DISCOVERY_FETCH_TIMEOUT_SECONDS * 3):
+        raise CustomIssuerError(_TRY_AGAIN_MESSAGE)
     try:
-        refresh_jwks(jwks_uri, max_keys=CUSTOM_OIDC.jwks_max_keys)
-    except ClientAssertionError as e:
-        raise CustomIssuerError(f"PostHog couldn't use the issuer's signing keys at {jwks_uri}: {e}.") from e
+        jwks_uri = _fetch_jwks_uri(issuer)
+        try:
+            refresh_jwks(jwks_uri, max_keys=CUSTOM_OIDC.jwks_max_keys)
+        except ClientAssertionError as e:
+            raise CustomIssuerError(f"PostHog couldn't use the issuer's signing keys at {jwks_uri}: {e}.") from e
+        # Only once its keys checked out, so a failed save can't point other projects' exchanges at a broken URL.
+        cache.set(_discovery_cache_key(issuer), {"jwks_uri": jwks_uri}, timeout=DISCOVERY_CACHE_TTL_SECONDS)
+    finally:
+        cache.delete(lock)
     cache.set(marker, True, timeout=FRESH_READ_INTERVAL_SECONDS)
 
 
