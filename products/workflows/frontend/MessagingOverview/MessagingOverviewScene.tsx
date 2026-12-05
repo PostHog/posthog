@@ -11,6 +11,8 @@ import { ProductKey } from '~/queries/schema/schema-general'
 
 import type { MessagingOverviewApi } from 'products/workflows/frontend/generated/api.schemas'
 
+import { MessagingHealthCard } from './MessagingHealthCard'
+import { MessagingMessagesTable } from './MessagingMessagesTable'
 import { MessagingNewMenu } from './MessagingNewMenu'
 import { MessagingOnboarding } from './MessagingOnboarding'
 import { messagingOverviewLogic } from './messagingOverviewLogic'
@@ -44,11 +46,20 @@ function OverviewBody({ overview }: { overview: MessagingOverviewApi }): JSX.Ele
                 <LoadError />
             ) : (
                 <div
-                    className={clsx('transition-opacity', (overviewLoading || selectionPending) && 'opacity-50')}
+                    className={clsx(
+                        'flex flex-col gap-4 transition-opacity',
+                        (overviewLoading || selectionPending) && 'opacity-50'
+                    )}
                     aria-busy={overviewLoading || selectionPending}
                     data-attr="messaging-overview-results"
                 >
-                    <MessagingSentChart overview={overview} />
+                    <div className="grid gap-4 @min-[64rem]/main-content:grid-cols-3">
+                        <div className="min-w-0 @min-[64rem]/main-content:col-span-2">
+                            <MessagingSentChart overview={overview} />
+                        </div>
+                        <MessagingHealthCard overview={overview} />
+                    </div>
+                    <MessagingMessagesTable overview={overview} />
                 </div>
             )}
         </div>

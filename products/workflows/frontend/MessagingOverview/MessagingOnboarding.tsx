@@ -8,6 +8,7 @@ import { urls } from 'scenes/urls'
 
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
+import { messagingOverviewLogic } from './messagingOverviewLogic'
 import { messagingSetupStatusLogic } from './messagingSetupStatusLogic'
 
 const STARTERS = [
@@ -117,8 +118,10 @@ function WaitingPreview(): JSX.Element {
 }
 
 export function MessagingOnboarding(): JSX.Element {
+    const { overview } = useValues(messagingOverviewLogic)
     const disabledReason = getAccessControlDisabledReason(AccessControlResourceType.Workflow, AccessControlLevel.Editor)
-    if (disabledReason) {
+    // The overview withholds the project's sending state from a person denied any workflow, so setup stays hidden too.
+    if (disabledReason || overview?.health.email_sending_paused === null) {
         return (
             <section
                 className="flex flex-col gap-1 rounded-lg border border-dashed p-6 text-center"
