@@ -933,7 +933,6 @@
          raw_sessions_v3.urls AS urls,
          raw_sessions_v3.has_autocapture AS has_autocapture,
          raw_sessions_v3.hosts AS hosts,
-         raw_sessions_v3.emails AS emails,
          raw_sessions_v3.has_replay_events AS has_replay_events
   FROM raw_sessions_v3
   WHERE equals(raw_sessions_v3.team_id, 99999)
@@ -984,7 +983,6 @@
          sessions.`$session_duration` AS `$session_duration`,
          sessions.`$is_bounce` AS `$is_bounce`,
          sessions.`$hosts` AS `$hosts`,
-         sessions.`$emails` AS `$emails`,
          sessions.`$has_replay_events` AS `$has_replay_events`,
          sessions.`$entry_gclsrc` AS `$entry_gclsrc`,
          sessions.`$entry_has_gclsrc` AS `$entry_has_gclsrc`,
@@ -1086,7 +1084,6 @@
             dateDiff('second', min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), max(toTimeZone(raw_sessions_v3.max_timestamp, 'UTC'))) AS `$session_duration`,
             if(equals(uniqUpToMerge(1)(raw_sessions_v3.page_screen_uniq_up_to), 0), NULL, not(or(greaterOrEquals(uniqUpToMerge(1)(raw_sessions_v3.page_screen_uniq_up_to), 2), max(raw_sessions_v3.has_autocapture), greaterOrEquals(dateDiff('second', min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), max(toTimeZone(raw_sessions_v3.max_timestamp, 'UTC'))), 10)))) AS `$is_bounce`,
             arrayDistinct(arrayFlatten(groupArray(raw_sessions_v3.hosts))) AS `$hosts`,
-            arrayDistinct(arrayFlatten(groupArray(raw_sessions_v3.emails))) AS `$emails`,
             max(raw_sessions_v3.has_replay_events) AS `$has_replay_events`,
             nullIf(replaceOne(arrayFirst(x -> startsWith(x, 'gclsrc='), argMinMerge(raw_sessions_v3.entry_ad_ids_set)), 'gclsrc=', ''), '') AS `$entry_gclsrc`,
             arrayExists(x -> startsWith(x, 'gclsrc='), argMinMerge(raw_sessions_v3.entry_ad_ids_set)) AS `$entry_has_gclsrc`,
@@ -1161,6 +1158,31 @@
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
      GROUP BY raw_sessions_v3.session_timestamp,
               raw_sessions_v3.session_id_v7) AS sessions
+  WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
+  LIMIT 100 SETTINGS readonly=2,
+                     max_execution_time=60,
+                     allow_experimental_object_type=1,
+                     max_ast_elements=4000000,
+                     max_expanded_ast_elements=4000000,
+                     max_bytes_before_external_group_by=0,
+                     transform_null_in=1,
+                     optimize_min_equality_disjunction_chain_length=4294967295,
+                     optimize_rewrite_aggregate_function_with_if=0,
+                     optimize_min_inequality_conjunction_chain_length=4294967295,
+                     allow_experimental_join_condition=1,
+                     use_hive_partitioning=0
+  '''
+# ---
+# name: TestSessionsV3.test_select_star_from_sessions.1
+  '''
+  SELECT sessions.`$emails` AS `$emails`
+  FROM
+    (SELECT arrayDistinct(arrayFlatten(groupArray(raw_sessions_v3.emails))) AS `$emails`,
+            toString(reinterpretAsUUID(bitOr(bitShiftLeft(raw_sessions_v3.session_id_v7, 64), bitShiftRight(raw_sessions_v3.session_id_v7, 64)))) AS session_id,
+            raw_sessions_v3.session_id_v7 AS session_id_v7
+     FROM raw_sessions_v3
+     WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
+     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,

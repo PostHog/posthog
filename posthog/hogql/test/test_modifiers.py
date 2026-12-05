@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from typing import NamedTuple
 
 from posthog.test.base import BaseTest
@@ -10,6 +11,7 @@ from parameterized import parameterized
 
 from posthog.schema import HogQLQueryModifiers, MaterializationMode, PersonsArgMaxVersion, PersonsOnEventsMode
 
+from posthog.hogql.errors import QueryError
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.test.utils import json_dynamic_read_sql
@@ -85,6 +87,97 @@ class TestModifiers(BaseTest):
         ):
             modifiers = create_default_modifiers_for_team(self.team, HogQLQueryModifiers(**{modifier: explicit}))
         assert getattr(modifiers, modifier) is expected
+
+    @parameterized.expand(
+        [
+            ("new_org", datetime(2026, 11, 3, tzinfo=UTC), True, "US", True, None, None, "v3"),
+            ("new_org_stored_auto", datetime(2026, 12, 1, tzinfo=UTC), True, "US", True, "auto", None, "v3"),
+            ("org_before_cutoff", datetime(2026, 11, 2, tzinfo=UTC), True, "US", True, None, None, "auto"),
+            (
+                "project_moved_from_an_older_org",
+                datetime(2026, 12, 1, tzinfo=UTC),
+                True,
+                "US",
+                True,
+                None,
+                None,
+                "auto",
+                datetime(2026, 9, 30, tzinfo=UTC),
+            ),
+            ("team_pins_v2", datetime(2026, 12, 1, tzinfo=UTC), True, "US", True, "v2", None, "v2"),
+            ("query_pins_v2", datetime(2026, 12, 1, tzinfo=UTC), True, "US", True, None, "v2", "v2"),
+            ("query_auto_keeps_the_team_v2", datetime(2026, 12, 1, tzinfo=UTC), True, "US", True, "v2", "auto", "v2"),
+            ("flag_off", datetime(2026, 12, 1, tzinfo=UTC), False, "US", True, None, None, "auto"),
+            ("region_without_coverage", datetime(2026, 12, 1, tzinfo=UTC), True, "EU", True, None, None, "auto"),
+            ("self_hosted", datetime(2026, 12, 1, tzinfo=UTC), True, None, False, None, None, "auto"),
+        ]
+    )
+    def test_auto_session_table_version_resolves_to_v3_for_new_orgs(
+        self,
+        _name: str,
+        org_created_at: datetime,
+        flag_on: bool,
+        region: str | None,
+        cloud: bool,
+        team_version: str | None,
+        query_version: str | None,
+        expected: str,
+        team_created_at: datetime = datetime(2026, 12, 1, tzinfo=UTC),
+    ) -> None:
+        self.organization.created_at = org_created_at
+        self.organization.save()
+        self.team.created_at = team_created_at
+        self.team.save()
+        if team_version:
+            self.team.modifiers = {"sessionTableVersion": team_version}
+            self.team.save()
+
+        with (
+            patch("posthog.hogql.modifiers.is_cloud", return_value=cloud),
+            patch(
+                "posthog.ph_client.feature_enabled_or_false",
+                side_effect=lambda key, *args, **kwargs: key == "sessions-v3-new-orgs" and flag_on,
+            ),
+            override_settings(CLOUD_DEPLOYMENT=region),
+        ):
+            modifiers = create_default_modifiers_for_team(
+                self.team, HogQLQueryModifiers(sessionTableVersion=query_version)
+            )
+
+        assert modifiers.sessionTableVersion == expected
+
+    @parameterized.expand(
+        [
+            ("lazy_join_on_a_v2_only_field", "SELECT session.$vitals_lcp FROM events", None, False),
+            ("sessions_table_v2_only_field", "SELECT $page_screen_autocapture_count_up_to FROM sessions", None, False),
+            ("no_v2_only_field", "SELECT session.$entry_pathname FROM events", None, True),
+            ("team_stores_v3", "SELECT session.$vitals_lcp FROM events", "v3", None),
+        ]
+    )
+    def test_query_on_a_v2_only_session_field_falls_back_to_v2_for_new_orgs(
+        self, _name: str, query: str, team_version: str | None, reads_v3: bool | None
+    ) -> None:
+        self.organization.created_at = datetime(2026, 12, 1, tzinfo=UTC)
+        self.organization.save()
+        self.team.created_at = datetime(2026, 12, 1, tzinfo=UTC)
+        self.team.modifiers = {"sessionTableVersion": team_version} if team_version else None
+        self.team.save()
+
+        with (
+            patch("posthog.hogql.modifiers.is_cloud", return_value=True),
+            patch(
+                "posthog.ph_client.feature_enabled_or_false",
+                side_effect=lambda key, *args, **kwargs: key == "sessions-v3-new-orgs",
+            ),
+            override_settings(CLOUD_DEPLOYMENT="US"),
+        ):
+            if reads_v3 is None:
+                with self.assertRaises(QueryError):
+                    execute_hogql_query(query, team=self.team)
+                return
+            response = execute_hogql_query(query, team=self.team)
+
+        assert ("raw_sessions_v3" in (response.clickhouse or "")) is reads_v3
 
     @override_settings(PERSON_ON_EVENTS_OVERRIDE=False, PERSON_ON_EVENTS_V2_OVERRIDE=False)
     def test_team_modifiers_override(self):

@@ -25,7 +25,10 @@ from posthog.hogql.database.schema.sessions_v1 import (
     finalize_aggregation,
     select_session_property_values,
 )
-from posthog.hogql.database.schema.sessions_v2 import build_direct_session_id_in_pushdown
+from posthog.hogql.database.schema.sessions_v2 import (
+    LAZY_SESSIONS_FIELDS as SESSIONS_V2_LAZY_FIELDS,
+    build_direct_session_id_in_pushdown,
+)
 from posthog.hogql.database.schema.util.where_clause_extractor import (
     SessionMinTimestampWhereClauseExtractorV3,
     build_global_sessions_join_filter,
@@ -34,6 +37,7 @@ from posthog.hogql.database.schema.util.where_clause_extractor import (
 from posthog.hogql.errors import ResolutionError
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_expr
+from posthog.hogql.visitor import TraversingVisitor
 
 from posthog.raw_sessions_v3_ad_ids import SESSION_V3_LOWER_TIER_AD_IDS
 from posthog.schema_enums import SessionTableVersion
@@ -201,9 +205,29 @@ LAZY_SESSIONS_FIELDS: dict[str, FieldOrTable] = {
 }
 
 
+class _SessionsV2OnlyFieldFinder(TraversingVisitor):
+    def __init__(self) -> None:
+        super().__init__()
+        self.found = False
+
+    def visit_field(self, node: ast.Field) -> None:
+        if any(part in SESSIONS_V2_ONLY_FIELDS for part in node.chain):
+            self.found = True
+
+
+def references_sessions_v2_only_field(node: ast.AST) -> bool:
+    # A bare name match covers both `sessions.$vitals_lcp` and the `events.session.$vitals_lcp` lazy join. An event
+    # property of the same name also matches, which only keeps the query on v2.
+    finder = _SessionsV2OnlyFieldFinder()
+    finder.visit(node)
+    return finder.found
+
+
 for session_ad_id in SESSION_V3_LOWER_TIER_AD_IDS:
     LAZY_SESSIONS_FIELDS["$entry_" + session_ad_id] = StringDatabaseField(name="$entry_" + session_ad_id)
     LAZY_SESSIONS_FIELDS["$entry_has_" + session_ad_id] = BooleanDatabaseField(name="$entry_has_" + session_ad_id)
+
+SESSIONS_V2_ONLY_FIELDS = frozenset(SESSIONS_V2_LAZY_FIELDS) - frozenset(LAZY_SESSIONS_FIELDS)
 
 
 # entry_ad_ids_set stores flat "key=value" strings; these helpers pull one key's value or presence out of it
@@ -268,6 +292,7 @@ class RawSessionsTableV3(Table):
             {
                 *get_binary_fields(self),  # our clickhouse driver can't return aggregate states
                 "session_id_v7",  # HogQL insights currently don't support returning uint128s due to json serialisation
+                "emails",  # email addresses are personal data, returned only when a query names the column
             }
         )
 
@@ -539,6 +564,9 @@ class SessionsTableV3(LazyTable):
                 "$exit_pathname",
                 "$has_autocapture",
                 "$entry_channel_type_properties",
+                # Email addresses are personal data, so a query returns them only when it names the column. v2 has no such
+                # column, and a "*" query that moves from v2 to v3 must not start returning them.
+                "$emails",
             }
         )
 

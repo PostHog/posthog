@@ -9,6 +9,8 @@ from django.utils import timezone
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.schema import SessionTableVersion
+
 from posthog.constants import AvailableFeature
 from posthog.models import OrganizationMembership, Team
 from posthog.models.data_deletion_request import DataDeletionRequest, ExecutionMode, RequestStatus, RequestType
@@ -32,6 +34,7 @@ class TestDataDeletionRequestAPI(APIBaseTest):
 
     @patch(COMPILE_QUERY)
     def test_create_assigns_server_owned_fields_and_is_idempotent(self, compile_query, _feature_flag) -> None:
+        compile_query.return_value.context.modifiers.sessionTableVersion = SessionTableVersion.V3
         submission_id = uuid4()
         payload = {
             "query": "SELECT uuid FROM events WHERE event = 'checkout'",
@@ -59,6 +62,7 @@ class TestDataDeletionRequestAPI(APIBaseTest):
         assert request.execution_mode == ExecutionMode.DEFERRED
         assert request.status == RequestStatus.PENDING
         assert request.requires_approval is True
+        assert request.hogql_session_table_version == "v3"
         assert DataDeletionRequest.objects.filter(team_id=self.team.id).count() == 1
         compile_query.assert_called_once()
 

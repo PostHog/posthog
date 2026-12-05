@@ -1,1 +1,1 @@
-1469_move_session_recording_models
+1470_data_deletion_request_session_table_version

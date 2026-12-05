@@ -75,6 +75,7 @@ class TestSessionsV3(ClickhouseTestMixin, APIBaseTest):
             len(response.results or []),
             1,
         )
+        assert "emails" not in (response.columns or [])
 
     def test_select_star_from_sessions(self):
         session_id = str(uuid7())
@@ -97,6 +98,16 @@ class TestSessionsV3(ClickhouseTestMixin, APIBaseTest):
             len(response.results or []),
             1,
         )
+        assert "$emails" not in (response.columns or [])
+
+        explicit = self.__execute(
+            parse_select(
+                "select $emails from sessions where session_id = {session_id}",
+                placeholders={"session_id": ast.Constant(value=session_id)},
+            ),
+        )
+        assert explicit.columns == ["$emails"]
+        assert explicit.results == [([],)]
 
     @pytest.mark.skip(reason="doesn't work, didn't in V1 either so not a regression but should still be fixed")
     def test_select_event_sessions_star(self):
