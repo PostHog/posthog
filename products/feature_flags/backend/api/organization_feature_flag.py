@@ -53,7 +53,10 @@ from products.authorization.backend.facade.enums import Action
 from products.authorization.backend.presentation.resources import resource_for_object
 from products.cohorts.backend.models.cohort import Cohort, CohortOrEmpty
 from products.cohorts.backend.models.util import get_all_cohort_dependencies, sort_cohorts_topologically
-from products.feature_flags.backend.api.feature_flag import FlagLifecycleWriteRequest
+from products.feature_flags.backend.api.feature_flag import (
+    FlagLifecycleWriteRequest,
+    reject_unreadable_scheduled_change,
+)
 from products.feature_flags.backend.encrypted_flag_payloads import (
     get_decrypted_flag_payloads,
     get_decrypted_flag_payloads_protected,
@@ -1773,6 +1776,14 @@ class OrganizationFeatureFlagView(
                 schedule_dependency_warnings.extend(schedule_warnings)
                 schedule_dependency_warnings.append(
                     "Skipped scheduled change because one or more flag dependencies could not be safely remapped."
+                )
+                continue
+
+            try:
+                reject_unreadable_scheduled_change(target_flag, updated_payload, user)
+            except DRFValidationError:
+                schedule_dependency_warnings.append(
+                    "Skipped a scheduled change because its release conditions use properties you don't have access to."
                 )
                 continue
 

@@ -18,7 +18,7 @@ from rest_framework.exceptions import ValidationError as DRFValidationError
 
 from posthog.exceptions_capture import capture_exception
 
-from products.approvals.backend.exceptions import ApprovalRequired
+from products.approvals.backend.exceptions import ApplyFailed, ApprovalRequired, PreconditionFailed
 from products.approvals.backend.scheduled_changes import apply_gated_scheduled_change, regate_recurring_scheduled_change
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.scheduled_change import ScheduledChange
@@ -42,7 +42,7 @@ SCHEDULED_CHANGE_MISSED_EXECUTIONS = Counter(
 )
 
 
-_PERMANENT_DRF_ERROR_CODES = frozenset({"cohort_does_not_exist", "restricted_property", "cohort_access_denied"})
+_PERMANENT_DRF_ERROR_CODES = frozenset({"cohort_does_not_exist", "restricted_property"})
 
 
 def _drf_error_codes(codes: object) -> Iterator[str]:
@@ -73,6 +73,9 @@ def is_unrecoverable_error(exception: Exception) -> bool:
     """
     # Exception types that indicate permanent failures
     unrecoverable_types = (
+        # apply_change_request marks the change request FAILED before raising these, so it never applies again.
+        ApplyFailed,
+        PreconditionFailed,
         ValidationError,
         ObjectDoesNotExist,
         IntegrityError,
@@ -96,8 +99,7 @@ def is_unrecoverable_error(exception: Exception) -> bool:
         return True
 
     # The flag API rejects a release condition on a missing or deleted cohort with cohort_does_not_exist. It rejects
-    # a change that the property access rules of the scheduling member forbid with restricted_property. It rejects a
-    # release condition on a cohort the scheduling member can't view with cohort_access_denied.
+    # a change that the property access rules of the scheduling member forbid with restricted_property.
     if isinstance(exception, DRFValidationError) and not _PERMANENT_DRF_ERROR_CODES.isdisjoint(
         _drf_error_codes(exception.get_codes())
     ):
@@ -375,11 +377,17 @@ def process_scheduled_changes() -> None:
                     except:
                         failure_context["hostname"] = "unknown"
 
-                    # Increment failure count first
-                    scheduled_change.failure_count += 1
+                    # A failed approved apply ends only this occurrence of a recurring schedule.
+                    # The retry finds the FAILED change request, skips it, and re-gates the next occurrence.
+                    # It does not count against the retry budget. Otherwise a fifth skipped occurrence would end the schedule.
+                    ends_only_this_occurrence = scheduled_change.is_recurring and isinstance(
+                        e, (ApplyFailed, PreconditionFailed)
+                    )
+                    if not ends_only_this_occurrence:
+                        scheduled_change.failure_count += 1
 
                     # Determine if we will retry based on error type and failure count
-                    is_unrecoverable = is_unrecoverable_error(e)
+                    is_unrecoverable = is_unrecoverable_error(e) and not ends_only_this_occurrence
                     has_exceeded_max_retries = scheduled_change.failure_count >= MAX_RETRY_ATTEMPTS
                     will_retry = not is_unrecoverable and not has_exceeded_max_retries
 
