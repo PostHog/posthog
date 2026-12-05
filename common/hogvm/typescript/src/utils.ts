@@ -228,10 +228,7 @@ export function calculateCost(object: any, marked?: Set<any>): number {
     return cost
 }
 
-/**
- * `calculateCost` that keeps what it worked out. A kept cost is wrong once a value changes in place,
- * so the owner must call `clear` before any such change.
- */
+// A kept cost is wrong once a value changes in place, so the owner must call `clear` before any such change.
 export class CostCache {
     private costs = new WeakMap<object, number>()
     private used = false
@@ -276,8 +273,7 @@ export class CostCache {
         } finally {
             this.path.delete(value)
         }
-        // A walk that met one of its own ancestors got a figure that depends on where it started,
-        // so only a walk that met none is worth keeping.
+        // A walk that met one of its own ancestors got a figure that depends on where it started.
         if (this.cycleHits === cycleHitsBefore) {
             this.costs.set(value, cost)
             this.used = true

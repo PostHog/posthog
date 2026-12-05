@@ -413,13 +413,7 @@ describe('hogvm execute', () => {
         )
     })
 
-    test('memory use counts a value that grew in place between two reads of it', () => {
-        // let a := {'k': 'v'}
-        // let b := a
-        // a.k := '<100 characters>'
-        // let c := a
-        // let d := a
-        // return 1
+    test('memory use counts a value that grew in place between reads of the local that holds it', () => {
         const grown = 'x'.repeat(100)
         const bytecode = [
             '_H',
