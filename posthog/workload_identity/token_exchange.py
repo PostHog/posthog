@@ -515,12 +515,11 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
             oauth_error="invalid_request",
         )
     team_id = _team_id_from_resource(resource)
-    # A child environment's id would match its project's policies, because policy lookups resolve it to the project.
-    team = Team.objects.select_related("organization").filter(pk=team_id, project_id=team_id).first()
+    team = Team.objects.select_related("organization").filter(pk=team_id).first()
     provider = _provider_for(subject_token, team)
     workload, oidc_expires_at = _verify_subject_token(subject_token, provider)
 
-    # A project that doesn't exist, or an environment id, reads like a project without a matching policy,
+    # A project that doesn't exist reads like a project without a matching policy,
     # so the exchange can't be used to find out which ids exist.
     policy = find_matching_policy(team.id, provider, workload) if team is not None else None
     if team is None or policy is None:
