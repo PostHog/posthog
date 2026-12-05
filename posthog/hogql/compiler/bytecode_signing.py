@@ -98,7 +98,12 @@ def canonical_json(value: Any) -> str:
         return "false"
     if isinstance(value, int):
         number = int(value)
-        return str(number) if abs(number) <= _MAX_SAFE_INTEGER else _js_number(float(number))
+        if abs(number) <= _MAX_SAFE_INTEGER:
+            return str(number)
+        try:
+            return _js_number(float(number))
+        except OverflowError:
+            raise ValueError("Bytecode cannot contain a number JSON cannot hold")
     if isinstance(value, float):
         return _js_number(value)
     if isinstance(value, str):
@@ -175,7 +180,9 @@ def sign_compiled_bytecode(scope: Scope, node: Any) -> Any:
     value moved from another team or edited after signing loses it. Returns `node`.
     """
     keys = _signing_keys()
-    _sign_node(scope, node, keys)
+    if keys:
+        # Without a key nothing can be checked either, so stored signatures stay as they are.
+        _sign_node(scope, node, keys)
     return node
 
 
@@ -183,8 +190,7 @@ def _sign_node(scope: Scope, node: Any, keys: Sequence[str]) -> None:
     if isinstance(node, dict):
         if "bytecode" in node:
             bytecode = node["bytecode"]
-            compiled = _programs_compiled_here(bytecode)
-            signature = sign_bytecode(scope, bytecode, keys) if compiled else None
+            signature = _sign_if_compiled(scope, bytecode, keys)
             if signature:
                 node[SIGNATURE_KEY] = signature
             elif SIGNATURE_KEY in node and not verify_bytecode(scope, bytecode, node[SIGNATURE_KEY], keys):
@@ -195,6 +201,16 @@ def _sign_node(scope: Scope, node: Any, keys: Sequence[str]) -> None:
     elif isinstance(node, list):
         for item in node:
             _sign_node(scope, item, keys)
+
+
+def _sign_if_compiled(scope: Scope, bytecode: Any, keys: Sequence[str]) -> str | None:
+    if not _programs_compiled_here(bytecode):
+        return None
+    try:
+        return sign_bytecode(scope, bytecode, keys)
+    except ValueError:
+        # A number the runtime cannot read back. The value stays unsigned, and the save still succeeds.
+        return None
 
 
 def has_program(value: Any) -> bool:

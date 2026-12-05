@@ -117,11 +117,12 @@ def _refresh_store(
 
 
 def _set_signature(team_id: int, item: dict[str, Any]) -> None:
-    signature = sign_bytecode(team_id, item["bytecode"])
+    try:
+        signature = sign_bytecode(team_id, item["bytecode"])
+    except ValueError:
+        signature = None
     if signature:
         item["bytecode_sig"] = signature
-    else:
-        item.pop("bytecode_sig", None)
 
 
 def refresh_code(hog_function: HogFunction) -> Refresh:

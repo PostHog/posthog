@@ -79,8 +79,17 @@ class TestBytecodeSigning(SimpleTestCase):
         assert not verify_bytecode(1, bytecode, old_signature)
 
     @override_settings(HOG_BYTECODE_SIGNING_KEYS=[])
-    def test_signs_nothing_without_a_key(self) -> None:
-        node = {"bytecode": to_bytecode("1"), "bytecode_sig": "v1.stale"}
+    def test_without_a_key_signs_nothing_and_keeps_stored_signatures(self) -> None:
+        # A process missing the key must not strip valid signatures from the rows it saves.
+        node = {"bytecode": to_bytecode("1"), "stored": {"bytecode": [], "bytecode_sig": "v1.stored"}}
+
+        sign_compiled_bytecode(1, node)
+
+        assert "bytecode_sig" not in node
+        assert node["stored"]["bytecode_sig"] == "v1.stored"
+
+    def test_leaves_unsigned_a_number_json_cannot_hold(self) -> None:
+        node = {"bytecode": {"url": to_bytecode("1"), "big": 10**400}}
 
         sign_compiled_bytecode(1, node)
 
