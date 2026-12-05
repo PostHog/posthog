@@ -217,6 +217,11 @@ class TestSQLV2ApplyPageBounds(SimpleTestCase):
             out == "select * from (select * from users -- daily totals\n) as posthog_notebook_page limit 301 offset 0"
         )
 
+    def test_raw_bounding_wraps_a_query_too_wide_for_sqlparse(self) -> None:
+        query = "select " + ", ".join(f"c{i}" for i in range(6000)) + " from users -- daily totals"
+        out = apply_raw_page_bounds(query, limit=301, offset=0)
+        assert out == f"select * from ({query}\n) as posthog_notebook_page limit 301 offset 0"
+
 
 class TestSQLV2Callback(APIBaseTest):
     def setUp(self):

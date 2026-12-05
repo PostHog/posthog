@@ -140,7 +140,7 @@ dependencies = [
     "social-auth-app-django~=5.9.0",
     "social-auth-core~=4.9.0",
     "django-scim2==0.23.0",
-    "sqlparse==0.5.4",
+    "sqlparse==0.6.1",
     "sshtunnel==0.5.1",
     "statshog==1.0.6",
     "stripe==12.5.2",

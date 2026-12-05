@@ -37,6 +37,7 @@ from rest_framework.test import (
     APITestCase as DRFTestCase,
     APITransactionTestCase,
 )
+from sqlparse.exceptions import SQLParseError
 from syrupy.extensions.amber import AmberSnapshotExtension
 
 from posthog.hogql import (
@@ -1544,7 +1545,11 @@ _SQLPARSE_FORMAT_CACHE_MAX_ENTRIES = 2048
 def _format_sql_for_snapshot(query: str) -> str:
     formatted = _sqlparse_format_cache.get(query)
     if formatted is None:
-        formatted = sqlparse.format(query, reindent=True)
+        try:
+            formatted = sqlparse.format(query, reindent=True)
+        except SQLParseError:
+            # sqlparse refuses statements past its grouping limits, so the snapshot keeps the query as written.
+            formatted = query
         if len(_sqlparse_format_cache) < _SQLPARSE_FORMAT_CACHE_MAX_ENTRIES:
             _sqlparse_format_cache[query] = formatted
     return formatted

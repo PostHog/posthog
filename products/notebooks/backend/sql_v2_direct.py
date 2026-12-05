@@ -20,6 +20,7 @@ from django.utils import timezone
 
 import sqlparse
 import structlog
+from sqlparse.exceptions import SQLParseError
 
 from posthog.hogql import ast
 from posthog.hogql.errors import ExposedHogQLError
@@ -100,7 +101,12 @@ def _strip_statement_terminator(query: str) -> str:
     if query.endswith(";"):
         return query[:-1].rstrip()
 
-    statements = sqlparse.parse(query)
+    try:
+        statements = sqlparse.parse(query)
+    except SQLParseError:
+        # sqlparse refuses statements past its grouping limits. The query is left as written, the same as a
+        # query that is not one statement.
+        return query
     if len(statements) != 1:
         return query
 
