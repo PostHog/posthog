@@ -60,7 +60,7 @@ import { QuillActionMatchGroups } from '../components/QuillActionMatchGroups'
 import { QuillActionReferences } from '../components/QuillActionReferences'
 import { QuillActionSection } from '../components/QuillActionSection'
 import { QuillDeleteReferencedActionDialog } from '../components/QuillDeleteReferencedActionDialog'
-import type { ActionReferenceApi } from '../generated/api.schemas'
+import type { ResourceReferenceApi } from '../generated/api.schemas'
 import {
     ActionEditLogicProps,
     DEFAULT_ACTION_STEP,
@@ -496,7 +496,7 @@ export function ActionEdit({ action: loadedAction, id, actionLoading, attachTo }
     )
 }
 
-const REFERENCES_COLUMNS: LemonTableColumns<ActionReferenceApi> = [
+const REFERENCES_COLUMNS: LemonTableColumns<ResourceReferenceApi> = [
     {
         title: 'Name',
         dataIndex: 'name',
@@ -511,8 +511,8 @@ const REFERENCES_COLUMNS: LemonTableColumns<ActionReferenceApi> = [
             return REFERENCE_TYPE_LABELS[ref.type] ?? ref.type
         },
     },
-    createdByColumn() as LemonTableColumns<ActionReferenceApi>[number],
-    createdAtColumn() as LemonTableColumns<ActionReferenceApi>[number],
+    createdByColumn() as LemonTableColumns<ResourceReferenceApi>[number],
+    createdAtColumn() as LemonTableColumns<ResourceReferenceApi>[number],
 ]
 
 function MatchingEvents({

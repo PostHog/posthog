@@ -270,6 +270,60 @@ export interface PatchedEnterpriseEventDefinitionApi {
 }
 
 /**
+ * * `insight` - Insight
+ * * `experiment` - Experiment
+ * * `shared_metric` - Shared metric
+ * * `action` - Action
+ * * `cohort` - Cohort
+ * * `hog_function` - Destination
+ * * `workflow` - Workflow
+ * * `survey` - Survey
+ */
+export type ResourceReferenceTypeEnumApi =
+    (typeof ResourceReferenceTypeEnumApi)[keyof typeof ResourceReferenceTypeEnumApi]
+
+export const ResourceReferenceTypeEnumApi = {
+    Insight: 'insight',
+    Experiment: 'experiment',
+    SharedMetric: 'shared_metric',
+    Action: 'action',
+    Cohort: 'cohort',
+    HogFunction: 'hog_function',
+    Workflow: 'workflow',
+    Survey: 'survey',
+} as const
+
+/**
+ * A resource of a product that uses an action or an event. Serializes a `ResourceReference`.
+ */
+export interface ResourceReferenceApi {
+    /** The kind of resource: insight, experiment, shared_metric, action, cohort, hog_function, workflow or survey.
+     *
+     * * `insight` - Insight
+     * * `experiment` - Experiment
+     * * `shared_metric` - Shared metric
+     * * `action` - Action
+     * * `cohort` - Cohort
+     * * `hog_function` - Destination
+     * * `workflow` - Workflow
+     * * `survey` - Survey */
+    type: ResourceReferenceTypeEnumApi
+    /** The resource's ID: an integer, a UUID, or an insight's short ID, depending on the type. */
+    id: string
+    /** The resource's name. */
+    name: string
+    /** The relative URL of the resource in the app. */
+    url: string
+    /**
+     * When the resource was created.
+     * @nullable
+     */
+    created_at: string | null
+    /** The user who created the resource. */
+    created_by: UserBasicApi | null
+}
+
+/**
  * Serializer mixin that handles tags for objects.
  */
 export interface EventDefinitionRecordApi {

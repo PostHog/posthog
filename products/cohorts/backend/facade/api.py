@@ -14,10 +14,13 @@ from datetime import datetime
 from typing import Any, Literal
 
 from django.db import connection, router
+from django.db.models import Q
 
 from posthog.dataclasses import frozen
+from posthog.models.jsonb_path import jsonb_path_exists
 from posthog.models.person.util import get_persons_by_distinct_ids
 from posthog.models.team import Team
+from posthog.resource_references.contracts import REFERENCING_RESOURCE_FIELDS, EventMatch, ReferencingResource
 from posthog.tasks.calculate_cohort import insert_cohort_from_query, schedule_static_cohort_count_refresh
 
 from products.cohorts.backend.models.cohort import Cohort, CohortType, ImportResolution
@@ -213,6 +216,37 @@ def count_cohorts_referencing_actions(*, project_id: int, action_ids: Sequence[i
             [list(action_ids), project_id],
         )
         return dict(cursor.fetchall())
+
+
+_EVENT_CONDITION_JSONPATH = (
+    '$.** ? ((@.event_type == "events" && @.key == $event)'
+    ' || (@.event_type == "actions" && (@.key == $action_ids[*] || @.key == $action_id_strs[*]))'
+    ' || (@.seq_event_type == "events" && @.seq_event == $event)'
+    ' || (@.seq_event_type == "actions" && (@.seq_event == $action_ids[*] || @.seq_event == $action_id_strs[*])))'
+)
+# A deprecated group names the event or the action directly.
+_LEGACY_GROUP_JSONPATH = (
+    "$[*] ? (@.event_id == $event || @.action_id == $action_ids[*] || @.action_id == $action_id_strs[*])"
+)
+
+
+def cohorts_referencing_event(*, project_id: int, match: EventMatch, limit: int) -> list[ReferencingResource]:
+    """Up to `limit` live cohorts of the project with a behavioral or a sequence condition on the event, newest first.
+
+    A condition on an action of `match` counts too, and so does a deprecated group that names either.
+    """
+    variables = match.jsonpath_vars()
+    # `Cohort.properties` still turns the deprecated `groups` into conditions when `filters` is empty.
+    in_legacy_groups = (Q(filters__isnull=True) | Q(filters={})) & Q(
+        jsonb_path_exists("groups", _LEGACY_GROUP_JSONPATH, variables)
+    )
+    rows = (
+        Cohort.objects.filter(team__project_id=project_id, deleted=False)
+        .filter(Q(jsonb_path_exists("filters", _EVENT_CONDITION_JSONPATH, variables)) | in_legacy_groups)
+        .order_by("-created_at", "id")
+        .values(*REFERENCING_RESOURCE_FIELDS)
+    )
+    return [ReferencingResource.from_row(row) for row in rows[:limit]]
 
 
 StaticCohortResyncSkipReason = Literal["not_found", "not_static", "no_source_query"]

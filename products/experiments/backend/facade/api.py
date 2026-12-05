@@ -27,6 +27,7 @@ from posthog.models.team import Team
 from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.team.team import DEPRECATED_ATTRS
 from posthog.models.user import User
+from posthog.resource_references.contracts import EventMatch, ReferencingResource
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.actions.backend.facade.api import get_actions
@@ -40,6 +41,7 @@ from products.experiments.backend.hogql_queries.exposure_query_logic import (
     normalize_to_exposure_criteria,
 )
 from products.experiments.backend.hogql_queries.utils import get_experiment_stats_method
+from products.experiments.backend.logic import event_references
 from products.experiments.backend.metric_calculation.config import (
     build_primary_calculation_configs,
     calculation_metric_name,
@@ -841,3 +843,16 @@ def live_experiments_by_flag(feature_flag_ids: Collection[int]) -> dict[int, tup
             )
         )
     return {flag_id: tuple(linked) for flag_id, linked in experiments.items()}
+
+
+def experiments_referencing_event(*, project_id: int, match: EventMatch, limit: int) -> list[ReferencingResource]:
+    """Up to `limit` experiments of the project, neither deleted nor archived, that use the event, newest first.
+
+    An experiment uses the event in an inline, secondary or shared metric, or as its custom exposure event.
+    """
+    return event_references.experiments_referencing_event(project_id=project_id, match=match, limit=limit)
+
+
+def shared_metrics_referencing_event(*, project_id: int, match: EventMatch, limit: int) -> list[ReferencingResource]:
+    """Up to `limit` shared metrics of the project whose query uses the event, newest first."""
+    return event_references.shared_metrics_referencing_event(project_id=project_id, match=match, limit=limit)
