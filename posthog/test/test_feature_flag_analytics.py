@@ -1363,11 +1363,17 @@ class TestCrossProjectEvaluations(ClickhouseTestMixin, APIBaseTest):
         assert f"FROM {expected_table}\n" in mock_execute.call_args.args[0]
 
     def test_queries_each_source_table_for_only_its_own_teams(self):
-        tables = {1: "flag_evaluations", 2: "flag_evaluations_json"}
-        with patch(
-            "products.feature_flags.backend.flag_analytics.sync_execute", side_effect=[[(1, 2)], [(2, 5)]]
-        ) as mock_execute:
-            counts = get_evaluations_7d_by_team("my_flag", [1, 2], from_flag_evaluations=True, tables=tables)
+        with (
+            override_instance_config("FLAG_EVALUATIONS_READS_JSON", True),
+            patch(
+                "products.feature_flags.backend.flag_analytics.use_new_events_schema",
+                side_effect=lambda team_id: team_id == 2,
+            ),
+            patch(
+                "products.feature_flags.backend.flag_analytics.sync_execute", side_effect=[[(1, 2)], [(2, 5)]]
+            ) as mock_execute,
+        ):
+            counts = get_evaluations_7d_by_team("my_flag", [1, 2], from_flag_evaluations=True)
 
         assert [(call.args[0], call.args[1]["team_ids"]) for call in mock_execute.call_args_list] == [
             (ANY, (1,)),

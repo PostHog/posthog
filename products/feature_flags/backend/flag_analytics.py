@@ -430,7 +430,7 @@ GROUP BY team_id
 
 
 def get_evaluations_7d_by_team(
-    flag_key: str, team_ids: list[int], *, from_flag_evaluations: bool, tables: dict[int, str] | None = None
+    flag_key: str, team_ids: list[int], *, from_flag_evaluations: bool
 ) -> dict[int, int] | None:
     """Return per-team 7-day counts of `$feature_flag_called` events for flag_key.
 
@@ -438,15 +438,13 @@ def get_evaluations_7d_by_team(
     JSON events table reads flag_evaluations_json instead of flag_evaluations while FLAG_EVALUATIONS_READS_JSON is on.
     Returns a dict mapping team_id -> count (all requested team ids are present;
     teams with no events map to 0). Returns `None` when ClickHouse fails so the
-    caller can render an unavailable state instead of a misleading zero. `tables` names the source table of each team
-    when the caller already resolved it.
+    caller can render an unavailable state instead of a misleading zero.
     """
     if not team_ids:
         return {}
 
     tag_queries(product=Product.FEATURE_FLAGS, feature=Feature.QUERY, name="get_evaluations_7d_by_team")
-    if tables is None:
-        tables = _source_tables_by_team(team_ids, from_flag_evaluations=from_flag_evaluations)
+    tables = _source_tables_by_team(team_ids, from_flag_evaluations=from_flag_evaluations)
     counts = dict.fromkeys(team_ids, 0)
     for table in sorted(set(tables.values())):
         try:
@@ -485,7 +483,7 @@ def get_cached_evaluations_7d_by_team(
     if cached is not None:
         return cached
 
-    result = get_evaluations_7d_by_team(flag_key, team_ids, from_flag_evaluations=from_flag_evaluations, tables=tables)
+    result = get_evaluations_7d_by_team(flag_key, team_ids, from_flag_evaluations=from_flag_evaluations)
     if result is not None:
         cache.set(cache_key, result, timeout=CROSS_PROJECT_EVALS_CACHE_TTL)
     return result
