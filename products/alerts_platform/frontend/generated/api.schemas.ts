@@ -283,6 +283,7 @@ export interface AlertRouteMatchApi {
  * * `metrics` - Metrics
  * * `traces` - Traces
  * * `error_tracking` - Error tracking
+ * * `billing` - Billing
  */
 export type PlatformAlertConfigurationSourceKindEnumApi =
     (typeof PlatformAlertConfigurationSourceKindEnumApi)[keyof typeof PlatformAlertConfigurationSourceKindEnumApi]
@@ -295,6 +296,7 @@ export const PlatformAlertConfigurationSourceKindEnumApi = {
     Metrics: 'metrics',
     Traces: 'traces',
     ErrorTracking: 'error_tracking',
+    Billing: 'billing',
 } as const
 
 /**
@@ -601,7 +603,8 @@ export interface PlatformAlertConfigurationApi {
      * * `warehouse_destination` - Warehouse destination
      * * `metrics` - Metrics
      * * `traces` - Traces
-     * * `error_tracking` - Error tracking */
+     * * `error_tracking` - Error tracking
+     * * `billing` - Billing */
     readonly source_kind: PlatformAlertConfigurationSourceKindEnumApi
     /** How the alert's checks decide. threshold compares a value with a bound. appearance announces each new, or returning, identity once, such as a new log pattern.
      *
@@ -2946,7 +2949,8 @@ export interface PlatformAlertSourceKindFacetValueApi {
      * * `warehouse_destination` - Warehouse destination
      * * `metrics` - Metrics
      * * `traces` - Traces
-     * * `error_tracking` - Error tracking */
+     * * `error_tracking` - Error tracking
+     * * `billing` - Billing */
     value: PlatformAlertConfigurationSourceKindEnumApi
     /** How many alerts are of this source kind. */
     count: number
@@ -2985,6 +2989,7 @@ export type PlatformAlertsListParams = {
      * * `metrics` - Metrics
      * * `traces` - Traces
      * * `error_tracking` - Error tracking
+     * * `billing` - Billing
      * @minLength 1
      */
     source_kind?: PlatformAlertsListSourceKind
@@ -3001,6 +3006,7 @@ export const PlatformAlertsListSourceKind = {
     Metrics: 'metrics',
     Traces: 'traces',
     ErrorTracking: 'error_tracking',
+    Billing: 'billing',
 } as const
 
 export type PlatformAlertsEventsListParams = {
