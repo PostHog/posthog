@@ -1630,7 +1630,6 @@ class MessagingFailure:
     team_id: int
     kind: MessagingFailureKind
     resource_id: str
-    resource_name: str
     signature: str
     failed: int | None
     total: int | None

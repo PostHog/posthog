@@ -58,7 +58,6 @@ class TestMessagingFailureNotices(BaseTest):
             team_id=changes.get("team_id", self.team.id),
             kind=changes.get("kind", MessagingFailureKind.WORKFLOW_FAILING),
             resource_id=changes.get("resource_id", str(self.workflow.id)),
-            resource_name=changes.get("resource_name", self.workflow.name or ""),
             signature=changes.get("signature", "step_a"),
             failed=changes.get("failed", 12),
             total=changes.get("total", 20),
@@ -126,7 +125,7 @@ class TestMessagingFailureNotices(BaseTest):
         else:
             resource_id = "not-a-uuid"
 
-        outcome = report_messaging_failure(self.failure(resource_id=resource_id, resource_name="Spoofed"))
+        outcome = report_messaging_failure(self.failure(resource_id=resource_id))
 
         assert (outcome.notified, outcome.reason) == (False, NoticeSkipReason.NO_RECIPIENTS)
         assert stored_notifications_for_team(self.team.id) == []
@@ -369,3 +368,16 @@ class TestMessagingFailureNotices(BaseTest):
         entry = MessagingFailureDigestEntry.objects.for_team(self.team.id).get(user=self.admin)
         assert entry.digest_date == expected_date
         assert entry.sent_at is None
+
+    def test_muting_an_environment_id_directly_stops_its_email_and_keeps_the_bell(self) -> None:
+        environment = Team.objects.create(
+            organization=self.organization, project=self.project, parent_team=self.team, name="Staging"
+        )
+        flow = HogFlow.objects.create(team=environment, name="Staging flow", actions=[], created_by=self.creator)
+        self.admin.partial_notification_settings = {"messaging_failures_disabled": {str(environment.id): True}}
+        self.admin.save()
+
+        outcome = report_messaging_failure(replace(self.failure(), team_id=environment.id, resource_id=str(flow.id)))
+
+        assert self.admin.id in outcome.bell_recipient_ids
+        assert self.admin.id not in outcome.email_recipient_ids
