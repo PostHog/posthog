@@ -20,6 +20,7 @@ class DataModelingJobEngine(LabeledStrEnum):
 class DataModelingJobRunMode(LabeledStrEnum):
     FULL_REFRESH = "full_refresh", "Full refresh"
     INCREMENTAL = "incremental", "Incremental"
+    UNCHANGED = "unchanged", "Unchanged"
 
 
 class MaterializationRunTrigger(LabeledStrEnum):

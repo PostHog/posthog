@@ -2,6 +2,8 @@ import dataclasses
 
 from temporalio import activity
 
+from posthog.exceptions_capture import capture_exception
+from posthog.models import Team
 from posthog.sync import database_sync_to_async_pool
 from posthog.temporal.common.logger import get_logger
 
@@ -13,23 +15,27 @@ from products.data_modeling.backend.facade.models import (
     Node,
     NodeType,
 )
+from products.data_modeling.backend.logic.unchanged_inputs import skip_candidate_node_ids
 
 from .utils import is_node_suspended
 
 LOGGER = get_logger(__name__)
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(frozen=False)
 class GetDAGStructureInputs:
     """Inputs for retrieving a DAG's structure."""
 
     team_id: int
     dag_id: str
+    # Whether nodes of this run may skip a build over unchanged inputs. Only then are the
+    # candidates worked out.
+    skip_unchanged_builds: bool = False
 
 
 # TODO(andrew): make this a property / function on the actual DAG record
 # maybe DAG().orchestration_plan() or similar
-@dataclasses.dataclass
+@dataclasses.dataclass(frozen=False)
 class DAG:
     """Structure of a DAG for orchestration.
 
@@ -45,10 +51,21 @@ class DAG:
     edges: list[tuple[str, str]]
     ephemeral_nodes: list[str] = dataclasses.field(default_factory=list)
     suspended_nodes: dict[str, list[str]] = dataclasses.field(default_factory=dict)
+    # Nodes whose scheduled build first checks whether anything they read has changed.
+    unchanged_skip_candidates: list[str] = dataclasses.field(default_factory=list)
+
+
+def _unchanged_skip_candidates(team_id: int, dag_id: str) -> list[str]:
+    try:
+        return skip_candidate_node_ids(Team.objects.get(id=team_id), dag_id)
+    except Exception as error:
+        # Without candidates every node builds, which is always correct.
+        capture_exception(error)
+        return []
 
 
 @database_sync_to_async_pool
-def _get_dag_structure_async(team_id: int, dag_id: str) -> DAG:
+def _get_dag_structure_async(team_id: int, dag_id: str, skip_unchanged_builds: bool = False) -> DAG:
     """Retrieve all nodes and edges for a DAG from the database."""
     nodes = Node.objects.filter(team_id=team_id, dag_id=dag_id)
     # a node outlives the query it points at, because deleting one is best-effort while soft-deleting
@@ -72,6 +89,7 @@ def _get_dag_structure_async(team_id: int, dag_id: str) -> DAG:
         ephemeral_nodes=[str(n.id) for n in ephemeral_nodes],
         edges=[(str(e.source.id), str(e.target.id)) for e in edges],
         suspended_nodes=suspended_nodes,
+        unchanged_skip_candidates=_unchanged_skip_candidates(team_id, dag_id) if skip_unchanged_builds else [],
     )
 
 
@@ -80,7 +98,7 @@ async def get_dag_structure_activity(inputs: GetDAGStructureInputs) -> DAG:
     """Retrieve the structure of a DAG for orchestration."""
     logger = LOGGER.bind()
     logger.info("Retrieving DAG structure", team_id=inputs.team_id, dag_id=inputs.dag_id)
-    dag_structure = await _get_dag_structure_async(inputs.team_id, inputs.dag_id)
+    dag_structure = await _get_dag_structure_async(inputs.team_id, inputs.dag_id, inputs.skip_unchanged_builds)
     logger.info(
         "Retrieved DAG structure",
         team_id=inputs.team_id,

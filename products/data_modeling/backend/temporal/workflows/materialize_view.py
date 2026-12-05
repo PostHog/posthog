@@ -32,6 +32,8 @@ from products.data_modeling.backend.temporal.activities import (
     PrepareQueryableTableResult,
     PublishQueryableTableInputs,
     QualityBlockMaterializationInputs,
+    SkipUnchangedBuildInputs,
+    SkipUnchangedBuildResult,
     StageQueryableFilesResult,
     SucceedMaterializationInputs,
     SucceedMaterializationResult,
@@ -44,6 +46,7 @@ from products.data_modeling.backend.temporal.activities import (
     prepare_queryable_table_activity,
     publish_queryable_table_activity,
     quality_block_materialization_activity,
+    skip_unchanged_build_activity,
     stage_queryable_files_activity,
     succeed_materialization_activity,
 )
@@ -140,6 +143,8 @@ class MaterializeViewWorkflowInputs:
     requested_at: str | None = None
     # Old workflow payloads contain this field, so removing it would prevent replay after deployment.
     duckgres_only: bool = False
+    # Set only for a scheduled run. A run that a person or a product asked for always builds.
+    skip_if_unchanged: bool = False
 
     @property
     def properties_to_log(self) -> dict:
@@ -181,6 +186,8 @@ class _StagedAuditVerdict:
     suite_run_id: str | None
     blocking_failures: int
 
+
+SKIP_UNCHANGED_BUILD_PATCH = "data-modeling-skip-unchanged-build"
 
 CLICKHOUSE_ENGINE = DataModelingJobEngine.CLICKHOUSE.value
 MANAGED_WAREHOUSE_ENGINE = DataModelingJobEngine.MANAGED_WAREHOUSE.value
@@ -244,8 +251,13 @@ class MaterializeViewWorkflow(PostHogWorkflow):
     async def run(self, inputs: MaterializeViewWorkflowInputs) -> MaterializeViewWorkflowResult:
         tag_run_request_on_workflow_span(inputs.trigger, inputs.requested_at)
         engine = MANAGED_WAREHOUSE_ENGINE if inputs.managed_warehouse_only else CLICKHOUSE_ENGINE
+        started_at = temporalio.workflow.now()
         try:
-            result = await self._materialize(inputs)
+            unchanged_check = await self._check_for_unchanged_inputs(inputs)
+            if unchanged_check.unchanged_job_id is not None:
+                result = self._unchanged_run(inputs, unchanged_check.unchanged_job_id, started_at)
+            else:
+                result = await self._materialize(inputs, unchanged_check.input_snapshot)
         except (Exception, asyncio.CancelledError) as error:
             ended_status = _status_of_run_ended_by(error)
             if ended_status is not None:
@@ -259,7 +271,9 @@ class MaterializeViewWorkflow(PostHogWorkflow):
         )
         return result
 
-    async def _materialize(self, inputs: MaterializeViewWorkflowInputs) -> MaterializeViewWorkflowResult:
+    async def _materialize(
+        self, inputs: MaterializeViewWorkflowInputs, input_snapshot: str | None = None
+    ) -> MaterializeViewWorkflowResult:
         temporalio.workflow.logger.info("Starting MaterializeViewWorkflow", extra=inputs.properties_to_log)
         start_time = temporalio.workflow.now()
         parent_info = temporalio.workflow.info().parent
@@ -452,6 +466,7 @@ class MaterializeViewWorkflow(PostHogWorkflow):
                         job_id=job_id,
                         row_count=materialize_result.row_count,
                         duration_seconds=duration_seconds,
+                        input_snapshot=input_snapshot,
                     ),
                     start_to_close_timeout=dt.timedelta(minutes=5),
                     retry_policy=temporalio.common.RetryPolicy(
@@ -596,6 +611,55 @@ class MaterializeViewWorkflow(PostHogWorkflow):
             rows_materialized=result.row_count if result else 0,
             duration_seconds=result.duration_seconds if result else 0,
             trino_materialized=trino_materialized,
+        )
+
+    async def _check_for_unchanged_inputs(self, inputs: MaterializeViewWorkflowInputs) -> SkipUnchangedBuildResult:
+        """Ask whether this run can skip its build. An empty result means the run builds as usual."""
+        # The input comes before the patch, so that a run that does not check records no marker.
+        if (
+            inputs.managed_warehouse_only
+            or not inputs.skip_if_unchanged
+            or not temporalio.workflow.patched(SKIP_UNCHANGED_BUILD_PATCH)
+        ):
+            return SkipUnchangedBuildResult()
+        parent_info = temporalio.workflow.info().parent
+        parent_workflow_id = parent_info.workflow_id if parent_info else None
+        try:
+            return await temporalio.workflow.execute_activity(
+                skip_unchanged_build_activity,
+                SkipUnchangedBuildInputs(
+                    team_id=inputs.team_id,
+                    node_id=inputs.node_id,
+                    dag_id=inputs.dag_id,
+                    parent_workflow_id=parent_workflow_id,
+                ),
+                # The run holds a slot of its DAG run while it waits, and a check that is slow or
+                # fails costs only the build it could have saved. So it gets one short attempt.
+                start_to_close_timeout=dt.timedelta(minutes=2),
+                retry_policy=temporalio.common.RetryPolicy(maximum_attempts=1),
+            )
+        except temporalio.exceptions.ActivityError as error:
+            if _is_cancellation(error):
+                raise
+            # The check only saves work, so the model builds when the check itself fails.
+            temporalio.workflow.logger.warning(
+                "Could not check for unchanged inputs, building", extra=inputs.properties_to_log
+            )
+            return SkipUnchangedBuildResult()
+
+    def _unchanged_run(
+        self, inputs: MaterializeViewWorkflowInputs, job_id: str, started_at: dt.datetime
+    ) -> MaterializeViewWorkflowResult:
+        parent_info = temporalio.workflow.info().parent
+        tier = tier_label(parent_info.workflow_id if parent_info else None)
+        get_node_finished_metric(
+            "completed", CLICKHOUSE_ENGINE, tier=tier, run_mode=DataModelingJobRunMode.UNCHANGED.value
+        ).add(1)
+        return MaterializeViewWorkflowResult(
+            job_id=job_id,
+            node_id=inputs.node_id,
+            rows_materialized=0,
+            duration_seconds=(temporalio.workflow.now() - started_at).total_seconds(),
         )
 
     async def _staged_audit_verdict(
