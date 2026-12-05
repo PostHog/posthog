@@ -6521,13 +6521,15 @@ email@example.org,
             nonlocal rejected
             if query.lstrip().startswith("DELETE") and not rejected:
                 rejected = True
-                static_cohort.insert_users_list_by_uuid([str(person.uuid)], team_id=self.team.pk)
                 raise ServerException("Rejected", code=TOO_MANY_MUTATIONS)
             return sync_execute(query, *args, **kwargs)
 
+        def add_back_during_the_wait(_delay):
+            static_cohort.insert_users_list_by_uuid([str(person.uuid)], team_id=self.team.pk)
+
         with (
             patch("products.cohorts.backend.models.util.sync_execute", side_effect=reject_first_delete),
-            patch("products.cohorts.backend.models.util.time.sleep"),
+            patch("products.cohorts.backend.models.util.time.sleep", side_effect=add_back_during_the_wait),
         ):
             response = self.client.patch(
                 f"/api/projects/{self.team.id}/cohorts/{static_cohort.id}/remove_person_from_static_cohort",
