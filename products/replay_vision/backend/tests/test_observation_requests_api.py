@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 from django.core.cache import cache
 from django.db import OperationalError, connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 import psycopg
@@ -491,13 +492,21 @@ class TestCompleteSettledRequests(APIBaseTest):
         for key in ("run:step:1", "run:step:2", "run:step:3"):
             self._request({"s1": "skipped_quota"}, source="workflow", idempotency_key=key, created_by=self.user)
 
-        with patch(
-            "products.replay_vision.backend.observation_requests.recording_viewer_access",
-            wraps=recording_viewer_access,
-        ) as load_access:
+        with (
+            patch(
+                "products.replay_vision.backend.observation_requests.recording_viewer_access",
+                wraps=recording_viewer_access,
+            ) as load_access,
+            CaptureQueriesContext(connection) as queries,
+        ):
             complete_settled_requests()
 
         assert (resume.call_count, load_access.call_count) == (3, 1)
+        assert not [
+            query["sql"]
+            for query in queries
+            if 'FROM "posthog_user" WHERE' in query["sql"] or 'FROM "posthog_team" WHERE' in query["sql"]
+        ]
 
     @patch("products.replay_vision.backend.observation_requests.produce_internal_event")
     def test_the_sweep_still_completes_requests_when_the_cache_is_down(self, _produce: MagicMock) -> None:
