@@ -11165,7 +11165,7 @@ Note: Packagist's public API is small and read-only. The source takes a user-sup
 
 Re-audited 2026-11-19 against: <https://packagist.org/apidoc>
 
-- [ ] `Package dependents (GET /packages/{vendor}/{package}/dependents.json)` — lists packages that require each tracked package, a new endpoint since the last audit, useful for adoption and reverse-dependency analysis (low)
+- [x] `Package dependents (GET /packages/{vendor}/{package}/dependents.json)` — lists packages that require each tracked package, a new endpoint since the last audit, useful for adoption and reverse-dependency analysis (low)
 
 Note (2026-11-19): Re-read the apidoc page. The new read endpoint is dependents.json: use order_by=none and follow the returned next URL, since order_by=downloads stops after 500 rows. The malware feed section describes a format for providers to send to Packagist, not a read endpoint. Excluded: metadata/changes.json (sync feed), search, popular and global statistics (registry-wide, not per tracked package), and write endpoints.
 
