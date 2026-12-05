@@ -17,6 +17,7 @@ from hogli_commands.telemetry_props import (
     RecordedRun,
     _detect_actor,
     _detect_agent,
+    _detect_devbox_platform,
     _detect_environment,
     _infer_process_manager,
     _is_posthog_dev,
@@ -121,6 +122,37 @@ class TestDetectEnvironment:
         for key, value in env_vars.items():
             monkeypatch.setenv(key, value)
         assert _detect_environment() == expected
+
+
+class TestDetectDevboxPlatform:
+    @pytest.fixture(autouse=True)
+    def _neutral_environment(self, monkeypatch):
+        for var in ("POSTHOG_DEVBOX_PLATFORM", "KUBERNETES_SERVICE_HOST"):
+            monkeypatch.delenv(var, raising=False)
+
+    @pytest.mark.parametrize(
+        ("environment", "env_vars", "expected"),
+        [
+            ("devbox", {}, "ec2"),
+            ("devbox", {"KUBERNETES_SERVICE_HOST": "10.100.0.1"}, "eks"),
+            ("devbox", {"POSTHOG_DEVBOX_PLATFORM": " EKS "}, "eks"),
+            ("devbox", {"POSTHOG_DEVBOX_PLATFORM": "ec2", "KUBERNETES_SERVICE_HOST": "10.100.0.1"}, "ec2"),
+            ("devbox", {"POSTHOG_DEVBOX_PLATFORM": "gke"}, "gke"),
+            ("local", {"POSTHOG_DEVBOX_PLATFORM": "eks", "KUBERNETES_SERVICE_HOST": "10.100.0.1"}, None),
+        ],
+        ids=[
+            "ec2_default",
+            "k8s_fallback",
+            "declared_normalized",
+            "declared_beats_k8s",
+            "unknown_passed_through",
+            "not_a_devbox",
+        ],
+    )
+    def test_classification(self, monkeypatch, environment, env_vars, expected) -> None:
+        for key, value in env_vars.items():
+            monkeypatch.setenv(key, value)
+        assert _detect_devbox_platform(environment) == expected
 
 
 class TestDetectAgent:

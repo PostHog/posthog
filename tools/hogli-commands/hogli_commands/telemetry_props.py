@@ -45,6 +45,10 @@ _HOGLAND_MARKER = Path("/var/lib/hog")
 # Coder sets these inside every workspace, which is what our devboxes run on.
 _DEVBOX_ENV_MARKERS = ("CODER", "CODER_WORKSPACE_NAME")
 
+# Each Coder template sets this. Detection covers workspaces built before it did:
+# EKS workspaces are pods, EC2 devboxes are plain VMs.
+_DEVBOX_PLATFORM_ENV_VAR = "POSTHOG_DEVBOX_PLATFORM"
+
 # Ambient markers set by agent harnesses in the shells they spawn. Ordered
 # most-specific first: posthog-code drives claude/codex under the hood, so its
 # marker must win over theirs. Harnesses without an ambient marker can
@@ -131,6 +135,16 @@ def _detect_environment() -> str:
     if _HOGLAND_MARKER.exists():
         return "hogland"
     return "local"
+
+
+def _detect_devbox_platform(environment: str) -> str | None:
+    """Where a devbox runs (ec2 or eks), so the two can be compared. A declared value is kept as-is."""
+    if environment != "devbox":
+        return None
+    declared = _declared(_DEVBOX_PLATFORM_ENV_VAR)
+    if declared:
+        return declared
+    return "eks" if os.environ.get("KUBERNETES_SERVICE_HOST") else "ec2"
 
 
 def _detect_agent() -> str | None:
@@ -543,10 +557,12 @@ def invocation_identity_properties() -> dict[str, Any]:
     """Also read outside hogli's CLI, by the pre-commit hook's `hoglint_run` event in
     .github/scripts/hoglint_shadow.py, so it must work without hogli's boot sequence."""
     agent = _detect_agent()
+    environment = _detect_environment()
     return {
         "actor": _detect_actor(agent),
         "agent": agent,
-        "environment": _detect_environment(),
+        "environment": environment,
+        "devbox_platform": _detect_devbox_platform(environment),
         "git_hook": _declared("HOGLI_GIT_HOOK") or None,
         "is_agent": agent is not None,
     }
