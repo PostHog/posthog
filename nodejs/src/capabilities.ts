@@ -15,6 +15,9 @@ export const CAPABILITIES_CDP: PluginServerCapabilities = {
     cdpInternalEvents: true,
     cdpCyclotronWorker: true,
     cdpApi: true,
+    // Beside the API, because local dev answers sends from Kafka and every group that serves them must also consume them.
+    cdpIntakeTransactionalEmail: true,
+    cdpIntakeWorkflowWebhook: true,
     cdpSesWebhooks: true,
     appManagementSingleton: true,
     cdpDataWarehouseEvents: false, // Not yet fully developed - enable when ready
@@ -178,6 +181,10 @@ export function getPluginServerCapabilities(
                 // NOTE: This is temporary until we have removed plugins
                 appManagementSingleton: true,
             }
+        case PluginServerMode.cdp_api_transactional:
+            return {
+                cdpApiTransactional: true,
+            }
         case PluginServerMode.evaluation_scheduler:
             return {
                 evaluationScheduler: true,
@@ -213,7 +220,6 @@ export function getPluginServerCapabilities(
                 cdpDlqReplay: true,
             }
         case PluginServerMode.ingestion_v2:
-        case PluginServerMode.ingestion_v2_combined:
             throw new Error(`Mode ${mode} is handled by IngestionGeneralServer, not PluginServer`)
         case PluginServerMode.ingestion_api:
             throw new Error(`Mode ${mode} is handled by IngestionApiServer, not PluginServer`)

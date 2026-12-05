@@ -22,6 +22,7 @@ from products.warehouse_sources.sources.framer.framer import (
     validate_credentials,
 )
 from products.warehouse_sources.sources.framer.settings import DEPLOYMENTS_PAGE_SIZE, PRIMARY_KEYS
+from products.warehouse_sources.sources.sdk.testing import activate_safe_point
 
 PROJECT_ID = "a" * 20
 
@@ -573,6 +574,70 @@ class TestFramer:
 
     @parameterized.expand(
         [
+            (
+                "issues_across_pages",
+                {"d1": [{"severity": "warning", "message": "Large image"}], "d2": [], "d3": []},
+                [{"severity": "warning", "message": "Large image", "deploymentId": "d1", "issueIndex": 0}],
+                2,
+            ),
+            (
+                "repeated_issue_in_one_deployment",
+                {
+                    "d1": [],
+                    "d2": [
+                        {"severity": "error", "message": "Broken link", "nodeId": "n1"},
+                        {"severity": "error", "message": "Broken link", "nodeId": "n1"},
+                    ],
+                    "d3": [],
+                },
+                [
+                    {
+                        "severity": "error",
+                        "message": "Broken link",
+                        "nodeId": "n1",
+                        "deploymentId": "d2",
+                        "issueIndex": 0,
+                    },
+                    {
+                        "severity": "error",
+                        "message": "Broken link",
+                        "nodeId": "n1",
+                        "deploymentId": "d2",
+                        "issueIndex": 1,
+                    },
+                ],
+                2,
+            ),
+            ("no_issues", {"d1": [], "d2": [], "d3": []}, [], 3),
+        ]
+    )
+    def test_deployment_issues_rows_fan_out_over_deployment_pages(
+        self,
+        _name: str,
+        issues_by_deployment: dict[str, list[dict[str, Any]]],
+        expected_rows: list[dict[str, Any]],
+        expected_safe_points: int,
+    ) -> None:
+        pages = {
+            None: {"deployments": [{"id": "d1"}, {"id": "d2"}], "hasNextPage": True, "cursor": "cur-1"},
+            "cur-1": {"deployments": [{"id": "d3"}], "hasNextPage": False},
+        }
+        safe_points: list[None] = []
+
+        with activate_safe_point(lambda: safe_points.append(None), covers_framework_checkpoints=False):
+            rows = self._run_endpoint(
+                "DeploymentIssues",
+                {
+                    "listDeployments": lambda _size, cursor=None: pages[cursor],
+                    "getDeploymentIssues": lambda deployment_id: issues_by_deployment[deployment_id],
+                },
+            )
+
+        assert rows == expected_rows
+        assert len(safe_points) == expected_safe_points
+
+    @parameterized.expand(
+        [
             ("Locales", "getLocales", [{"id": "l1", "code": "en-US"}]),
             ("Redirects", "getRedirects", [{"id": "r1", "from": "/a", "to": "/b"}]),
             (
@@ -584,6 +649,22 @@ class TestFramer:
                 ],
             ),
             ("UnpublishedPageChanges", "getUnpublishedPageChanges", []),
+            (
+                "Branches",
+                "getBranches",
+                [
+                    {"id": "main", "title": "Main", "url": "https://framer.com/projects/x", "joined": True},
+                    {
+                        "id": "b1",
+                        "title": "Redesign",
+                        "url": "https://framer.com/projects/y",
+                        "baseId": "main",
+                        "joined": False,
+                        "createdBy": None,
+                    },
+                ],
+            ),
+            ("Branches", "getBranches", []),
         ]
     )
     def test_single_call_endpoint_rows(self, endpoint: str, method: str, rows: list[dict[str, Any]]) -> None:

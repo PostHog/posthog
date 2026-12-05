@@ -1,7 +1,7 @@
 import { JSONContent, getSchema } from '@tiptap/core'
 import { Node as ProseMirrorNode } from '@tiptap/pm/model'
 
-import { SUPPORT_PREVIEW_EXTENSIONS } from './SupportEditor'
+import { SUPPORT_PREVIEW_EXTENSIONS } from './supportEditorExtensions'
 
 let previewSchema: ReturnType<typeof getSchema> | null = null
 

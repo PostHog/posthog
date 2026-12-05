@@ -71,6 +71,14 @@ class QueryError(ExposedHogQLError):
     code_name = "hogql_query_error"
 
 
+class TransientQueryError(QueryError):
+    pass
+
+
+class ServerConfigurationQueryError(QueryError):
+    pass
+
+
 class AmbiguousFieldError(QueryError):
     def __init__(self, name: str, sources: list[str], hint: str):
         super().__init__(f"Ambiguous query. Found multiple sources for field: {name}")
@@ -134,6 +142,14 @@ class ResolutionDepthExceededError(BoundedResolverError):
         super().__init__(message, initial_view=initial_view)
         self.depth = depth
         self.max_depth = max_depth
+
+
+class CompilationBudgetExceededError(QueryError):
+    """The query used up its compilation time or saved-view expansion budget."""
+
+
+class CompilationTimeLimitExceededError(CompilationBudgetExceededError, TransientQueryError):
+    """The compilation time budget ran out. Transient, so a retry can succeed."""
 
 
 class TableAccessDeniedError(QueryError):

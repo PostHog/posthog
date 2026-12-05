@@ -44,8 +44,16 @@ from ...facade.api import record_pull_request_event
 from ...facade.contracts import AdapterVerdict, DocsCommandRequest, DocsRequest
 from ...facade.enums import DocsChangeKind
 from ...facade.finished_check_hooks import FinishedDocsCheck
-from ...feature_flags import AGENT_LAUNCH_FLAG, OPEN_PULL_REQUESTS_FLAG, WRITER_FLAG, team_flag_state
+from ...feature_flags import (
+    AGENT_LAUNCH_FLAG,
+    OPEN_PULL_REQUESTS_AUTHORS_FLAG,
+    OPEN_PULL_REQUESTS_FLAG,
+    WRITER_FLAG,
+    open_pull_requests_author_flag_state,
+    team_flag_state,
+)
 from ...logic import intake
+from ...logic.intake import release_request, request_task_ids
 from ...logic.launch import start_writer
 from ...logic.pull_requests import (
     LINK_BACK_START,
@@ -56,6 +64,7 @@ from ...logic.pull_requests import (
 )
 from ...logic.records import (
     HEAD_BRANCH_STATE_KEY,
+    JOINED_PULL_REQUEST_STATE_KEY,
     PULL_REQUEST_FAILURE_STATE_KEY,
     PULL_REQUEST_STATE_KEY,
     ROUTED_PAGE_KEYS_STATE_KEY,
@@ -129,6 +138,12 @@ class Command(BaseCommand):
         )
         parser.add_argument("--section", default="session-replay", help="Docs section the request targets")
         parser.add_argument(
+            "--author",
+            required=True,
+            help="GitHub login the docs pull request asks to review, opted in through the authors flag; "
+            "with --from-merge, the merged pull request's author",
+        )
+        parser.add_argument(
             "--with-agent",
             metavar="SOURCE_PULL_REQUEST_URL",
             help="Run the real writer agent for a merged pull request whose change the section's docs lack",
@@ -154,7 +169,8 @@ class Command(BaseCommand):
         if source_url and merge_source_url:
             raise CommandError("Pass --with-agent or --from-merge, not both")
         merge_source = parsed_source_pull_request(merge_source_url) if merge_source_url else None
-        missing = missing_prerequisites(team, repository, needs_agent=bool(source_url or merge_source))
+        author_login: str = options["author"]
+        missing = missing_prerequisites(team, repository, author_login, needs_agent=bool(source_url or merge_source))
         if merge_source:
             missing += missing_merge_check_prerequisites(merge_source)
         github = None if missing else connected_github(team.id, repository, options["installation_id"])
@@ -183,6 +199,7 @@ class Command(BaseCommand):
                     writer,
                     team,
                     section,
+                    author_login,
                     source_url,
                     smoke_id,
                     options["agent_timeout_minutes"],
@@ -190,7 +207,9 @@ class Command(BaseCommand):
                     self.stdout.write,
                 )
                 if source_url
-                else run_scratch_request(github, writer, team, section, smoke_id, branches, self.stdout.write)
+                else run_scratch_request(
+                    github, writer, team, section, author_login, smoke_id, branches, self.stdout.write
+                )
             )
             failures = check_pull_request(github, repository, opened)
         finally:
@@ -226,18 +245,18 @@ class Command(BaseCommand):
         if pull_request["base"]["repo"].get("private") is not False:
             raise CommandError(f"{source.repository} is private; the merge check only reads public repositories")
         dedupe_id = pull_request_dedupe_id(source.repository, source.number)
-        free_pull_request_for_rerun(team.id, commit_sha, dedupe_id)
+        free_pull_request_for_rerun(writer, commit_sha, dedupe_id)
         branches: list[str] = []
         failures: list[str] = []
         try:
             run = run_from_merge(
-                source_github, team, pull_request, dedupe_id, timeout_minutes, branches, self.stdout.write
+                source_github, writer, team, pull_request, dedupe_id, timeout_minutes, branches, self.stdout.write
             )
             changed_files = pull_request_files(github, writer.docs_repository, run.opened) if run.opened else []
             failures = check_pull_request(github, writer.docs_repository, run.opened) if run.opened else []
         finally:
             cleanup_problems = clean_up(github, writer, writer.docs_repository, branches)
-            free_pull_request_for_rerun(team.id, commit_sha, dedupe_id)
+            free_pull_request_for_rerun(writer, commit_sha, dedupe_id)
             for problem in cleanup_problems:
                 self.stderr.write(f"CLEANUP FAILED {problem}")
         record = merge_run_record(run, changed_files)
@@ -255,9 +274,16 @@ class Command(BaseCommand):
         self.stdout.write(f"PASS {run.finished.status} for {source.repository}#{source.number}, cleaned up for a rerun")
 
 
-def missing_prerequisites(team: Team, repository: str, *, needs_agent: bool) -> list[MissingPrerequisite]:
+def missing_prerequisites(
+    team: Team, repository: str, author_login: str, *, needs_agent: bool
+) -> list[MissingPrerequisite]:
     flags = [WRITER_FLAG, OPEN_PULL_REQUESTS_FLAG, *([AGENT_LAUNCH_FLAG] if needs_agent else [])]
-    missing = [*missing_writer_environment(team, repository), *missing_github_app(), *missing_flags(team, flags)]
+    missing = [
+        *missing_writer_environment(team, repository),
+        *missing_github_app(),
+        *missing_flags(team, flags),
+        *missing_author_opt_in(author_login),
+    ]
     temporal_problem = temporal_worker_problem()
     if temporal_problem:
         missing.append(temporal_problem)
@@ -308,6 +334,17 @@ def missing_flags(team: Team, flags: list[str]) -> list[MissingPrerequisite]:
         MissingPrerequisite(name=f"{flag} flag", fix=f"create it if missing and turn it on at 100% for team {team.id}")
         for flag, state in states.items()
         if state is not True
+    ]
+
+
+def missing_author_opt_in(author_login: str) -> list[MissingPrerequisite]:
+    if open_pull_requests_author_flag_state(author_login) is True:
+        return []
+    return [
+        MissingPrerequisite(
+            name=f"{OPEN_PULL_REQUESTS_AUTHORS_FLAG} flag for {author_login}",
+            fix=f"create it as a person flag with a condition matching github_login {author_login.lower()}",
+        )
     ]
 
 
@@ -446,6 +483,7 @@ def connected_github(team_id: int, repository: str, installation_id: str | None)
 
 def run_from_merge(
     source_github: GitHubIntegration,
+    writer: WriterSettings,
     team: Team,
     pull_request: dict[str, Any],
     dedupe_id: str,
@@ -468,15 +506,15 @@ def run_from_merge(
         raise CommandError(f"The merge check for {commit_sha} returned no result; check the workflow")
     failure = f" ({finished.failure_reason})" if finished.failure_reason else ""
     announce(f"merge check: {finished.status}{failure}: {finished.reason}")
-    task = tasks_facade.get_task_by_origin_key(team.id, dedupe_id, include_latest_run=False)
-    if finished.status != "started" or task is None:
+    if finished.status != "queued":
         return MergeRun(commit_sha=commit_sha, finished=finished, page_keys=(), opened=None)
-    head_branch = tasks_facade.read_task_state_entry(task.id, team.id, HEAD_BRANCH_STATE_KEY)
-    if isinstance(head_branch, str):
-        branches.append(head_branch)
-    page_keys = tasks_facade.read_task_state_entry(task.id, team.id, ROUTED_PAGE_KEYS_STATE_KEY)
     deadline = time.monotonic() + timeout_minutes * 60
-    opened = wait_for_pull_request(task.id, team.id, deadline, announce)
+    task_id = wait_for_queued_task(writer, dedupe_id, deadline)
+    head_branch = issued_head_branch(task_id, team.id)
+    if head_branch is not None:
+        branches.append(head_branch)
+    page_keys = tasks_facade.read_task_state_entry(task_id, team.id, ROUTED_PAGE_KEYS_STATE_KEY)
+    opened = wait_for_pull_request(task_id, team.id, deadline, announce)
     return MergeRun(
         commit_sha=commit_sha,
         finished=finished,
@@ -498,9 +536,9 @@ async def merge_check_result(commit_sha: str) -> FinishedDocsCheck | None:
         ) from error
 
 
-def free_pull_request_for_rerun(team_id: int, commit_sha: str, dedupe_id: str) -> None:
+def free_pull_request_for_rerun(writer: WriterSettings, commit_sha: str, dedupe_id: str) -> None:
     asyncio.run(delete_merge_check(commit_sha))
-    tasks_facade.release_task_origin_key(team_id, dedupe_id)
+    release_request(dedupe_id, writer)
 
 
 async def delete_merge_check(commit_sha: str) -> None:
@@ -599,16 +637,19 @@ def run_scratch_request(
     writer: WriterSettings,
     team: Team,
     section: str,
+    author_login: str,
     smoke_id: str,
     branches: list[str],
     announce: Callable[[str], object],
 ) -> WriterPullRequest:
-    request = smoke_request(section, unreachable_source(writer.user_id), smoke_id)
+    request = smoke_request(section, unreachable_source(writer.user_id), smoke_id, author_login)
     routing = route_request(request, team_id=team.id, github=source_repository_github(team.id))
     base_sha = docs_branch_head(github, writer.docs_repository)
     if base_sha is None:
         raise CommandError(f"Could not read the default branch head of {writer.docs_repository}")
-    task_id = start_writer(request, routing, team=team, writer=writer, base_sha=base_sha, start_workflow=False)
+    task_id = start_writer(
+        request, routing, team=team, writer=writer, base_sha=base_sha, default_sha=base_sha, start_workflow=False
+    )
     head_branch = tasks_facade.read_task_state_entry(task_id, team.id, HEAD_BRANCH_STATE_KEY)
     if not isinstance(head_branch, str):
         raise CommandError(f"Task {task_id} was issued no docs branch")
@@ -666,17 +707,17 @@ def unreachable_source(requested_by_user_id: int) -> DocsCommandRequest:
     )
 
 
-def smoke_verdict(section: str, source: DocsCommandRequest, smoke_suffix: str) -> AdapterVerdict:
+def smoke_verdict(section: str, source: DocsCommandRequest, smoke_suffix: str, author_login: str) -> AdapterVerdict:
     return AdapterVerdict(
         source=CommandTagAdapter.source,
         subject_id=pull_request_dedupe_id(source.repository, source.pull_request_number),
         needs_docs=True,
         reason="requested",
-        request=smoke_request(section, source, smoke_suffix),
+        request=smoke_request(section, source, smoke_suffix, author_login),
     )
 
 
-def smoke_request(section: str, source: DocsCommandRequest, smoke_suffix: str) -> DocsRequest:
+def smoke_request(section: str, source: DocsCommandRequest, smoke_suffix: str, author_login: str) -> DocsRequest:
     source_url = source_pull_request_url(source)
     return DocsRequest(
         source=CommandTagAdapter.source,
@@ -688,6 +729,7 @@ def smoke_request(section: str, source: DocsCommandRequest, smoke_suffix: str) -
         dedupe_id=f"knowledge_writer:command_tag:smoke-{smoke_suffix}",
         requested_by=source.requested_by,
         requested_by_user_id=source.requested_by_user_id,
+        source_author_login=author_login,
     )
 
 
@@ -700,6 +742,7 @@ def run_agent_request(
     writer: WriterSettings,
     team: Team,
     section: str,
+    author_login: str,
     source_url: str,
     smoke_id: str,
     timeout_minutes: int,
@@ -710,7 +753,7 @@ def run_agent_request(
     async_to_sync(initialize_self_capture_api_token)()
     deadline = time.monotonic() + timeout_minutes * 60
     try:
-        outcome = intake.submit(smoke_verdict(section, source, smoke_id), team_id=team.id)
+        outcome = intake.submit(smoke_verdict(section, source, smoke_id, author_login), team_id=team.id)
     except intake.WriterLaunchDeferred as error:
         raise CommandError("open writer pull requests could not be listed, retry") from error
     if outcome.status == "shadow":
@@ -719,10 +762,26 @@ def run_agent_request(
         )
     if outcome.task_id is None or outcome.status != "started":
         raise CommandError(f"Intake answered {outcome.status} for {source_url}")
-    head_branch = tasks_facade.read_task_state_entry(outcome.task_id, team.id, HEAD_BRANCH_STATE_KEY)
-    if isinstance(head_branch, str):
+    head_branch = issued_head_branch(outcome.task_id, team.id)
+    if head_branch is not None:
         branches.append(head_branch)
     return wait_for_pull_request(outcome.task_id, team.id, deadline, announce)
+
+
+def issued_head_branch(task_id: UUID, team_id: int) -> str | None:
+    if tasks_facade.read_task_state_entry(task_id, team_id, JOINED_PULL_REQUEST_STATE_KEY) is not None:
+        return None
+    head_branch = tasks_facade.read_task_state_entry(task_id, team_id, HEAD_BRANCH_STATE_KEY)
+    return head_branch if isinstance(head_branch, str) else None
+
+
+def wait_for_queued_task(writer: WriterSettings, dedupe_id: str, deadline: float) -> UUID:
+    while time.monotonic() < deadline:
+        task_ids = request_task_ids(dedupe_id, writer)
+        if task_ids:
+            return next(iter(task_ids))
+        time.sleep(AGENT_POLL_INTERVAL_SECONDS)
+    raise CommandError(f"Timed out waiting for the docs queue to start a writer task for {dedupe_id}")
 
 
 def wait_for_pull_request(
@@ -775,8 +834,16 @@ def check_pull_request(
         "the pull request is a draft": pull_request.get("draft") is True,
         "the body has the link-back block": LINK_BACK_START in body,
         "the pull request changes files": pull_request.get("changed_files", 0) > 0,
+        "the head commit is verified": is_commit_verified(github, repository, pull_request["head"]["sha"]),
     }
     return [description for description, passed in checks.items() if not passed]
+
+
+def is_commit_verified(github: GitHubIntegration, repository: str, commit_sha: str) -> bool:
+    commit = github.api_request(
+        "GET", f"/repos/{repository}/commits/{commit_sha}", endpoint="/repos/{owner}/{repo}/commits/{ref}"
+    ).json()
+    return ((commit.get("commit") or {}).get("verification") or {}).get("verified") is True
 
 
 def clean_up(github: GitHubIntegration, writer: WriterSettings, repository: str, branches: list[str]) -> list[str]:

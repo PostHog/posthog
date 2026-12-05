@@ -74,7 +74,7 @@ To search a menu's rows, wrap `DropdownMenu` or `DropdownMenuSub` in `DropdownMe
 
 For a custom menu-like list inside a Popover (when DropdownMenu's open/close semantics don't fit), use `Item variant="menuItem"` with `ItemMenuItem`/`ItemCheckbox`/`ItemRadio` — don't restyle Buttons into menu rows. Inside quill, a primitive that renders a Button as a list row passes `size="row"` rather than pinning width, weight and text size per caller. `MenuLabel` is the shared section-label primitive the menu families render internally (DropdownMenuLabel, ComboboxLabel); it's exported for these custom menu-like lists.
 
-Every menu-like list marks its active row the same way: the row that keyboard input or a filter would act on (`data-highlighted`) gets a ring, and a row under the pointer gets the plain hover fill. Don't override this per component.
+Every menu-like list marks its active row the same way: the row that keyboard input or a filter would act on (`data-highlighted`) gets a ring, and a row under the pointer gets the plain hover fill. Don't override this per component. A custom list built from `ItemMenuItem`, such as a type-ahead whose keys stay in an editor, sets `data-highlighted` on its active row itself.
 
 ### Disclosure
 
@@ -114,15 +114,15 @@ Toast vs Callout: a toast reports an outcome and goes away; a Callout stays in t
 
 ### Form controls
 
-| Component   | Use when                                                                          |
-| ----------- | --------------------------------------------------------------------------------- |
-| Checkbox    | Independent on/off choices submitted with a form                                  |
-| Switch      | Setting that takes effect immediately (no submit)                                 |
-| RadioGroup  | One-of-few where all options should be visible (≤ ~5)                             |
-| Select      | One-of-many where options can hide behind a trigger                               |
-| Toggle      | Pressed/unpressed tool state (e.g. bold); ToggleGroup for exclusive or multi sets |
-| NumberField | Numeric input with increment/decrement; Slider when the range matters visually    |
-| Textarea    | Multi-line free text — a styled `<textarea>`, same conventions as Input           |
+| Component   | Use when                                                                                                                          |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Checkbox    | Independent on/off choices submitted with a form                                                                                  |
+| Switch      | Setting that takes effect immediately (no submit)                                                                                 |
+| RadioGroup  | One-of-few where all options should be visible (≤ ~5)                                                                             |
+| Select      | One-of-many where options can hide behind a trigger                                                                               |
+| Toggle      | Pressed/unpressed tool state (e.g. bold); ToggleGroup for exclusive or multi sets. In a row of tools, use `ToolbarButton pressed` |
+| NumberField | Numeric input with increment/decrement; Slider when the range matters visually                                                    |
+| Textarea    | Multi-line free text — a styled `<textarea>`, same conventions as Input                                                           |
 
 Always wrap form controls in `Field` (see Composition Patterns below).
 
@@ -162,7 +162,7 @@ Don't hand-roll `<p className="text-xs text-muted-foreground">` when `<Text size
 | ------------ | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Button       | default, primary, secondary, outline, destructive, destructive-outline, link, link-foreground, link-muted | default, xs, sm, lg, icon, icon-xs, icon-sm, icon-lg, row, inline | `loading` overlays a centered spinner and disables the button (width stays stable). `row` is the full-width, regular-weight list row that menu, combobox and autocomplete items render. `inline` is a link inside a sentence: no height or padding, and it inherits the sentence's font size and line height. `tooltip` adds a hover and focus tooltip. `indicator="default"` puts a dot on the top-right corner for something waiting behind the button (`"warning"` or `"destructive"` for a problem); say what it means in the `aria-label`, and set `--quill-button-indicator-ring` when the button sits off the app background. `disabledReason` disables the button and shows the reason in that tooltip. A `render` that carries a link destination (`to`, `href`) or is a non-button element turns off `nativeButton` by itself; a disabled button drops that destination. |
 | Badge        | default, info, destructive, warning, success, completed                                                   | —                                                                 | Semantic status                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| Toggle       | default, outline                                                                                          | default, sm, lg, icon                                             | `ToggleGroupItem` takes `disabledReason`, which disables the item and shows the reason in a tooltip on hover. Arrow keys in a `ToggleGroup` skip disabled items, so the reason is hover-only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Toggle       | default, outline                                                                                          | default, sm, lg, icon                                             | The selected `ToggleGroupItem` sits on a brand-color (`--primary`) shelf, so a column of groups shows which item is on at a glance. `ToggleGroupItem` takes `disabledReason`, which disables the item and shows the reason in a tooltip on hover. Arrow keys in a `ToggleGroup` skip disabled items, so the reason is hover-only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | Chip         | outline                                                                                                   | sm                                                                | Use with ChipClose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Separator    | —                                                                                                         | —                                                                 | orientation: horizontal/vertical                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | Spinner      | —                                                                                                         | —                                                                 | SVG, accepts svg props                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -414,7 +414,7 @@ Disabled with a reason: `<SelectTrigger disabledReason="Only admins can change t
 
 A disabled option with a reason: `<SelectItem value="daily" disabledReason="Upgrade to sync daily">`
 
-Attached panel outside the popup: pass `popupSibling` on `SelectContent` — rendered in the positioner beside the popup, outside its overflow and scroll mask; position it absolute so it never resizes the option list.
+Attached panel outside the popup: pass `popupSibling` on `SelectContent` — rendered in a wrapper that covers the popup's box, outside its overflow and scroll mask; position it absolute against that box.
 
 ### Combobox (searchable select)
 
@@ -436,7 +436,29 @@ Attached panel outside the popup: pass `popupSibling` on `SelectContent` — ren
 
 A Combobox in a `DropdownMenuSubContent` takes `inline` and no `ComboboxContent`: the submenu is its popup, and its items keep the check mark's gutter. `ComboboxItem` takes `tooltip` and `disabledReason` like the menu items. Never hand-wrap a disabled `ComboboxItem` in a Tooltip. Pass `action` on a row that runs an action instead of picking a value, such as "New project": it is never selected, so it drops the check mark's gutter. The selection check in `Combobox` and `Select` takes lucide's stroke of 2. An app whose row icons draw thinner lines sets `--quill-indicator-stroke-width` to match them.
 
-Something attached to the popup's edge, such as a resize handle: pass `popupSibling` on `ComboboxContent`, as on `SelectContent`. It renders in the positioner beside the popup, outside the popup's overflow, so it can sit across the edge. Position it absolute so it never resizes the popup.
+A button that opens the popup, with `ComboboxInput` inside `ComboboxContent`: render the button through `ComboboxTrigger` and anchor the popup to it. Never open the popup from the button's `onClick`, because the Combobox then does not know the button is its trigger: the button gets no `aria-expanded` and does not stay pressed while the popup is open. `ComboboxTrigger` appends the chevron, so never add `SelectTriggerIcon` to the button. Pass `showChevron={false}` only for a button that shows no chevron, such as an "Add" button.
+
+```tsx
+<Combobox items={items} open={open} onOpenChange={setOpen}>
+  <ComboboxTrigger ref={triggerRef} render={<Button variant="outline" />}>
+    {value ?? 'Select framework'}
+  </ComboboxTrigger>
+  <ComboboxContent anchor={triggerRef}>
+    <ComboboxInput placeholder="Search..." showTrigger={false} />
+    <ComboboxList>
+      {(item: string) => (
+        <ComboboxItem key={item} value={item}>
+          {item}
+        </ComboboxItem>
+      )}
+    </ComboboxList>
+  </ComboboxContent>
+</Combobox>
+```
+
+Something attached to the popup's edge, such as a resize handle: pass `popupSibling` on `ComboboxContent`, as on `SelectContent`. It renders in a wrapper that covers the popup's box, outside the popup's overflow, so it can sit across the edge. Position it absolute against that box.
+
+The sibling's wrapper fades it in after the popup opens and hides it on the first frame of the close. Never add open or close timing classes to a sibling.
 
 A `ComboboxItem` takes `description` for a muted second line, laid out like a described `DropdownMenuItem`. A highlighted Combobox or Autocomplete item paints its content in the foreground color. Put `data-keep-color` on a child that must keep its own color, such as a colored product icon.
 
@@ -477,7 +499,9 @@ The typed text is the value; items are suggestions. Pass `items` to the root and
 </Autocomplete>
 ```
 
-Grouped items: pass `items={[{ label, items }]}` shapes, render `AutocompleteGroup items={group.items}` > `AutocompleteLabel` + `AutocompleteCollection` inside `AutocompleteList`. To anchor the popup to an external trigger, pass `anchor={triggerRef}` to `AutocompleteContent`.
+Grouped items: pass `items={[{ label, items }]}` shapes, render `AutocompleteGroup items={group.items}` > `AutocompleteLabel` + `AutocompleteCollection` inside `AutocompleteList`. To open the popup from a button, render the button through `AutocompleteTrigger` (`render={<Button />}`) and pass its ref as `anchor` to `AutocompleteContent`, as with Combobox.
+
+A grid of choices, such as an emoji picker: set `grid` on `Autocomplete` and put each row of items in an `AutocompleteRow`. The arrow keys then move across a row and up and down between rows. Items in a row size to their content, so give each one a fixed-size `render`, such as `render={<Button size="icon-lg" />}`. To show the list without a popup, inside a Popover, pass `inline` and `open`, and render `AutocompleteInput` and `AutocompleteList` with no `AutocompleteContent`. The input then takes the same padded search header it has in a popup. A list that filters on its own data passes `filter={null}` and the filtered rows as `items`.
 
 ### Dialog
 
@@ -706,6 +730,8 @@ The arrow inherits the popup's border and background, so restyling the popover c
 </PopoverContent>
 ```
 
+The popup draws the frame: its border, ring and shadow. Content inside draws no frame of its own, because the popup clips anything drawn outside its edge. Don't turn the frame off with `border-0`, `ring-0` or `shadow-none` on a popup's content part; the `quill-popup-keeps-its-frame` semgrep rule blocks it.
+
 `PopoverContent` forwards `collisionAvoidance` to the positioner. Pass `fallbackAxisSide: 'none'` to keep a tall panel on its requested axis (e.g. below the trigger, flipping above only if it won't fit) instead of jumping beside the trigger when vertical space is tight: `collisionAvoidance={{ side: 'flip', align: 'shift', fallbackAxisSide: 'none' }}`.
 
 ### Tooltip
@@ -764,6 +790,28 @@ With a sibling `Label`:
 </RadioGroup>
 ```
 
+### Toolbar
+
+A row of buttons that is one tab stop, with arrow keys between them: a formatting bar, a composer's actions.
+
+```tsx
+<Toolbar aria-label="Formatting">
+  <ToolbarButton size="icon" aria-label="Bold" tooltip="Bold" pressed={isBold} onClick={toggleBold}>
+    <BoldIcon />
+  </ToolbarButton>
+  <ToolbarSeparator />
+  <ToolbarGroup render={<ButtonGroup />}>
+    <ToolbarButton variant="primary">Send</ToolbarButton>
+    <ButtonGroupSeparator />
+    <DropdownMenuTrigger render={<ToolbarButton variant="primary" size="icon" aria-label="More ways to send" />}>
+      <ChevronDownIcon />
+    </DropdownMenuTrigger>
+  </ToolbarGroup>
+</Toolbar>
+```
+
+`ToolbarButton` takes every `Button` prop. `pressed` makes it a toggle for a state that stays on, such as bold: it sets `aria-pressed`, which gives the default variant the selected fill. Use it over `Toggle` in a toolbar, because a row of shelved toggles is noisy. A menu or popover trigger in the row renders a `ToolbarButton` through `render`, so it joins the arrow keys. A split button is a `ToolbarGroup` that renders a `ButtonGroup`.
+
 ### Button Group
 
 ```tsx
@@ -775,6 +823,10 @@ With a sibling `Label`:
 ```
 
 Vertical: `<ButtonGroup orientation="vertical">`
+
+Two `primary` buttons side by side share one edge, so a split primary button shows a single divider. The group hides a `ButtonGroupSeparator` placed between them.
+
+To change a button's corner radius, set `--quill-button-radius` on it rather than a `rounded-*` class. A `ButtonGroup` reads the variable for its outer corners, while a `rounded-*` utility beats the group's joined inner corners.
 
 ### Empty State
 
@@ -914,7 +966,7 @@ Compose `Avatar > AvatarImage + AvatarFallback`. The fallback (initials or a bar
 
 ### Thread item (chat feed row)
 
-A feed-style message row — Slack-like channel surfaces where every message aligns start. Use `ChatBubble`/`ChatMessage` for conversational back-and-forth instead. The row highlights on hover/focus-within and reveals `ThreadItemActions` (a `role="toolbar"`, hidden with opacity so its buttons stay tabbable). The toolbar is a Base UI Toolbar — one tab stop, arrow keys rove between actions. Fill it with `ThreadItemAction` — a Button wrapped in a Tooltip where `label` is both the `aria-label` and the tooltip content (one source of truth); it forwards all Button props including `render` (`render={<a href="…" />}` for a link action) and forwards its ref, so it also works as a render target (`DropdownMenuTrigger render={<ThreadItemAction …/>}`). `ThreadItemActions` carries its own `TooltipProvider`, so the tooltips work without app-root setup; a `ThreadItemAction` used outside the toolbar (e.g. an add-reaction button in `ThreadItemReactions`) needs a `TooltipProvider` ancestor. Don't hand-roll `Tooltip > Button` pairs inside the toolbar. `ThreadItemReaction` is a Base UI Toggle (`pressed`/`onPressedChange`); give it an `aria-label` with the emoji name + count and wrap the glyph in `ThreadItemReactionEmoji` (aria-hidden). `ThreadItemAuthor` and `ThreadItemReplies` accept `render` (author as profile link/button via `render={<a href="…" />}` — it keeps the foreground name color with underline on hover, never link-tinted; replies as link); `ThreadItemReplies` is a Button (variant `default`) stretched to the content column. On continuation rows (same author), drop the header and put a `ThreadItemTimestamp` in the gutter — it shows only while the row is hovered/focused — and start the body with an `sr-only` author span so screen readers still hear who is speaking.
+A feed-style message row — Slack-like channel surfaces where every message aligns start. Use `ChatBubble`/`ChatMessage` for conversational back-and-forth instead. The row highlights on hover/focus-within and reveals `ThreadItemActions` (a `role="toolbar"`, hidden with opacity so its buttons stay tabbable). The toolbar is a Base UI Toolbar — one tab stop, arrow keys rove between actions. Fill it with `ThreadItemAction` — a Button wrapped in a Tooltip where `label` is both the `aria-label` and the tooltip content (one source of truth); it forwards all Button props including `render` (`render={<a href="…" />}` for a link action) and forwards its ref, so it also works as a render target (`DropdownMenuTrigger render={<ThreadItemAction …/>}`). `ThreadItemActions` carries its own `TooltipProvider`, so the tooltips work without app-root setup; a `ThreadItemAction` used outside the toolbar (e.g. an add-reaction button in `ThreadItemReactions`) needs a `TooltipProvider` ancestor. Don't hand-roll `Tooltip > Button` pairs inside the toolbar. The toolbar stays shown while a menu or popover opened from it is open, so don't add hover workarounds for that. `ThreadItemReaction` is a Base UI Toggle (`pressed`/`onPressedChange`); give it an `aria-label` with the emoji name + count and wrap the glyph in `ThreadItemReactionEmoji` (aria-hidden). `ThreadItemAuthor` and `ThreadItemReplies` accept `render` (author as profile link/button via `render={<a href="…" />}` — it keeps the foreground name color with underline on hover, never link-tinted; replies as link); `ThreadItemReplies` is a Button (variant `default`) stretched to the content column. On continuation rows (same author), drop the header and put a `ThreadItemTimestamp` in the gutter — it shows only while the row is hovered/focused — and start the body with an `sr-only` author span so screen readers still hear who is speaking. Decide which rows are continuations with `isThreadItemContinuation(previous, entry)` (same `authorKey`, within `THREAD_ITEM_CONTINUATION_WINDOW_MS`), and check any extra conditions of your own, such as a badge that must keep its header, before calling it.
 
 `ThreadItemHeader` is an open flex row — put author meta (a `Badge`, a bot tag) between the author and timestamp. Inside `ThreadItemBody`, use `ThreadItemMention` for @mentions (a tinted pill; `render={<button />}` to open a profile) and `ThreadItemLink` for inline links. For image/file previews, use `ThreadItemAttachment` (a Base UI Collapsible, open by default) > `ThreadItemAttachmentTrigger` (the filename + rotating chevron, `aria-expanded` built in) + `ThreadItemAttachmentContent` > `ThreadItemAttachmentImage` (framed `img` — `alt` is required by the type).
 
@@ -1169,6 +1221,10 @@ Reduced motion shows the finished highlight at once.
 
 For an edge that resizes something outside a panel group, such as a popup, use `ResizeGrip`. `size="sm"` is a shorter, thinner handle for a tight edge. It has the handle's look and no behavior: the caller runs the drag. It forwards its ref, so it can be a `TooltipTrigger` render target. Set `--quill-resizable-hit-size` to widen the hit area, and pass `className="bg-transparent"` when a border already draws the line.
 
+A grip that sits on a 1px border is as wide as the border, so align its edge with the border's edge (`end-0`) and do not translate it by half its width. That shift puts the pill half a pixel off the line.
+Keep the grip above the border's layer, or the line draws across the pill.
+Keep its hit area clear of a neighboring scrollbar: in a gap narrower than the hit area, set `--quill-resizable-hit-size` to the gap's width.
+
 ### Scroll Area
 
 ```tsx
@@ -1305,6 +1361,9 @@ toast.dismiss(id)
 toast({ title: 'Item archived', action: { label: 'Undo', onClick: () => restore() } })
 ```
 
+Several toasts stack: the newest in front, older ones peeking out behind it, spread apart on hover.
+`<ToastProvider placement="top-center">` puts the stack at the top of the screen, clear of a phone's bottom tab bar; the default is `bottom-right`.
+
 The title and description are selectable, so a user can copy an error message out of a toast, while the rest of the card is not, so a drag across it still reads as swipe-to-dismiss.
 Custom content you put inside a `ToastCard` needs `data-base-ui-swipe-ignore` for the same treatment, or Base UI takes a drag on it as a swipe and suppresses the selection.
 
@@ -1422,6 +1481,7 @@ Edge fades for a scroller that keeps a visible scrollbar. Put it on the scrollin
 - **Use it instead of `scroll-mask-*` when the scrollbar shows.** A mask fades everything the scroller paints, its scrollbar included. These fades are sticky gradients inside the content box, which ends at the scrollbar.
 - **Tune** with `--quill-scroll-fade-size` (default `1rem`), `--quill-scroll-fade-top-offset` (start the top fade below a sticky header, so the header stays solid) and `--quill-scroll-fade-color` (default `--card`; it must match the scroller's background).
 - Each fade shows only while content is past its edge, driven by scroll-driven animations. Firefox and reduced motion get no fade, and the content scrolls normally.
+- Keep block padding off the scroller: the fades stick inside its padding, so `py-*` there leaves a strip of unfaded content at each edge. Put the padding on a wrapper inside it.
 - It sets `scroll-padding-block` from the offset and size, so a row scrolled into view stops clear of the fades and the header. A `scroll-p*` utility overrides it.
 
 ### `quill-fade-cycle`
@@ -1470,6 +1530,8 @@ Each container's CSS handles `flex-shrink: 0` and the per-context size via `svg:
 | Button                                | 1rem (size-4)       |
 | Menu items (Dropdown/Context/Menubar) | 0.875rem (size-3.5) |
 | TabsTrigger                           | 0.75rem (size-3)    |
+
+Whether a labelled Button or menu item takes a leading icon, a trailing icon or neither is a fixed decision order, shown in the `Examples/Icon rules` story: reveals options or navigates → trailing icon; familiar symbol → leading icon; one of a group of actions → leading icon on every action in the group; otherwise no icon. The trailing `…` is a separate check: an action that needs more input before it runs ends with `…`, with or without a leading icon. A trailing icon and `…` never go together, and a confirm-only destructive action takes no `…`.
 
 **Don't add `size-*` classes to icons inside primitives.** The `:not([class*='size-'])` guard means an explicit `size-*` class is treated as a deliberate override and the component's sizing steps aside — so reserve it for the rare case where you genuinely need a different size. Color also inherits (`currentColor`), so don't set icon colors either; variants tint their icons themselves.
 

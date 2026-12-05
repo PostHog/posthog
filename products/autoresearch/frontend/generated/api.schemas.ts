@@ -56,6 +56,17 @@ export const AutoresearchPipelineStatusEnumApi = {
 } as const
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -99,6 +110,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -305,6 +321,11 @@ export interface AutoresearchPipelineApi {
      * @nullable
      */
     readonly next_research_at: string | null
+    /**
+     * How many research runs in a row failed, when they push next_research_at back. From the second failed run, each failure doubles the gap to the next scheduled run, up to 28 days. A completed run ends the backoff. Null when the schedule is not backing off.
+     * @nullable
+     */
+    readonly research_backoff_failed_runs: number | null
     /**
      * Why the best model of the newest completed training run did not go live, for example a failed fit or a failed scorability check. Set only while the pipeline is bootstrapping with no champion.
      * @nullable
@@ -955,8 +976,10 @@ export interface TrainingRunSummaryApi {
      * @nullable
      */
     best_holdout_score: number | null
-    /** Whether this run's best model was promoted to champion (vs kept as challenger). */
+    /** Whether this run found a better model and promoted it to champion. False when the run only refreshed the champion or kept it. */
     champion_promoted: boolean
+    /** Whether this run made the champion's own recipe, refit on this run's data, the new champion, because no candidate beat it by the promotion margin. */
+    champion_refreshed?: boolean
     /** Model class of the run's best model. */
     champion_model_class: string
     /** Kept iterations, highest holdout AUC first — the winning approaches worth reusing. */
@@ -969,6 +992,39 @@ export interface TrainingRunSummaryApi {
     distillation: string
     /** Short id of the report notebook the agent built for this run. Empty if there is none. */
     report_notebook_short_id?: string
+}
+
+/**
+ * * `continue` - Continue
+ * * `refresh_only` - Refresh only
+ * * `wait_for_outcomes` - Wait for outcomes
+ * * `needs_attention` - Needs attention
+ */
+export type AutoresearchTrainingRunVerdictEnumApi =
+    (typeof AutoresearchTrainingRunVerdictEnumApi)[keyof typeof AutoresearchTrainingRunVerdictEnumApi]
+
+export const AutoresearchTrainingRunVerdictEnumApi = {
+    Continue: 'continue',
+    RefreshOnly: 'refresh_only',
+    WaitForOutcomes: 'wait_for_outcomes',
+    NeedsAttention: 'needs_attention',
+} as const
+
+/**
+ * Facts the backend computed from its own rows when the run completed, to check the agent's verdict against.
+ */
+export interface AutoresearchResearchEvidenceApi {
+    /** Completed research runs since the last run that promoted a model that beat the champion, this run included. A run that only refreshed the champion is not a gain. Rescue runs do not count. */
+    research_runs_since_gain: number
+    /** Prediction dates with a realized result for the champion after this run. */
+    champion_validated_dates: number
+    /**
+     * UTC date on which the champion's first prediction date matures and can be checked against real outcomes. Null once the champion has a validated date.
+     * @nullable
+     */
+    first_outcome_due: string | null
+    /** Failed research runs in a row just before this run. Rescue runs do not count. */
+    consecutive_failed_runs: number
 }
 
 /**
@@ -1130,6 +1186,25 @@ export interface AutoresearchTrainingRunApi {
      * @nullable
      */
     readonly next_steps: readonly string[] | null
+    /** The training agent's advice on what the pipeline's research should do next: continue, refresh_only, wait_for_outcomes or needs_attention. Evidence only; it does not change the schedule. Null when the agent gave none.
+     *
+     * * `continue` - Continue
+     * * `refresh_only` - Refresh only
+     * * `wait_for_outcomes` - Wait for outcomes
+     * * `needs_attention` - Needs attention */
+    readonly verdict: AutoresearchTrainingRunVerdictEnumApi | null
+    /**
+     * The agent's short reason for its verdict. Null when the agent gave none.
+     * @nullable
+     */
+    readonly verdict_reason: string | null
+    /**
+     * Days until the next research run, as the agent suggested it. Advice only. Null when not given.
+     * @nullable
+     */
+    readonly verdict_next_run_in_days: number | null
+    /** Facts the backend computed about the pipeline's research when this run completed. Null until the run completes, and for runs completed before the evidence existed or whose evidence could not be computed. */
+    readonly research_evidence: AutoresearchResearchEvidenceApi | null
     /** Per-iteration breakdown — every recipe the agent tried this run, kept or discarded, with its model spec, holdout/train AUC, and one-line rationale. Ordered by iteration_number. */
     readonly iterations: readonly IterationTrailApi[]
     /** Error message if the run failed. */
@@ -1279,6 +1354,23 @@ export interface CompleteTrainingRunApi {
     next_steps?: string[] | null
     /** Short id of the report notebook you built for this run. Stored in the run summary only if the notebook exists in this project; an unknown id is dropped and does not fail the completion. */
     report_notebook_short_id?: string
+    /** Your advice on what this pipeline's research should do next: 'continue' (the search still finds gains or has more to try), 'refresh_only' (the search is finished; keep the model fresh with retrains), 'wait_for_outcomes' (nothing more can be learned until realized results arrive) or 'needs_attention' (the data or the definition has a problem that training cannot fix). The backend treats it as evidence and checks it against its own data. An unknown value is dropped and does not fail the completion.
+     *
+     * * `continue` - Continue
+     * * `refresh_only` - Refresh only
+     * * `wait_for_outcomes` - Wait for outcomes
+     * * `needs_attention` - Needs attention */
+    verdict?: AutoresearchTrainingRunVerdictEnumApi | null
+    /**
+     * One or two plain sentences on why you chose the verdict, at most 300 characters. Longer text is cut, not rejected. Ignored without a verdict.
+     * @nullable
+     */
+    verdict_reason?: string | null
+    /**
+     * Optional: in how many days the next research run is worth starting. A suggestion the backend clamps; a value below 1 is dropped and one above 365 is cut. Ignored without a verdict.
+     * @nullable
+     */
+    verdict_next_run_in_days?: number | null
 }
 
 export type RecordIterationApiRecipeSnapshotFeatureTransformsItem = { [key: string]: unknown }
@@ -1391,6 +1483,11 @@ export interface RecordIterationApi {
      * @nullable
      */
     parent_suggestion?: string | null
+    /**
+     * UUID of the current champion when this iteration refits the champion's recipe, unchanged, on this run's materialization. Completion compares every other iteration with this iteration's holdout_score instead of the champion's stored score. Only the current champion is accepted, and only one iteration per run. Omit it on every other iteration.
+     * @nullable
+     */
+    baseline_of_model?: string | null
 }
 
 export type AutoresearchIterationApiRecipeSnapshotFeatureTransformsItem = { [key: string]: unknown }
@@ -1468,6 +1565,11 @@ export interface AutoresearchIterationApi {
      * @nullable
      */
     parent_suggestion?: string | null
+    /**
+     * UUID of the champion whose unchanged recipe this iteration refits on the run's data, if any.
+     * @nullable
+     */
+    baseline_of_model?: string | null
     readonly created_at: string
 }
 
@@ -1613,6 +1715,23 @@ export interface TrainingRunHistoryEntryApi {
     completed_at: string | null
     /** Distilled tier-1 summary of this run — read this first to orient. Null for older runs without one. */
     summary: TrainingRunSummaryApi | null
+    /** The verdict this run's agent gave on what research should do next: continue, refresh_only, wait_for_outcomes or needs_attention. Null when it gave none.
+     *
+     * * `continue` - Continue
+     * * `refresh_only` - Refresh only
+     * * `wait_for_outcomes` - Wait for outcomes
+     * * `needs_attention` - Needs attention */
+    verdict: AutoresearchTrainingRunVerdictEnumApi | null
+    /**
+     * Why this run's agent chose its verdict. Null when it gave none.
+     * @nullable
+     */
+    verdict_reason: string | null
+    /**
+     * Days until the next research run, as this run's agent suggested it. Null when not given.
+     * @nullable
+     */
+    verdict_next_run_in_days: number | null
     /** The iteration trail: every recipe tried, kept or discarded, with rationale and score. */
     iterations: IterationTrailWithRecipeApi[]
 }

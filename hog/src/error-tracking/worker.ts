@@ -18,7 +18,7 @@ import type { ReleaseMode } from './session'
 
 // Must equal PROTOCOL in hog/worker/src/main.rs. hog and the worker are two files, so an upgrade
 // that replaced only one of them is caught here instead of in a request the other can't read.
-export const WORKER_PROTOCOL = 1
+export const WORKER_PROTOCOL = 3
 
 // A first run of a signed binary can wait on the system's notarization check.
 const WORKER_CHECK_TIMEOUT_MS = 30_000
@@ -65,13 +65,16 @@ export type PairState = z.output<typeof PairState>
 
 const Detected = z.object({
     sourcemap: z.array(z.number()),
+    missingSourcemap: z.array(z.number()),
     composed: z.array(z.number()),
     mapping: z.array(z.number()),
     elf: z.array(z.number()),
     macho: z.array(z.number()),
 })
 const Pairs = z.object({
-    pairs: z.array(z.union([PairState, z.object({ skipped: z.string() }), z.null()])),
+    pairs: z.array(
+        z.union([PairState, z.object({ skipped: z.string() }), z.object({ outside: z.string() }), z.null()])
+    ),
 })
 const InjectAction = z.enum(['injected', 'release_updated', 'unchanged'])
 const Outcomes = z.object({
@@ -131,6 +134,19 @@ const Packed = z.object({
     unreadable: z.array(z.array(z.object({ path: z.string(), message: z.string() }))),
     containers: z.array(z.union([Container, z.object({ failed: z.string() })]).nullable()),
 })
+const JvmBundled = z.object({
+    skipped: z.array(z.object({ path: z.string(), reason: z.string() })),
+    conflicts: z.array(z.object({ key: z.string(), paths: z.array(z.string()) })),
+    fileCount: z.number(),
+    maxFiles: z.number(),
+    sourceBytes: z.number(),
+    maxSourceBytes: z.number(),
+    bundle: Container.extend({ id: z.string() }).nullable(),
+})
+const JvmRead = z.union([
+    z.object({ invalid: z.string() }),
+    z.object({ id: z.string(), contentHash: z.string(), size: z.number() }),
+])
 
 export type InjectAction = z.output<typeof InjectAction>
 export type InjectOutcome = z.output<typeof Outcomes>['outcomes'][number]
@@ -144,6 +160,8 @@ type NativeFileAnswer = z.output<typeof NativeFiles>['files'][number]
 type DsymMemberAnswer = z.output<typeof DsymMembers>['members'][number]
 type SourcePathsAnswer = z.output<typeof SourcePaths>['sources'][number]
 type PackedNative = z.output<typeof Packed>
+type JvmBundled = z.output<typeof JvmBundled>
+export type JvmRead = z.output<typeof JvmRead>
 
 export interface PackItem {
     id: number
@@ -162,6 +180,7 @@ interface DetectCandidate {
 
 export interface Detected {
     sourcemap: Set<string>
+    missingSourcemap: Set<string>
     composed: Set<string>
     mapping: Set<string>
     elf: Set<string>
@@ -285,11 +304,12 @@ export class Worker {
         const found = await this.call(
             { op: 'detect', files: asked, publicPathPrefix: publicPathPrefix ?? null },
             Detected,
-            { sourcemap: [], composed: [], mapping: [], elf: [], macho: [] }
+            { sourcemap: [], missingSourcemap: [], composed: [], mapping: [], elf: [], macho: [] }
         )
         const paths = (indices: number[]): Set<string> => new Set(indices.map((index) => asked[index]!.path))
         return {
             sourcemap: paths(found.sourcemap),
+            missingSourcemap: paths(found.missingSourcemap),
             composed: paths(found.composed),
             mapping: paths(found.mapping),
             elf: paths(found.elf),
@@ -297,9 +317,9 @@ export class Worker {
         }
     }
 
-    async readPairs(paths: string[], publicPathPrefix: string | undefined): Promise<PairAnswer[]> {
+    async readPairs(paths: string[], publicPathPrefix: string | undefined, roots: string[]): Promise<PairAnswer[]> {
         return (
-            await this.call({ op: 'read_pairs', paths, publicPathPrefix: publicPathPrefix ?? null }, Pairs, {
+            await this.call({ op: 'read_pairs', paths, publicPathPrefix: publicPathPrefix ?? null, roots }, Pairs, {
                 pairs: [],
             })
         ).pairs
@@ -390,6 +410,15 @@ export class Worker {
             unreadable: sources.map(() => []),
             containers: [],
         })
+    }
+
+    // A null `output` writes no file, for a dry run.
+    async jvmBundle(files: string[], output: string | null): Promise<JvmBundled> {
+        return this.call({ op: 'jvm_bundle', files, output }, JvmBundled)
+    }
+
+    async jvmRead(path: string): Promise<JvmRead> {
+        return this.call({ op: 'jvm_read', path }, JvmRead)
     }
 
     // A worker that never answers or never exits counts as broken, so `hog upgrade` can repair it.

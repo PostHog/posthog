@@ -23,7 +23,7 @@ export interface WebMcpExecToolDefinition {
     inputSchema: Record<string, unknown>
 }
 
-/** Assumes no flag-gated, AI-consent or business knowledge tools. The skills flag is set
+/** Assumes no flag-gated or AI-consent tools, and no business knowledge content. The skills flag is set
  *  because its rollout covers every user, so change this map if that rollout changes. */
 export function renderWebMcpExecTool(): WebMcpExecToolDefinition {
     const toolFeatureFlags = { [MCP_EXEC_SKILLS_FEATURE_FLAG]: true }

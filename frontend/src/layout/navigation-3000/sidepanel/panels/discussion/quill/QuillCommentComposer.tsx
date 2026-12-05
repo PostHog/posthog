@@ -5,6 +5,7 @@ import { Button, Kbd, KbdGroup } from '@posthog/quill'
 import { humanizeScope } from 'lib/components/ActivityLog/humanizeActivity'
 import { CommentsLogicProps, commentsLogic } from 'lib/components/Comments/commentsLogic'
 import { scopeSyncsToSlack } from 'lib/components/Comments/commentUtils'
+import { linkSlackThreadLogic } from 'lib/components/Comments/linkSlackThreadLogic'
 import { SlackDestinationPicker } from 'lib/components/Comments/SlackDestinationPicker'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { IconSlack } from 'lib/lemon-ui/icons'
@@ -36,12 +37,15 @@ export function QuillCommentComposer({ logicProps }: { logicProps: CommentsLogic
         setComposerSlackChannel,
     } = useActions(commentsLogic)
     const { featureFlags } = useValues(featureFlagLogic)
+    const { openModal: openLinkSlackThread } = useActions(linkSlackThreadLogic(logicProps))
 
     // Only a new top-level comment can go straight to Slack. Replies sync on their own.
     const showSlackToggle =
         !replyingCommentId &&
         !!featureFlags[FEATURE_FLAGS.DISCUSSIONS_SLACK_SYNC] &&
         scopeSyncsToSlack(logicProps.scope)
+    // A linked thread becomes a discussion of one object, so there has to be one.
+    const showLinkSlackThread = showSlackToggle && !!logicProps.item_id && !composerSendToSlack
 
     const placeholder = replyingCommentId
         ? 'Reply'
@@ -96,6 +100,18 @@ export function QuillCommentComposer({ logicProps }: { logicProps: CommentsLogic
                     onChannelChange={setComposerSlackChannel}
                     className="rounded-md border border-border p-2"
                 />
+            )}
+            {showLinkSlackThread && (
+                <Button
+                    size="xs"
+                    variant="link-muted"
+                    className="self-start"
+                    onClick={openLinkSlackThread}
+                    data-attr="discussions-link-slack-thread"
+                >
+                    <IconSlack />
+                    Already discussing this in Slack? Link the thread
+                </Button>
             )}
             <div className="flex flex-wrap items-center justify-end gap-2">
                 <KbdGroup className="me-auto text-muted-foreground">

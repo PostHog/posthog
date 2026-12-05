@@ -21,10 +21,32 @@ from uuid import UUID
 
 from pydantic.dataclasses import dataclass
 
+from posthog.constants import UserType
 from posthog.dataclasses import frozen
+
+from products.authorization.backend.facade.contracts import Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
+from products.customer_analytics.backend.facade.enums import WarehousePersonPropertyMissingRowBehavior
 
 if TYPE_CHECKING:
     from posthog.schema import PersonPropertyFilter
+
+
+# Custom-property responses may include metadata from these resources, so their token scopes
+# still apply when the endpoint is authorized under the account scope.
+CUSTOM_PROPERTY_ACCESS_SCOPES = {
+    (ResourceType.EXTERNAL_DATA_SOURCE, Action.VIEW): "external_data_source:read",
+    (ResourceType.EXTERNAL_DATA_SOURCE, Action.EDIT): "external_data_source:write",
+    (ResourceType.WAREHOUSE_VIEW, Action.VIEW): "warehouse_view:read",
+    (ResourceType.WAREHOUSE_VIEW, Action.EDIT): "warehouse_view:write",
+    (ResourceType.HOG_FLOW, Action.VIEW): "hog_flow:read",
+}
+
+
+@frozen
+class CustomPropertyAccess:
+    subject: Subject
+    missing_scopes: frozenset[str] = frozenset()
 
 
 class PersonAccount(TypedDict):
@@ -886,6 +908,7 @@ class UserBasicInfo:
     time exactly as before.
     """
 
+    type: UserType
     id: int
     uuid: UUID
     distinct_id: str | None
@@ -1213,6 +1236,7 @@ class CustomPropertyDefinitionView:
 
     id: UUID | None = None
     name: str = ""
+    key: str | None = None
     description: str | None = None
     display_type: str = "text"
     target_type: str = "account"
@@ -1250,6 +1274,7 @@ class CustomPropertySourceView:
     key_column: str = ""
     column_property_map: dict | None = None
     column_descriptions: dict | None = None
+    missing_row_behavior: str = WarehousePersonPropertyMissingRowBehavior.KEEP.value
     is_enabled: bool = True
     consecutive_failures: int = 0
     last_synced_at: datetime | None = None
@@ -1293,6 +1318,7 @@ class CustomPropertySyncRunView:
     changed: int = 0
     existing: int = 0
     produced: int = 0
+    removed: int = 0
     skipped_missing_person: int = 0
     error: str | None = None
     created_at: datetime | None = None

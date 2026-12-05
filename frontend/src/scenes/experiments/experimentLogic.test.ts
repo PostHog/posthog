@@ -25,16 +25,17 @@ import {
     MultivariateFlagVariant,
 } from '~/types'
 
+import { experimentExposuresWindowLogic } from 'products/experiments/frontend/exposures/experimentExposuresWindowLogic'
 import type {
     ExperimentHealthApi,
     ExperimentHealthCheckResultApi,
     ExperimentHealthFindingApi,
 } from 'products/experiments/frontend/generated/api.schemas'
 import type { ExperimentHealthFinding } from 'products/experiments/frontend/health/experimentHealthFindingEvents'
+import type { ExperimentSavedMetric } from 'products/experiments/frontend/utils'
 
 import { ExperimentWarning, experimentLogic } from './experimentLogic'
 import { experimentMetricsLogic } from './experimentMetricsLogic'
-import type { ExperimentSavedMetric } from './utils'
 
 jest.mock('lib/lemon-ui/LemonToast/LemonToast', () => ({
     lemonToast: {
@@ -61,7 +62,7 @@ describe('experimentLogic', () => {
     // Transform null to undefined where needed
     const experiment = {
         ...experimentJson,
-        created_by: { ...experimentJson.created_by, hedgehog_config: undefined },
+        created_by: { ...experimentJson.created_by, type: 'human', hedgehog_config: undefined },
         holdout: undefined,
         primary_metrics_ordered_uuids: null,
         secondary_metrics_ordered_uuids: null,
@@ -318,16 +319,19 @@ describe('experimentLogic', () => {
         })
 
         it.each([
-            ['ends at the latest run window', terminalRun('completed', {}), '2024-03-01T12:00:00Z'],
+            ['ends at the latest run window', terminalRun('completed', {}), '2024-03-01T12:00:00Z', false],
             [
                 'ends at the earlier window a rejected run keeps',
                 terminalRun('failed', {
                     'metric-uuid': { error_type: 'recalculation_window_too_long', retriable: false },
                 }),
                 '2024-03-01T12:00:00Z',
+                false,
             ],
-            ['evaluates at now without a run', null, null],
-        ])('%s', async (_, latestRun, expectedAsOf) => {
+            ['evaluates at now without a run', null, null, false],
+            ['waits for the latest run on a page load', terminalRun('completed', {}), '2024-03-01T12:00:00Z', true],
+            ['evaluates at now on a page load without a run', null, null, true],
+        ])('%s', async (_, latestRun, expectedAsOf, pageLoad) => {
             const exposureQueries: Record<string, any>[] = []
             useMocks({
                 get: {
@@ -336,11 +340,12 @@ describe('experimentLogic', () => {
                 },
                 post: {
                     '/api/environments/:team/query/:kind': async ({ params, request }) => {
-                        if (params.kind === NodeKind.ExperimentExposureQuery) {
-                            const body = (await request.json()) as { query: Record<string, any> }
-                            exposureQueries.push(body.query)
+                        if (params.kind !== NodeKind.ExperimentExposureQuery) {
+                            return [200, {}]
                         }
-                        return [200, {}]
+                        const body = (await request.json()) as { query: Record<string, any> }
+                        exposureQueries.push(body.query)
+                        return [200, { as_of: body.query.as_of }]
                     },
                     '/api/projects/:team_id/experiments/:id/metrics_recalculation/': () => [
                         201,
@@ -348,15 +353,29 @@ describe('experimentLogic', () => {
                     ],
                 },
             })
-            logic.actions.setExperiment(experiment)
-            const metricsLogic = experimentMetricsLogic({ experiment })
-            metricsLogic.mount()
-            await expectLogic(metricsLogic).toDispatchActions(['loadLatestRecalculation', 'setRecalculationLoading'])
+            const pageLogic = experimentLogic({ experimentId: experiment.id })
+            const unmountPageLogic = pageLogic.mount()
+            pageLogic.actions.setExperiment(experiment)
+            let unmount: () => void
+            if (pageLoad) {
+                // The page asks for the exposures before the metrics tab mounts the window logic.
+                const loaded = pageLogic.asyncActions.loadExposures()
+                unmount = experimentExposuresWindowLogic({ experiment }).mount()
+                await loaded
+            } else {
+                const metricsLogic = experimentMetricsLogic({ experiment })
+                unmount = metricsLogic.mount()
+                await expectLogic(metricsLogic).toDispatchActions([
+                    'loadLatestRecalculation',
+                    'setRecalculationLoading',
+                ])
+                await pageLogic.asyncActions.loadExposures()
+            }
 
-            await logic.asyncActions.loadExposures()
-
-            expect(exposureQueries.at(-1)?.as_of).toEqual(expectedAsOf)
-            metricsLogic.unmount()
+            expect(exposureQueries.map((query) => query.as_of)).toEqual([expectedAsOf])
+            expect(pageLogic.values.exposures).toEqual({ as_of: expectedAsOf })
+            unmount()
+            unmountPageLogic()
         })
     })
 
@@ -2463,6 +2482,7 @@ describe('experimentLogic', () => {
             values: {},
             rule: null,
             rows: [],
+            as_of: '2026-11-03T10:00:00Z',
         })
 
         const flag = (
@@ -2807,7 +2827,23 @@ describe('experimentLogic', () => {
                     flag_state_browser: 'running_but_flag_disabled',
                     flag_state_server: null,
                     no_metric_server: null,
+                    oldest_check_data_age_hours: null,
                 },
+            },
+            {
+                desc: 'checks that read data of different ages, which report the oldest',
+                overrides: { ...running, feature_flag: flag(true, multivariantFilters) },
+                health: {
+                    findings: [],
+                    checks: [
+                        { ...healthCheck('no_metric', 'passed', null), as_of: dayjs().toISOString() },
+                        {
+                            ...healthCheck('metric_calculation_failed', 'passed', null),
+                            as_of: dayjs().subtract(20, 'hour').toISOString(),
+                        },
+                    ],
+                },
+                expected: { oldest_check_data_age_hours: 20 },
             },
         ])(
             'compares the local rules with the server checks when the health loads: $desc',
@@ -2827,6 +2863,61 @@ describe('experimentLogic', () => {
                 const checkedEvents = captureSpy.mock.calls.filter(([event]) => event === 'experiment health checked')
                 expect(checkedEvents).toHaveLength(1)
                 expect(checkedEvents[0][1]).toMatchObject({ duration_ms: expect.any(Number), ...expected })
+            }
+        )
+
+        it.each<{ desc: string; exposures: any; healthFails?: boolean; expected: Record<string, unknown> }>([
+            {
+                desc: 'before the exposure answer, which can still add a finding',
+                exposures: null,
+                expected: { health_finding_count: 2, health_issue_count: 1, health_findings_loaded: false },
+            },
+            {
+                desc: 'after the exposure answer',
+                exposures: {
+                    timeseries: [],
+                    total_exposures: {},
+                    health_findings: [healthFinding('zero_exposures', 'flag_not_called')],
+                },
+                expected: { health_finding_count: 3, health_issue_count: 2, health_findings_loaded: true },
+            },
+            {
+                desc: 'after a failed health request, which leaves the counts empty',
+                exposures: { timeseries: [], total_exposures: {}, health_findings: [] },
+                healthFails: true,
+                expected: { health_finding_count: 0, health_issue_count: 0, health_findings_loaded: false },
+            },
+        ])(
+            'reports the issues apart from the notes when the health tab opens, $desc',
+            ({ exposures, healthFails, expected }) => {
+                setHealthFindingsFlag(true)
+                const keyedLogic = mountKeyedLogic()
+                const captureSpy = jest.spyOn(posthog, 'capture').mockReturnValue(undefined as any)
+                keyedLogic.actions.setExperiment(
+                    createExperiment({ id: 7, ...running, feature_flag: flag(true, multivariantFilters) })
+                )
+                if (healthFails) {
+                    keyedLogic.actions.loadExperimentHealthFailure('Request failed')
+                } else {
+                    keyedLogic.actions.loadExperimentHealthSuccess({
+                        findings: [
+                            healthFinding('no_metric', null),
+                            { ...healthFinding('split_changed_mid_run', 'rebalanced'), severity: 'info' },
+                        ],
+                        checks: [],
+                    })
+                }
+                if (exposures) {
+                    keyedLogic.actions.loadExposuresSuccess(exposures)
+                }
+
+                keyedLogic.actions.reportHealthChecksOpened('tab')
+
+                const openedEvents = captureSpy.mock.calls.filter(
+                    ([event]) => event === 'experiment health checks opened'
+                )
+                expect(openedEvents).toHaveLength(1)
+                expect(openedEvents[0][1]).toMatchObject(expected)
             }
         )
 
@@ -2866,6 +2957,7 @@ describe('experimentLogic', () => {
             expect(recheckedEvents).toHaveLength(1)
             expect(recheckedEvents[0][1]).toMatchObject({
                 request_failed: false,
+                trigger: 'experiment_update',
                 changed_inputs: ['feature_flag'],
                 health_findings: ['forced_variant_release_condition:some_conditions_pinned:warning:'],
                 resolved_findings: ['no_metric:'],
@@ -2952,6 +3044,26 @@ describe('experimentLogic', () => {
                 .toDispatchActions(['loadExperimentHealthSuccess'])
                 .toNotHaveDispatchedActions(['loadExperimentHealthFailure'])
                 .toMatchValues({ experimentHealth: null, experimentWarning: { key: 'running_but_flag_disabled' } })
+        })
+
+        it('keeps the previous answer when the recheck after a results run fails', async () => {
+            const health: ExperimentHealthApi = { findings: [healthFinding('no_metric', null)], checks: [] }
+            const answers = [
+                [200, health],
+                [500, { detail: 'Server error' }],
+            ]
+            useMocks({ get: { [healthUrl]: () => answers.shift() } })
+            const keyedLogic = mountKeyedLogic()
+            keyedLogic.actions.setExperiment(createExperiment({ id: 7, ...running }))
+            await expectLogic(keyedLogic, () => {
+                keyedLogic.actions.loadExperimentHealth('experiment_load')
+            }).toDispatchActions(['loadExperimentHealthSuccess'])
+
+            await expectLogic(keyedLogic, () => {
+                keyedLogic.actions.loadExperimentHealth('results_run')
+            })
+                .toDispatchActions(['loadExperimentHealthSuccess'])
+                .toMatchValues({ experimentHealth: health })
         })
     })
 

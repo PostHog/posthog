@@ -1,9 +1,11 @@
 import json
 import threading
+from dataclasses import replace
 from typing import Literal
 
 import pytest
 import time_machine
+from unittest.mock import MagicMock
 
 from django.db import OperationalError
 
@@ -57,6 +59,14 @@ def organization_state(mocker):
     state = teams.return_value.values_list.return_value.first
     state.return_value = (False, True)
     return state
+
+
+@pytest.fixture(autouse=True)
+def bundled_skills(mocker):
+    return mocker.patch(
+        "products.tasks.backend.temporal.process_task.activities.start_agent_server.posthog_code_keeps_bundled_skills",
+        return_value=False,
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -144,7 +154,11 @@ def _context(
     "context,expected_observation,expected_agentsh_domains",
     [
         (_context(), "unrestricted", None),
-        (_context(allowed_domains=["example.com"]), "agentsh_ready", ["example.com"]),
+        (
+            _context(allowed_domains=["example.com"], agentsh_domain_allowlist=["example.com"]),
+            "agentsh_ready",
+            ["example.com"],
+        ),
         (
             _context(
                 allowed_domains=["example.com"],
@@ -182,6 +196,19 @@ def test_network_enforcement_observation_matches_completed_checks(
 ) -> None:
     assert _network_enforcement_observation(context) == expected_observation
     assert _agentsh_domains_for(context) == expected_agentsh_domains
+
+
+@pytest.mark.parametrize("shared_infrastructure", [True, False])
+def test_uncompiled_context_adds_the_runs_chosen_infrastructure(mocker, shared_infrastructure: bool) -> None:
+    mocker.patch(
+        "products.tasks.backend.temporal.process_task.activities.start_agent_server.enforced_egress_domains",
+        side_effect=lambda *, shared_infrastructure: ["*.posthog.com"] if shared_infrastructure else ["run.example"],
+    )
+    context = _context(allowed_domains=["example.com"])
+    context.shared_infrastructure_egress = shared_infrastructure
+
+    expected = ["example.com", "*.posthog.com" if shared_infrastructure else "run.example"]
+    assert _agentsh_domains_for(context) == expected
 
 
 @pytest.mark.parametrize("activity_fn", [start_agent_server, launch_agent_server, await_agent_server_ready])
@@ -920,6 +947,14 @@ def test_launch_run_policy_carries_the_product_the_agent_splits_by_stage(mocker)
     assert (sent, split_by_the_agent) == ("signals", pinned)
 
 
+def test_launch_run_policy_carries_the_profile_tool_only_restriction(mocker) -> None:
+    profile = get_task_profile("signals.research")
+    profile = replace(profile, agent_policy=replace(profile.agent_policy, tool_only=True))
+    task = mocker.Mock(internal=not profile.listed, stored_profile=profile, origin_product=profile.origin_product)
+
+    assert json.loads(_launch_run_policy(task, "run-id", {}))["tool_only"] is True
+
+
 @pytest.mark.parametrize(
     "pr_base,lookup_error,lookup_hangs,expected",
     [
@@ -1340,8 +1375,7 @@ async def test_start_agent_server_uses_captured_sandbox_event_ingest_flag(
     assert sandbox.start_agent_server.call_args.kwargs["codex_run_token"] == expected_codex_run_token
 
 
-async def test_start_agent_server_forwards_imported_and_relayed_mcp_servers(mocker) -> None:
-    context = _context()
+def _mock_plain_launch(mocker) -> MagicMock:
     sandbox = mocker.Mock()
     sandbox.execute.return_value.stdout = ""
     sandbox.execute.return_value.stderr = ""
@@ -1371,6 +1405,16 @@ async def test_start_agent_server_forwards_imported_and_relayed_mcp_servers(mock
         "products.tasks.backend.temporal.process_task.activities.start_agent_server.get_sandbox_ph_mcp_configs",
         return_value=[],
     )
+    mocker.patch(
+        "products.tasks.backend.temporal.process_task.activities.start_agent_server.get_user_mcp_server_configs",
+        return_value=UserMcpServerConfigs(configs=[]),
+    )
+    return sandbox
+
+
+async def test_start_agent_server_forwards_imported_and_relayed_mcp_servers(mocker) -> None:
+    context = _context()
+    sandbox = _mock_plain_launch(mocker)
     mocker.patch(
         "products.tasks.backend.temporal.process_task.activities.start_agent_server.TaskRun.objects.filter",
     ).return_value.first.return_value = mocker.Mock(
@@ -1402,35 +1446,7 @@ async def test_start_agent_server_forwards_imported_and_relayed_mcp_servers(mock
 
 async def test_start_agent_server_passes_initial_permission_mode(mocker) -> None:
     context = _context(state={"initial_permission_mode": "plan"})
-    sandbox = mocker.Mock()
-    sandbox.execute.return_value.stdout = ""
-    sandbox.execute.return_value.stderr = ""
-    sandbox.read_agent_server_boot_metrics.return_value = (None, {})
-    mocker.patch(
-        "products.tasks.backend.temporal.process_task.activities.start_agent_server.get_sandbox_class_for_sandbox_id",
-        **{"return_value.get_by_id.return_value": sandbox},
-    )
-    mocker.patch("products.tasks.backend.temporal.process_task.activities.start_agent_server.emit_agent_log")
-    mocker.patch(
-        "products.tasks.backend.temporal.process_task.activities.start_agent_server.Task.objects.select_related"
-    ).return_value.get.return_value = mocker.Mock(
-        created_by_id=None,
-        team_id=1,
-        internal=False,
-        stored_profile=None,
-        origin_product="user_created",
-        mcp_builtin_agent_key=None,
-        mcp_credential_owner_id=None,
-        mcp_gateway_server_allowlist=None,
-    )
-    mocker.patch(
-        "products.tasks.backend.temporal.process_task.activities.start_agent_server.create_oauth_access_token_for_run",
-        return_value="oauth-token",
-    )
-    mocker.patch(
-        "products.tasks.backend.temporal.process_task.activities.start_agent_server.get_sandbox_ph_mcp_configs",
-        return_value=[],
-    )
+    sandbox = _mock_plain_launch(mocker)
     mocker.patch(
         "products.tasks.backend.temporal.process_task.activities.start_agent_server.TaskRun.objects.filter"
     ).return_value.first.return_value = mocker.Mock(state={}, imported_mcp_servers=None)

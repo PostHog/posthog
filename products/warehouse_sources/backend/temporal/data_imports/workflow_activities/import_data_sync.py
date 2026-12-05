@@ -51,6 +51,7 @@ from products.warehouse_sources.backend.models.external_data_schema import (
     staged_handoff_resume_point,
 )
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+from products.warehouse_sources.backend.models.ssh_tunnel import SSHGatewayClosedBeforeBannerError
 from products.warehouse_sources.backend.models.table import DataWarehouseTable
 from products.warehouse_sources.backend.self_managed_access import AdoptionAccessError, adoption_access_error
 from products.warehouse_sources.backend.temporal.data_imports.destinations.enablement import (
@@ -127,6 +128,9 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.htt
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.job_context import bind_job_context
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins import TemporaryHostResolutionError
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import known_source_key
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.rest_source.auth import (
+    OAuth2AuthRequestError,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.rest_source.rest_client import (
     RESTClientNonRetryableError,
     RESTClientRetryableError,
@@ -651,6 +655,7 @@ async def _import_data_with_reporting(
             schema_name=model.schema.name if model.schema is not None else None,
             sync_type=model.schema.sync_type if model.schema is not None else None,
             pipeline_version=model.pipeline_version,
+            workflow_run_id=activity.info().workflow_run_id if activity.in_activity() else None,
         )
         shutdown_monitor.run_on_shutdown(functools.partial(_log_worker_shutdown_during_import, logger))
 
@@ -903,7 +908,11 @@ async def _import_data_with_reporting(
                     # `last_full_run_at`; a fast return deliberately does not).
                     await database_sync_to_async_pool(
                         ExternalDataSchema.objects.filter(id=schema.id, team_id=inputs.team_id).update
-                    )(last_synced_at=model.created_at, updated_at=dt.datetime.now(dt.UTC))
+                    )(
+                        last_synced_at=model.created_at,
+                        last_checked_at=model.created_at,
+                        updated_at=dt.datetime.now(dt.UTC),
+                    )
                     return PipelineResult(
                         should_trigger_cdp_producer=False,
                         skip_post_import_activities=True,
@@ -1290,6 +1299,14 @@ async def _handle_import_error(
         await logger.adebug("Temporary host resolution failure - re-raising for Temporal retry")
         raise NonReportableError(error_msg) from error
 
+    # The SSH server closed new connections because too many arrived at once. Every schema of a source
+    # opens its own session, so the server refuses some of them while it serves the others. A later
+    # attempt gets through, so this must not disable the schema or report as a bug.
+    if isinstance(error, SSHGatewayClosedBeforeBannerError):
+        await logger.awarning(error_msg)
+        await logger.adebug("SSH server closed the connection before the handshake - re-raising for Temporal retry")
+        raise NonReportableError(error_msg) from error
+
     # PostHog's own egress proxy throttled or refused the connection, whichever source was talking.
     # The next attempt recovers and there is nothing on the customer's side to fix, so classify it
     # here rather than in each source's get_retryable_errors. The original text carries through so
@@ -1379,6 +1396,15 @@ async def _handle_import_error(
         await handle_non_retryable_error(
             job_inputs.team_id, str(job_inputs.source_id), job_inputs.run_id, error_msg, logger, error
         )
+
+    # A 429, a 5xx, or a connection failure at the customer's own OAuth2 token endpoint, raised
+    # while minting the token before the sync starts. The next attempt mints again, so it must not
+    # report as a bug. Checked after the non-retryable match above, so a permanent token error
+    # (which carries OAUTH2_PERMANENT_ERROR_MARKER) still stops the sync.
+    if isinstance(error, OAuth2AuthRequestError) and not error.is_permanent:
+        await logger.awarning(error_msg)
+        await logger.adebug("Transient OAuth2 token endpoint error - re-raising for Temporal retry")
+        raise NonReportableError(error_msg) from error
 
     # Below the classified branches, which are PostHog-side or vendor-side blips that another
     # attempt does clear. Raised `from error` so the finalizer still classifies the real failure

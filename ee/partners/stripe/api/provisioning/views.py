@@ -18,13 +18,13 @@ from __future__ import annotations
 
 import re
 import math
+import uuid
 import base64
 import hashlib
 import secrets
 from datetime import datetime, timedelta
 from typing import Any, ClassVar, cast
 
-from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
 
@@ -36,7 +36,7 @@ from rest_framework.views import APIView
 
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.email_utils import EmailLookupHandler
-from posthog.models.oauth import OAuthAccessToken, OAuthRefreshToken
+from posthog.models.oauth import OAuthAccessToken, OAuthRefreshToken, lock_oauth_connection, oauth_connection_family
 from posthog.models.team.team import Team
 from posthog.models.team.team_provisioning_config import TeamProvisioningConfig
 from posthog.models.user import User
@@ -54,12 +54,15 @@ from ee.partners.stripe.api.provisioning.constants import (
     PAY_AS_YOU_GO_SERVICE_ID,
     STRIPE_CONTRACTED_SCOPES,
     SUPPORTED_VERSIONS,
+    is_well_formed_token,
+    provisioning_cache,
 )
 from ee.partners.stripe.api.provisioning.core import (
     ProjectIdCollisionError,
     StripeOAuthAppMissingError,
     base_team_id_from_scope,
     compute_partner_scoped_teams,
+    delete_provisioned_pats,
     get_available_teams_for_user,
     get_oauth_app_for_code,
     get_provisioning_service_id,
@@ -68,6 +71,7 @@ from ee.partners.stripe.api.provisioning.core import (
     is_safe_deep_link_path,
     is_stripe_oauth_app,
     lock_application,
+    lock_partner_connections_for_team,
     maybe_create_provisioned_pat,
     region_to_host,
     remove_team_from_token_scopes,
@@ -249,6 +253,7 @@ class AccountRequestsView(StripeProvisioningAPIView):
                 handle_existing_user(
                     request_id,
                     existing_user,
+                    email,
                     scopes,
                     partner_account_id,
                     region,
@@ -299,9 +304,12 @@ class OAuthTokenView(StripeProvisioningAPIView):
         if not code:
             capture_provisioning_event("token_exchange", "missing_code", grant_type="authorization_code")
             raise SpecError("invalid_request", "code is required")
+        if not is_well_formed_token(code):
+            capture_provisioning_event("token_exchange", "invalid_code", grant_type="authorization_code")
+            raise SpecError("invalid_grant", "Invalid or expired authorization code")
 
         cache_key = f"{AUTH_CODE_CACHE_PREFIX}{code}"
-        code_data = cache.get(cache_key)
+        code_data = provisioning_cache.get(cache_key)
         if code_data is None:
             capture_provisioning_event("token_exchange", "invalid_code", grant_type="authorization_code")
             raise SpecError("invalid_grant", "Invalid or expired authorization code")
@@ -333,8 +341,11 @@ class OAuthTokenView(StripeProvisioningAPIView):
         # Consume the code before rate limiting so a leaked auth code can't be replayed
         # to burn the bucket. Auth codes are single-use by spec, so the tradeoff
         # (rate-limited client loses the code) is acceptable - clients can
-        # re-initiate the OAuth flow if rate-limited.
-        cache.delete(cache_key)
+        # re-initiate the OAuth flow if rate-limited. Two concurrent requests can both read
+        # the code, so only the one whose delete removes the key may mint tokens.
+        if not provisioning_cache.delete(cache_key):
+            capture_provisioning_event("token_exchange", "code_already_redeemed", grant_type="authorization_code")
+            raise SpecError("invalid_grant", "Invalid or expired authorization code")
 
         enforce_stripe_rate_limit(TokenExchangesThrottle, request, self)
 
@@ -411,6 +422,7 @@ class OAuthTokenView(StripeProvisioningAPIView):
                 user=user,
                 access_token=access_token,
                 scoped_teams=scoped_teams,
+                token_family=uuid.uuid4(),
             )
 
         account_id = str(code_data.get("org_id", ""))
@@ -447,18 +459,23 @@ class OAuthTokenView(StripeProvisioningAPIView):
             capture_provisioning_event("token_exchange", "missing_refresh_token", grant_type="refresh_token")
             raise SpecError("invalid_request", "refresh_token is required")
 
-        # Lock the app row first (revoke_application_sessions locks it before sweeping tokens),
-        # then re-read the refresh token under that lock, so the rotate-and-mint serializes with
-        # the revoke: either we hold the lock and our new tokens land before its sweep, or it
-        # committed first and we see the token already revoked (or the stamp) and reject. Looking
-        # the app up by id first (without locking the token row) keeps the lock order app→token,
-        # matching the revoke, so the two can't deadlock.
+        # Re-read the refresh token under the connection lock (taken by revoke_oauth_session and by
+        # the Stripe integration disconnect) and the app row lock (taken by
+        # revoke_application_sessions), so the rotate-and-mint serializes with every revoke: either
+        # our new tokens land before the revoke's sweep, or the revoke committed first and we see
+        # the token gone or revoked (or the stamp) and reject. Looking the owner up first, without
+        # locking the token row, keeps the order connection, then app, then token, which
+        # lock_oauth_connection requires.
         with transaction.atomic():
-            application_id = (
+            token_owner = (
                 OAuthRefreshToken.objects.filter(token=refresh_token_value, revoked__isnull=True)
-                .values_list("application_id", flat=True)
+                .values_list("application_id", "user_id")
                 .first()
             )
+            application_id, user_id = token_owner if token_owner else (None, None)
+
+            if application_id and user_id:
+                lock_oauth_connection(user_id=user_id, application_id=application_id)
             locked_app = lock_application(application_id) if application_id else None
             old_refresh = (
                 OAuthRefreshToken.objects.select_related("user", "access_token")
@@ -546,6 +563,7 @@ class OAuthTokenView(StripeProvisioningAPIView):
                 user=user,
                 access_token=new_access,
                 scoped_teams=scoped_teams,
+                token_family=old_refresh.token_family,
             )
 
         capture_provisioning_event(
@@ -649,7 +667,7 @@ class ResourcesCreateView(StripeResourceAPIView):
         if project_id:
             try:
                 team, scoped_teams = resolve_or_create_project_team(
-                    project_id, scoped_teams, user, configuration, access_token
+                    project_id, scoped_teams, user, configuration, access_token, data["payment_credentials"]
                 )
             except ProjectIdCollisionError:
                 capture_provisioning_event(
@@ -727,7 +745,14 @@ class ResourcesCreateView(StripeResourceAPIView):
             "api_key": team.api_token,
             "host": host,
         }
-        if personal_api_key := maybe_create_provisioned_pat(user, team, access_token.scope, label_prefix=label_prefix):
+        if personal_api_key := maybe_create_provisioned_pat(
+            user,
+            team,
+            access_token.application,
+            access_token.scope,
+            label_prefix=label_prefix,
+            access_token=access_token,
+        ):
             access_configuration["personal_api_key"] = personal_api_key
 
         return Response(
@@ -812,7 +837,15 @@ class RotateCredentialsView(StripeResourceAPIView):
             "api_key": team.api_token,
             "host": host,
         }
-        if personal_api_key := maybe_create_provisioned_pat(user, team, access_token.scope, label_prefix=label_prefix):
+        if personal_api_key := maybe_create_provisioned_pat(
+            user,
+            team,
+            access_token.application,
+            access_token.scope,
+            label_prefix=label_prefix,
+            access_token=access_token,
+            replace_existing=True,
+        ):
             access_configuration["personal_api_key"] = personal_api_key
 
         return Response(
@@ -922,23 +955,38 @@ class ResourceRemoveView(StripeResourceAPIView):
 
         team_id = self.parse_resource_team_id(resource_id, access_token)
 
-        try:
-            # Clear the mapping only if it is unclaimed or owned by the caller's
-            # application; an in-scope partner must not delete another partner's
-            # provisioning mapping for the same team.
-            # TODO: latent gap - when the config is owned by another application
-            # the delete is silently skipped, yet the team is still stripped
-            # from token scopes and "removed" is returned, so the mapping
-            # survives with no signal to the caller.
-            config = TeamProvisioningConfig.objects.filter(team_id=team_id).first()
-            if config is not None and config.application_id in (None, access_token.application_id):
-                config.delete()
-        except Exception:
-            capture_exception(additional_properties={"team_id": team_id, "step": "remove_provisioning_config"})
-            capture_provisioning_event("resource_removed", "error", team_id=team_id, error_code="remove_config_failed")
-            raise SpecError("remove_failed", "Failed to remove resource", resource_id=resource_id, status=500)
+        # One transaction, so a failure keeps the mapping, the token scopes and the keys, and the partner
+        # can retry the removal. A deleted mapping alone drops the team from the next refreshed token.
+        with transaction.atomic():
+            # Connection locks, then the application lock, before the mapping and the tokens: the
+            # order both token refresh paths take them, so a refresh that runs during the removal
+            # waits for it and then reads its scope without the removed team.
+            if access_token.application_id is not None:
+                lock_partner_connections_for_team(access_token.application_id, team_id)
+                lock_application(access_token.application_id)
+            try:
+                # Clear the mapping only if it is unclaimed or owned by the caller's
+                # application; an in-scope partner must not delete another partner's
+                # provisioning mapping for the same team.
+                # TODO: latent gap - when the config is owned by another application
+                # the delete is silently skipped, yet the team is still stripped
+                # from token scopes and "removed" is returned, so the mapping
+                # survives with no signal to the caller.
+                config = TeamProvisioningConfig.objects.filter(team_id=team_id).first()
+                if config is not None and config.application_id in (None, access_token.application_id):
+                    config.delete()
+            except Exception:
+                capture_exception(additional_properties={"team_id": team_id, "step": "remove_provisioning_config"})
+                capture_provisioning_event(
+                    "resource_removed", "error", team_id=team_id, error_code="remove_config_failed"
+                )
+                raise SpecError("remove_failed", "Failed to remove resource", resource_id=resource_id, status=500)
 
-        remove_team_from_token_scopes(access_token, team_id)
+            remove_team_from_token_scopes(access_token, team_id)
+
+            # After the scope change, so a mint that locked a token before it has committed its key.
+            if access_token.application is not None:
+                delete_provisioned_pats(access_token.application, team_id=team_id)
 
         capture_provisioning_event("resource_removed", "success", team_id=team_id)
 
@@ -985,11 +1033,18 @@ class DeepLinksView(StripeResourceAPIView):
         region = get_instance_region() or "US"
         host = region_to_host(region)
 
+        token_family = oauth_connection_family(access_token)
+        if token_family is None:
+            capture_provisioning_event("deep_link_created", "connection_not_live", partner=access_token.application)
+            raise SpecError("invalid_token", "This access token no longer belongs to a live connection.", status=401)
+
         token = secrets.token_urlsafe(32)
-        cache.set(
+        provisioning_cache.set(
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
             {
                 "user_id": access_token.user_id,
+                "application_id": str(access_token.application_id),
+                "token_family": str(token_family),
                 "team_id": team_id,
                 "purpose": purpose,
                 "path": path or None,

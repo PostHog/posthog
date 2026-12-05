@@ -248,6 +248,43 @@ class TestPaginationAndResume:
             ("2026-03-10", "welcome"),
         ]
 
+    @pytest.mark.parametrize(
+        ("endpoint", "path", "row"),
+        [
+            ("deliverability_by_template", "template", {"template_id": "welcome"}),
+            ("deliverability_by_domain", "domain", {"domain": "example.com"}),
+            ("deliverability_by_sending_domain", "sending-domain", {"sending_domain": "mail.example.com"}),
+            ("deliverability_by_campaign", "campaign", {"campaign_id": "spring-launch"}),
+            # The primary account comes back as subaccount 0, which must survive as a key value.
+            ("deliverability_by_subaccount", "subaccount", {"subaccount_id": 0}),
+            ("deliverability_by_mailbox_provider", "mailbox-provider", {"mailbox_provider": "Hotmail / Outlook"}),
+            (
+                "deliverability_by_mailbox_provider_region",
+                "mailbox-provider-region",
+                {"mailbox_provider_region": "Europe - Sweden"},
+            ),
+        ],
+    )
+    def test_daily_breakdowns_request_their_required_metrics(
+        self, endpoint: str, path: str, row: dict[str, Any]
+    ) -> None:
+        with time_machine.travel(NOW, tick=False):
+            result = _run(
+                endpoint,
+                always(_page([{**row, "count_sent": 7}])),
+                should_use_incremental_field=True,
+                db_incremental_field_last_value=date(2026, 3, 10),
+            )
+
+        assert [request.path for request in result.requests] == [f"/api/v1/metrics/deliverability/{path}"]
+        # These routes reject a request without ``metrics``, and the add-on seed and panel metrics need a paid add-on.
+        metrics = result.requests[0].param("metrics")
+        assert metrics is not None
+        requested = metrics.split(",")
+        assert "count_sent" in requested
+        assert not any(metric.endswith(("_panel", "_seed")) for metric in requested)
+        assert result.rows == [{**row, "count_sent": 7, "date": "2026-03-10"}]
+
     @pytest.mark.parametrize(("row_count", "expects_warning"), [(9999, False), (10000, True)])
     def test_daily_window_warns_when_a_breakdown_reaches_the_row_limit(
         self, row_count: int, expects_warning: bool

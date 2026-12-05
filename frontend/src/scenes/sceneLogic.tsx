@@ -55,6 +55,7 @@ import {
 import { urls } from 'scenes/urls'
 
 import { isSharedView } from '~/exporter/exporterViewLogic'
+import { usersOnboardingSkipCreate } from '~/generated/core/api'
 import { FileSystemIconType, ProductKey } from '~/queries/schema/schema-general'
 import { loadCoreFilterDefinitions } from '~/taxonomy/loadCoreFilterDefinitions'
 import { AccessControlLevel, UserType } from '~/types'
@@ -194,6 +195,8 @@ const pathPrefixesOnboardingNotRequiredFor = [
     // /stamphog/install/callback — GitHub App install round-trip carrying a one-time OAuth code;
     // if /onboarding swallows it the installation completes on GitHub but no repos ever connect.
     '/stamphog/install/callback',
+    // The toolbar sign-in error page, where the app shows why the server refused to open the toolbar.
+    '/toolbar_oauth',
     // /verify_email/<uuid>/<token> — email verification/change confirmation must run its
     // urlToAction (POST /api/users/verify_email/) even when onboarding is incomplete, else
     // /onboarding swallows the click and the email is never updated.
@@ -201,6 +204,8 @@ const pathPrefixesOnboardingNotRequiredFor = [
     '/startups',
     '/coupons',
     '/legal',
+    // The transcript request email links here, and an organization an AI agent set up may not have finished onboarding.
+    '/agent-transcript',
 ]
 
 // The server refused the project this address names and served the user's own one.
@@ -242,6 +247,17 @@ function isFirstProjectWithoutData(user: UserType): boolean {
         !currentTeam.ingested_event &&
         // The access denied page must show, else the link silently opens the onboarding of the user's own project.
         !isRefusedProjectPath(router.values.location.pathname)
+    )
+}
+
+// The flag is read only where control would get onboarding, so both variants log exposure at the same point.
+// The bare /onboarding path counts too: signup, email verification and new organizations push it directly.
+function isOnboardingSkippedByExperiment(user: UserType, pathname: string, featureFlags: FeatureFlagsSet): boolean {
+    return (
+        isFirstProjectWithoutData(user) &&
+        !isOnboardingRedirectSuppressed(user) &&
+        (!isOnboardingNotRequiredForPath(pathname) || removeProjectIdIfPresent(pathname) === urls.onboarding()) &&
+        featureFlags[FEATURE_FLAGS.SKIP_ONBOARDING] === 'test'
     )
 }
 
@@ -398,6 +414,9 @@ export interface sceneLogicActions {
         sceneId: string
         sceneKey: string | undefined
     }
+    recordOnboardingSkippedByExperiment: () => {
+        value: true
+    }
     reloadBrowserDueToImportError: (error: unknown) => {
         error: unknown
     }
@@ -520,6 +539,7 @@ export const sceneLogic = kea<sceneLogicType>([
             params,
             method,
         }),
+        recordOnboardingSkippedByExperiment: true,
         // 2. Start loading the scene's Javascript and mount any logic, then calls (3) `setScene`
         loadScene: (sceneId: string, sceneKey: string | undefined, params: SceneParams, method: string) => ({
             sceneId,
@@ -822,6 +842,21 @@ export const sceneLogic = kea<sceneLogicType>([
         ],
     }),
     listeners(({ values, actions, cache, props, selectors }) => ({
+        recordOnboardingSkippedByExperiment: async () => {
+            // Storing the skip keeps these users out of onboarding once the experiment ends.
+            if (cache.onboardingSkipRecorded) {
+                return
+            }
+            cache.onboardingSkipRecorded = true
+            try {
+                // pinned: step_at_skip is the value analysis filters the `onboarding skipped` event on.
+                await usersOnboardingSkipCreate('@me', { reason: 'other', step_at_skip: 'skip-onboarding-experiment' })
+                userLogic.actions.loadUser()
+            } catch {
+                // The next navigation tries again.
+                cache.onboardingSkipRecorded = false
+            }
+        },
         [preflightLogic.actionTypes.loadPreflightSuccess]: () => {
             if (isCloudOnlySceneOnSelfHosted(values.loadingScene ?? values.sceneId)) {
                 router.actions.replace(urls.moveToPostHogCloud())
@@ -1077,6 +1112,16 @@ export const sceneLogic = kea<sceneLogicType>([
                                 router.actions.replace(urls.projectCreateFirst())
                                 return
                             }
+                        }
+                    } else if (
+                        isOnboardingSkippedByExperiment(user, router.values.location.pathname, values.featureFlags)
+                    ) {
+                        // The test variant of `skip-onboarding` opens the app instead. It runs before the
+                        // redirect below, so no other onboarding flag is read for these users.
+                        actions.recordOnboardingSkippedByExperiment()
+                        if (removeProjectIdIfPresent(router.values.location.pathname) === urls.onboarding()) {
+                            router.actions.replace(urls.projectHomepage())
+                            return
                         }
                     } else if (
                         // Or redirect to onboarding in case we detect people have to do onboarding for their first project

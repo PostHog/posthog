@@ -5,6 +5,7 @@ import type { BatchResolverResumeOutcome } from '~/cdp/services/hogflows/batch-r
 import { StepResume, StepResumeOutcome } from '~/cdp/services/hogflows/step-resume.service'
 
 import type { JobRow } from './job-codec'
+import type { CyclotronPoolName } from './pg-pool'
 
 export type CyclotronV2JobStatus = 'available' | 'running' | 'completed' | 'failed' | 'canceled'
 
@@ -16,6 +17,7 @@ export const CYCLOTRON_TRANSITION_CHURN_RATE_PER_HOUR = 600
 
 export type CyclotronV2PoolConfig = {
     dbUrl: string
+    poolName?: CyclotronPoolName
     maxConnections?: number
     idleTimeoutMs?: number
     // Bound how long one query, or the wait for a connection, can take. Unset means no limit.
@@ -51,6 +53,7 @@ export type CyclotronV2JobInit = z.infer<typeof CyclotronV2JobInitSchema>
 export type CyclotronV2IdempotentJobInit = {
     job: CyclotronV2JobInit & { id: string }
     fingerprint: string
+    alsoMatches?: string[]
     reply?: Record<string, unknown>
 }
 
@@ -65,6 +68,9 @@ export type PendingWakeEntry = {
     eventName?: string
     eventUuid?: string
     eventTimestamp?: string
+    // A second matching event, used when the first one is the run's own trigger event. Null when the
+    // matcher looked and found none; absent when the writer never looks.
+    next?: Pick<PendingWakeEntry, 'eventName' | 'eventUuid' | 'eventTimestamp'> | null
 }
 export type PendingWake = Record<string, PendingWakeEntry>
 
@@ -133,7 +139,6 @@ export interface CyclotronV2DequeuedJob {
     defer(options: { scheduledAt: Date; state?: Buffer }): Promise<void>
     cancel(): Promise<void>
     heartbeat(): Promise<void>
-    stillOwned(): Promise<boolean>
     // `cancelRequested: true` means the check-in was refused: a cancel flag landed on this
     // job (CyclotronV2Manager.cancelJobs) before the transaction took its row lock, so
     // nothing was inserted and the job is STILL HELD — the caller must dispose of it
@@ -146,7 +151,12 @@ export interface CyclotronV2DequeuedJob {
     ): Promise<{ newJobIds: string[]; cancelRequested?: boolean }>
 }
 
-export type CyclotronV2ManagerConfig = {
+export type CyclotronV2QueueRoles = {
+    emailQueues: readonly string[]
+    fairDequeueQueues: readonly string[]
+}
+
+export type CyclotronV2ManagerConfig = CyclotronV2QueueRoles & {
     pool: CyclotronV2PoolConfig
     depthLimit?: number
     depthCheckIntervalMs?: number
@@ -265,7 +275,7 @@ export interface CyclotronV2JobProducer {
  */
 export type CyclotronV2BatchLimit = { limit: number; sleepMs?: number }
 
-export type CyclotronV2WorkerConfig = {
+export type CyclotronV2WorkerConfig = Pick<CyclotronV2QueueRoles, 'fairDequeueQueues'> & {
     pool: CyclotronV2PoolConfig
     queueName: string
     batchMaxSize?: number
@@ -274,6 +284,7 @@ export type CyclotronV2WorkerConfig = {
     heartbeatTimeoutMs?: number
     releaseWriteHeartbeatLimitMs?: number
     releaseWriteRetry?: boolean
+    releaseWriteRetryUntilLimitTeams?: string
     includeEmptyBatches?: boolean
     boundedPolls?: boolean
     ownershipReadTimeoutMs?: number

@@ -51,6 +51,8 @@ from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.errors import (
     CORRUPTED_PARQUET_METADATA_MESSAGE,
     INTERNAL_CH_ERROR_USER_MESSAGES,
+    S3_ACCESS_DENIED_MESSAGE,
+    CHQueryErrorS3AccessDenied,
     QueryErrorCategory,
     classify_query_error,
     wrap_clickhouse_query_error,
@@ -102,9 +104,9 @@ SERIALIZED_FIELD_TO_CLICKHOUSE_MAPPING: dict[DatabaseSerializedFieldType, str] =
 
 ExtractErrors = {
     "The AWS Access Key Id you provided does not exist": "The Access Key you provided does not exist",
-    "Access Denied: while reading key:": "Access was denied when reading a file from the bucket. Check that the provided credentials can read objects in this bucket (s3:GetObject), then try again.",
+    "Access Denied: while reading key:": S3_ACCESS_DENIED_MESSAGE,
     # A HEAD request has no response body, so S3's denial reaches ClickHouse without "Access Denied".
-    "Failed to get object info: No response body.. HTTP response code: 403": "Access was denied when reading a file from the bucket. Check that the provided credentials can read objects in this bucket (s3:GetObject), then try again.",
+    "Failed to get object info: No response body.. HTTP response code: 403": S3_ACCESS_DENIED_MESSAGE,
     # Same HEAD-request shape as the 403 above, but for a key that isn't there at all.
     "Failed to get object info: No response body.. HTTP response code: 404": "The provided file doesn't exist in the bucket. Check the files URL pattern, then try again.",
     # DeltaLake-kernel object_store errors (Delta-format tables, e.g. all warehouse_sources synced
@@ -139,6 +141,8 @@ def raw_error_message(err: Exception) -> str:
     the raw attribute is read before any wrapping. chdb runs out of process and `run_chdb_query`
     re-raises its stderr as a RuntimeError, so there the message is just `str(err)`.
     """
+    if isinstance(err, CHQueryErrorS3AccessDenied) and err.raw_message is not None:
+        return err.raw_message
     if isinstance(err, ClickHouseServerException) and err.message is not None:
         return err.message
     return str(err)
@@ -209,7 +213,7 @@ HIDDEN_COLUMNS: frozenset[str] = frozenset({"_dlt_id", "_dlt_load_id", "_ph_debu
 # which already tell a reader when a version held and whether it is a delete. The names mirror the
 # constants in `cdc/batcher.py`, which this module does not import because that pulls in pyarrow.
 HISTORY_HIDDEN_COLUMNS: frozenset[str] = frozenset(
-    {"_ph_cdc_op", "_ph_cdc_seq", "_ph_cdc_timestamp", "_ph_deleted_at", "_ph_history_partition"}
+    {"_ph_cdc_op", "_ph_cdc_seq", "_ph_cdc_change_seq", "_ph_cdc_timestamp", "_ph_deleted_at", "_ph_history_partition"}
 )
 # Set in `options` when the sync registers a table as a schema's history table. Column names cannot
 # tell the two apart, because a source table can have its own `valid_from` and `valid_to` columns.

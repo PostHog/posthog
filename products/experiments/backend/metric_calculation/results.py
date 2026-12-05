@@ -43,7 +43,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from django.db import transaction
-from django.db.models import BooleanField, Case, F, Q, QuerySet, Value, When
+from django.db.models import BooleanField, Case, F, Func, JSONField, Q, QuerySet, Value, When
 from django.db.models.fields.json import KT, KeyTransform
 from django.db.models.functions import Least
 from django.utils import timezone as django_timezone
@@ -156,6 +156,15 @@ class DailyTimeseries:
 
 
 @frozen
+class StoredResponse:
+    """The baseline and variant results of a metric's current stored result, and whether they used the current
+    settings."""
+
+    response: ExperimentQueryResponse
+    configuration_status: str
+
+
+@frozen
 class ResultSummary:
     """The fields of a stored result that describe an experiment's outcome. The rest of the result stays in
     Postgres."""
@@ -167,6 +176,23 @@ class ResultSummary:
     baseline_sum: str | None
     variant_results: tuple[dict[str, Any], ...]
     configuration_status: str = ExperimentResultConfigurationStatus.UNKNOWN
+
+
+@frozen
+class SignificanceHistory:
+    """Since when the stored results of one metric show each variant that the current result shows as significant."""
+
+    # When the data of the current result ends.
+    current_until: datetime
+    # By variant key: since when every result, up to the current one, shows the variant as significant. The time is
+    # the end of the data of the first result in that run. Only the variants that the current result shows as
+    # significant.
+    significant_since: Mapping[str, datetime]
+
+
+# The keys of the variants whose stored `significant` is true. A null means that validation stopped the analysis, so it
+# doesn't count as significant.
+_SIGNIFICANT_VARIANT_KEYS = "$.variant_results[*] ? (@.significant == true).key"
 
 
 @frozen
@@ -348,8 +374,20 @@ class MetricResultStore:
     def current_response(self, calculation_config: MetricCalculationConfig) -> ExperimentQueryResponse | None:
         """The baseline and variant results of the result that `current_outcome` picks, or None when it has none or
         doesn't parse."""
-        stored = self._current_rows({self.experiment_id: calculation_config}).values_list("result", flat=True).first()
-        return parse_stored_response(stored)
+        stored = self.current_stored_response(calculation_config)
+        return stored.response if stored is not None else None
+
+    def current_stored_response(self, calculation_config: MetricCalculationConfig) -> StoredResponse | None:
+        """`current_response` with the provenance of its row, from the same query."""
+        row = self._current_rows({self.experiment_id: calculation_config}).values_list("result", "fingerprint").first()
+        if row is None:
+            return None
+        response = parse_stored_response(row[0])
+        if response is None:
+            return None
+        return StoredResponse(
+            response=response, configuration_status=result_configuration_status(row[1], calculation_config)
+        )
 
     def current_data_until(self, calculation_config: MetricCalculationConfig) -> datetime | None:
         """When the data of the result that `current_outcome` picks ends, as `current_outcomes` defines it, or None when
@@ -357,6 +395,46 @@ class MetricResultStore:
         # F() selects the alias, which values_list can't select by name.
         rows = self._current_rows({self.experiment_id: calculation_config})
         return rows.values_list(F("data_until"), flat=True).first()
+
+    def significance_history(self, calculation_config: MetricCalculationConfig) -> SignificanceHistory | None:
+        """Since when the results of the metric show each variant that the current result shows as significant, or None
+        when it has no current result.
+
+        It reads the rows that `current_outcomes` picks the current result from, in the same order, so the first row is
+        the current result. The daily points and the recalculation runs both count, because the page has shown each of
+        them as the current result. A row whose variant isn't significant ends the run of that variant, and so does a
+        row without a result.
+        """
+        rows = (
+            self._outcome_rows({self.experiment_id: calculation_config})
+            .annotate(
+                until=F("data_until"),
+                significant_variants=Func(
+                    F("result"),
+                    Func(Value(_SIGNIFICANT_VARIANT_KEYS), template="%(expressions)s::jsonpath"),
+                    function="jsonb_path_query_array",
+                    output_field=JSONField(),
+                ),
+            )
+            .values_list("until", "significant_variants")
+        )
+        current_until: datetime | None = None
+        running: set[str] = set()
+        since: dict[str, datetime] = {}
+        # One query for the whole history, because Postgres reads the significant variants of every matching row before
+        # it sorts, so each page of a paged read would read them all again.
+        for until, significant_variants in rows:
+            significant = {key for key in significant_variants or () if isinstance(key, str)}
+            if current_until is None:
+                current_until, running = until, significant
+            running &= significant
+            if not running:
+                break
+            for key in running:
+                since[key] = until
+        if current_until is None:
+            return None
+        return SignificanceHistory(current_until=current_until, significant_since=since)
 
     def previous_completed(
         self, metric_uuid: str, fingerprints: Iterable[str], *, display_key: str | None, before: datetime
@@ -543,7 +621,7 @@ class MetricResultStore:
         team_id = calculation_config.settings.team_id
         with transaction.atomic():
             # Match request_recalculation's lock order; result inserts also take an experiment FK lock.
-            Experiment.objects.select_for_update(no_key=True).filter(id=self.experiment_id, team_id=team_id).exists()
+            Experiment.objects.for_team(team_id).select_for_update(no_key=True).filter(id=self.experiment_id).exists()
             current_status = (
                 ExperimentMetricsRecalculation.objects.select_for_update()
                 .filter(id=recalculation_id, experiment_id=self.experiment_id, team_id=team_id)
@@ -630,6 +708,11 @@ class MetricResultStore:
     @staticmethod
     def _current_rows(config_by_experiment: Mapping[int, MetricCalculationConfig]) -> QuerySet[ExperimentMetricResult]:
         """For each experiment, the row that `current_outcomes` describes."""
+        return MetricResultStore._outcome_rows(config_by_experiment).distinct("experiment_id")
+
+    @staticmethod
+    def _outcome_rows(config_by_experiment: Mapping[int, MetricCalculationConfig]) -> QuerySet[ExperimentMetricResult]:
+        """For each experiment, the rows that `current_outcomes` picks from, the row it picks first."""
         filed_under_config = Q()
         under_current_settings = Q()
         for experiment_id, calculation_config in config_by_experiment.items():
@@ -654,7 +737,6 @@ class MetricResultStore:
                 F("completed_at").desc(nulls_last=True),
                 "-id",
             )
-            .distinct("experiment_id")
         )
 
     @staticmethod
@@ -719,7 +801,7 @@ def previous_completed_metric_result(
     under the current configuration of the experiment when that config gives `calculation_key` in some key version.
     """
     experiment = (
-        Experiment.objects.select_related("team", "feature_flag").filter(id=experiment_id, team_id=team_id).first()
+        Experiment.objects.for_team(team_id).select_related("team", "feature_flag").filter(id=experiment_id).first()
     )
     if experiment is None:
         return None

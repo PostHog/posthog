@@ -1,0 +1,22 @@
+.FunnelLoading__step {
+    flex: 1 1 0%;
+    margin-inline: 0.5rem;
+    border-bottom-right-radius: 0;
+    border-bottom-left-radius: 0;
+}
+
+.FunnelLoading__step--full {
+    height: 100%;
+}
+
+.FunnelLoading__step--3-5 {
+    height: 60%;
+}
+
+.FunnelLoading__step--2-5 {
+    height: 40%;
+}
+
+.FunnelLoading__step--1-4 {
+    height: 25%;
+}

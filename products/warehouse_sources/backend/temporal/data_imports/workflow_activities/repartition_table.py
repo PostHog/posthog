@@ -423,6 +423,7 @@ def _maybe_repartition_table(inputs: RepartitionActivityInputs, logger: Filterin
         schema_name=schema.name,
         sync_type=schema.sync_type,
         pipeline_version=job.pipeline_version,
+        workflow_run_id=activity.info().workflow_run_id if activity.in_activity() else None,
     )
 
     # `resolved_s3_folder_name` is authoritative for the Delta folder, not the row's own name: a row

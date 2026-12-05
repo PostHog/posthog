@@ -108,6 +108,8 @@ interface UseChartInteractionResult<Meta> {
     hoverIndex: number
     hoverPosition: { x: number; y: number } | null
     tooltipCtx: TooltipContext<Meta> | null
+    /** The tooltip context at a data index, as if the cursor sat at `position` in canvas pixels. */
+    buildCtxAt: (index: number, position: { x: number; y: number }) => TooltipContext<Meta> | null
     dragRect: DragRect | null
     handlers: {
         onMouseDown: (e: React.MouseEvent<HTMLDivElement>) => void
@@ -544,5 +546,5 @@ export function useChartInteraction<Meta = unknown>({
         [guardedMouseDown, onMouseMove, onMouseLeave, onClick, onPointerDown, onContextMenu]
     )
 
-    return { hoverIndex, hoverPosition, tooltipCtx, dragRect, handlers }
+    return { hoverIndex, hoverPosition, tooltipCtx, dragRect, handlers, buildCtxAt }
 }

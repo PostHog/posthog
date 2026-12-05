@@ -565,6 +565,7 @@ export function TrendsBarChart({
             {insight.id && (
                 <RequestedAnomalyScoreOverlay
                     insightId={insight.id}
+                    insightProps={insightProps}
                     dateFrom={insightData?.resolved_date_range?.date_from}
                     dateTo={insightData?.resolved_date_range?.date_to}
                     indexedResults={indexedResults}
@@ -579,6 +580,7 @@ export function TrendsBarChart({
                     seriesKey={currentSeriesKey}
                     previousDates={annotationsPreviousDates}
                     previousSeriesKey={previousSeriesKey}
+                    annotationsStyle={trendsFilter?.annotationsStyle}
                 />
             )}
             {context?.chartOverlay}

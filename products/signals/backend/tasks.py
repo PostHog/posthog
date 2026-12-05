@@ -12,6 +12,7 @@ from django.db.models.functions import RowNumber
 from django.utils import timezone
 
 import structlog
+import posthoganalytics
 from celery import Task, shared_task
 from celery.exceptions import SoftTimeLimitExceeded
 from slack_sdk.errors import SlackApiError
@@ -21,6 +22,7 @@ from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.clickhouse.workload import Workload
 from posthog.cloud_utils import get_cached_instance_license
 from posthog.dataclasses import frozen
+from posthog.egress.github.limiter import github_installation_pace_seconds
 from posthog.egress.github.transport import GitHubEgressBudgetExhausted, GitHubRateLimitError
 from posthog.egress.limiter.policies import Priority
 from posthog.event_usage import groups
@@ -67,6 +69,7 @@ from products.signals.backend.models import (
     SignalReportTrackerIssue,
     SignalRepositoryAreaActivity,
     SignalScoutEmission,
+    SignalScoutMessageDelivery,
     SignalScoutRun,
     SignalScratchpad,
     SignalScratchpadRevision,
@@ -81,6 +84,7 @@ from products.signals.backend.rated_usage_tasks import (
     enqueue_signals_rated_usage as enqueue_signals_rated_usage,
     report_signals_rated_usage as report_signals_rated_usage,
 )
+from products.signals.backend.report_auto_close import close_inactive_reports
 from products.signals.backend.report_generation.repo_activity import (
     ACTIVITY_KEEP_WARM_WINDOW,
     rebuild_repository_activity,
@@ -95,6 +99,7 @@ from products.signals.backend.report_note_mentions import (
 from products.signals.backend.reviewer_pr_assignment import deliver_pull_request_assignment
 from products.signals.backend.reviewer_pr_ready import open_pull_request_ready_for_review
 from products.signals.backend.scout_harness.background_bands import refresh_background_bands
+from products.signals.backend.scout_harness.fleet_sweep import run_fleet_sweep
 from products.signals.backend.scout_harness.inactivity import sweep_inactive_scouts
 from products.signals.backend.scout_harness.slack_delivery import (
     DELIVERABLE_REPORT_STATUSES,
@@ -107,7 +112,9 @@ from products.signals.backend.scout_harness.slack_delivery import (
     _slack_integration_for_project,
     clear_latest_scout_report_delivery,
     mark_latest_scout_report_delivery,
+    mark_scout_message_delivery_failed,
     post_scout_emission_to_slack,
+    post_scout_message_to_slack,
     post_scout_report_to_slack,
     slack_api_error_code,
 )
@@ -216,6 +223,76 @@ def refresh_linked_pull_request_state(self: Task, team_id: int, pr_url: str) -> 
         merged_at=details.merged_at,
         merged_by=details.merged_by,
     )
+
+
+def _load_repo_sync_progress(progress_key: str) -> tuple[int, list[dict]]:
+    progress = cache.get(progress_key)
+    if isinstance(progress, tuple) and len(progress) == 2:
+        return progress
+    return 1, []
+
+
+def _fetch_signals_repositories_paced(
+    github: GitHubIntegration, progress_key: str, lease_key: str, lease_token: str
+) -> list[dict]:
+    page, accumulated = _load_repo_sync_progress(progress_key)
+    while True:
+        github._wait_for_budget()
+        cache.set(lease_key, lease_token, timeout=300)
+        try:
+            repos, has_more = github.list_repositories(page=page, per_page=100, priority=Priority.BATCH)
+        except (GitHubEgressBudgetExhausted, GitHubRateLimitError):
+            if accumulated:
+                cache.set(progress_key, (page, accumulated), timeout=3600)
+            raise
+        accumulated.extend(repos)
+        if not has_more or not repos:
+            cache.delete(progress_key)
+            return accumulated
+        page += 1
+
+
+def _sync_signals_repository_cache_paced(github: GitHubIntegration, integration_id: int) -> None:
+    lease_key = f"signals:github-repo-sync-lease:{integration_id}"
+    lease_token = f"{time.monotonic_ns()}"
+    if not cache.add(lease_key, lease_token, timeout=300):
+        return
+    try:
+        if not github.repository_cache_is_stale():
+            return
+        cached_repositories = github._get_stored_repository_list()
+        accumulated = _fetch_signals_repositories_paced(
+            github, f"signals:github-repo-sync-progress:{integration_id}", lease_key, lease_token
+        )
+        github._store_repository_cache(accumulated if accumulated != cached_repositories else None, timezone.now())
+    finally:
+        if cache.get(lease_key) == lease_token:
+            cache.delete(lease_key)
+
+
+@shared_task(
+    bind=True,
+    ignore_result=True,
+    queue=CeleryQueue.LONG_RUNNING.value,
+    autoretry_for=(GitHubIntegrationError, OperationalError),
+    retry_backoff=True,
+    max_retries=5,
+)
+@with_team_scope()
+def refresh_signals_github_repository_cache(self: Task, team_id: int, integration_id: int) -> None:
+    from posthog.integrations import IntegrationManager  # noqa: PLC0415
+
+    integration = IntegrationManager.github.oauth.get_many(team_id, [integration_id]).get(integration_id)
+    if integration is None:
+        return
+    github = GitHubIntegration(integration, source="signals_pr_browser", priority=Priority.BATCH)
+    try:
+        _sync_signals_repository_cache_paced(github, integration_id)
+    except GitHubRateLimitError as error:
+        raise self.retry(exc=error, countdown=max(error.retry_after or 0, 60))
+    except GitHubEgressBudgetExhausted as error:
+        delay = github_installation_pace_seconds(error.scope, priority=Priority.BATCH) if error.scope else 0
+        raise self.retry(exc=error, countdown=max(int(delay), 60))
 
 
 @shared_task(
@@ -410,6 +487,51 @@ def close_dismissed_report_pr(
         )
 
 
+# Lets a retry find the comment an earlier attempt left, so a pull request is not told twice.
+_INACTIVE_CLOSE_COMMENT_MARKER = "<!-- signals-inactive-close -->"
+
+
+@shared_task(
+    name="products.signals.backend.tasks.close_inactive_report_pr",
+    bind=True,
+    ignore_result=True,
+    max_retries=5,
+)
+@with_team_scope()
+def close_inactive_report_pr(self: Task, report_id: str, team_id: int) -> None:
+    """Close the pull requests of a report that the inactivity sweep dismissed.
+
+    Nobody waits on these closes and one run can queue many of them, so they use the batch lane
+    and retry. A close that fails once would otherwise stay open, because the sweep never selects
+    a dismissed report again.
+    """
+
+    def still_dismissed() -> bool:
+        return SignalReport.objects.filter(
+            team_id=team_id, id=report_id, status=SignalReport.Status.SUPPRESSED
+        ).exists()
+
+    if not still_dismissed():
+        return
+    try:
+        closed = close_implementation_pr_for_report(
+            team_id,
+            report_id,
+            reason="inactive",
+            comment_marker=_INACTIVE_CLOSE_COMMENT_MARKER,
+            before_close=still_dismissed,
+            priority=Priority.BATCH,
+            require_all=True,
+        )
+    except GitHubRateLimitError as error:
+        raise self.retry(exc=error, countdown=max(error.retry_after or 0, 60))
+    except GitHubEgressBudgetExhausted as error:
+        delay = github_installation_pace_seconds(error.scope, priority=Priority.BATCH) if error.scope else 0
+        raise self.retry(exc=error, countdown=max(int(delay), 60))
+    if not closed:
+        raise self.retry(countdown=min(60 * (2**self.request.retries), 900))
+
+
 @shared_task(
     name="products.signals.backend.tasks.close_report_tracker_issue",
     ignore_result=True,
@@ -459,6 +581,12 @@ def sweep_stuck_research_reports() -> None:
     )
 
     recover_stuck_research_reports()
+
+
+@shared_task(ignore_result=True, soft_time_limit=270, time_limit=300)
+@skip_team_scope_audit
+def sweep_inactive_reports() -> None:
+    close_inactive_reports(deadline=time.monotonic() + 240)
 
 
 @shared_task(
@@ -768,10 +896,29 @@ def deliver_scout_slack_output(
                 edit_note=edit_note,
                 thread_reports=thread_reports,
             )
+        elif output_type == "message":
+            delivery = (
+                SignalScoutMessageDelivery.all_teams.select_related(
+                    "message__run__team", "message__run__scout_config", "message__report"
+                )
+                .filter(id=output_id, team_id=team_id, message__run_id=run_id)
+                .first()
+            )
+            if delivery is None:
+                logger.warning("signals_scout.slack_delivery_output_missing", **context)
+                return
+            post_scout_message_to_slack(
+                delivery,
+                delivery_id=delivery_id,
+                integration_id=integration_id,
+                channel=channel,
+            )
         else:
             logger.warning("signals_scout.slack_delivery_output_type_invalid", **context)
             return
     except ScoutSlackPermanentDeliveryError as exc:
+        if output_type == "message":
+            mark_scout_message_delivery_failed(team_id=team_id, delivery_id=output_id, error_code=exc.error_code)
         capture_exception(exc, {**context, "error_code": exc.error_code})
         logger.warning(
             "signals_scout.slack_delivery_permanent_failure",
@@ -791,6 +938,12 @@ def deliver_scout_slack_output(
             )
             raise self.retry(exc=exc, countdown=countdown)
 
+        if output_type == "message":
+            mark_scout_message_delivery_failed(
+                team_id=team_id,
+                delivery_id=output_id,
+                error_code=(slack_api_error_code(exc) if isinstance(exc, SlackApiError) else None) or "exhausted",
+            )
         capture_exception(
             exc,
             {
@@ -1370,6 +1523,37 @@ def refresh_signal_scout_background_bands() -> None:
     """
     outcome = refresh_background_bands()
     logger.info("signals_scout background bands refreshed", written=outcome.written, removed=outcome.removed)
+
+
+@shared_task(
+    name="products.signals.backend.tasks.sweep_signal_scout_fleet",
+    ignore_result=True,
+    max_retries=0,
+    soft_time_limit=270,
+    time_limit=300,
+)
+@skip_team_scope_audit
+def sweep_signal_scout_fleet() -> None:
+    """Every 10 minutes: sync the canonical scout fleet to wildcard projects after the fleet changes.
+
+    Runs here rather than on the coordinator tick, which skips this work for wildcard projects to
+    keep dispatch cheap. See `scout_harness/fleet_sweep.py`.
+    """
+    try:
+        outcome = run_fleet_sweep()
+    finally:
+        # Each sync captures `signals_scout_fleet_synced` through the global client, and a recycled
+        # worker child exits without flushing that client's queue.
+        posthoganalytics.flush()
+    if outcome.status in ("disabled", "not_wildcard", "up_to_date"):
+        return
+    logger.info(
+        "signals_scout fleet sweep ran",
+        status=outcome.status,
+        synced=outcome.synced,
+        failed=outcome.failed,
+        remaining=outcome.remaining,
+    )
 
 
 @shared_task(

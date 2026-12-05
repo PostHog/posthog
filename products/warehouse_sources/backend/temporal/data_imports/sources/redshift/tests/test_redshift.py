@@ -15,6 +15,7 @@ from sshtunnel import BaseSSHTunnelForwarderError
 
 from posthog.psycopg_helpers import HOST_RESOLUTION_TIMEOUT_ERROR, TEMPORARY_HOST_RESOLUTION_ERROR
 
+from products.warehouse_sources.backend.models.ssh_tunnel import SSHGatewayClosedBeforeBannerError
 from products.warehouse_sources.backend.temporal.data_imports.external_data_job import Any_Source_Errors
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arrow_utils import (
     TemporaryFileSizeExceedsLimitException,
@@ -1005,6 +1006,17 @@ class TestRedshiftSourceNonRetryableErrors:
         is_non_retryable = any(pattern in error_msg for pattern in non_retryable.keys())
         assert is_non_retryable
 
+    def test_ssl_exchange_error_response_is_non_retryable(self):
+        # The endpoint answers libpq's SSL request with an error, so every attempt fails the same
+        # way. Schema discovery must skip it rather than retry and report each attempt.
+        error_msg = (
+            'connection failed: connection to server at "10.0.0.1", port 5439 failed: '
+            "server sent an error response during SSL exchange"
+        )
+        source = RedshiftSource()
+        assert error_message_matches(error_msg, {**Any_Source_Errors, **source.get_non_retryable_errors()})
+        assert not error_message_matches(error_msg, source.get_retryable_errors())
+
     @pytest.mark.parametrize(
         "error_msg",
         [
@@ -1057,8 +1069,13 @@ class TestRedshiftValidateCredentials:
                 "terminated abnormally\n\tbefore or while processing the request.",
                 "bastion can reach the cluster",
             ),
+            (
+                'connection failed: connection to server at "10.0.0.1", port 5439 failed: '
+                "server sent an error response during SSL exchange",
+                "not at a proxy or load balancer",
+            ),
         ],
-        ids=["ssl_unsupported", "ssh_forward_closed"],
+        ids=["ssl_unsupported", "ssh_forward_closed", "ssl_exchange_error_response"],
     )
     def test_known_connect_failures_return_friendly_error_without_capturing(self, mocker, raw_error, expected_fragment):
         config = _make_config()
@@ -1100,25 +1117,28 @@ class TestRedshiftValidateCredentials:
         assert error is not None and expected_fragment in error
         capture.assert_not_called()
 
-    def test_ssh_gateway_session_error_maps_to_actionable_message(self, mocker):
-        # sshtunnel's raw "Could not establish session to SSH gateway" is meaningless to the user;
-        # it must be replaced with concrete guidance rather than surfaced verbatim.
+    @pytest.mark.parametrize(
+        ("err", "expected_fragments"),
+        [
+            # sshtunnel's raw "Could not establish session to SSH gateway" is meaningless to the user;
+            # it must be replaced with concrete guidance rather than surfaced verbatim.
+            (BaseSSHTunnelForwarderError("Could not establish session to SSH gateway"), ("SSH tunnel", "firewall")),
+            (SSHGatewayClosedBeforeBannerError(), ("IP addresses", "MaxStartups")),
+        ],
+    )
+    def test_ssh_gateway_session_error_maps_to_actionable_message(self, mocker, err, expected_fragments):
         config = _make_config()
         source = RedshiftSource()
         mocker.patch.object(source, "ssh_tunnel_is_valid", return_value=(True, None))
         mocker.patch.object(source, "is_database_host_valid", return_value=(True, None))
-        mocker.patch.object(
-            source,
-            "get_schemas",
-            side_effect=BaseSSHTunnelForwarderError("Could not establish session to SSH gateway"),
-        )
+        mocker.patch.object(source, "get_schemas", side_effect=err)
 
         ok, error = source.validate_credentials(config, team_id=1)
 
         assert ok is False
         assert error is not None
         assert "Could not establish session to SSH gateway" not in error
-        assert "SSH tunnel" in error and "firewall" in error
+        assert all(fragment in error for fragment in expected_fragments)
 
 
 class TestRedshiftSourceForPipeline:

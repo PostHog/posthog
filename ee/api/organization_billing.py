@@ -31,7 +31,7 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.streaming import streaming_response
 from posthog.cloud_utils import get_cached_instance_license
 from posthog.models import Organization, OrganizationIntegration, Team, User
-from posthog.permissions import OrganizationMemberPermissions, PostHogFeatureFlagPermission
+from posthog.permissions import OrganizationMemberPermissions
 from posthog.rate_limit import BillingReadBurstRateThrottle, BillingReadSustainedRateThrottle
 from posthog.utils import get_trusted_client_ip
 
@@ -56,13 +56,7 @@ from ee.billing.exports import (
     _take_export_stream_slot,
     exportable_team_ids,
 )
-from ee.billing.grants import (
-    ORGANIZATION_BILLING_API_FLAG,
-    BillingEntitlement,
-    EffectiveBillingGrants,
-    effective_billing_grants,
-    visible_team_ids,
-)
+from ee.billing.grants import BillingEntitlement, EffectiveBillingGrants, effective_billing_grants, visible_team_ids
 
 BILLING_ACCESS_DENIED = "You do not have access to Billing for this organization."
 
@@ -128,6 +122,33 @@ def _billing_period(period: Optional[dict[str, Any]]) -> Optional[dict[str, Any]
         "current_period_start": _iso(period.get("current_period_start")),
         "current_period_end": _iso(period.get("current_period_end")),
         "interval": period.get("interval"),
+    }
+
+
+def _usage_status(organization: Organization, data: dict[str, Any]) -> dict[str, Any]:
+    """Usage as any member may see it. Per product and add-on: whether usage is over or approaching
+    the limit, and whether PostHog limits the resource now. Billing's status carries the first two,
+    and the organization's own usage record carries the quota dates. Each item keeps the fields
+    billing sent, so the organization route keeps the limit and the project routes do not. The
+    counts themselves are on `usage` and need usage read access."""
+    organization_usage = organization.usage or {}
+
+    def with_quota_state(item: dict[str, Any]) -> dict[str, Any]:
+        own = organization_usage.get(item.get("usage_key") or "")
+        own = own if isinstance(own, dict) else {}
+        return {
+            **item,
+            "quota_limited_until": _iso(own.get("quota_limited_until")),
+            "quota_limiting_suspended_until": _iso(own.get("quota_limiting_suspended_until")),
+        }
+
+    return {
+        "billing_period": _billing_period(data.get("billing_period")),
+        "usage_reported_through": data.get("usage_reported_through"),
+        "products": [
+            {**with_quota_state(product), "addons": [with_quota_state(a) for a in product.get("addons", [])]}
+            for product in data.get("products", [])
+        ],
     }
 
 
@@ -345,15 +366,30 @@ class ProductUsageSerializer(UsageItemSerializer):
     addons = UsageItemSerializer(many=True)
 
 
-class UsageStatusItemSerializer(serializers.Serializer):
+class ProjectUsageStatusItemSerializer(serializers.Serializer):
+    """A usage status item as the project routes serve it, without the limit."""
+
     kind = serializers.ChoiceField(choices=CatalogKind.choices)
     key = serializers.CharField()
     usage_key = serializers.CharField(allow_null=True)
-    usage_limit = serializers.IntegerField(allow_null=True)
     has_exceeded_limit = serializers.BooleanField()
     approaching_limit = serializers.BooleanField()
     quota_limited_until = serializers.DateTimeField(allow_null=True)
     quota_limiting_suspended_until = serializers.DateTimeField(allow_null=True)
+
+
+class ProjectProductUsageStatusSerializer(ProjectUsageStatusItemSerializer):
+    addons = ProjectUsageStatusItemSerializer(many=True)
+
+
+class ProjectBillingUsageStatusSerializer(serializers.Serializer):
+    billing_period = BillingPeriodSerializer(allow_null=True)
+    usage_reported_through = serializers.DateField(allow_null=True)
+    products = ProjectProductUsageStatusSerializer(many=True)
+
+
+class UsageStatusItemSerializer(ProjectUsageStatusItemSerializer):
+    usage_limit = serializers.IntegerField(allow_null=True)
 
 
 class ProductUsageStatusSerializer(UsageStatusItemSerializer):
@@ -586,20 +622,12 @@ class BillingInvoiceListParamsSerializer(serializers.Serializer):
     cursor = serializers.CharField(required=False, help_text="The cursor from a previous page.")
 
 
-BETA_NOTICE = (
-    "In beta: the organization billing API is behind the organization-billing-api feature flag and answers 403 "
-    "without it, so ask support for access. Its shapes may change while it is in beta."
-)
-
-
 class BillingReadViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
-    """What the organization and project billing routes share. That is the flag, the throttles, the
-    grants in billing's token, the project scoping, and the series and export reads."""
+    """What the organization and project billing routes share. That is the throttles, the grants in
+    billing's token, the project scoping, and the series and export reads."""
 
     scope_object = "billing"
     scope_object_write_actions: list[str] = []
-    # Nothing here answers until the flag is on for the caller's organization.
-    posthog_feature_flag = ORGANIZATION_BILLING_API_FLAG
     throttle_classes = [BillingReadBurstRateThrottle, BillingReadSustainedRateThrottle]
     # Opt into the generated schema. The MCP scaffolding and generated clients read it from there.
     force_include_in_api_docs = True
@@ -816,6 +844,18 @@ class BillingReadViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             return request.build_absolute_uri(f"{request.path}?{params.urlencode()}")
         return self._cursor_url(request, cursor)
 
+    def _features(self, request: Request) -> Response:
+        organization = self.organization
+        grants = self._grants(request, organization)
+        data = self._manager().get_organization_features(organization, grants)
+        return Response({"available_product_features": data.get("available_product_features", [])})
+
+    def _products_summary(self, request: Request) -> Response:
+        organization = self.organization
+        grants = self._grants(request, organization)
+        data = self._manager().get_organization_products_summary(organization, grants)
+        return Response({"results": data.get("products", [])})
+
 
 @extend_schema(extensions={"x-product": "billing"})
 class OrganizationBillingViewSet(BillingReadViewSet):
@@ -845,14 +885,13 @@ class OrganizationBillingViewSet(BillingReadViewSet):
         "limits",
         "projects",
     ]
-    permission_classes = [permissions.IsAuthenticated, OrganizationMemberPermissions, PostHogFeatureFlagPermission]
+    permission_classes = [permissions.IsAuthenticated, OrganizationMemberPermissions]
     # The project billing routes share these paths' suffixes, but they read one project, not the organization.
     schema_org_paths_are_not_duplicates = True
 
     @extend_schema(
         operation_id="billing_subscription_retrieve",
         summary="Get the organization's subscription",
-        description=BETA_NOTICE,
         responses={200: OpenApiResponse(response=BillingSubscriptionSerializer)},
     )
     @action(methods=["GET"], detail=False, url_path="subscription")
@@ -886,7 +925,7 @@ class OrganizationBillingViewSet(BillingReadViewSet):
             "amount_off_expires_at": _iso(data.get("amount_off_expires_at")),
             "startup_program_label": data.get("startup_program_label"),
             "startup_program_label_previous": data.get("startup_program_label_previous"),
-            "billing_portal_url": f"{settings.SITE_URL}/api/billing/portal",
+            "billing_portal_url": f"{settings.SITE_URL}/api/organizations/{organization.id}/billing/portal",
             "license": {"plan": license.plan if license else None},
             "billing_managed_by_partner": billing_managed_by_partner(organization),
         }
@@ -902,33 +941,24 @@ class OrganizationBillingViewSet(BillingReadViewSet):
     @extend_schema(
         operation_id="billing_features_retrieve",
         summary="Get the features the organization's plans include",
-        description=BETA_NOTICE,
         responses={200: OpenApiResponse(response=BillingFeaturesSerializer)},
     )
     @action(methods=["GET"], detail=False, url_path="features")
     def features(self, request: Request, *args: Any, **kwargs: Any) -> Response:
-        organization = self.organization
-        grants = self._grants(request, organization)
-        data = self._manager().get_organization_features(organization, grants)
-        return Response({"available_product_features": data.get("available_product_features", [])})
+        return self._features(request)
 
     @extend_schema(
         operation_id="billing_products_summary_retrieve",
         summary="Get every product in summary",
-        description=BETA_NOTICE,
         responses={200: OpenApiResponse(response=BillingProductsSummarySerializer)},
     )
     @action(methods=["GET"], detail=False, url_path="products/summary")
     def summary(self, request: Request, *args: Any, **kwargs: Any) -> Response:
-        organization = self.organization
-        grants = self._grants(request, organization)
-        data = self._manager().get_organization_products_summary(organization, grants)
-        return Response({"results": data.get("products", [])})
+        return self._products_summary(request)
 
     @extend_schema(
         operation_id="billing_products_list",
         summary="List the organization's products",
-        description=BETA_NOTICE,
         parameters=[INCLUDE_PLANS],
         responses={200: OpenApiResponse(response=BillingProductsSerializer)},
     )
@@ -944,7 +974,6 @@ class OrganizationBillingViewSet(BillingReadViewSet):
     @extend_schema(
         operation_id="billing_products_retrieve",
         summary="Get one product",
-        description=BETA_NOTICE,
         parameters=[
             OpenApiParameter("product_key", str, OpenApiParameter.PATH, description="The product's key."),
             INCLUDE_PLANS,
@@ -965,7 +994,6 @@ class OrganizationBillingViewSet(BillingReadViewSet):
     @extend_schema(
         operation_id="billing_spend_summary_retrieve",
         summary="Get spend so far this billing period",
-        description=BETA_NOTICE,
         responses={200: OpenApiResponse(response=BillingSpendSummarySerializer)},
     )
     @action(methods=["GET"], detail=False, url_path="spend")
@@ -979,7 +1007,6 @@ class OrganizationBillingViewSet(BillingReadViewSet):
     @extend_schema(
         operation_id="billing_forecast_retrieve",
         summary="Get the forecast for the rest of the billing period",
-        description=BETA_NOTICE,
         responses={200: OpenApiResponse(response=BillingForecastSerializer)},
     )
     @action(methods=["GET"], detail=False, url_path="forecast")
@@ -999,7 +1026,6 @@ class OrganizationBillingViewSet(BillingReadViewSet):
     @extend_schema(
         operation_id="billing_usage_timeseries_retrieve",
         summary="Usage over time",
-        description=BETA_NOTICE,
         parameters=[OrganizationUsageTimeseriesRequestSerializer],
         responses={200: OpenApiResponse(response=PaginatedBillingTimeSeriesPointListSerializer)},
     )
@@ -1010,7 +1036,6 @@ class OrganizationBillingViewSet(BillingReadViewSet):
     @extend_schema(
         operation_id="billing_spend_timeseries_retrieve",
         summary="Spend over time",
-        description=BETA_NOTICE,
         parameters=[OrganizationTimeseriesRequestSerializer],
         responses={200: OpenApiResponse(response=PaginatedBillingSpendTimeSeriesListSerializer)},
     )
@@ -1021,7 +1046,6 @@ class OrganizationBillingViewSet(BillingReadViewSet):
     @extend_schema(
         operation_id="billing_usage_export_download",
         summary="Export usage as CSV",
-        description=BETA_NOTICE,
         parameters=[OrganizationUsageExportRequestSerializer],
         responses={(200, "text/csv"): OpenApiResponse(response=bytes)},
     )
@@ -1038,7 +1062,6 @@ class OrganizationBillingViewSet(BillingReadViewSet):
     @extend_schema(
         operation_id="billing_spend_export_download",
         summary="Export spend as CSV",
-        description=BETA_NOTICE,
         parameters=[OrganizationExportRequestSerializer],
         responses={(200, "text/csv"): OpenApiResponse(response=bytes)},
     )
@@ -1055,7 +1078,6 @@ class OrganizationBillingViewSet(BillingReadViewSet):
     @extend_schema(
         operation_id="billing_invoices_list",
         summary="List the organization's invoices",
-        description=BETA_NOTICE,
         parameters=[BillingInvoiceListParamsSerializer],
         responses={200: OpenApiResponse(response=BillingInvoicesSerializer)},
     )
@@ -1089,7 +1111,6 @@ class OrganizationBillingViewSet(BillingReadViewSet):
         operation_id="billing_invoices_content_retrieve",
         parameters=[OpenApiParameter("invoice_id", str, OpenApiParameter.PATH, description="The invoice's id.")],
         summary="Download an invoice as PDF",
-        description=BETA_NOTICE,
         responses={(200, "application/pdf"): OpenApiResponse(response=bytes)},
     )
     @action(methods=["GET"], detail=False, url_path=r"invoices/(?P<invoice_id>[^/.]+)/content")
@@ -1116,7 +1137,6 @@ class OrganizationBillingViewSet(BillingReadViewSet):
         operation_id="billing_project_list",
         summary="List the projects with usage",
         description=(
-            f"{BETA_NOTICE} "
             "Every project the organization has reported usage for, deleted ones included, so a caller knows "
             "which ids a project breakdown or a team_ids filter can name. Below full billing access the list is "
             "the projects the caller can see."
@@ -1146,7 +1166,6 @@ class OrganizationBillingViewSet(BillingReadViewSet):
     @extend_schema(
         operation_id="billing_limits_retrieve",
         summary="Get the organization's spend limits",
-        description=BETA_NOTICE,
         responses={200: OpenApiResponse(response=BillingLimitsSerializer)},
     )
     @action(methods=["GET"], detail=False, url_path="limits")
@@ -1159,7 +1178,6 @@ class OrganizationBillingViewSet(BillingReadViewSet):
     @extend_schema(
         operation_id="billing_usage_summary_retrieve",
         summary="Get usage so far this billing period",
-        description=BETA_NOTICE,
         responses={200: OpenApiResponse(response=BillingUsageSummarySerializer)},
     )
     @action(methods=["GET"], detail=False, url_path="usage")
@@ -1195,35 +1213,12 @@ class OrganizationBillingViewSet(BillingReadViewSet):
     @extend_schema(
         operation_id="billing_usage_status_retrieve",
         summary="Get usage against limits, without the counts",
-        description=BETA_NOTICE,
         responses={200: OpenApiResponse(response=BillingUsageStatusSerializer)},
     )
     @action(methods=["GET"], detail=False, url_path="usage/status")
     def usage_status(self, request: Request, *args: Any, **kwargs: Any) -> Response:
-        """What any member may know about usage: per product and add-on, the limit in effect,
-        whether usage is over or approaching it, and whether the resource is being limited right
-        now. The counts themselves are on `usage` and need usage read access."""
         organization = self.organization
         grants = self._grants(request, organization)
-        data = self._manager().get_organization_usage_status(organization, grants)
-        organization_usage = organization.usage or {}
-
-        def with_quota_state(item: dict[str, Any]) -> dict[str, Any]:
-            own = organization_usage.get(item.get("usage_key") or "")
-            own = own if isinstance(own, dict) else {}
-            return {
-                **item,
-                "quota_limited_until": _iso(own.get("quota_limited_until")),
-                "quota_limiting_suspended_until": _iso(own.get("quota_limiting_suspended_until")),
-            }
-
         return Response(
-            {
-                "billing_period": _billing_period(data.get("billing_period")),
-                "usage_reported_through": data.get("usage_reported_through"),
-                "products": [
-                    {**with_quota_state(product), "addons": [with_quota_state(a) for a in product.get("addons", [])]}
-                    for product in data.get("products", [])
-                ],
-            }
+            _usage_status(organization, self._manager().get_organization_usage_status(organization, grants))
         )
