@@ -338,6 +338,8 @@ rules:
                               |MessageRecipientPreference
                               |MessageSuppression
                               |MessageTemplate
+                              |MessagingFailureDigestEntry
+                              |MessagingNoticeEpisode
                               |MembershipCleanupCandidate
                               |MembershipCleanupScan
                               |Metric
@@ -907,6 +909,8 @@ rules:
                         |MessageRecipientPreference
                         |MessageSuppression
                         |MessageTemplate
+                        |MessagingFailureDigestEntry
+                        |MessagingNoticeEpisode
                         |MembershipCleanupCandidate
                         |MembershipCleanupScan
                         |Metric
