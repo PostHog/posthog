@@ -526,7 +526,11 @@ describe('sqlEditorLogic', () => {
             expect(logic.values.editingView?.query?.query).toBe(MOCK_VIEW.query.query)
         })
 
-        it.each([false, true])('refreshes a discarded draft without overwriting new edits (%s)', async (editAgain) => {
+        it.each([
+            ['no change', false, false],
+            ['equivalent variables sync', false, true],
+            ['new edit', true, false],
+        ])('refreshes a discarded draft without overwriting new edits (%s)', async (_, editAgain, syncVariables) => {
             mountEditor()
             await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), { open_view: MOCK_VIEW.id }))
                 .toDispatchActions(['createTab', 'setQueryInput'])
@@ -546,6 +550,13 @@ describe('sqlEditorLogic', () => {
                 expect(logic.values.queryInput).toEqual(MOCK_VIEW.query.query)
                 if (editAgain) {
                     logic.actions.setQueryInput('SELECT new_edit')
+                }
+                if (syncVariables) {
+                    logic.actions.setSelectedVariables([])
+                    logic.actions.setSourceQuery({
+                        ...logic.values.sourceQuery,
+                        source: { ...logic.values.sourceQuery.source, variables: {} },
+                    })
                 }
             })
                 .toFinishAllListeners()
