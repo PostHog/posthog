@@ -8,6 +8,7 @@ from django.test import SimpleTestCase, override_settings
 
 from parameterized import parameterized
 
+from posthog.models.utils import UUIDT
 from posthog.plugins.plugin_server_api import (
     WORKFLOWS_MANUAL_RUN_JWT_PURPOSE,
     WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_PURPOSE,
@@ -154,6 +155,7 @@ def _start_server_that_closes_a_connection_when_its_next_request_arrives(receive
 class TestCdpApiConnections(SimpleTestCase):
     def test_a_call_never_goes_out_on_a_connection_cdp_api_is_closing(self):
         received: list[str] = []
+        function_id = UUIDT()
         server = _start_server_that_closes_a_connection_when_its_next_request_arrives(received)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -166,17 +168,17 @@ class TestCdpApiConnections(SimpleTestCase):
 
         with patch("posthog.plugins.plugin_server_api.CDP_API_URL", f"http://127.0.0.1:{server.server_port}"):
             statuses = [
-                get_hog_function_status(7, "function-1").status_code,
+                get_hog_function_status(7, function_id).status_code,
                 send_accepted_transactional_email(7, "flow-1", send).status_code,
-                get_hog_function_status(7, "function-1").status_code,
+                get_hog_function_status(7, function_id).status_code,
             ]
 
         self.assertEqual(statuses, [200, 202, 200])
         self.assertEqual(
             received,
             [
-                "GET /api/projects/7/hog_functions/function-1/status",
+                f"GET /api/projects/7/hog_functions/{function_id}/status",
                 "POST /api/projects/7/hog_flows/flow-1/transactional_email/send",
-                "GET /api/projects/7/hog_functions/function-1/status",
+                f"GET /api/projects/7/hog_functions/{function_id}/status",
             ],
         )
