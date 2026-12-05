@@ -17,7 +17,6 @@ from products.notifications.backend.cache import invalidate_unread_count_for_use
 from products.notifications.backend.facade.contracts import NotificationData
 from products.notifications.backend.facade.enums import (
     RESOURCE_EDITED_EVENT_TYPE,
-    DeliveryPolicy,
     NotificationOnlyResourceType,
     NotificationType,
     TargetType,
@@ -65,10 +64,9 @@ def _filter_by_user_preferences(
     user_ids: list[int],
     notification_type: NotificationType,
     team_id: int | None,
-    delivery_policy: DeliveryPolicy,
 ) -> list[int]:
     # Per-team preferences only apply to team-level notifications; org-level dispatch has no team key to gate on.
-    if not user_ids or team_id is None or delivery_policy == DeliveryPolicy.MANDATORY:
+    if not user_ids or team_id is None:
         return user_ids
     rows = User.objects.filter(id__in=user_ids).values_list("id", "partial_notification_settings")
     type_key = notification_type.value
@@ -244,7 +242,6 @@ def create_notification(data: NotificationData) -> NotificationEvent | None:
         resolved_user_ids,
         notification_type=data.notification_type,
         team_id=data.team_id,
-        delivery_policy=data.delivery_policy,
     )
 
     if not resolved_user_ids:

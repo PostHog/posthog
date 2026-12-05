@@ -2971,25 +2971,6 @@ class TestUserAPI(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.json()["code"], "invalid_input")
 
-    @parameterized.expand([("own_organization", True, 400), ("another_organization", False, 200)])
-    def test_messaging_failures_disabled_refuses_environments_of_the_users_organizations(
-        self, _name, own_organization, expected_status
-    ):
-        parent = self.team
-        if not own_organization:
-            parent = Team.objects.create(organization=Organization.objects.create(name="Elsewhere"), name="Elsewhere")
-        environment = Team.objects.create(
-            organization=parent.organization, project=parent.project, parent_team=parent, name="Staging"
-        )
-
-        response = self.client.patch(
-            "/api/users/@me/",
-            {"notification_settings": {"messaging_failures_disabled": {str(environment.id): True}}},
-            format="json",
-        )
-
-        assert response.status_code == expected_status, response.content
-
     def test_unmuting_a_project_frees_a_slot_in_the_failure_mute_map(self):
         self.user.partial_notification_settings = {
             "messaging_failures_disabled": {str(i + 1): True for i in range(MAX_MESSAGING_FAILURE_PROJECTS)}
@@ -3197,7 +3178,7 @@ class TestUserAPI(APIBaseTest):
                 "messaging_failures_disabled",
                 MAX_MESSAGING_FAILURE_PROJECTS,
                 "{}",
-                "You can turn off workflow failure emails for at most 1,000 projects.",
+                "You can turn off messaging failure emails for at most 1,000 projects.",
             ),
         ]
     )

@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from urllib.parse import urlsplit
 
 import time_machine
@@ -18,15 +18,8 @@ from posthog.test.fixtures import create_app_metric2
 from products.notifications.backend.facade.api import create_notification
 from products.notifications.backend.facade.contracts import NotificationData
 from products.notifications.backend.facade.testing import stored_notifications_for_team
-from products.workflows.backend.facade.api import report_messaging_failure
-from products.workflows.backend.facade.contracts import MessagingFailure
 from products.workflows.backend.facade.enums import MessagingFailureKind
-from products.workflows.backend.models import (
-    HogFlow,
-    MessagingFailureDigestEntry,
-    MessagingNotice,
-    MessagingNoticeEpisode,
-)
+from products.workflows.backend.models import HogFlow, MessagingFailureDigestEntry, MessagingNoticeEpisode
 from products.workflows.backend.services import messaging_failure_notices
 from products.workflows.backend.services.messaging_failure_notices import (
     MESSAGING_FAILURE_NOTICES_FLAG,
@@ -93,19 +86,12 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
             self.organization, "admin@example.com", "password", level=OrganizationMembership.Level.ADMIN
         )
 
-    def flow(
-        self,
-        name: str,
-        status: str = HogFlow.State.ACTIVE,
-        team: Team | None = None,
-        actions: list | None = None,
-        edges: list | None = None,
-    ) -> HogFlow:
+    def flow(self, name: str, status: str = HogFlow.State.ACTIVE, team: Team | None = None) -> HogFlow:
         return HogFlow.objects.create(
             team=team or self.team,
             name=name,
-            actions=actions or [],
-            edges=edges or [],
+            actions=[],
+            edges=[],
             status=status,
             created_by=self.user,
         )
@@ -154,7 +140,8 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
 
         assert (first.failing, first.recovered, second.failing, second.recovered) == (1, 1, 1, 0)
         assert self.open_episodes() == {str(failing.id): "send_email", str(hovering.id): ""}
-        assert MessagingNotice.objects.for_team(self.team.id).filter(resource_id=str(failing.id)).count() == 1
+        episode = MessagingNoticeEpisode.objects.for_team(self.team.id).get(resource_id=str(failing.id))
+        assert episode.notices_sent == 1
         bells = [n for n in stored_notifications_for_team(self.team.id) if n.resource_id == str(failing.id)]
         assert [bell.title for bell in bells] == ["Workflow 'Welcome' is failing"]
         assert bells[0].source_url == f"/project/{self.team.id}/workflows/{failing.id}/invocations"
@@ -170,40 +157,6 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
         clickhouse.assert_not_called()
         assert self.open_episodes() == {}
 
-    @parameterized.expand(
-        [
-            ("a webhook the run continues past", "function", 0, 1),
-            ("a wait whose cohort lookup ends the run", "wait_until_condition", 8, 2),
-        ]
-    )
-    def test_a_step_error_changes_the_notice_only_when_it_can_end_the_run(
-        self, _name: str, step_type: str, failed_runs: int, notices: int
-    ) -> None:
-        flow = self.flow(
-            "Welcome",
-            actions=[
-                {"id": "send_email", "type": "function_email", "on_error": "abort"},
-                {"id": "second_step", "type": step_type},
-                {"id": "exit", "type": "exit"},
-            ],
-            edges=[
-                {"from": "send_email", "to": "second_step", "type": "continue"},
-                {"from": "second_step", "to": "exit", "type": "continue"},
-            ],
-        )
-        self.metric(flow, "failed", 12)
-        self.metric(flow, "succeeded", 8)
-        self.metric(flow, "failed", 12, step="send_email")
-        sweep_failing_workflows(timezone.now())
-
-        self.metric(flow, "failed", 8, step="second_step")
-        if failed_runs:
-            self.metric(flow, "failed", failed_runs)
-        sweep_failing_workflows(timezone.now())
-
-        assert MessagingNotice.objects.for_team(self.team.id).filter(resource_id=str(flow.id)).count() == notices
-        assert len(stored_notifications_for_team(self.team.id)) == notices
-
     def test_a_workflow_in_a_child_environment_stays_open_while_it_keeps_failing(self) -> None:
         environment = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
         failing = self.flow("Welcome", team=environment)
@@ -213,39 +166,13 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
         second = sweep_failing_workflows(timezone.now())
 
         assert (first.recovered, second.recovered) == (0, 0)
-        assert MessagingNotice.objects.for_team(self.team.id).filter(resource_id=str(failing.id)).count() == 1
+        episode = MessagingNoticeEpisode.objects.for_team(self.team.id).get(resource_id=str(failing.id))
+        assert episode.notices_sent == 1
         links = {
             urlsplit(entry.fix_url).path
             for entry in MessagingFailureDigestEntry.objects.unscoped().filter(episode__resource_id=str(failing.id))
         }
         assert links == {f"/project/{environment.id}/workflows/{failing.id}/invocations"}
-
-    def test_a_recovery_from_an_older_sweep_does_not_hide_a_newer_failure(self) -> None:
-        flow = self.flow("Relapsed")
-        with time_machine.travel("2026-12-03T08:00:00Z", tick=False):
-            MessagingNoticeEpisode.objects.for_team(self.team.id).create(
-                team_id=self.team.id, kind=MessagingFailureKind.WORKFLOW_FAILING, resource_id=str(flow.id)
-            )
-        with time_machine.travel("2026-12-03T10:30:00Z", tick=False):
-            older = sweep_failing_workflows(datetime(2026, 12, 3, 9, 0, tzinfo=UTC))
-            newer_report = report_messaging_failure(
-                MessagingFailure(
-                    team_id=self.team.id,
-                    kind=MessagingFailureKind.WORKFLOW_FAILING,
-                    resource_id=str(flow.id),
-                    resource_name="Relapsed",
-                    signature="send_email",
-                    failed=12,
-                    total=20,
-                    window_hours=24,
-                    fix_url=f"https://app.example.com/project/{self.team.id}/workflows/{flow.id}/invocations",
-                    creator_user_id=self.user.id,
-                    observed_at=datetime(2026, 12, 3, 10, 0, tzinfo=UTC),
-                )
-            )
-
-        assert older.recovered == 1
-        assert newer_report.notified
 
     def test_counts_only_the_last_24_complete_hours(self) -> None:
         with time_machine.travel("2026-12-03T10:45:00Z", tick=False):

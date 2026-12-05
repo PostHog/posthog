@@ -15,7 +15,7 @@ import type { BreakPointFunction } from 'kea'
 import { gravatarUrl, probeImage } from 'lib/utils/gravatar'
 import { userLogic } from 'scenes/userLogic'
 
-import { UpdateUserPayload, UserType } from '~/types'
+import { UserType } from '~/types'
 
 export type GravatarStatus = 'unknown' | 'found' | 'missing'
 
@@ -46,9 +46,19 @@ export interface profilePictureLogicActions {
     } // userLogic
     updateUserSuccess: (
         user: UserType,
-        payload?: UpdateUserPayload | undefined
+        payload?:
+            | {
+                  failureCallback: (() => void) | undefined
+                  successCallback: (() => void) | undefined
+                  user: Partial<UserType>
+              }
+            | undefined
     ) => {
-        payload?: UpdateUserPayload
+        payload?: {
+            failureCallback: (() => void) | undefined
+            successCallback: (() => void) | undefined
+            user: Partial<UserType>
+        }
         user: UserType
     } // userLogic
     checkGravatar: () => {

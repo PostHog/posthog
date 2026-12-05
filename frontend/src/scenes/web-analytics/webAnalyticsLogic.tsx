@@ -92,9 +92,7 @@ import {
     TeamPublicType,
     TeamType,
     UniversalFiltersGroupValue,
-    UpdateUserPayload,
     UserType,
-    UserUpdateType,
     WebAnalyticsFiltersConfig,
 } from '~/types'
 
@@ -292,10 +290,14 @@ export interface webAnalyticsLogicActions {
     } // authorizedUrlListLogic
     cancelAllLoading: () => {} // dataNodeCollectionLogic
     updateUser: (
-        user: UserUpdateType,
+        user: Partial<UserType>,
         successCallback?: (() => void) | undefined,
         failureCallback?: (() => void) | undefined
-    ) => UpdateUserPayload // userLogic
+    ) => {
+        failureCallback: (() => void) | undefined
+        successCallback: (() => void) | undefined
+        user: Partial<UserType>
+    } // userLogic
     loadPreset: (filters: WebAnalyticsFiltersConfig) => {
         filters: WebAnalyticsFiltersConfig
     } // webAnalyticsFilterLogic

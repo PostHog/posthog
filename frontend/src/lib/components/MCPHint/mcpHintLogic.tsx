@@ -8,7 +8,7 @@ import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
 import { userLogic } from 'scenes/userLogic'
 
-import { UpdateUserPayload, UserType, UserUpdateType } from '~/types'
+import { UserType } from '~/types'
 
 import type { FeatureFlagsSet } from '../../logic/featureFlagLogic'
 import type { SurfaceKey } from './prompts'
@@ -66,10 +66,14 @@ export interface mcpHintLogicActions {
         surfaceKey: string
     } // eventUsageLogic
     updateUser: (
-        user: UserUpdateType,
+        user: Partial<UserType>,
         successCallback?: (() => void) | undefined,
         failureCallback?: (() => void) | undefined
-    ) => UpdateUserPayload // userLogic
+    ) => {
+        failureCallback: (() => void) | undefined
+        successCallback: (() => void) | undefined
+        user: Partial<UserType>
+    } // userLogic
     dismissSurface: (surfaceKey: SurfaceKey) => {
         surfaceKey:
             | 'actions.create'

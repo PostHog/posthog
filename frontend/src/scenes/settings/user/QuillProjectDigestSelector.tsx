@@ -20,7 +20,6 @@ export function QuillProjectDigestSelector({
     onEnableAll,
     onDisableAll,
     bulkDisabledReason,
-    disableAllDisabledReason,
 }: {
     teams: DigestRow[]
     keyPrefix: string
@@ -35,7 +34,6 @@ export function QuillProjectDigestSelector({
     onEnableAll: () => void
     onDisableAll: () => void
     bulkDisabledReason?: string
-    disableAllDisabledReason?: string
 }): JSX.Element {
     return (
         <QuillNotificationSelector
@@ -50,7 +48,6 @@ export function QuillProjectDigestSelector({
                 onEnableAll,
                 onDisableAll,
                 disabledReason: bulkDisabledReason,
-                disableAllDisabledReason,
             }}
         >
             {teams.map((team) => {

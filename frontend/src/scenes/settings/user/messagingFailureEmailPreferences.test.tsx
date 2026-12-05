@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom'
 
-import { render, waitFor, within } from '@testing-library/react'
+import { render, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { FEATURE_FLAGS } from 'lib/constants'
@@ -13,7 +13,7 @@ import { initKeaTests } from '~/test/init'
 
 import { UpdateEmailPreferences } from './UpdateEmailPreferences'
 
-describe('workflow failure email preferences', () => {
+describe('messaging failure email preferences', () => {
     let patched: Record<string, unknown>[]
 
     beforeEach(() => {
@@ -47,42 +47,12 @@ describe('workflow failure email preferences', () => {
         } as any)
         const { container } = render(<UpdateEmailPreferences />)
 
-        const checkbox = container.querySelector('[data-attr="workflow_failures_5"] input') as HTMLInputElement
+        const checkbox = container.querySelector('[data-attr="messaging_failures_5"] input') as HTMLInputElement
         expect(checkbox).toBeChecked()
         await userEvent.click(checkbox)
 
         await waitFor(() =>
             expect(patched).toEqual([{ notification_settings: { messaging_failures_disabled: { '5': true } } }])
-        )
-    })
-
-    it.each([
-        ['stays available when muting every project stays within the cap', 999, 'false'],
-        ['is turned off when muting every project would pass the cap', 1000, 'true'],
-    ])('disable for all projects %s', (_, mutedElsewhere, ariaDisabled) => {
-        userLogic.actions.loadUserSuccess({
-            notification_settings: {
-                messaging_failures_disabled: Object.fromEntries(
-                    Array.from({ length: mutedElsewhere }, (_, index) => [String(1000 + index), true])
-                ),
-            },
-            organizations: [],
-        } as any)
-        organizationLogic.actions.loadCurrentOrganizationSuccess({
-            id: 'org-1',
-            name: 'Org',
-            teams: [{ id: 5, project_id: 5, name: 'Shop' }],
-            projects: [{ id: 5, name: 'Shop' }],
-        } as any)
-        const { container } = render(<UpdateEmailPreferences />)
-
-        let card = container.querySelector<HTMLElement>('[data-attr="workflow_failures_5"]')
-        while (card && !within(card).queryByText('Disable for all projects')) {
-            card = card.parentElement
-        }
-        expect(within(card!).getByText('Disable for all projects').closest('button')).toHaveAttribute(
-            'aria-disabled',
-            ariaDisabled
         )
     })
 })

@@ -418,21 +418,6 @@ export type OnboardingSkippedReason =
     | 'device_login'
     | null
 
-/**
- * The body of a user PATCH. The server merges `notification_settings` key by key, so a save sends only the keys
- * it changes: a full copy of the map would also resend values another save has already changed.
- */
-export type UserUpdateType = Omit<Partial<UserType>, 'notification_settings'> & {
-    notification_settings?: Partial<NotificationSettings>
-}
-
-/** The payload of `userLogic.updateUser`, named so every logic that connects the action shares one type. */
-export interface UpdateUserPayload {
-    user: UserUpdateType
-    successCallback: (() => void) | undefined
-    failureCallback: (() => void) | undefined
-}
-
 /** Full User model. */
 export interface UserType extends UserBaseType {
     date_joined: string
