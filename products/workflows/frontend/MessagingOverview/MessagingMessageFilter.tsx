@@ -9,6 +9,8 @@ import type { MessagingFilterOptionApi } from 'products/workflows/frontend/gener
 import { KIND_LABELS } from './messagingMetrics'
 import { messagingOverviewLogic, selectionLimitReason } from './messagingOverviewLogic'
 
+const MAX_SHOWN_OPTIONS = 100
+
 const PRESETS: { label: string; matches: (option: MessagingFilterOptionApi) => boolean }[] = [
     { label: 'Workflows', matches: (option) => option.kind === 'workflow' },
     { label: 'Broadcasts', matches: (option) => option.kind === 'broadcast' },
@@ -27,6 +29,7 @@ export function MessagingMessageFilter({ options }: { options: MessagingFilterOp
     const allSelected = selected.size === options.length
     const query = search.trim().toLowerCase()
     const matches = options.filter((option) => option.name.toLowerCase().includes(query))
+    const shown = matches.slice(0, MAX_SHOWN_OPTIONS)
 
     const toggle = (workflowId: string, checked: boolean): void => {
         const next = new Set(selected)
@@ -86,7 +89,7 @@ export function MessagingMessageFilter({ options }: { options: MessagingFilterOp
                         })}
                     </div>
                     <ul className="m-0 flex max-h-80 list-none flex-col gap-1 overflow-y-auto p-0">
-                        {matches.map((option) => (
+                        {shown.map((option) => (
                             <li key={option.workflow_id}>
                                 <LemonCheckbox
                                     fullWidth
@@ -113,6 +116,11 @@ export function MessagingMessageFilter({ options }: { options: MessagingFilterOp
                             </li>
                         ))}
                         {matches.length === 0 && <li className="p-1 text-xs text-tertiary">No message matches.</li>}
+                        {matches.length > shown.length && (
+                            <li className="p-1 text-xs text-tertiary">
+                                Showing {shown.length} of {matches.length}. Search to find the rest.
+                            </li>
+                        )}
                     </ul>
                 </div>
             }

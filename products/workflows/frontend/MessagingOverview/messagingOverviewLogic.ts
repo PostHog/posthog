@@ -53,7 +53,7 @@ export function paramsFromSearchParams(searchParams: Record<string, any>): Messa
         dateRange,
         workflowIds: ids.length > 0 && ids.length <= MESSAGING_MAX_SELECTED ? ids : null,
         tab,
-        page: page > 1 && Number.isSafeInteger(page * MESSAGING_PAGE_SIZE) ? page : 1,
+        page: page > 1 && Number.isSafeInteger(page) && Number.isSafeInteger(page * MESSAGING_PAGE_SIZE) ? page : 1,
     }
 }
 
@@ -252,6 +252,17 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
             }
         },
         setFeatureFlags: () => actions.checkAccess(),
+        loadOverviewSuccess: ({ overview }) => {
+            const workflowIds = values.params.workflowIds
+            if (!overview || !workflowIds) {
+                return
+            }
+            const known = new Set(overview.filter_options.map((option) => option.workflow_id))
+            const kept = workflowIds.filter((id) => known.has(id))
+            if (kept.length < workflowIds.length) {
+                actions.setWorkflowIds(kept.length > 0 ? kept : null)
+            }
+        },
         setDateRange: () => actions.loadOverview(),
         setWorkflowIds: async (_, breakpoint) => {
             await breakpoint(300)

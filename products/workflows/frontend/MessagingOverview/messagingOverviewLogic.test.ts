@@ -13,6 +13,7 @@ import { messagingOverviewLogic, selectionLimitReason } from './messagingOvervie
 
 const FLOW_1 = '0193a1b2-0000-7000-8000-000000000001'
 const FLOW_2 = '0193a1b2-0000-7000-8000-000000000002'
+const ARCHIVED_FLOW = '0193a1b2-0000-7000-8000-000000000003'
 
 const COUNTS: MessagingCountsApi = {
     email_sent: 0,
@@ -55,7 +56,12 @@ function overviewFor(dateFrom: string): MessagingOverviewApi {
         tab_counts: {},
         count: 0,
         messages: [],
-        filter_options: [],
+        filter_options: [FLOW_1, FLOW_2].map((workflow_id) => ({
+            workflow_id,
+            name: workflow_id,
+            kind: 'workflow' as const,
+            channels: ['email' as const],
+        })),
     }
 }
 
@@ -104,7 +110,7 @@ describe('messagingOverviewLogic', () => {
         ],
         [
             'unknown values, which fall back to the defaults',
-            '/messaging?date_from=1y&tab=archived&page=-2',
+            '/messaging?date_from=1y&tab=archived&page=1.04',
             { date_from: '7d', tab: 'all', limit: '25', offset: '0' },
         ],
         [
@@ -159,6 +165,23 @@ describe('messagingOverviewLogic', () => {
         expect(requests.map((request) => request.date_from)).toEqual(['7d', '24h', '30d'])
         expect(logic.values.overviewFailed).toBe(false)
         expect(logic.values.overview?.date_from).toEqual('30d')
+    })
+
+    it('drops a saved message that no longer exists from the filter and the URL', async () => {
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.EMAIL_MESSAGING_HOME], {
+            [FEATURE_FLAGS.EMAIL_MESSAGING_HOME]: true,
+        })
+        router.actions.push(`/messaging?messages=${ARCHIVED_FLOW}`)
+        logic = messagingOverviewLogic()
+        logic.mount()
+
+        await expectLogic(logic).toDispatchActions(['loadOverviewSuccess', 'setWorkflowIds'])
+
+        expect(requests).toEqual([
+            { date_from: '7d', tab: 'all', limit: '25', offset: '0', workflow_ids: ARCHIVED_FLOW },
+        ])
+        expect(logic.values.params.workflowIds).toBeNull()
+        expect(router.values.searchParams).toEqual({})
     })
 
     it.each([
