@@ -18,6 +18,7 @@ from typing import Any
 import structlog
 
 from posthog.hogql_queries.ai.sentiment_labeling import select_sentiment_label
+from posthog.onnx_model_integrity import verify_model_files
 from posthog.temporal.ai_observability.sentiment.constants import (
     CLASSIFY_BATCH_SIZE,
     INFERENCE_THREADS,
@@ -48,6 +49,8 @@ def _load_model() -> Any:
     Uses double-checked locking to ensure only one thread loads the model.
     Raises FileNotFoundError if the ONNX model is missing from the expected
     cache directory — this means the Docker image was not built correctly.
+    Raises ModelIntegrityError if a file in that directory does not match the
+    SHA256 manifest the bake wrote.
     """
     if "model" in _model_cache:
         return _model_cache["model"]
@@ -69,6 +72,9 @@ def _load_model() -> Any:
                 f"Sentiment ONNX model not found at {onnx_path}. "
                 f"Ensure Dockerfile.llm-analytics bakes the model into {ONNX_CACHE_DIR}."
             )
+
+        # Raises ModelIntegrityError when a file differs from the bake's manifest, before ONNX Runtime parses any of it.
+        verify_model_files(ONNX_CACHE_DIR)
 
         from onnxruntime import SessionOptions
         from optimum.onnxruntime import ORTModelForSequenceClassification

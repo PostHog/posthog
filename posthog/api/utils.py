@@ -435,14 +435,15 @@ class PublicIPOnlyHttpAdapter(HTTPAdapter):
     Intended as a second line of defense after the URL has been validated.
     """
 
-    def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+    def init_poolmanager(self, connections: int, maxsize: int, block: bool = False, **pool_kwargs: Any) -> None:
         self.poolmanager = PoolManager(
             num_pools=connections,
             maxsize=maxsize,
             block=block,
             **pool_kwargs,
         )
-        self.poolmanager.pool_classes_by_scheme = {
+        # urllib3 types this from a dict of its own two pool classes, which excludes subclasses.
+        self.poolmanager.pool_classes_by_scheme = {  # ty: ignore[invalid-assignment]
             "http": PublicIPOnlyHTTPConnectionPool,
             "https": PublicIPOnlyHTTPSConnectionPool,
         }

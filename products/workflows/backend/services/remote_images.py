@@ -1,7 +1,7 @@
 """Downloads an email image from a third-party host, bounded in size and time, without following redirects."""
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from http.client import HTTPException
 
@@ -24,7 +24,7 @@ class FetchedImage:
 class _KeepDoubleSlash(HTTPAdapter):
     """requests folds a path that starts with `//` into one slash. Unlayer serves some files only at `//projects/...`."""
 
-    def request_url(self, request: requests.PreparedRequest, proxies: dict) -> str:
+    def request_url(self, request: requests.PreparedRequest, proxies: Mapping[str, str] | None) -> str:
         url = super().request_url(request, proxies)
         path = request.path_url
         return path if path.startswith("//") and url == f"/{path.lstrip('/')}" else url
