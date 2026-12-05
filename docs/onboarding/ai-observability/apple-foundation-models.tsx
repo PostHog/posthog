@@ -121,10 +121,11 @@ export const getAppleFoundationModelsSteps = (ctx: OnboardingComponentsContext):
                             Each turn – from a prompt to the model's answer – is captured as an \`$ai_generation\` event
                             with its tokens (across every model call in a tool loop, including cached and reasoning
                             tokens), latency, time to first token, the tools the session offers, the names of the tools it
-                            called, the model parameters and, if the turn fails, the error. Each tool call is also captured
-                            as an \`$ai_span\` event with its own latency and error, in the same trace as its turn. Each
-                            turn is its own trace, and all of a session's events share one \`$ai_session_id\`, so a
-                            conversation shows up as one session.
+                            called, the model parameters and, if a model call fails, the error. Each tool call is also
+                            captured as an \`$ai_span\` event in the same trace as its turn, with its latency, and it's
+                            marked as an error if the tool fails. The tool's own error is thrown to your app, not sent to
+                            PostHog. Each turn is its own trace, and all of a session's events share one
+                            \`$ai_session_id\`, so a conversation shows up as one session.
 
                             Events are captured shortly after each turn ends. PostHog sends them to its AI endpoint with
                             \`PostHogSDK.captureAi\`, and your \`beforeSend\` hooks run on them like on any other event.
