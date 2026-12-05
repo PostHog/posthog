@@ -4,7 +4,11 @@ SIGNALS_FIRST_REPORT_EMAIL_TEMPLATE_ID: str = "01a1598d-9186-0000-b20d-d91813fc0
 DEFAULT_MAX_RUNTIME_S = 30 * 60
 
 FIRST_REPORT_SCOUT = "signals-scout-first-report"
-SYSTEM_SCOUT_NAMES = frozenset({FIRST_REPORT_SCOUT})
+FIRST_SPACE_SCOUT = "signals-scout-first-space"
+# Built-in scouts that run only when onboarding or a person starts them: never scheduled, suggested or auto-registered.
+SYSTEM_SCOUT_NAMES = frozenset({FIRST_REPORT_SCOUT, FIRST_SPACE_SCOUT})
+# The run metadata key that holds who asked for a first space and what their credential allowed.
+FIRST_SPACE_REQUEST_KEY = "first_space_request"
 # Onboarding waits on this run, so it keeps a shorter budget than the fleet.
 FIRST_REPORT_SCOUT_TIMEOUT_SECONDS = 20 * 60
 

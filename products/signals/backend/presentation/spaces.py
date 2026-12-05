@@ -31,7 +31,12 @@ from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentic
 from posthog.exceptions import Conflict
 from posthog.models import User
 from posthog.paging import Page, PageRequest
-from posthog.permissions import APIScopePermission, is_scout_sandbox_request
+from posthog.permissions import (
+    APIScopePermission,
+    get_authenticator_scopes,
+    is_scout_sandbox_request,
+    scopes_missing_after_legacy_fallback,
+)
 
 from products.signals.backend.facade import spaces as spaces_facade
 from products.signals.backend.facade.spaces import (
@@ -47,7 +52,10 @@ from products.signals.backend.facade.spaces import (
     Spec,
     SpecConflict,
 )
-from products.signals.backend.presentation.scout_permissions import ScoutCanonicalTeamAccessPermission
+from products.signals.backend.presentation.scout_permissions import (
+    SCOUT_CREATE_SCOPES,
+    ScoutCanonicalTeamAccessPermission,
+)
 from products.signals.backend.presentation.space_serializers import (
     SpaceContextSerializer,
     SpaceContextUpdateSerializer,
@@ -165,6 +173,24 @@ class BaseSpaceViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
     def _visible(self) -> Callable[[QuerySet], QuerySet]:
         return file_system_access_filter(self, spaces_facade.canonical_team(self.team))
+
+    def _token_scopes(self) -> list[str] | None:
+        """The scopes of the personal API key or OAuth token behind this request, or None for a session."""
+        return get_authenticator_scopes(self.request.successful_authenticator)
+
+    def _by_agent(self) -> bool:
+        """Whether a person's agent sent this request. An agent reaches these routes through MCP with a key or token."""
+        return self._token_scopes() is not None
+
+    def _may_create_scouts(self) -> bool:
+        """Whether this request's credential could create a scout through `POST signals/scout/`.
+
+        A session carries no token scopes and decides nothing here, the same as on that endpoint.
+        """
+        scopes = self._token_scopes()
+        if scopes is None or "*" in scopes:
+            return True
+        return not scopes_missing_after_legacy_fallback(self.request, self, scopes, list(SCOUT_CREATE_SCOPES))
 
 
 class SignalSpaceViewSet(BaseSpaceViewSet):
@@ -340,7 +366,12 @@ class SignalSpaceViewSet(BaseSpaceViewSet):
     @first_space_setup.mapping.post
     def start_first_space_setup(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         with space_errors():
-            setup_status = spaces_facade.start_first_space_setup(team=self.team, user=self._user())
+            setup_status = spaces_facade.start_first_space_setup(
+                team=self.team,
+                user=self._user(),
+                may_create_scouts=self._may_create_scouts(),
+                visible=self._visible(),
+            )
         return Response(SpaceSetupStatusSerializer(setup_status).data, status=status.HTTP_202_ACCEPTED)
 
 

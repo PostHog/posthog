@@ -45,6 +45,7 @@ from products.signals.backend.artefact_schemas import (
     Priority,
 )
 from products.signals.backend.background_pilot import OPT_OUT_DISABLED, capture_background_scout_opted_out
+from products.signals.backend.constants import FIRST_SPACE_REQUEST_KEY, FIRST_SPACE_SCOUT
 from products.signals.backend.enums import SIGNAL_SOURCE_PRODUCT_VALUES, ReportLinkKind, ToolPreset
 from products.signals.backend.models import (
     DEFAULT_SCOUT_REPORT_ACTIONS_PER_DAY,
@@ -424,6 +425,16 @@ class SignalScoutRunSummarySerializer(serializers.Serializer):
     @extend_schema_field(OpenApiTypes.STR)
     def get_summary_lead(self, obj: dict[str, Any]) -> str:
         return run_summary_lead(obj.get("summary"))
+
+    def to_representation(self, instance: Any) -> dict[str, Any]:
+        data = super().to_representation(instance)
+        metadata = data.get("metadata")
+        # A first-space run's note holds the files, repository ownership and reports of the person who
+        # asked, so no reader of the project's run history sees it, whatever they may read elsewhere.
+        if data.get("skill_name") == FIRST_SPACE_SCOUT and isinstance(metadata, dict):
+            metadata.pop("run_note", None)
+            metadata.pop(FIRST_SPACE_REQUEST_KEY, None)
+        return data
 
 
 class SignalScoutRunDetailSerializer(SignalScoutRunSummarySerializer):

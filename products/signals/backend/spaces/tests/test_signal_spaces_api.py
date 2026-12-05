@@ -824,6 +824,22 @@ class TestSpaceScoutsAndReports(SpacesAPITestCase):
         assert again.json()["counts"]["open_reports"] == 2
         assert SignalSpaceReport.all_teams.filter(space_id=space["id"]).count() == 2
 
+    @parameterized.expand([("session", False, "person"), ("personal_api_key", True, "agent")])
+    def test_adding_reports_files_them_as_the_person_or_their_agent(
+        self, _name: str, with_key: bool, expected: str
+    ) -> None:
+        space = self._create_space("Checkout")
+        report = _report(self.team)
+        if with_key:
+            key = self.create_personal_api_key_with_scopes(["inbox:read", "inbox:write"])
+            self.client.logout()
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key}")
+
+        response = self.client.post(self._url(space["id"], "reports"), {"report_ids": [str(report.id)]}, format="json")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert list(SignalSpaceReport.all_teams.values_list("source", "added_by_id")) == [(expected, self.user.id)]
+
     def test_adding_reports_locks_them_before_inserting_the_links(self) -> None:
         space = self._create_space("Checkout")
         report = _report(self.team)

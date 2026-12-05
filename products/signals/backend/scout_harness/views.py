@@ -85,7 +85,7 @@ from products.signals.backend.activity_summary.search import (
 )
 from products.signals.backend.artefact_schemas import ReviewerState
 from products.signals.backend.background_pilot import OPT_OUT_DELETED, capture_background_scout_opted_out
-from products.signals.backend.constants import SYSTEM_SCOUT_NAMES
+from products.signals.backend.constants import FIRST_SPACE_SCOUT, SYSTEM_SCOUT_NAMES
 from products.signals.backend.facade.source_scouts import SOURCE_TEMPLATE_METADATA_KEYS
 from products.signals.backend.models import (
     DEFAULT_SCOUT_REPORT_ACTIONS_PER_DAY,
@@ -98,7 +98,10 @@ from products.signals.backend.models import (
     SignalScoutRun,
 )
 from products.signals.backend.pipeline_identity import pipeline_writer_identity
-from products.signals.backend.presentation.scout_permissions import ScoutCanonicalTeamAccessPermission
+from products.signals.backend.presentation.scout_permissions import (
+    SCOUT_CREATE_SCOPES,
+    ScoutCanonicalTeamAccessPermission,
+)
 from products.signals.backend.report_access import may_read_reports, may_write_reports
 from products.signals.backend.report_charts import ChartSize
 from products.signals.backend.report_check_final_agents import MonitoringScoutResult, submit_monitoring_scout_result
@@ -3906,7 +3909,7 @@ class SignalScoutViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         AccessControlPermission,
         ScoutCanonicalTeamAccessPermission,
     ]
-    required_scopes = ["llm_skill:write", "signal_scout:write"]
+    required_scopes = SCOUT_CREATE_SCOPES
     scope_object = "llm_skill"
     queryset = LLMSkill.objects.all()
     pagination_class = None
@@ -4474,6 +4477,8 @@ class SignalScoutConfigViewSet(ScoutTrialConfigMixin, TeamAndOrgViewSetMixin, vi
         if config is None:
             raise exceptions.NotFound()
         skill_name = config.skill_name
+        if skill_name == FIRST_SPACE_SCOUT:
+            raise exceptions.ValidationError("This scout runs only when someone asks Self-driving to set up a space.")
         if skill_name in SYSTEM_SCOUT_NAMES:
             raise exceptions.ValidationError("This scout runs once during onboarding.")
         # A withheld scout is invisible across the whole config API (it's excluded from list), so a

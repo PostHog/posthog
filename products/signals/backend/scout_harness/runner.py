@@ -36,7 +36,13 @@ from products.mcp_store.backend.facade.api import get_sandbox_mcp_server_names
 from products.signals.backend.activity_summary.search import searchable_config
 from products.signals.backend.agent_instructions import SignalAgentRole, resolve_custom_image_id
 from products.signals.backend.agent_runtime import STEP_SCOUT, AgentRuntime, resolve_agent_runtime
-from products.signals.backend.constants import FIRST_REPORT_SCOUT, FIRST_REPORT_SCOUT_TIMEOUT_SECONDS
+from products.signals.backend.constants import (
+    FIRST_REPORT_SCOUT,
+    FIRST_REPORT_SCOUT_TIMEOUT_SECONDS,
+    FIRST_SPACE_REQUEST_KEY,
+    FIRST_SPACE_SCOUT,
+    SYSTEM_SCOUT_NAMES,
+)
 from products.signals.backend.facade.source_scouts import refresh_source_scout
 from products.signals.backend.first_report_completion import complete_first_report_investigation
 from products.signals.backend.first_report_experiment import FirstReportExperiment, dispatched_first_report_experiment
@@ -114,7 +120,7 @@ from products.signals.backend.scout_harness.trial_result import export_trial_res
 from products.signals.backend.scout_harness.trial_state import SCOUT_TRIAL_METADATA_KEY, initial_trial_state
 from products.signals.backend.scout_report import scout_report_tags_in_use
 from products.signals.backend.scout_report_actions import granted_report_actions_for_run
-from products.signals.backend.spaces.contracts import ScoutSpace
+from products.signals.backend.spaces.contracts import FirstSpaceRequest, ScoutSpace
 from products.signals.backend.spaces.scout_api import find_scout_space, load_space_for_prompt, may_use_space
 from products.signals.backend.spend import record_task_spend
 from products.signals.backend.spend_billing import scout_skill_spend_exempt
@@ -327,6 +333,7 @@ async def _arun_signals_scout(
     precheck_rows: str | None = None,
     precheck_query_source: str | None = None,
     first_report_run_id: UUID | None = None,
+    first_space_request: FirstSpaceRequest | None = None,
 ) -> RunResult:
     """Async core. Safe to call from inside a running event loop (Temporal activity).
 
@@ -350,9 +357,17 @@ async def _arun_signals_scout(
     `precheck_rows` are the rows the pre-check of a scheduled run found (`scout_harness/precheck.py`).
     They render in their own prompt section as untrusted data. `precheck_query_source` says which
     pre-check started the run, and is stamped on the run row.
+
+    `first_report_run_id` is the id that the run row of a system scout takes. The dispatch knows it
+    before the row exists, so the caller that started the run can name the run at once.
+
+    `first_space_request` is who asked for a first space. It is stamped on the run row, which is
+    what the setup the run writes checks its requester against.
     """
     if skill_name == FIRST_REPORT_SCOUT and triggered_by != TRIGGERED_BY_ONBOARDING:
         raise ValueError("The first-report scout only accepts onboarding dispatches.")
+    if skill_name == FIRST_SPACE_SCOUT and triggered_by != TRIGGERED_BY_ONBOARDING:
+        raise ValueError("The first-space scout runs only when someone asks Self-driving to set up a space.")
     team = await database_sync_to_async(_get_team, thread_sensitive=False)(team_id)
     if skill_name == FIRST_REPORT_SCOUT and first_report_run_id is not None:
         prior = await database_sync_to_async(_existing_first_report_result, thread_sensitive=False)(
@@ -528,7 +543,7 @@ async def _arun_signals_scout(
     # Pre-mint the bridge row's UUID so the prompt can reference it before the row
     # exists. The TaskRun is created inside `MultiTurnSession.start`; the bridge row is
     # inserted in the task creation transaction so first-turn tools resolve its private state.
-    run_id = (first_report_run_id or uuid7()) if skill.name == FIRST_REPORT_SCOUT else uuid7()
+    run_id = (first_report_run_id or uuid7()) if skill.name in SYSTEM_SCOUT_NAMES else uuid7()
     started_at = timezone.now()
 
     # Resolve the scout's agent model. A `None` model keeps the agent-server default; an override
@@ -659,6 +674,7 @@ async def _arun_signals_scout(
             check_id=check_id,
             precheck_rows=precheck_rows,
             precheck_query_source=precheck_query_source,
+            first_space_request=first_space_request,
         )
         trial_status = tasks_facade.TaskRunStatus.COMPLETED.value
         runtime_s = time.monotonic() - started
@@ -964,6 +980,7 @@ async def arun_signals_scout(
     precheck_rows: str | None = None,
     precheck_query_source: str | None = None,
     first_report_run_id: UUID | None = None,
+    first_space_request: FirstSpaceRequest | None = None,
 ) -> RunResult:
     with private_capture_context() if trial_launch_id is not None else nullcontext():
         return await _arun_signals_scout(
@@ -982,6 +999,7 @@ async def arun_signals_scout(
             precheck_rows=precheck_rows,
             precheck_query_source=precheck_query_source,
             first_report_run_id=first_report_run_id,
+            first_space_request=first_space_request,
         )
 
 
@@ -1332,6 +1350,7 @@ async def _spawn_and_run(
     check_id: str | None = None,
     precheck_rows: str | None = None,
     precheck_query_source: str | None = None,
+    first_space_request: FirstSpaceRequest | None = None,
 ) -> tuple[str, str]:
     """Spawn the sandbox, create the bridge row before the first turn, run the agent.
 
@@ -1541,6 +1560,7 @@ async def _spawn_and_run(
             custom_image_id=custom_image_id,
             space_id=space.space_id if space is not None else None,
             space_block_rendered=space_section.rendered,
+            first_space_request=first_space_request,
         )
         # Lifecycle start marker. The row + TaskRun now exist and the run has cleared the
         # reap + single-flight guards, so this counts exactly the runs that actually start —
@@ -1878,6 +1898,7 @@ def _create_run_row(
     custom_image_id: str | None = None,
     space_id: UUID | None = None,
     space_block_rendered: bool = False,
+    first_space_request: FirstSpaceRequest | None = None,
 ) -> SignalScoutRun:
     # Stamp the routed model triple (and the OpenAI queue it asked for) onto the row's `metadata`
     # so "which model ran this?" is a column read on the run API, not an analytics-event join. Keys
@@ -2006,6 +2027,12 @@ def _create_run_row(
     # by it. Absent when no pre-check ran.
     if precheck_query_source:
         metadata["precheck_query_source"] = precheck_query_source
+    if first_space_request is not None:
+        metadata[FIRST_SPACE_REQUEST_KEY] = {
+            "requester_id": first_space_request.requester_id,
+            "may_create_scouts": first_space_request.may_create_scouts,
+            "emit": first_space_request.emit,
+        }
     with transaction.atomic():
         if skill.name == FIRST_REPORT_SCOUT and trial is None:
             lock_first_report_start(team)

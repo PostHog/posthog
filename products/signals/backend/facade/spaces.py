@@ -187,11 +187,11 @@ def detach_scout(*, team_id: int, space_id: UUID, scout_id: UUID) -> None:
     logic.detach_scout(_live_space(team_id, space_id), scout_id)
 
 
-def add_reports(*, team: Team, user: User, space_id: UUID, report_ids: list[UUID]) -> Space:
+def add_reports(*, team: Team, user: User, space_id: UUID, report_ids: list[UUID], by_agent: bool) -> Space:
+    """Put reports in a space for `user`, filed as the person's own or, with `by_agent`, as their agent's."""
     space = _live_space(team.id, space_id)
-    membership.add_reports(
-        space, report_ids=report_ids, report_team_id=team.id, source=SignalSpaceReport.Source.PERSON, added_by=user
-    )
+    source = SignalSpaceReport.Source.AGENT if by_agent else SignalSpaceReport.Source.PERSON
+    membership.add_reports(space, report_ids=report_ids, report_team_id=team.id, source=source, added_by=user)
     return logic.describe_space(space, team=team, user=user)
 
 

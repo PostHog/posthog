@@ -7022,6 +7022,7 @@ class SignalSpaceReportViewSet(BaseSpaceViewSet):
                 user=self._user(),
                 space_id=self.kwargs["parent_lookup_space_id"],
                 report_ids=request.validated_data["report_ids"],
+                by_agent=self._by_agent(),
             )
         return Response(SpaceSerializer(space).data)
 

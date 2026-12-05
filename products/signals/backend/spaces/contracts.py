@@ -171,6 +171,19 @@ class FirstSpaceSetup:
 
 
 @frozen
+class FirstSpaceRequest:
+    """Who asked for a first space, whether their credential may create scouts, and whether the scout could write.
+
+    The dispatch carries it into the run's metadata, so it stays fixed for the run whatever
+    happens to the shared scout config later.
+    """
+
+    requester_id: int
+    may_create_scouts: bool
+    emit: bool
+
+
+@frozen
 class SetupStatus:
     status: Literal["none", "running", "done", "failed"]
     run_id: UUID | None = None
