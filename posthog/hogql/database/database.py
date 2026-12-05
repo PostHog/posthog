@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal, Optional, Union, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
-from django.db.models import Q, prefetch_related_objects
+from django.db.models import Q, QuerySet
 
 import structlog
 import posthoganalytics
@@ -166,6 +166,12 @@ from posthog.hogql.database.sources_cache import (
 )
 from posthog.hogql.database.utils import get_join_field_chain, qualify_join_key_expr
 from posthog.hogql.database.warehouse_join_resolvers import data_warehouse_resolver_params
+from posthog.hogql.database.warehouse_rows_cache import (
+    WarehouseRows,
+    get_warehouse_rows,
+    record_bypass as record_warehouse_rows_bypass,
+    warehouse_rows_cache_mode,
+)
 from posthog.hogql.editor_assist_metrics import HOGQL_DATABASE_BUILD_DURATION_SECONDS, HOGQL_DATABASE_BUILD_TOTAL
 from posthog.hogql.errors import QueryError, ResolutionError, TableAccessDeniedError
 from posthog.hogql.modifiers import create_default_modifiers_for_team
@@ -1956,10 +1962,8 @@ class Database(BaseModel):
 
         from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
         from products.revenue_analytics.backend.views import RevenueAnalyticsBaseView  # noqa: PLC0415
-        from products.warehouse_sources.backend.facade.models import (  # noqa: PLC0415
-            ExternalDataSource,
-            latest_completed_job_prefetch,
-        )
+        from products.warehouse_sources.backend.facade.api import latest_completed_job_timestamps  # noqa: PLC0415
+        from products.warehouse_sources.backend.facade.models import ExternalDataSource  # noqa: PLC0415
 
         tables: dict[str, DatabaseSchemaTable] = {}
 
@@ -2029,19 +2033,12 @@ class Database(BaseModel):
             warehouse_tables_with_data = self._built_warehouse_tables_to_serialize(
                 self._warehouse_table_models, warehouse_table_names, include_only
             )
-        prefetch_related_objects(
-            warehouse_tables_with_data,
-            latest_completed_job_prefetch(
-                context.team_id,
-                "external_data_source__jobs",
-                to_attr="latest_completed_job",
-                source_ids={
-                    table.external_data_source_id
-                    for table in warehouse_tables_with_data
-                    if table.external_data_source_id
-                },
-            ),
-        )
+        source_ids = {
+            table.external_data_source_id
+            for table in warehouse_tables_with_data
+            if table.external_data_source_id is not None
+        }
+        latest_completed_at_by_source = latest_completed_job_timestamps(context.team_id, source_ids)
         if self._is_direct_query():
             warehouse_tables_with_data = [
                 warehouse_table
@@ -2075,18 +2072,14 @@ class Database(BaseModel):
                 source = None
             else:
                 db_source = warehouse_table.external_data_source
-                latest_completed_run = (
-                    db_source.latest_completed_job[0]
-                    if hasattr(db_source, "latest_completed_job") and db_source.latest_completed_job
-                    else None
-                )
+                latest_completed_at = latest_completed_at_by_source.get(db_source.id)
                 source = DatabaseSchemaSource(
                     id=str(db_source.id),
                     status=db_source.status,
                     source_type=db_source.source_type,
                     access_method=db_source.access_method,
                     prefix=db_source.prefix or "",
-                    last_synced_at=str(latest_completed_run.created_at) if latest_completed_run else None,
+                    last_synced_at=str(latest_completed_at) if latest_completed_at else None,
                 )
 
             for table_key in _get_warehouse_table_keys(warehouse_table, direct_query=self._is_direct_query()):
@@ -2555,16 +2548,12 @@ class Database(BaseModel):
         # Lazy imports keep the Django ORM off this module's import path.
         from posthog.models.group_type_mapping import get_group_types_for_project  # noqa: PLC0415
         from posthog.models.team.team import Team  # noqa: PLC0415
+        from posthog.models.user import User  # noqa: PLC0415
         from posthog.shared_link_user import SharedLinkUser  # noqa: PLC0415
 
         from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
-        from products.data_tools.backend.models.expression import DataWarehouseExpression  # noqa: PLC0415
-        from products.data_tools.backend.models.join import DataWarehouseJoin  # noqa: PLC0415
         from products.mcp_analytics.backend.facade.api import custom_harness_rules  # noqa: PLC0415
-        from products.warehouse_sources.backend.facade.models import (  # noqa: PLC0415
-            DataWarehouseTable,
-            ExternalDataSource,
-        )
+        from products.warehouse_sources.backend.facade.models import ExternalDataSource  # noqa: PLC0415
         from products.warehouse_sources.backend.facade.source_inputs import (  # noqa: PLC0415 - avoids the model import cycle
             SourceInputsStore,
         )
@@ -2675,35 +2664,6 @@ class Database(BaseModel):
         with timings.measure("mcp_custom_harnesses", emit_span=True):
             mcp_custom_harness_rules = () if is_direct_query else custom_harness_rules(team)
 
-        with timings.measure("data_warehouse_saved_query", emit_span=True):
-            saved_queries: list[DataWarehouseSavedQuery] = []
-            all_saved_queries: list[DataWarehouseSavedQuery] = []
-            # Direct-connection queries do not expose saved queries.
-            if not is_direct_query:
-                with timings.measure("select"):
-                    queryset = (
-                        DataWarehouseSavedQuery.objects.filter(team_id=team.pk)
-                        .exclude(deleted=True)
-                        .order_by("name")
-                        # credential attached in bulk below, not joined per row; the access-control
-                        # creator check compares created_by_id, so created_by is not joined either
-                        .select_related("table", "managed_viewset")
-                    )
-                    all_saved_queries = list(queryset)
-                    saved_queries = [
-                        sq
-                        for sq in all_saved_queries
-                        if (is_managed_viewset_enabled or sq.managed_viewset_id is None)
-                        and sq.engine.referenceable_from_clickhouse.available
-                    ]
-
-        with timings.measure("endpoint_saved_query", emit_span=True):
-            # Endpoint-origin rows are a subset of the non-deleted saved queries fetched above,
-            # so derive them in memory instead of issuing a second per-request query.
-            endpoint_saved_queries: list[DataWarehouseSavedQuery] = [
-                sq for sq in all_saved_queries if sq.origin == DataWarehouseSavedQuery.Origin.ENDPOINT
-            ]
-
         with timings.measure("revenue_analytics_views", emit_span=True):
             revenue_views: list[RevenueAnalyticsBaseView] = []
             revenue_source_handles: list[SourceHandle] = []
@@ -2729,123 +2689,84 @@ class Database(BaseModel):
                 except Exception as e:
                     capture_exception(e)
 
-        # Materialized views store their backing table under the saved-query-specific S3 path.
-        # Exclude that private storage table so the view owns access control, even after a rename.
-        backing_table_ids = {
-            sq.table_id
-            for sq in (*all_saved_queries, *endpoint_saved_queries)
-            if sq.table_id is not None and sq.table is not None and sq.folder_path in sq.table.url_pattern
-        }
+        def narrow_to_schema_scope(
+            tables_query: QuerySet[DataWarehouseTable],
+            saved_query_names: list[str],
+            joins: Sequence[DataWarehouseJoin],
+            expressions: Sequence[DataWarehouseExpression],
+        ) -> QuerySet[DataWarehouseTable]:
+            catalog = list(
+                tables_query.select_related("external_data_source").only(
+                    "id",
+                    "name",
+                    "external_data_source__id",
+                    "external_data_source__source_type",
+                    "external_data_source__prefix",
+                    "external_data_source__access_method",
+                )
+            )
+            scoped_names = _schema_warehouse_scope(catalog, cast(set[str], schema_table_names), saved_query_names)
+            if scoped_names is None:
+                return tables_query
+            prefixes = {name.split(".")[0] for name in scoped_names}
+            has_dependencies = (
+                any(view.name.split(".")[0] in prefixes for view in revenue_views)
+                or bool(_revenue_trigger_prefixes(revenue_source_handles) & prefixes)
+                or any(join.source_table_name in scoped_names for join in joins)
+                or any(expr.table_name in scoped_names for expr in expressions)
+            )
+            return tables_query if has_dependencies else tables_query.filter(name__in=scoped_names)
 
-        with timings.measure("data_warehouse_joins", emit_span=True):
-            data_warehouse_joins = list(DataWarehouseJoin.objects.filter(team_id=team.pk).exclude(deleted=True))
-
-        with timings.measure("data_warehouse_expressions", emit_span=True):
-            # canonical=True with the already-loaded team: for_team's own resolution queries the
-            # default DB, which some callers (e.g. ClickHouse-backed tests) can't reach.
-            expressions_query = DataWarehouseExpression.objects.for_team(
-                team.parent_team_id or team.pk, canonical=True
-            ).exclude(deleted=True)
-            # An expression is scoped either to one connection's direct-query database or to the
-            # default warehouse database; never both.
-            if is_direct_query:
-                expressions_query = expressions_query.filter(connection_id=connection_id)
-            else:
-                expressions_query = expressions_query.filter(connection_id__isnull=True)
-            data_warehouse_expressions = list(expressions_query)
-
-        virtual_schemas: list[ExternalDataSchema] = []
-        with timings.measure("data_warehouse_tables", emit_span=True):
-            if virtual_source is not None:
+        warehouse_rows_mode = warehouse_rows_cache_mode()
+        # The cached rows hold the full catalog of the default warehouse database. A direct
+        # connection or a schema-scoped catalog fetches other rows, and only a real user (or no
+        # user) shares one catalog with every other caller of the team.
+        if connection_id is None and not schema_table_names and (user is None or isinstance(user, User)):
+            warehouse_rows = get_warehouse_rows(
+                team,
+                partial(Database._fetch_warehouse_rows, team, timings=timings),
+                mode=warehouse_rows_mode,
+            )
+        else:
+            record_warehouse_rows_bypass(warehouse_rows_mode)
+            warehouse_rows = Database._fetch_warehouse_rows(
+                team,
+                timings=timings,
+                connection_id=connection_id,
                 # Dual-mode: the source's physical rows are synced S3 copies, deliberately excluded
                 # from the direct catalog. The build derives virtual tables from schema rows instead.
-                warehouse_tables: list[DataWarehouseTable] = []
-                # The virtual builder reads job_inputs (deferred above); hydrate it here so the
-                # build phase stays query-free.
-                SourceInputsStore.preload([virtual_source])
-                SourceInputsStore.load(virtual_source)
-                with timings.measure("select_virtual_schemas", emit_span=True):
-                    # Function-local: keeps the direct-SQL driver imports off the django.setup() path.
-                    from products.data_warehouse.backend.facade.direct_query import (  # noqa: PLC0415
-                        eligible_direct_query_schemas,
-                    )
-
-                    virtual_schemas = eligible_direct_query_schemas(team.pk, cast(str, connection_id))
-            else:
-                with timings.measure("select", emit_span=True):
-                    tables_query = (
-                        # `queryable()` drops soft-deleted tables and orphans left by a soft-deleted
-                        # source, so an orphan can't shadow the live table sharing its name.
-                        DataWarehouseTable.raw_objects.filter(team_id=team.pk)
-                        .queryable()
-                        # created_by is not joined: the access-control creator check compares created_by_id.
-                        # credential/external_data_source attached in bulk below, not joined per row; the
-                        # access_method filter still joins the source for its WHERE without hydrating it.
-                        # Deterministic tiebreak when two live tables share a name: newest wins, since
-                        # name collisions resolve first-come-first-served when added to the table tree.
-                        .order_by("-created_at")
-                    )
-                    if backing_table_ids:
-                        tables_query = tables_query.exclude(id__in=backing_table_ids)
-                    if is_direct_query:
-                        tables_query = tables_query.filter(external_data_source_id=connection_id)
-                    else:
-                        tables_query = tables_query.exclude(
-                            external_data_source__access_method=ExternalDataSourceAccessMethod.DIRECT
-                        )
-
-                    if schema_table_names and not is_direct_query and not modifiers.dataWarehouseEventsModifiers:
-                        catalog = list(
-                            tables_query.select_related("external_data_source").only(
-                                "id",
-                                "name",
-                                "external_data_source__id",
-                                "external_data_source__source_type",
-                                "external_data_source__prefix",
-                                "external_data_source__access_method",
-                            )
-                        )
-                        scoped_names = _schema_warehouse_scope(
-                            catalog, schema_table_names, [sq.name for sq in all_saved_queries]
-                        )
-                        if scoped_names is not None:
-                            prefixes = {name.split(".")[0] for name in scoped_names}
-                            has_dependencies = (
-                                any(view.name.split(".")[0] in prefixes for view in revenue_views)
-                                or bool(_revenue_trigger_prefixes(revenue_source_handles) & prefixes)
-                                or any(join.source_table_name in scoped_names for join in data_warehouse_joins)
-                                or any(expr.table_name in scoped_names for expr in data_warehouse_expressions)
-                            )
-                            if not has_dependencies:
-                                tables_query = tables_query.filter(name__in=scoped_names)
-
-                    warehouse_tables = list(tables_query)
-                    # Direct-query mode builds the direct-postgres tables, which read source.job_inputs, so
-                    # keep it hydrated there instead of lazily reloading it per table.
-                    _attach_external_data_sources(
-                        warehouse_tables, team_id=team.pk, defer_job_inputs=not is_direct_query
-                    )
-                    _preload_active_external_data_schemas(warehouse_tables)
-                    if is_direct_query:
-                        warehouse_tables = [
-                            table
-                            for table in warehouse_tables
-                            if _should_include_connection_table(
-                                table,
-                                connection_id=cast(str, connection_id),
-                            )
-                        ]
-
-        with timings.measure("attach_credentials", emit_span=True):
-            # Tables and view-backing tables share the credential pool; attach across all of them.
-            credentialed_tables: list[DataWarehouseTable] = [*warehouse_tables]
-            credentialed_tables.extend(
-                sq.table for sq in saved_queries if sq.table_id is not None and sq.table is not None
+                include_tables=virtual_source is None,
+                narrow_tables=(
+                    narrow_to_schema_scope
+                    if schema_table_names and not is_direct_query and not modifiers.dataWarehouseEventsModifiers
+                    else None
+                ),
             )
-            credentialed_tables.extend(
-                sq.table for sq in endpoint_saved_queries if sq.table_id is not None and sq.table is not None
-            )
-            _attach_decrypted_credentials(credentialed_tables, team_id=team.pk)
+
+        saved_queries: list[DataWarehouseSavedQuery] = [
+            sq
+            for sq in warehouse_rows.saved_queries
+            if (is_managed_viewset_enabled or sq.managed_viewset_id is None)
+            and sq.engine.referenceable_from_clickhouse.available
+        ]
+        endpoint_saved_queries = list(warehouse_rows.endpoint_saved_queries)
+        data_warehouse_joins = list(warehouse_rows.joins)
+        data_warehouse_expressions = list(warehouse_rows.expressions)
+        warehouse_tables = list(warehouse_rows.tables)
+
+        virtual_schemas: list[ExternalDataSchema] = []
+        if virtual_source is not None:
+            # The virtual builder reads job_inputs (deferred above); hydrate it here so the
+            # build phase stays query-free.
+            SourceInputsStore.preload([virtual_source])
+            SourceInputsStore.load(virtual_source)
+            with timings.measure("select_virtual_schemas", emit_span=True):
+                # Function-local: keeps the direct-SQL driver imports off the django.setup() path.
+                from products.data_warehouse.backend.facade.direct_query import (  # noqa: PLC0415
+                    eligible_direct_query_schemas,
+                )
+
+                virtual_schemas = eligible_direct_query_schemas(team.pk, cast(str, connection_id))
 
         # Prefetch the saved query each modifier may resolve against; the table models come from the
         # warehouse_tables fetch. One query for all names: (team, name) is unique, so each name maps
@@ -2897,6 +2818,143 @@ class Database(BaseModel):
             event_modifier_saved_queries=event_modifier_saved_queries,
             virtual_source=virtual_source,
             virtual_schemas=virtual_schemas,
+        )
+
+    @staticmethod
+    def _fetch_warehouse_rows(
+        team: Team,
+        *,
+        timings: HogQLTimings,
+        connection_id: str | None = None,
+        include_tables: bool = True,
+        # Called with the table queryset, the saved query names, the joins and the expressions.
+        narrow_tables: Callable[..., QuerySet[DataWarehouseTable]] | None = None,
+    ) -> WarehouseRows:
+        """Fetch the team's saved queries, joins, expressions and warehouse tables.
+
+        The rows come with every relation the build reads attached, so the build runs no query on them.
+        Saved queries are not filtered by the managed-viewsets flag: each request applies its own value.
+        """
+        from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
+        from products.data_tools.backend.models.expression import DataWarehouseExpression  # noqa: PLC0415
+        from products.data_tools.backend.models.join import DataWarehouseJoin  # noqa: PLC0415
+        from products.warehouse_sources.backend.facade.models import DataWarehouseTable  # noqa: PLC0415
+
+        is_direct_query = connection_id is not None
+
+        with timings.measure("data_warehouse_saved_query", emit_span=True):
+            all_saved_queries: list[DataWarehouseSavedQuery] = []
+            # Direct-connection queries do not expose saved queries.
+            if not is_direct_query:
+                with timings.measure("select"):
+                    queryset = (
+                        DataWarehouseSavedQuery.objects.filter(team_id=team.pk)
+                        .exclude(deleted=True)
+                        .order_by("name")
+                        # credential attached in bulk below, not joined per row; the access-control
+                        # creator check compares created_by_id, so created_by is not joined either
+                        .select_related("table", "managed_viewset")
+                    )
+                    all_saved_queries = list(queryset)
+
+        with timings.measure("endpoint_saved_query", emit_span=True):
+            # Endpoint-origin rows are a subset of the non-deleted saved queries fetched above,
+            # so derive them in memory instead of issuing a second per-request query.
+            endpoint_saved_queries: list[DataWarehouseSavedQuery] = [
+                sq for sq in all_saved_queries if sq.origin == DataWarehouseSavedQuery.Origin.ENDPOINT
+            ]
+
+        # Materialized views store their backing table under the saved-query-specific S3 path.
+        # Exclude that private storage table so the view owns access control, even after a rename.
+        backing_table_ids = {
+            sq.table_id
+            for sq in all_saved_queries
+            if sq.table_id is not None and sq.table is not None and sq.folder_path in sq.table.url_pattern
+        }
+
+        with timings.measure("data_warehouse_joins", emit_span=True):
+            data_warehouse_joins = list(DataWarehouseJoin.objects.filter(team_id=team.pk).exclude(deleted=True))
+
+        with timings.measure("data_warehouse_expressions", emit_span=True):
+            # canonical=True with the already-loaded team: for_team's own resolution queries the
+            # default DB, which some callers (e.g. ClickHouse-backed tests) can't reach.
+            expressions_query = DataWarehouseExpression.objects.for_team(
+                team.parent_team_id or team.pk, canonical=True
+            ).exclude(deleted=True)
+            # An expression is scoped either to one connection's direct-query database or to the
+            # default warehouse database; never both.
+            if is_direct_query:
+                expressions_query = expressions_query.filter(connection_id=connection_id)
+            else:
+                expressions_query = expressions_query.filter(connection_id__isnull=True)
+            data_warehouse_expressions = list(expressions_query)
+
+        warehouse_tables: list[DataWarehouseTable] = []
+        with timings.measure("data_warehouse_tables", emit_span=True):
+            if include_tables:
+                with timings.measure("select", emit_span=True):
+                    tables_query: QuerySet[DataWarehouseTable] = (
+                        # `queryable()` drops soft-deleted tables and orphans left by a soft-deleted
+                        # source, so an orphan can't shadow the live table sharing its name.
+                        DataWarehouseTable.raw_objects.filter(team_id=team.pk)
+                        .queryable()
+                        # created_by is not joined: the access-control creator check compares created_by_id.
+                        # credential/external_data_source attached in bulk below, not joined per row; the
+                        # access_method filter still joins the source for its WHERE without hydrating it.
+                        # Deterministic tiebreak when two live tables share a name: newest wins, since
+                        # name collisions resolve first-come-first-served when added to the table tree.
+                        .order_by("-created_at")
+                    )
+                    if backing_table_ids:
+                        tables_query = tables_query.exclude(id__in=backing_table_ids)
+                    if is_direct_query:
+                        tables_query = tables_query.filter(external_data_source_id=connection_id)
+                    else:
+                        tables_query = tables_query.exclude(
+                            external_data_source__access_method=ExternalDataSourceAccessMethod.DIRECT
+                        )
+                    if narrow_tables is not None:
+                        tables_query = narrow_tables(
+                            tables_query,
+                            [sq.name for sq in all_saved_queries],
+                            data_warehouse_joins,
+                            data_warehouse_expressions,
+                        )
+
+                    warehouse_tables = list(tables_query)
+                    # Direct-query mode builds the direct-postgres tables, which read source.job_inputs, so
+                    # keep it hydrated there instead of lazily reloading it per table.
+                    _attach_external_data_sources(
+                        warehouse_tables, team_id=team.pk, defer_job_inputs=not is_direct_query
+                    )
+                    _preload_active_external_data_schemas(warehouse_tables)
+                    if is_direct_query:
+                        warehouse_tables = [
+                            table
+                            for table in warehouse_tables
+                            if _should_include_connection_table(
+                                table,
+                                connection_id=cast(str, connection_id),
+                            )
+                        ]
+
+        with timings.measure("attach_credentials", emit_span=True):
+            # Tables and view-backing tables share the credential pool; attach across all of them.
+            # Every saved query gets its credential, not only those this request exposes, because the
+            # rows are cached across requests that read the managed-viewsets flag differently.
+            credentialed_tables: list[DataWarehouseTable] = [*warehouse_tables]
+            credentialed_tables.extend(
+                sq.table for sq in all_saved_queries if sq.table_id is not None and sq.table is not None
+            )
+            _attach_decrypted_credentials(credentialed_tables, team_id=team.pk)
+
+        return WarehouseRows(
+            saved_queries=tuple(all_saved_queries),
+            endpoint_saved_queries=tuple(endpoint_saved_queries),
+            joins=tuple(data_warehouse_joins),
+            expressions=tuple(data_warehouse_expressions),
+            tables=tuple(warehouse_tables),
+            backing_table_ids=frozenset(backing_table_ids),
         )
 
     @staticmethod
@@ -3520,7 +3578,11 @@ class Database(BaseModel):
                     if to_field is None:
                         continue
 
-                    join_configuration = join.configuration if isinstance(join.configuration, dict) else {}
+                    # A copy, because the join row can be shared with other requests through the
+                    # warehouse-rows cache, and the resolver params outlive this build.
+                    join_configuration = (
+                        copy.deepcopy(join.configuration) if isinstance(join.configuration, dict) else {}
+                    )
                     use_experiments = bool(
                         join.joining_table_name == "events" and join_configuration.get("experiments_optimized")
                     )

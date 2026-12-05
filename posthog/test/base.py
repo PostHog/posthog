@@ -46,6 +46,7 @@ from posthog.hogql import (
 from posthog.hogql.constants import HogQLGlobalSettings
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.sources_cache import clear_sources_cache
+from posthog.hogql.database.warehouse_rows_cache import clear_warehouse_rows_cache
 from posthog.hogql.printer import prepare_and_print_ast
 from posthog.hogql.team_first_prewhere import _events_last_year_cache, _recent_events_last_year
 from posthog.hogql.visitor import clone_expr
@@ -753,6 +754,7 @@ class PostHogTestCase(SimpleTestCase):
         # The sources cache is keyed on team/user ids, which repeat across tests while the
         # rows behind them roll back, so a stale entry would leak one test's schema into the next.
         clear_sources_cache()
+        clear_warehouse_rows_cache()
 
         # Warm the new-events-schema gate settings so their cold reads don't land inside
         # assertNumQueries blocks: production workers serve requests with this cache warm
