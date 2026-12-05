@@ -817,9 +817,9 @@ jobs:
         # posthog/ change that breaks a vendor through the SDK, which no filter above sees.
         if: needs.changes.outputs.warehouse_sources == 'true' && github.event_name != 'push'
         name: Warehouse sources checks and tests
-        # 4 vCPU, not the default 2: the suites below are spread over the runner's cores with
-        # `-n auto`, and a pytest worker is single-process, so the second core of a 2-vCPU
-        # runner sat idle through every pytest step.
+        # 4 vCPU, not the default 2: two of the suites below run pytest with `-n auto`, and a
+        # pytest worker is a single process, so the second core of a 2-vCPU runner sat idle
+        # through those steps.
         runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
         timeout-minutes: 20
         steps:
@@ -940,6 +940,8 @@ jobs:
                   if [ "$MODE" = "vendors" ]; then
                       narrow=("--source-vendors=${VENDORS// /,}")
                   fi
+                  # `-n auto`: these walk the whole vendor catalog as independent per-file
+                  # cases, so they spread over the runner's cores. Measured 252s -> 114s.
                   pytest -p no:cacheprovider -n auto products/warehouse_sources/backend/temporal/data_imports/sources/tests --tb=short "${narrow[@]}"
 
             # These suites check that every vendor declares a valid, unique credential kind and an
@@ -964,10 +966,10 @@ jobs:
                       targets=("${vendors[@]/#/$plugin_dir/}")
                   fi
                   status=0
-                  # `-n auto`: one vendor cannot import another (the hoglint sources-vendors-*
-                  # rules enforce it) and no test in this tree touches the database, so the
-                  # vendor test files are independent units that spread over the runner's cores.
-                  pytest -p no:cacheprovider -n auto "${targets[@]}" --reruns=2 --reruns-delay=1 --tb=short || status=$?
+                  # No `-n auto` here: this tree is 46,736 tests that each take under 20ms, and
+                  # spreading those over four workers measured 604s against 346s in one process.
+                  # Dispatch and per-worker collection cost more than the tests save.
+                  pytest -p no:cacheprovider "${targets[@]}" --reruns=2 --reruns-delay=1 --tb=short || status=$?
                   # Exit code 5 means pytest collected no tests. A scaffolded vendor stub has none yet,
                   # so a vendors run that selects only stubs passes. A full run must still find tests.
                   if [ "$status" -eq 5 ] && [ "$MODE" = "vendors" ]; then
