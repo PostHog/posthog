@@ -108,6 +108,10 @@
                         "shuffleQuestions": {
                             "type": "boolean"
                         },
+                        "skipButtonText": {
+                            "description": "Optional override for the label of the button that skips an optional question. Defaults to 'Skip'.",
+                            "type": "string"
+                        },
                         "submitButtonColor": {
                             "type": "string"
                         },
