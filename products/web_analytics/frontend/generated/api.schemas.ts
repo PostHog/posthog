@@ -3035,6 +3035,11 @@ export interface RecordInteractionResponseApi {
     recorded: boolean
 }
 
+export interface RecordVisitRequestApi {
+    /** Whether to refresh the user's achievement tracks after recording the visit. Defaults to true. */
+    recompute_achievements?: boolean
+}
+
 export interface RecordVisitResponseApi {
     /** True once today's visit row exists for the user. */
     recorded: boolean
