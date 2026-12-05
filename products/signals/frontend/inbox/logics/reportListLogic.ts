@@ -1,4 +1,17 @@
-import { MakeLogicType, actions, connect, events, kea, key, listeners, path, props, reducers, selectors } from 'kea'
+import {
+    MakeLogicType,
+    actions,
+    connect,
+    events,
+    getContext,
+    kea,
+    key,
+    listeners,
+    path,
+    props,
+    reducers,
+    selectors,
+} from 'kea'
 import { loaders } from 'kea-loaders'
 import posthog from 'posthog-js'
 
@@ -36,6 +49,7 @@ import {
     type ReportSpaceChange,
 } from '../../spaces/reports/reportSpaceIds'
 import { isSelfDrivingSpacesEnabled } from '../../spaces/selfDrivingSpaces'
+import { refreshSpaceSurfaces } from '../../spaces/spaceSync'
 import type { SpaceId } from '../../spaces/spaceTypes'
 import { createdAfterForWindow, isMergeKeySortField } from '../filterOptions'
 import {
@@ -1503,6 +1517,8 @@ export const reportListLogic = kea<reportListLogicType>([
             }
         },
         dismissReport: async ({ reportId, dismissal }) => {
+            const requestContext = getContext()
+            const submittingTeamId = values.currentTeamId
             actions.removeReport(reportId)
             try {
                 await setReportState(reportId, {
@@ -1512,6 +1528,12 @@ export const reportListLogic = kea<reportListLogicType>([
                 // Reconcile every mounted section against the server so the Dismissed target gains the
                 // row and count, not just this source section (which already dropped it optimistically).
                 inboxBulkActionsLogic.actions.reportStateChanged()
+                if (props.listParams.space_id && !reportListLogic.findMounted(props)) {
+                    refreshSpaceSurfaces(props.listParams.space_id, 'report_status', {
+                        requestContext,
+                        expectedTeamId: submittingTeamId,
+                    })
+                }
             } catch (error: any) {
                 lemonToast.error(error?.detail || error?.message || 'Failed to dismiss report')
                 reloadAfterFailedWrite(reportId, actions.refresh)
@@ -1520,6 +1542,8 @@ export const reportListLogic = kea<reportListLogicType>([
         // Mark a report done without an inbox PR (transition to `resolved`). Optimistically drops it
         // from this section; the broadcast below reconciles every section, so it joins Resolved now.
         resolveReport: async ({ reportId, reason, note }) => {
+            const requestContext = getContext()
+            const submittingTeamId = values.currentTeamId
             actions.removeReport(reportId)
             try {
                 await setReportState(reportId, {
@@ -1530,6 +1554,12 @@ export const reportListLogic = kea<reportListLogicType>([
                 lemonToast.success('Report resolved')
                 // Reconcile every mounted section so the Resolved target gains the row and count.
                 inboxBulkActionsLogic.actions.reportStateChanged()
+                if (props.listParams.space_id && !reportListLogic.findMounted(props)) {
+                    refreshSpaceSurfaces(props.listParams.space_id, 'report_status', {
+                        requestContext,
+                        expectedTeamId: submittingTeamId,
+                    })
+                }
             } catch (error: any) {
                 lemonToast.error(error?.detail || error?.message || 'Failed to resolve report')
                 reloadAfterFailedWrite(reportId, actions.refresh)
@@ -1538,6 +1568,8 @@ export const reportListLogic = kea<reportListLogicType>([
         // Restore a suppressed report back to the inbox (transition to `potential`). Optimistically
         // drops it from Dismissed; the report re-enters the pipeline and resurfaces elsewhere.
         restoreReport: async ({ reportId, surface }) => {
+            const requestContext = getContext()
+            const submittingTeamId = values.currentTeamId
             const report = values.reports.find((r) => r.id === reportId)
             actions.removeReport(reportId)
             try {
@@ -1551,6 +1583,12 @@ export const reportListLogic = kea<reportListLogicType>([
                 // reconciles — this one loses the row, the destination gains it and its count — not
                 // just the section that owns the action.
                 inboxBulkActionsLogic.actions.reportStateChanged()
+                if (props.listParams.space_id && !reportListLogic.findMounted(props)) {
+                    refreshSpaceSurfaces(props.listParams.space_id, 'report_status', {
+                        requestContext,
+                        expectedTeamId: submittingTeamId,
+                    })
+                }
             } catch (error: any) {
                 lemonToast.error(error?.detail || error?.message || 'Failed to restore report')
                 reloadAfterFailedWrite(reportId, actions.refresh)
@@ -1566,7 +1604,12 @@ export const reportListLogic = kea<reportListLogicType>([
         // A single report dismissed, resolved, or refunded elsewhere (e.g. the detail pane) – reconcile
         // this section against the server so the report leaves its section and joins Resolved or
         // Dismissed, counts included.
-        [inboxBulkActionsLogic.actionTypes.reportStateChanged]: () => actions.refresh(),
+        [inboxBulkActionsLogic.actionTypes.reportStateChanged]: () => {
+            actions.refresh()
+            if (props.listParams.space_id) {
+                refreshSpaceSurfaces(props.listParams.space_id, 'report_status')
+            }
+        },
         [inboxBulkActionsLogic.actionTypes.reportWriteFailed]: () => actions.refresh(),
         // A reviewer edit can take a report out of this list's reviewer scope. Drop the row in place
         // rather than refetch: a refetch reloads only the first page, which loses the scroll position.

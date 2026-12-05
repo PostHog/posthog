@@ -23,14 +23,17 @@ import {
     SignalReportStatusEnumApi,
     SignalSpaceSpecStateEnumApi,
     type SpaceApi,
+    SpaceSetupStatusEnumApi,
     type SpaceSpecApi,
     type SpaceSpecCreateApi,
     type SpaceSpecDetailApi,
     SpaceSpecProposerKindEnumApi,
 } from 'products/signals/frontend/generated/api.schemas'
 
+import { spaceOverviewLogic } from '../overview/spaceOverviewLogic'
 import { isSelfDrivingSpacesEnabled } from '../selfDrivingSpaces'
 import { spaceLogic } from '../spaceLogic'
+import { spacesListLogic } from '../spacesListLogic'
 import { inboxSpaceSpecUrl, inboxSpaceUrl } from '../spaceUrls'
 import { SPACE_SPECS_EVENTS } from './spaceSpecsAnalytics'
 import { spaceSpecsLogic } from './spaceSpecsLogic'
@@ -1281,6 +1284,241 @@ describe('spaceSpecsLogic', () => {
             expect(toastSpy).not.toHaveBeenCalled()
         } finally {
             toastSpy.mockRestore()
+        }
+    })
+
+    it.each<[string, 'create' | 'transition', 'teamChanged' | 'teamUnknown' | 'gateOff', 200 | 201 | 500]>([
+        ['create when active team changes on success', 'create', 'teamChanged', 201],
+        ['create when active team becomes unknown on error', 'create', 'teamUnknown', 500],
+        ['create when gate turns off on success', 'create', 'gateOff', 201],
+        ['transition when active team changes on success', 'transition', 'teamChanged', 200],
+    ])(
+        'drops a pending spec %s without inserting or refreshing and settles creatingSpec',
+        async (_label, writeKind, transition, responseStatus) => {
+            const writeDeferred = createDeferred<[number, SpaceSpecApi | Record<string, string>]>()
+            const proposed = makeSpec(SPEC_PROPOSED_UUID, SignalSpaceSpecStateEnumApi.Proposed)
+            const accepted = makeSpec(SPEC_PROPOSED_UUID, SignalSpaceSpecStateEnumApi.Draft)
+            const created = makeSpec(SPEC_CREATED_UUID, SignalSpaceSpecStateEnumApi.Draft, { title: 'Team A spec' })
+            const captureSpy = jest.spyOn(posthog, 'capture')
+            let spaceFetchCount = 0
+            let listFetchCount = 0
+
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/signals/spaces/': () => {
+                        listFetchCount += 1
+                        return [200, { count: 1, next: null, previous: null, results: [makeSpace()] }]
+                    },
+                    '/api/projects/:team_id/signals/spaces/setup/': () => [
+                        200,
+                        { status: SpaceSetupStatusEnumApi.None, run_id: null, space_id: null },
+                    ],
+                    '/api/projects/:team_id/signals/spaces/:id/': () => {
+                        spaceFetchCount += 1
+                        return [200, makeSpace()]
+                    },
+                    '/api/projects/:team_id/signals/spaces/:id/specs/': () => [
+                        200,
+                        { count: 1, next: null, previous: null, results: [proposed] },
+                    ],
+                },
+                post: {
+                    '/api/projects/:team_id/signals/spaces/:id/specs/': async () => await writeDeferred.promise,
+                },
+                patch: {
+                    '/api/projects/:team_id/signals/spaces/:id/specs/:spec_id/': async () =>
+                        await writeDeferred.promise,
+                },
+            })
+            featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+            router.actions.push(inboxSpaceUrl(SPACE_UUID, 'specs'))
+
+            const listLogic = spacesListLogic()
+            listLogic.mount()
+            parentSpaceLogic = spaceLogic({ spaceId: SPACE_UUID })
+            parentSpaceLogic.mount()
+            logic = spaceSpecsLogic({ spaceId: SPACE_UUID })
+            logic.mount()
+            try {
+                await expectLogic(logic).toDispatchActions(['loadSpecsSuccess']).toFinishAllListeners()
+                await expectLogic(listLogic).toFinishAllListeners()
+                await expectLogic(parentSpaceLogic).toFinishAllListeners()
+
+                if (writeKind === 'create') {
+                    logic.actions.openCreateDialog('toolbar')
+                    logic.actions.setDraftTitle('Team A spec')
+                    logic.actions.submitCreateSpec()
+                    expect(logic.values.creatingSpec).toBe(true)
+                } else {
+                    logic.actions.transitionSpecState(SPEC_PROPOSED_UUID, SignalSpaceSpecStateEnumApi.Draft, 'row')
+                }
+
+                // Invalidate team or gate while the write is pending.
+                if (transition === 'teamChanged') {
+                    teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, id: MOCK_DEFAULT_TEAM.id + 1 })
+                    await expectLogic(listLogic).toDispatchActions(['loadSpacesSuccess'])
+                    await expectLogic(parentSpaceLogic).toDispatchActions(['loadSpaceSuccess'])
+                } else if (transition === 'teamUnknown') {
+                    teamLogic.actions.loadCurrentTeamSuccess(null)
+                } else {
+                    featureFlagLogic.actions.setFeatureFlags([], {
+                        ...BOTH_FLAGS_ON,
+                        [FEATURE_FLAGS.SELF_DRIVING_SPACES]: false,
+                    })
+                }
+                captureSpy.mockClear()
+                const spaceFetchesBefore = spaceFetchCount
+                const listFetchesBefore = listFetchCount
+
+                writeDeferred.resolve(
+                    responseStatus === 500
+                        ? [500, { detail: 'Server error' }]
+                        : [responseStatus, writeKind === 'create' ? created : accepted]
+                )
+                await expectLogic(logic).toFinishAllListeners()
+                await expectLogic(listLogic).toFinishAllListeners()
+                await expectLogic(parentSpaceLogic).toFinishAllListeners()
+
+                expect(spaceFetchCount).toBe(spaceFetchesBefore)
+                expect(listFetchCount).toBe(listFetchesBefore)
+                expect(logic.values.creatingSpec).toBe(false)
+                expect(logic.values.createFormError).toBeNull()
+                expect(logic.values.specs.map((s) => s.id)).toEqual([SPEC_PROPOSED_UUID])
+                expect(logic.values.specs[0].state).toBe(SignalSpaceSpecStateEnumApi.Proposed)
+                expect(toast.success).not.toHaveBeenCalled()
+                expect(
+                    captureSpy.mock.calls.filter(([eventName]) =>
+                        (Object.values(SPACE_SPECS_EVENTS) as string[]).includes(eventName)
+                    )
+                ).toEqual([])
+            } finally {
+                listLogic.unmount()
+                captureSpy.mockRestore()
+            }
+        }
+    )
+
+    it('reconciles a mounted Overview proposed-spec list when a proposed spec is dismissed or accepted', async () => {
+        const proposed = makeSpec(SPEC_PROPOSED_UUID, SignalSpaceSpecStateEnumApi.Proposed)
+        const dismissed = makeSpec(SPEC_PROPOSED_UUID, SignalSpaceSpecStateEnumApi.Dismissed)
+        let specIsProposed = true
+
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/spaces/:id/': () => [200, makeSpace()],
+                '/api/projects/:team_id/signals/spaces/:id/reports/': () => [
+                    200,
+                    { count: 0, next: null, previous: null, results: [] },
+                ],
+                '/api/projects/:team_id/signals/spaces/:id/specs/': ({ request }) => {
+                    const state = new URL(request.url).searchParams.get('state')
+                    if (state === 'proposed') {
+                        const results = specIsProposed ? [proposed] : []
+                        return [200, { count: results.length, next: null, previous: null, results }]
+                    }
+                    return [
+                        200,
+                        { count: 1, next: null, previous: null, results: [specIsProposed ? proposed : dismissed] },
+                    ]
+                },
+            },
+            patch: {
+                '/api/projects/:team_id/signals/spaces/:id/specs/:spec_id/': () => {
+                    specIsProposed = false
+                    return [200, dismissed]
+                },
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+        router.actions.push(inboxSpaceUrl(SPACE_UUID, 'specs'))
+
+        parentSpaceLogic = spaceLogic({ spaceId: SPACE_UUID })
+        parentSpaceLogic.mount()
+        const overviewLogic = spaceOverviewLogic({ spaceId: SPACE_UUID })
+        overviewLogic.mount()
+        logic = spaceSpecsLogic({ spaceId: SPACE_UUID })
+        logic.mount()
+        try {
+            await expectLogic(logic).toDispatchActions(['loadSpecsSuccess']).toFinishAllListeners()
+            await expectLogic(overviewLogic).toFinishAllListeners()
+            expect(overviewLogic.values.proposedSpecsCount).toBe(1)
+
+            logic.actions.transitionSpecState(SPEC_PROPOSED_UUID, SignalSpaceSpecStateEnumApi.Dismissed, 'row')
+            await expectLogic(logic).toDispatchActions(['specStateUpdated']).toFinishAllListeners()
+            await expectLogic(overviewLogic).toFinishAllListeners()
+
+            expect(overviewLogic.values.proposedSpecsCount).toBe(0)
+            expect(overviewLogic.values.proposedSpecs).toEqual([])
+        } finally {
+            overviewLogic.unmount()
+        }
+    })
+
+    it('still refreshes spacesListLogic counts when a spec transition completes after leaving the space', async () => {
+        const patchDeferred = createDeferred<[number, SpaceSpecApi]>()
+        const proposed = makeSpec(SPEC_PROPOSED_UUID, SignalSpaceSpecStateEnumApi.Proposed)
+        const dismissed = makeSpec(SPEC_PROPOSED_UUID, SignalSpaceSpecStateEnumApi.Dismissed)
+        let listCalls = 0
+        let openSpecCount = 1
+
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/spaces/': () => {
+                    listCalls += 1
+                    return [
+                        200,
+                        {
+                            count: 1,
+                            next: null,
+                            previous: null,
+                            results: [makeSpace({ counts: { open_reports: 2, scouts: 1, open_specs: openSpecCount } })],
+                        },
+                    ]
+                },
+                '/api/projects/:team_id/signals/spaces/setup/': () => [
+                    200,
+                    { status: SpaceSetupStatusEnumApi.None, run_id: null, space_id: null },
+                ],
+                '/api/projects/:team_id/signals/spaces/:id/': () => [200, makeSpace()],
+                '/api/projects/:team_id/signals/spaces/:id/specs/': () => [
+                    200,
+                    { count: 1, next: null, previous: null, results: [proposed] },
+                ],
+            },
+            patch: {
+                '/api/projects/:team_id/signals/spaces/:id/specs/:spec_id/': async () => await patchDeferred.promise,
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+        router.actions.push(inboxSpaceUrl(SPACE_UUID, 'specs'))
+
+        const listLogic = spacesListLogic()
+        listLogic.mount()
+        parentSpaceLogic = spaceLogic({ spaceId: SPACE_UUID })
+        parentSpaceLogic.mount()
+        logic = spaceSpecsLogic({ spaceId: SPACE_UUID })
+        logic.mount()
+        try {
+            await expectLogic(listLogic).toDispatchActions(['loadSpacesSuccess']).toFinishAllListeners()
+            await expectLogic(logic).toDispatchActions(['loadSpecsSuccess']).toFinishAllListeners()
+            const listCallsBefore = listCalls
+
+            logic.actions.transitionSpecState(SPEC_PROPOSED_UUID, SignalSpaceSpecStateEnumApi.Dismissed, 'row')
+
+            // Leave the space back to the Spaces list before the PATCH completes.
+            logic.unmount()
+            logic = null
+            parentSpaceLogic.unmount()
+            parentSpaceLogic = null
+
+            openSpecCount = 0
+            patchDeferred.resolve([200, dismissed])
+            await expectLogic(listLogic).toDispatchActions(['loadSpacesSuccess']).toFinishAllListeners()
+
+            expect(listCalls).toBeGreaterThan(listCallsBefore)
+            expect(listLogic.values.spaces[0]?.counts.open_specs).toBe(0)
+        } finally {
+            listLogic.unmount()
         }
     })
 })

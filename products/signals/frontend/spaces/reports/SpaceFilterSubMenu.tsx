@@ -10,7 +10,7 @@ const ALL_SPACES = 'all'
 export function SpaceFilterSubMenu(): JSX.Element {
     const { activeSpaceId } = useValues(inboxFiltersLogic)
     const { setSpaceId } = useActions(inboxFiltersLogic)
-    const { spaces, spacesLoading, spacesUnavailable } = useValues(spacesListLogic)
+    const { spaces, spacesLoaded, spacesLoading, spacesResponseLoading, spacesUnavailable } = useValues(spacesListLogic)
     const { loadSpaces } = useActions(spacesListLogic)
 
     const selectedSpace = activeSpaceId ? (spaces.find((space) => space.id === activeSpaceId) ?? null) : null
@@ -37,7 +37,7 @@ export function SpaceFilterSubMenu(): JSX.Element {
                     </DropdownMenuRadioItem>
                 ))}
             </DropdownMenuRadioGroup>
-            {spacesLoading && spaces.length === 0 && (
+            {((!spacesLoaded && !spacesUnavailable) || (spacesLoading && spaces.length === 0)) && (
                 <Text
                     size="xs"
                     variant="muted"
@@ -59,6 +59,7 @@ export function SpaceFilterSubMenu(): JSX.Element {
                     <Button
                         size="sm"
                         variant="outline"
+                        loading={spacesResponseLoading}
                         onClick={() => loadSpaces()}
                         data-attr="inbox-space-filter-retry"
                     >
@@ -66,7 +67,27 @@ export function SpaceFilterSubMenu(): JSX.Element {
                     </Button>
                 </div>
             )}
-            {!spacesLoading && !spacesUnavailable && spaces.length === 0 && (
+            {spacesUnavailable && spaces.length > 0 && (
+                <div
+                    className="flex items-center justify-between gap-2 px-2 py-1.5"
+                    role="alert"
+                    data-attr="inbox-space-filter-refresh-error"
+                >
+                    <Text size="xs" variant="muted" render={<span />}>
+                        Couldn&apos;t refresh spaces.
+                    </Text>
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        loading={spacesResponseLoading}
+                        onClick={() => loadSpaces()}
+                        data-attr="inbox-space-filter-retry"
+                    >
+                        Try again
+                    </Button>
+                </div>
+            )}
+            {spacesLoaded && !spacesLoading && !spacesUnavailable && spaces.length === 0 && (
                 <Text
                     size="xs"
                     variant="muted"

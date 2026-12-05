@@ -95,6 +95,9 @@ export interface spaceLogicActions {
     renameFailed: (error: string) => {
         error: string
     }
+    renameSettled: () => {
+        value: true
+    }
     renameSucceeded: (space: SpaceApi) => {
         space: SpaceApi
     }
@@ -150,6 +153,7 @@ export const spaceLogic: LogicWrapper<spaceLogicType> = kea<spaceLogicType>([
         saveName: true,
         renameSucceeded: (space: SpaceApi) => ({ space }),
         renameFailed: (error: string) => ({ error }),
+        renameSettled: true,
     }),
 
     loaders(({ props, values, cache }) => ({
@@ -165,16 +169,31 @@ export const spaceLogic: LogicWrapper<spaceLogicType> = kea<spaceLogicType>([
                     if (!values.spacesEnabled || !values.currentTeamId || !isSpaceId(props.spaceId)) {
                         return null
                     }
+                    const requestTeamId = values.currentTeamId
+                    const requestSeq: number = cache.spaceMutationSeq ?? 0
+                    cache.lastLoadTeamId = requestTeamId
                     try {
-                        const space = await signalsSpacesRetrieve(String(values.currentTeamId), props.spaceId)
+                        const space = await signalsSpacesRetrieve(String(requestTeamId), props.spaceId)
                         breakpoint()
-                        if (!values.spacesEnabled || !values.currentTeamId) {
+                        if (!values.spacesEnabled || values.currentTeamId !== requestTeamId) {
                             return null
+                        }
+                        if (
+                            (cache.spaceMutationSeq ?? 0) > requestSeq &&
+                            cache.lastRenamedSpace &&
+                            cache.lastRenamedTeamId === requestTeamId
+                        ) {
+                            const renamed = cache.lastRenamedSpace as Pick<SpaceApi, 'name' | 'collection_path'>
+                            return {
+                                ...space,
+                                name: renamed.name,
+                                collection_path: renamed.collection_path,
+                            }
                         }
                         return space
                     } catch (error) {
                         breakpoint()
-                        if (!values.spacesEnabled || !values.currentTeamId) {
+                        if (!values.spacesEnabled || values.currentTeamId !== requestTeamId) {
                             return null
                         }
                         throw error
@@ -247,6 +266,7 @@ export const spaceLogic: LogicWrapper<spaceLogicType> = kea<spaceLogicType>([
                 saveName: () => true,
                 renameSucceeded: () => false,
                 renameFailed: () => false,
+                renameSettled: () => false,
                 cancelEditingName: () => false,
             },
         ],
@@ -292,6 +312,8 @@ export const spaceLogic: LogicWrapper<spaceLogicType> = kea<spaceLogicType>([
     }),
 
     listeners(({ actions, props, values, cache }) => {
+        const isCurrentMount = (): boolean => spaceLogic.findMounted({ spaceId: props.spaceId })?.cache === cache
+
         const settlePendingReadbackWrites = (): void => {
             const pending: Set<string> | undefined = cache.pendingReadbackWriteKeys
             if (!pending || pending.size === 0) {
@@ -320,6 +342,11 @@ export const spaceLogic: LogicWrapper<spaceLogicType> = kea<spaceLogicType>([
             loadSpaceFailure: () => {
                 settlePendingReadbackWrites()
             },
+            renameSucceeded: ({ space }) => {
+                cache.spaceMutationSeq = (cache.spaceMutationSeq ?? 0) + 1
+                cache.lastRenamedSpace = { name: space.name, collection_path: space.collection_path }
+                cache.lastRenamedTeamId = values.currentTeamId
+            },
             saveName: async () => {
                 if (cache.savingName) {
                     return
@@ -337,15 +364,28 @@ export const spaceLogic: LogicWrapper<spaceLogicType> = kea<spaceLogicType>([
                     actions.cancelEditingName()
                     return
                 }
+                const submittingTeamId = values.currentTeamId
                 cache.savingName = true
                 try {
-                    const updated = await signalsSpacesPartialUpdate(String(values.currentTeamId), props.spaceId, {
+                    const updated = await signalsSpacesPartialUpdate(String(submittingTeamId), props.spaceId, {
                         name: trimmed,
                     })
+                    if (!values.spacesEnabled || values.currentTeamId !== submittingTeamId) {
+                        if (isCurrentMount()) {
+                            actions.renameSettled()
+                        }
+                        return
+                    }
                     captureSpaceRenamed(updated.id)
                     actions.renameSucceeded(updated)
                     spacesListLogic.findMounted()?.actions.upsertSpace(updated)
                 } catch (error) {
+                    if (!values.spacesEnabled || values.currentTeamId !== submittingTeamId) {
+                        if (isCurrentMount()) {
+                            actions.renameSettled()
+                        }
+                        return
+                    }
                     const parsed = parseSpaceApiError(error, 'Could not rename the space. Try again.')
                     actions.renameFailed(parsed.message)
                 } finally {
@@ -353,13 +393,11 @@ export const spaceLogic: LogicWrapper<spaceLogicType> = kea<spaceLogicType>([
                 }
             },
             [teamLogic.actionTypes.loadCurrentTeamSuccess]: () => {
-                if (
-                    values.spacesEnabled &&
-                    values.currentTeamId &&
-                    isSpaceId(props.spaceId) &&
-                    values.space === null &&
-                    !values.spaceLoading
-                ) {
+                if (!values.spacesEnabled || !values.currentTeamId || !isSpaceId(props.spaceId)) {
+                    return
+                }
+                const teamChanged = cache.lastLoadTeamId !== undefined && cache.lastLoadTeamId !== values.currentTeamId
+                if (teamChanged || (values.space === null && !values.spaceLoading)) {
                     actions.loadSpace()
                 }
             },

@@ -20,6 +20,7 @@ import { inboxReportDetailLogic } from '../../inbox/logics/inboxReportDetailLogi
 import { reportListLogic, sectionListLogicProps } from '../../inbox/logics/reportListLogic'
 import { type SignalReport, SignalReportStatus } from '../../inbox/types'
 import { keepFieldsWrittenDuringFetch } from '../../inbox/utils/reportFreshness'
+import { spaceOverviewLogic } from '../overview/spaceOverviewLogic'
 import { spaceLogic } from '../spaceLogic'
 import { spacesListLogic } from '../spacesListLogic'
 import { diffReportSpaces, reportSpaceIds, spaceReportsListLogicProps } from './reportSpaceIds'
@@ -1266,4 +1267,114 @@ describe('reportSpacesDialogLogic', () => {
             sceneLogic.unmount()
         }
     })
+
+    it('reloads Recent reports and Needs you on a mounted Overview after membership changes', async () => {
+        let reportInSpaceA = true
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/reports/available_reviewers': {},
+                '/api/projects/:team_id/signals/spaces/:id/': () => [
+                    200,
+                    makeSpace(SPACE_A, 'Checkout', reportInSpaceA ? 1 : 0),
+                ],
+                '/api/projects/:team_id/signals/spaces/:id/reports/': () => {
+                    const results = reportInSpaceA ? [makeReport([SPACE_A])] : []
+                    return [200, { count: results.length, next: null, previous: null, results }]
+                },
+                '/api/projects/:team_id/signals/spaces/:id/specs/': () => [
+                    200,
+                    { count: 0, next: null, previous: null, results: [] },
+                ],
+            },
+            delete: {
+                '/api/projects/:team_id/signals/spaces/:id/reports/:report_id/': () => {
+                    reportInSpaceA = false
+                    return [204, null]
+                },
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
+
+        const overviewLogic = spaceOverviewLogic({ spaceId: SPACE_A })
+        overviewLogic.mount()
+        logic = reportSpacesDialogLogic()
+        logic.mount()
+        try {
+            await expectLogic(overviewLogic).toFinishAllListeners()
+            expect(overviewLogic.values.recentReports).toHaveLength(1)
+            expect(overviewLogic.values.needsYouReports).toHaveLength(1)
+
+            logic.actions.removeReportFromSpace(SPACE_A, makeReport([SPACE_A]))
+            await expectLogic(logic).toFinishAllListeners()
+            await expectLogic(overviewLogic).toFinishAllListeners()
+
+            expect(overviewLogic.values.recentReports).toEqual([])
+            expect(overviewLogic.values.needsYouReports).toEqual([])
+        } finally {
+            overviewLogic.unmount()
+        }
+    })
+
+    it.each<[string, 'active' | 'gateOff' | 'teamChanged', boolean]>([
+        ['reports one error toast when the gate and team are still active', 'active', true],
+        ['stays silent when the spaces gate turned off', 'gateOff', false],
+        ['stays silent when the active team changed', 'teamChanged', false],
+    ])(
+        'after closing the dialog during a partly failed membership save, %s',
+        async (_label, stateAtSettlement, expectToast) => {
+            let resolvePost!: (value: [number, Record<string, any>]) => void
+            const postPromise = new Promise<[number, Record<string, any>]>((resolve) => {
+                resolvePost = resolve
+            })
+            const toastErrorSpy = jest.spyOn(toast, 'error').mockReturnValue('toast-id')
+
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/signals/reports/available_reviewers': {},
+                    '/api/projects/:team_id/signals/spaces/:id/': () => [200, makeSpace(SPACE_A, 'Checkout', 0)],
+                },
+                delete: {
+                    '/api/projects/:team_id/signals/spaces/:id/reports/:report_id/': () => [204, null],
+                },
+                post: {
+                    '/api/projects/:team_id/signals/spaces/:id/reports/': () => postPromise,
+                },
+            })
+            featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
+
+            logic = reportSpacesDialogLogic()
+            logic.mount()
+            try {
+                logic.actions.openDialog(makeReport([SPACE_A]), 'inbox_row')
+                logic.actions.toggleSpace(SPACE_A)
+                logic.actions.toggleSpace(SPACE_B)
+                logic.actions.saveReportSpaces()
+                logic.actions.closeDialog()
+
+                if (stateAtSettlement === 'gateOff') {
+                    featureFlagLogic.actions.setFeatureFlags([], {
+                        ...FLAGS_ON,
+                        [FEATURE_FLAGS.SELF_DRIVING_SPACES]: false,
+                    })
+                } else if (stateAtSettlement === 'teamChanged') {
+                    teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, id: MOCK_DEFAULT_TEAM.id + 1 })
+                }
+
+                resolvePost([500, { detail: 'Billing space write failed.' }])
+                await expectLogic(logic).toFinishAllListeners()
+
+                if (expectToast) {
+                    expect(toastErrorSpy).toHaveBeenCalledTimes(1)
+                    expect(toastErrorSpy).toHaveBeenCalledWith({
+                        title: "Couldn't update all spaces for this report",
+                        description: 'Billing space write failed.',
+                    })
+                } else {
+                    expect(toastErrorSpy).not.toHaveBeenCalled()
+                }
+            } finally {
+                toastErrorSpy.mockRestore()
+            }
+        }
+    )
 })

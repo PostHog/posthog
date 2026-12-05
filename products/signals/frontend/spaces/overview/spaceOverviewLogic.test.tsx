@@ -4,6 +4,7 @@ import { MOCK_DEFAULT_TEAM } from '~/lib/api.mock'
 import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
+import posthog from 'posthog-js'
 
 import { TooltipProvider } from '@posthog/quill'
 
@@ -30,9 +31,10 @@ import {
     SpaceSpecProposerKindEnumApi,
 } from 'products/signals/frontend/generated/api.schemas'
 
-import { spaceLogic } from '../spaceLogic'
+import { SPACE_GOALS_WRITE_KEY, spaceLogic } from '../spaceLogic'
 import { inboxSpaceUrl } from '../spaceUrls'
 import { GoalInsightPicker } from './GoalInsightPicker'
+import { SPACE_OVERVIEW_EVENTS } from './overviewAnalytics'
 import { spaceOverviewLogic } from './spaceOverviewLogic'
 import { SpaceOverviewTab } from './SpaceOverviewTab'
 
@@ -1980,5 +1982,243 @@ describe('spaceOverviewLogic', () => {
         expect(container.querySelector('[data-attr="inbox-space-goals-add"]')).not.toBeNull()
         expect(container.querySelector('[data-attr="inbox-space-goals-add-empty"]')).toBeNull()
         expect(container.querySelector('[data-attr="inbox-space-goal-card"]')?.className).toContain('px-4')
+    })
+
+    it.each(['save', 'remove', 'reorder'] as const)(
+        'reloads a remounted spaceLogic after a pending goal %s completes without settling another mount’s lock',
+        async (writeKind) => {
+            const writeGate = createDeferred<void>()
+            let spaceFetchCount = 0
+            const goal1 = makeGoal({ id: GOAL_1_ID, position: 0, insight: null })
+            const goal2 = makeGoal({ id: GOAL_2_ID, text: 'Second goal', position: 1, insight: null })
+
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/signals/spaces/:id/': () => {
+                        spaceFetchCount += 1
+                        return [200, makeSpace({ goals: [goal1, goal2] })]
+                    },
+                    '/api/projects/:team_id/signals/spaces/:id/reports/': () => [200, paginatedReports([])],
+                    '/api/projects/:team_id/signals/spaces/:id/specs/': () => [200, paginatedSpecs([])],
+                },
+                post: {
+                    '/api/projects/:team_id/signals/spaces/:id/goals/': async () => {
+                        await writeGate.promise
+                        return [
+                            201,
+                            makeGoal({ id: '99999999-9999-4999-8999-999999999999', text: 'New goal', position: 2 }),
+                        ]
+                    },
+                },
+                patch: {
+                    '/api/projects/:team_id/signals/spaces/:id/goals/:goal_id/': async () => {
+                        await writeGate.promise
+                        return [200, { ...goal2, position: 0 }]
+                    },
+                },
+                delete: {
+                    '/api/projects/:team_id/signals/spaces/:id/goals/:goal_id/': async () => {
+                        await writeGate.promise
+                        return [204, null]
+                    },
+                },
+            })
+            featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+
+            const firstParent = spaceLogic({ spaceId: SPACE_UUID })
+            firstParent.mount()
+            const firstOverview = spaceOverviewLogic({ spaceId: SPACE_UUID })
+            firstOverview.mount()
+            await expectLogic(firstParent).toDispatchActions(['loadSpaceSuccess'])
+            await expectLogic(firstOverview).toFinishAllListeners()
+
+            if (writeKind === 'save') {
+                firstOverview.actions.openAddGoal()
+                firstOverview.actions.setGoalText('New goal')
+                firstOverview.actions.saveGoal()
+            } else if (writeKind === 'remove') {
+                firstOverview.actions.requestRemoveGoal(goal1)
+                firstOverview.actions.confirmRemoveGoal()
+            } else {
+                firstOverview.actions.moveGoal(GOAL_2_ID, 0)
+            }
+
+            // Close and reopen the whole space page while the write is still pending.
+            firstOverview.unmount()
+            firstParent.unmount()
+
+            parentLogic = spaceLogic({ spaceId: SPACE_UUID })
+            parentLogic.mount()
+            await expectLogic(parentLogic).toDispatchActions(['loadSpaceSuccess'])
+
+            // Mark an independent write lock on the new mount to ensure the older write does not settle it.
+            parentLogic.actions.markWriteStarted(SPACE_GOALS_WRITE_KEY)
+            const fetchesBeforeResolve = spaceFetchCount
+
+            writeGate.resolve()
+            await waitFor(() => {
+                expect(spaceFetchCount).toBeGreaterThan(fetchesBeforeResolve)
+            })
+            await expectLogic(parentLogic).toFinishAllListeners()
+
+            expect(parentLogic.values.inFlightWrites[SPACE_GOALS_WRITE_KEY]).toBe(true)
+        }
+    )
+
+    it.each<[string, 'create' | 'edit' | 'remove' | 'reorder', 'gateOff' | 'teamChanged']>([
+        ['create when gate turns off', 'create', 'gateOff'],
+        ['edit when gate turns off', 'edit', 'gateOff'],
+        ['remove when gate turns off', 'remove', 'gateOff'],
+        ['reorder when gate turns off', 'reorder', 'gateOff'],
+        ['create when team changes', 'create', 'teamChanged'],
+    ])('does not capture goal telemetry or reload on %s', async (_label, writeKind, transition) => {
+        const writeGate = createDeferred<void>()
+        const captureSpy = jest.spyOn(posthog, 'capture')
+        const goal1 = makeGoal({ id: GOAL_1_ID, position: 0, insight: null })
+        const goal2 = makeGoal({ id: GOAL_2_ID, text: 'Second goal', position: 1, insight: null })
+
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/spaces/:id/': () => [200, makeSpace({ goals: [goal1, goal2] })],
+                '/api/projects/:team_id/signals/spaces/:id/reports/': () => [200, paginatedReports([])],
+                '/api/projects/:team_id/signals/spaces/:id/specs/': () => [200, paginatedSpecs([])],
+            },
+            post: {
+                '/api/projects/:team_id/signals/spaces/:id/goals/': async () => {
+                    await writeGate.promise
+                    return [
+                        201,
+                        makeGoal({ id: '99999999-9999-4999-8999-999999999999', text: 'New goal', position: 2 }),
+                    ]
+                },
+            },
+            patch: {
+                '/api/projects/:team_id/signals/spaces/:id/goals/:goal_id/': async () => {
+                    await writeGate.promise
+                    return [200, { ...goal1, text: 'Edited goal' }]
+                },
+            },
+            delete: {
+                '/api/projects/:team_id/signals/spaces/:id/goals/:goal_id/': async () => {
+                    await writeGate.promise
+                    return [204, null]
+                },
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+
+        parentLogic = spaceLogic({ spaceId: SPACE_UUID })
+        parentLogic.mount()
+        logic = spaceOverviewLogic({ spaceId: SPACE_UUID })
+        logic.mount()
+        try {
+            await expectLogic(parentLogic).toDispatchActions(['loadSpaceSuccess'])
+            await expectLogic(logic).toFinishAllListeners()
+
+            if (writeKind === 'create') {
+                logic.actions.openAddGoal()
+                logic.actions.setGoalText('New goal')
+                logic.actions.saveGoal()
+            } else if (writeKind === 'edit') {
+                logic.actions.openEditGoal(goal1)
+                logic.actions.setGoalText('Edited goal')
+                logic.actions.saveGoal()
+            } else if (writeKind === 'remove') {
+                logic.actions.requestRemoveGoal(goal1)
+                logic.actions.confirmRemoveGoal()
+            } else {
+                logic.actions.moveGoal(GOAL_2_ID, 0)
+            }
+
+            captureSpy.mockClear()
+            if (transition === 'gateOff') {
+                featureFlagLogic.actions.setFeatureFlags([], {
+                    ...BOTH_FLAGS_ON,
+                    [FEATURE_FLAGS.SELF_DRIVING_SPACES]: false,
+                })
+            } else {
+                teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, id: MOCK_DEFAULT_TEAM.id + 1 })
+            }
+
+            writeGate.resolve()
+            await expectLogic(logic).toFinishAllListeners()
+            await expectLogic(parentLogic).toFinishAllListeners()
+
+            const goalCaptures = captureSpy.mock.calls.filter(([eventName]) =>
+                (Object.values(SPACE_OVERVIEW_EVENTS) as string[]).includes(eventName)
+            )
+            expect(goalCaptures).toEqual([])
+        } finally {
+            captureSpy.mockRestore()
+        }
+    })
+
+    it('accepts 499 ASCII characters plus one emoji in GoalEditorDialog and validates over 500 code points without dropping text', async () => {
+        const valid500CodePoints = `${'a'.repeat(499)}🎯`
+        const over501CodePoints = `x${valid500CodePoints}`
+        expect(valid500CodePoints.length).toBe(501)
+        expect(Array.from(valid500CodePoints).length).toBe(500)
+        expect(Array.from(over501CodePoints).length).toBe(501)
+
+        let postCalls = 0
+        let submittedBody: SpaceGoalCreateApi | null = null
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/spaces/:id/': () => [200, makeSpace({ goals: [] })],
+                '/api/projects/:team_id/signals/spaces/:id/reports/': () => [200, paginatedReports([])],
+                '/api/projects/:team_id/signals/spaces/:id/specs/': () => [200, paginatedSpecs([])],
+                '/api/projects/:team_id/insights/': () => [200, { count: 0, next: null, previous: null, results: [] }],
+            },
+            post: {
+                '/api/projects/:team_id/signals/spaces/:id/goals/': async ({ request }) => {
+                    postCalls += 1
+                    submittedBody = (await request.json()) as SpaceGoalCreateApi
+                    return [201, makeGoal({ text: submittedBody.text, insight: null })]
+                },
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+
+        renderOverviewTab()
+        parentLogic = spaceLogic({ spaceId: SPACE_UUID })
+        logic = spaceOverviewLogic({ spaceId: SPACE_UUID })
+        await expectLogic(parentLogic).toDispatchActions(['loadSpaceSuccess'])
+
+        logic.actions.openAddGoal()
+        const textarea = await waitFor(() => {
+            const el = document.body.querySelector<HTMLTextAreaElement>('[data-attr="inbox-space-goal-text-input"]')
+            if (!el) {
+                throw new Error('Goal textarea not rendered yet')
+            }
+            return el
+        })
+        const submitButton = document.body.querySelector<HTMLButtonElement>(
+            '[data-attr="inbox-space-goal-editor-submit"]'
+        )!
+
+        expect(textarea.getAttribute('maxlength')).toBeNull()
+
+        // Typing at 501 code points keeps every character, shows validation immediately, and blocks saving.
+        fireEvent.change(textarea, { target: { value: over501CodePoints } })
+        expect(textarea.value).toBe(over501CodePoints)
+        expect(document.body.querySelector('[data-attr="inbox-space-goal-text-error"]')?.textContent).toBe(
+            'Use 500 characters or fewer.'
+        )
+
+        fireEvent.click(submitButton)
+        await expectLogic(logic).toDispatchActions(['saveGoalFailed']).toFinishAllListeners()
+        expect(postCalls).toBe(0)
+        expect(logic.values.goalEditorOpen).toBe(true)
+        expect(textarea.value).toBe(over501CodePoints)
+
+        // Trimming back to 500 code points (501 UTF-16 units) clears the error and saves.
+        fireEvent.change(textarea, { target: { value: valid500CodePoints } })
+        expect(textarea.value).toBe(valid500CodePoints)
+        expect(document.body.querySelector('[data-attr="inbox-space-goal-text-error"]')).toBeNull()
+
+        fireEvent.click(submitButton)
+        await expectLogic(logic).toDispatchActions(['saveGoalSucceeded']).toFinishAllListeners()
+        expect(postCalls).toBe(1)
+        expect(submittedBody).toEqual({ text: valid500CodePoints })
     })
 })

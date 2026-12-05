@@ -312,6 +312,9 @@ export const PhoneWidth: Story = {
 }
 
 export const RowMenuOpen: Story = {
+    globals: {
+        viewport: { value: 'phone', isRotated: false },
+    },
     play: async ({ canvasElement }) => {
         const trigger = await waitFor(() => {
             const button = canvasElement.querySelector<HTMLButtonElement>('[data-attr="inbox-report-row-more"]')
@@ -328,6 +331,15 @@ export const RowMenuOpen: Story = {
         })
     },
     parameters: {
+        viewport: {
+            options: {
+                phone: {
+                    name: 'Phone',
+                    styles: { width: '360px', height: '844px' },
+                    type: 'mobile',
+                },
+            },
+        },
         testOptions: {
             viewport: { width: 360, height: 844 },
             waitForSelector: '[data-attr="inbox-report-row-remove-from-space"]',

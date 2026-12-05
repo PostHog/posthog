@@ -99,6 +99,7 @@ export interface spaceScoutsLogicValues {
     latestRunsFailed: boolean
     latestRunsLoadedOnce: boolean
     latestRunsLoading: boolean
+    projectScoutCount: number | null
     rollups: Map<string, ScoutRollup>
     runHistoryState: ScoutRunHistoryState
     scoutPendingDetach: SignalScoutConfigApi | null
@@ -231,7 +232,7 @@ export interface spaceScoutsLogicMeta {
             latestRunsLoadedOnce: boolean,
             latestRunsFailed: boolean,
             scouts: SignalScoutConfigApi[] | null,
-            allProjectScouts: SignalScoutConfigApi[] | null
+            projectScoutCount: number | null
         ) => ScoutRunHistoryState
         spacesById: (spaces: SpaceApi[]) => Map<string, SpaceApi>
         addDialogSpacesUnavailable: (
@@ -402,6 +403,13 @@ export const spaceScoutsLogic: LogicWrapper<spaceScoutsLogicType> = kea<spaceSco
             closeAddDialog: () => null,
             addScoutsSucceeded: () => null,
         },
+        projectScoutCount: [
+            null as number | null,
+            {
+                loadAllProjectScoutsSuccess: (state, { allProjectScouts }) =>
+                    allProjectScouts !== null ? allProjectScouts.length : state,
+            },
+        ],
         unknownSpaceRefreshState: [
             'idle' as 'idle' | 'pending' | 'settled',
             {
@@ -575,12 +583,12 @@ export const spaceScoutsLogic: LogicWrapper<spaceScoutsLogicType> = kea<spaceSco
             (latestRuns: SignalScoutRunSummaryApi[]): Map<string, ScoutRollup> => computeScoutRollups(latestRuns),
         ],
         runHistoryState: [
-            (s) => [s.latestRunsLoadedOnce, s.latestRunsFailed, s.scouts, s.allProjectScouts],
+            (s) => [s.latestRunsLoadedOnce, s.latestRunsFailed, s.scouts, s.projectScoutCount],
             (
                 latestRunsLoadedOnce: boolean,
                 latestRunsFailed: boolean,
                 scouts: SignalScoutConfigApi[] | null,
-                allProjectScouts: SignalScoutConfigApi[] | null
+                projectScoutCount: number | null
             ): ScoutRunHistoryState => {
                 if (latestRunsFailed) {
                     return 'unavailable'
@@ -588,8 +596,15 @@ export const spaceScoutsLogic: LogicWrapper<spaceScoutsLogicType> = kea<spaceSco
                 if (!latestRunsLoadedOnce) {
                     return 'loading'
                 }
-                const knownCount = Math.max(scouts?.length ?? 0, allProjectScouts?.length ?? 0)
-                return runResponseCoversFleet(knownCount) ? 'loaded' : 'unavailable'
+                if (projectScoutCount !== null) {
+                    return runResponseCoversFleet(Math.max(scouts?.length ?? 0, projectScoutCount))
+                        ? 'loaded'
+                        : 'unavailable'
+                }
+                if (scouts && !runResponseCoversFleet(scouts.length)) {
+                    return 'unavailable'
+                }
+                return 'unknown'
             },
         ],
         spacesById: [(s) => [s.spaces], (spaces: SpaceApi[]): Map<string, SpaceApi> => indexSpacesById(spaces)],

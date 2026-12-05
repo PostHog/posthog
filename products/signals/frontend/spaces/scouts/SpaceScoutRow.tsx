@@ -63,6 +63,7 @@ export function SpaceScoutRow({
     const lastRunAt = latestRun ? (latestRun.started_at ?? latestRun.completed_at ?? latestRun.created_at) : null
     const lastRunOutcome = latestRun ? deriveRunOutcome(latestRun, now) : null
     const lastRunOutcomeText = latestRun ? scoutRunOutcomeLabel(latestRun, now) : null
+    const emptyRunHistoryLabel = latestRun ? null : scoutEmptyRunHistoryLabel(runHistoryState)
     const scoutUrl = urls.inboxScout(scout.skill_name)
 
     return (
@@ -124,14 +125,14 @@ export function SpaceScoutRow({
                                     </span>
                                 )}
                             </>
-                        ) : (
+                        ) : emptyRunHistoryLabel ? (
                             <span
                                 data-attr="inbox-space-scout-last-run"
                                 aria-label={runHistoryState === 'loading' ? 'Loading run history' : undefined}
                             >
-                                {scoutEmptyRunHistoryLabel(runHistoryState)}
+                                {emptyRunHistoryLabel}
                             </span>
-                        )}
+                        ) : null}
                     </div>
                 </LinkPrimitive>
                 <div className="shrink-0 pr-2">

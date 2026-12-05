@@ -11,7 +11,7 @@ import {
 } from '../../inbox/utils/scoutRunsWindow'
 import type { SpaceId } from '../spaceTypes'
 
-export type ScoutRunHistoryState = 'loading' | 'unavailable' | 'loaded'
+export type ScoutRunHistoryState = 'loading' | 'unavailable' | 'unknown' | 'loaded'
 
 export function isScoutVisibleToUser(scout: Pick<SignalScoutConfigApi, 'skill_name'>, isStaff: boolean): boolean {
     return isStaff || scout.skill_name !== FIRST_REPORT_SCOUT_NAME
@@ -23,6 +23,9 @@ export function scoutEmptyRunHistoryLabel(state: ScoutRunHistoryState): string {
     }
     if (state === 'unavailable') {
         return runStripEmptyLabel({ loadedOnce: true, coversFleet: false })
+    }
+    if (state === 'unknown') {
+        return ''
     }
     return 'No recent runs'
 }

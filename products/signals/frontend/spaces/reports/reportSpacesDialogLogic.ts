@@ -15,10 +15,10 @@ import { inboxSceneLogic } from '../../inbox/inboxSceneLogic'
 import { inboxReportDetailLogic } from '../../inbox/logics/inboxReportDetailLogic'
 import { reportListLogic, sectionListLogicProps } from '../../inbox/logics/reportListLogic'
 import { INBOX_REPORT_SECTION_KEYS, type SignalReport } from '../../inbox/types'
-import { isSelfDrivingSpacesEnabled } from '../selfDrivingSpaces'
+import { isSelfDrivingSpacesEnabled, isSpacesGateAndTeamActive } from '../selfDrivingSpaces'
 import { parseSpaceApiError } from '../spaceErrors'
-import { spaceLogic } from '../spaceLogic'
 import { spacesListLogic } from '../spacesListLogic'
+import { refreshSpaceSurfaces } from '../spaceSync'
 import type { SpaceId } from '../spaceTypes'
 import {
     applyReportSpaceChangeToIds,
@@ -58,14 +58,6 @@ function nextDialogTokenForContext(context: KeaContext = getContext()): number {
 
 function isTeamActive(requestContext: KeaContext, teamId: number): boolean {
     return getContext() === requestContext && teamLogic.findMounted()?.values.currentTeamId === teamId
-}
-
-function isSpacesGateAndTeamActive(requestContext: KeaContext, teamId: number): boolean {
-    if (!isTeamActive(requestContext, teamId)) {
-        return false
-    }
-    const flags = featureFlagLogic.findMounted()?.values
-    return Boolean(flags?.receivedFeatureFlags && isSelfDrivingSpacesEnabled(flags.featureFlags))
 }
 
 function mountedDialogForContext(requestContext: KeaContext): ReturnType<typeof reportSpacesDialogLogic.findMounted> {
@@ -109,15 +101,6 @@ function applyReportSpaceChangeToMountedSurfaces(
             ...sceneLogic.values.selectedReport,
             space_ids: nextSpaceIds,
         } as SignalReport)
-    }
-}
-
-function refreshSpaceCounts(succeededSpaceIds: readonly SpaceId[]): void {
-    for (const spaceId of new Set(succeededSpaceIds)) {
-        spaceLogic.findMounted({ spaceId })?.actions.loadSpace()
-    }
-    if (succeededSpaceIds.length > 0) {
-        spacesListLogic.findMounted()?.actions.loadSpaces()
     }
 }
 
@@ -491,7 +474,10 @@ export const reportSpacesDialogLogic = kea<reportSpacesDialogLogicType>([
                         succeededSpaceIds
                     )
                     if (isStillActive()) {
-                        refreshSpaceCounts(succeededSpaceIds)
+                        refreshSpaceSurfaces(succeededSpaceIds, 'report_membership', {
+                            requestContext,
+                            expectedTeamId: teamId,
+                        })
                     }
                 }
 
@@ -529,6 +515,15 @@ export const reportSpacesDialogLogic = kea<reportSpacesDialogLogicType>([
                             "Couldn't update spaces for this report. Try again."
                         )
                         mounted.actions.saveReportSpacesFailed(parsed.message, nextBaseline, nextSelectedSpaceIds)
+                    } else if (isStillActive()) {
+                        const parsed = parseSpaceApiError(firstError, 'Open Add to space and try again.')
+                        toast.error({
+                            title:
+                                succeededSpaceIds.length > 0
+                                    ? "Couldn't update all spaces for this report"
+                                    : "Couldn't update spaces for this report",
+                            description: parsed.message,
+                        })
                     }
                     return
                 }
@@ -536,7 +531,10 @@ export const reportSpacesDialogLogic = kea<reportSpacesDialogLogicType>([
                 if (reconciledAllEdits && isStillActive()) {
                     const reconciledSpaceIds = [...failedAdds, ...failedRemoves]
                     if (reconciledSpaceIds.length > 0) {
-                        refreshSpaceCounts(reconciledSpaceIds)
+                        refreshSpaceSurfaces(reconciledSpaceIds, 'report_membership', {
+                            requestContext,
+                            expectedTeamId: teamId,
+                        })
                     }
                 }
 
@@ -583,7 +581,10 @@ export const reportSpacesDialogLogic = kea<reportSpacesDialogLogicType>([
                 if (isTeamActive(requestContext, teamId)) {
                     applyReportSpaceChangeToMountedSurfaces(report.id, removalDelta, [spaceId])
                     if (isStillActive()) {
-                        refreshSpaceCounts([spaceId])
+                        refreshSpaceSurfaces([spaceId], 'report_membership', {
+                            requestContext,
+                            expectedTeamId: teamId,
+                        })
                     }
                     const mounted = mountedDialogForContext(requestContext)
                     if (mounted?.values.report?.id === report.id) {
@@ -600,7 +601,10 @@ export const reportSpacesDialogLogic = kea<reportSpacesDialogLogicType>([
                     if (isTeamActive(requestContext, teamId)) {
                         applyReportSpaceChangeToMountedSurfaces(report.id, removalDelta, [spaceId])
                         if (isStillActive()) {
-                            refreshSpaceCounts([spaceId])
+                            refreshSpaceSurfaces([spaceId], 'report_membership', {
+                                requestContext,
+                                expectedTeamId: teamId,
+                            })
                         }
                         const mounted = mountedDialogForContext(requestContext)
                         if (mounted?.values.report?.id === report.id) {

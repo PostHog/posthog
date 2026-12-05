@@ -5,6 +5,7 @@ import {
     afterMount,
     beforeUnmount,
     connect,
+    getContext,
     kea,
     key,
     listeners,
@@ -37,7 +38,7 @@ import {
     type SpaceSpecApi,
 } from 'products/signals/frontend/generated/api.schemas'
 
-import { isSelfDrivingSpacesEnabled } from '../selfDrivingSpaces'
+import { isSelfDrivingSpacesEnabled, isSpacesGateAndTeamActive } from '../selfDrivingSpaces'
 import { parseSpaceApiError } from '../spaceErrors'
 import { isSpaceWriteInFlight, type LoadSpaceOptions, SPACE_GOALS_WRITE_KEY, spaceLogic } from '../spaceLogic'
 import { isSpaceId, type SpaceId } from '../spaceTypes'
@@ -817,7 +818,7 @@ export const spaceOverviewLogic: LogicWrapper<spaceOverviewLogicType> = kea<spac
                 openAddGoal: () => null,
                 openEditGoal: () => null,
                 closeGoalEditor: () => null,
-                setGoalText: () => null,
+                setGoalText: (_, { text }) => (text.trim() ? validateGoalTextLocal(text) : null),
                 saveGoal: () => null,
                 saveGoalSucceeded: () => null,
                 saveGoalFailed: (_, { field, message }) => (field === 'text' ? message : null),
@@ -1116,6 +1117,43 @@ export const spaceOverviewLogic: LogicWrapper<spaceOverviewLogicType> = kea<spac
             }
         }
 
+        const finishGoalWrite = (
+            ownerSpace: ReturnType<typeof spaceLogic.build>,
+            spaceId: SpaceId,
+            requestContext: ReturnType<typeof getContext>,
+            submittingTeamId: number,
+            onSucceededLocal: (() => void) | null,
+            captureEvent: () => void
+        ): void => {
+            const mountedParent = spaceLogic.findMounted({ spaceId })
+            if (!isSpacesGateAndTeamActive(requestContext, submittingTeamId)) {
+                if (mountedParent === ownerSpace) {
+                    mountedParent.actions.markWriteSettled(SPACE_GOALS_WRITE_KEY)
+                }
+                if (!cache.unmounted) {
+                    onSucceededLocal?.()
+                }
+                return
+            }
+            captureEvent()
+            if (cache.unmounted) {
+                if (mountedParent === ownerSpace) {
+                    mountedParent.actions.loadSpace({ settleWriteKey: SPACE_GOALS_WRITE_KEY })
+                } else if (mountedParent) {
+                    mountedParent.actions.loadSpace()
+                }
+                return
+            }
+            onSucceededLocal?.()
+            if (mountedParent === ownerSpace) {
+                actions.goalWriteCommitted()
+                mountedParent.actions.loadSpace({ settleWriteKey: SPACE_GOALS_WRITE_KEY })
+            } else if (mountedParent) {
+                actions.goalWriteCommitted()
+                mountedParent.actions.loadSpace()
+            }
+        }
+
         return {
             openAddGoal: () => {
                 ensureInitialInsightOptions()
@@ -1150,7 +1188,9 @@ export const spaceOverviewLogic: LogicWrapper<spaceOverviewLogicType> = kea<spac
                 }
 
                 // Capture every submitted value before awaiting so a late response never reads a newer editor's state.
-                const teamId = String(values.currentTeamId)
+                const requestContext = getContext()
+                const submittingTeamId = values.currentTeamId
+                const teamId = String(submittingTeamId)
                 const spaceId = props.spaceId
                 const submittedMode = values.goalEditorMode
                 const submittedGoalId = values.goalEditorGoalId
@@ -1188,18 +1228,13 @@ export const spaceOverviewLogic: LogicWrapper<spaceOverviewLogicType> = kea<spac
 
                 ownerSpace.actions.markWriteStarted(SPACE_GOALS_WRITE_KEY)
                 actions.saveGoalStarted()
+                const isEditWrite = Boolean(submittedMode === 'edit' && submittedGoalId && updatePayload)
                 try {
-                    if (submittedMode === 'edit' && submittedGoalId && updatePayload) {
+                    if (isEditWrite && submittedGoalId && updatePayload) {
                         await signalsSpacesGoalsPartialUpdate(teamId, spaceId, submittedGoalId, updatePayload)
-                        captureSpaceGoalUpdated(
-                            spaceId,
-                            Boolean(submittedInsightShortId),
-                            submittedInsightShortId !== submittedInitialInsightShortId
-                        )
                     } else {
                         const payload = buildCreateGoalPayload(submittedText, submittedInsightShortId)
                         await signalsSpacesGoalsCreate(teamId, spaceId, payload)
-                        captureSpaceGoalCreated(spaceId, Boolean(submittedInsightShortId))
                     }
                 } catch (error) {
                     if (spaceLogic.findMounted({ spaceId }) === ownerSpace) {
@@ -1216,21 +1251,24 @@ export const spaceOverviewLogic: LogicWrapper<spaceOverviewLogicType> = kea<spac
                     return
                 }
 
-                const mountedParent = spaceLogic.findMounted({ spaceId })
-                if (cache.unmounted) {
-                    if (mountedParent === ownerSpace) {
-                        mountedParent.actions.loadSpace({ settleWriteKey: SPACE_GOALS_WRITE_KEY })
+                finishGoalWrite(
+                    ownerSpace,
+                    spaceId,
+                    requestContext,
+                    submittingTeamId,
+                    actions.saveGoalSucceeded,
+                    () => {
+                        if (isEditWrite) {
+                            captureSpaceGoalUpdated(
+                                spaceId,
+                                Boolean(submittedInsightShortId),
+                                submittedInsightShortId !== submittedInitialInsightShortId
+                            )
+                        } else {
+                            captureSpaceGoalCreated(spaceId, Boolean(submittedInsightShortId))
+                        }
                     }
-                    return
-                }
-                actions.saveGoalSucceeded()
-                if (mountedParent === ownerSpace) {
-                    actions.goalWriteCommitted()
-                    mountedParent.actions.loadSpace({ settleWriteKey: SPACE_GOALS_WRITE_KEY })
-                } else if (mountedParent) {
-                    actions.goalWriteCommitted()
-                    mountedParent.actions.loadSpace()
-                }
+                )
             },
             confirmRemoveGoal: async () => {
                 if (values.goalWriteInFlight) {
@@ -1245,7 +1283,9 @@ export const spaceOverviewLogic: LogicWrapper<spaceOverviewLogicType> = kea<spac
                     actions.removeGoalFailed('Could not remove this goal right now.')
                     return
                 }
-                const teamId = String(values.currentTeamId)
+                const requestContext = getContext()
+                const submittingTeamId = values.currentTeamId
+                const teamId = String(submittingTeamId)
                 const spaceId = props.spaceId
                 const goalId = goal.id
 
@@ -1253,7 +1293,6 @@ export const spaceOverviewLogic: LogicWrapper<spaceOverviewLogicType> = kea<spac
                 actions.removeGoalStarted()
                 try {
                     await signalsSpacesGoalsDestroy(teamId, spaceId, goalId)
-                    captureSpaceGoalRemoved(spaceId)
                 } catch (error) {
                     if (spaceLogic.findMounted({ spaceId }) === ownerSpace) {
                         ownerSpace.actions.markWriteSettled(SPACE_GOALS_WRITE_KEY)
@@ -1265,21 +1304,14 @@ export const spaceOverviewLogic: LogicWrapper<spaceOverviewLogicType> = kea<spac
                     return
                 }
 
-                const mountedParent = spaceLogic.findMounted({ spaceId })
-                if (cache.unmounted) {
-                    if (mountedParent === ownerSpace) {
-                        mountedParent.actions.loadSpace({ settleWriteKey: SPACE_GOALS_WRITE_KEY })
-                    }
-                    return
-                }
-                actions.removeGoalSucceeded()
-                if (mountedParent === ownerSpace) {
-                    actions.goalWriteCommitted()
-                    mountedParent.actions.loadSpace({ settleWriteKey: SPACE_GOALS_WRITE_KEY })
-                } else if (mountedParent) {
-                    actions.goalWriteCommitted()
-                    mountedParent.actions.loadSpace()
-                }
+                finishGoalWrite(
+                    ownerSpace,
+                    spaceId,
+                    requestContext,
+                    submittingTeamId,
+                    actions.removeGoalSucceeded,
+                    () => captureSpaceGoalRemoved(spaceId)
+                )
             },
             moveGoal: async ({ goalId, targetPosition }) => {
                 if (values.goalWriteInFlight) {
@@ -1302,7 +1334,9 @@ export const spaceOverviewLogic: LogicWrapper<spaceOverviewLogicType> = kea<spac
                 ) {
                     return
                 }
-                const teamId = String(values.currentTeamId)
+                const requestContext = getContext()
+                const submittingTeamId = values.currentTeamId
+                const teamId = String(submittingTeamId)
                 const spaceId = props.spaceId
 
                 ownerSpace.actions.markWriteStarted(SPACE_GOALS_WRITE_KEY)
@@ -1311,7 +1345,6 @@ export const spaceOverviewLogic: LogicWrapper<spaceOverviewLogicType> = kea<spac
                     await signalsSpacesGoalsPartialUpdate(teamId, spaceId, goalId, {
                         position: targetPosition,
                     })
-                    captureSpaceGoalReordered(spaceId, currentIndex, targetPosition)
                 } catch (error) {
                     if (spaceLogic.findMounted({ spaceId }) === ownerSpace) {
                         ownerSpace.actions.markWriteSettled(SPACE_GOALS_WRITE_KEY)
@@ -1323,20 +1356,9 @@ export const spaceOverviewLogic: LogicWrapper<spaceOverviewLogicType> = kea<spac
                     return
                 }
 
-                const mountedParent = spaceLogic.findMounted({ spaceId })
-                if (cache.unmounted) {
-                    if (mountedParent === ownerSpace) {
-                        mountedParent.actions.loadSpace({ settleWriteKey: SPACE_GOALS_WRITE_KEY })
-                    }
-                    return
-                }
-                if (mountedParent === ownerSpace) {
-                    actions.goalWriteCommitted()
-                    mountedParent.actions.loadSpace({ settleWriteKey: SPACE_GOALS_WRITE_KEY })
-                } else if (mountedParent) {
-                    actions.goalWriteCommitted()
-                    mountedParent.actions.loadSpace()
-                }
+                finishGoalWrite(ownerSpace, spaceId, requestContext, submittingTeamId, null, () =>
+                    captureSpaceGoalReordered(spaceId, currentIndex, targetPosition)
+                )
             },
             retryGoalsRefresh: () => {
                 if (!values.spacesEnabled || !values.currentTeamId || !isSpaceId(props.spaceId)) {

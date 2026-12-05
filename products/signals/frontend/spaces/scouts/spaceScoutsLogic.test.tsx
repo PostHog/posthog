@@ -1160,7 +1160,7 @@ describe('spaceScoutsLogic', () => {
                 await expectLogic(logic).toFinishAllListeners()
 
                 expect(logic.values.latestRunsFailed).toBe(false)
-                expect(logic.values.runHistoryState).toBe('loaded')
+                expect(logic.values.runHistoryState).toBe('unknown')
                 expect(logic.values.rollups.get(scoutA.skill_name)?.latestRun?.run_id).toBe('run-1')
             }
         }
@@ -1250,7 +1250,12 @@ describe('spaceScoutsLogic', () => {
                     [FEATURE_FLAGS.SELF_DRIVING_SPACES]: false,
                 })
             } else {
+                const spacesGetsBeforeTeamSwitch = spacesListGets
                 teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, id: MOCK_DEFAULT_TEAM.id + 1 })
+                await waitFor(() => {
+                    expect(spacesListGets).toBeGreaterThan(spacesGetsBeforeTeamSwitch)
+                    expect(mountedListLogic!.values.spacesResponseLoading).toBe(false)
+                })
             }
 
             const fleetGetsBeforeResolve = fleetConfigGets
@@ -1471,7 +1476,7 @@ describe('spaceScoutsLogic', () => {
         expect(mountedSpaceLogic.values.spaceMissing).toBe(spaceDeleted)
     })
 
-    it('renders run history from loaded runs only, says No recent runs when empty, and shows refresh failures on cached rows', async () => {
+    it('renders run history from loaded runs only, says No recent runs only once fleet coverage is known, and shows refresh failures on cached rows', async () => {
         const neverRan = makeScout({
             id: 'scout-never',
             skill_name: 'signals-scout-never',
@@ -1557,12 +1562,14 @@ describe('spaceScoutsLogic', () => {
         expect(screen.getAllByText('History unavailable')).toHaveLength(3)
         expect(screen.queryByText('Last run')).not.toBeInTheDocument()
 
-        // Once runs load, only scouts with a loaded run show "Last run"; others (even with last_run_at) say "No recent runs".
+        // Once runs load before the project fleet count is known, only scouts with a loaded run show "Last run";
+        // scouts missing from the fleet read show nothing rather than claiming "No recent runs".
         logic.actions.loadLatestRuns()
         await expectLogic(logic).toDispatchActions(['loadLatestRunsSuccess']).toFinishAllListeners()
-        expect(logic.values.runHistoryState).toBe('loaded')
-        expect(screen.getAllByText('No recent runs')).toHaveLength(2)
+        expect(logic.values.runHistoryState).toBe('unknown')
+        expect(screen.queryByText('No recent runs')).not.toBeInTheDocument()
         expect(screen.queryByText('No runs yet')).not.toBeInTheDocument()
+        expect(screen.queryByText('History unavailable')).not.toBeInTheDocument()
         expect(screen.getAllByText('Last run')).toHaveLength(1)
         expect(screen.getByText('2 hours ago')).toBeInTheDocument()
         expect(screen.queryByText('3 days ago')).not.toBeInTheDocument()
@@ -1571,6 +1578,12 @@ describe('spaceScoutsLogic', () => {
             (el) => el.textContent === '·'
         )
         expect(rowSeparators).toHaveLength(0)
+
+        // Once project scouts are loaded and fit inside the fleet coverage limit, scouts with no runs say "No recent runs".
+        logic.actions.loadAllProjectScouts()
+        await expectLogic(logic).toDispatchActions(['loadAllProjectScoutsSuccess']).toFinishAllListeners()
+        expect(logic.values.runHistoryState).toBe('loaded')
+        expect(screen.getAllByText('No recent runs')).toHaveLength(2)
 
         // When a subsequent runs refresh fails, rows without runs show "History unavailable" and the row with a cached run shows the refresh error.
         logic.actions.loadLatestRuns()

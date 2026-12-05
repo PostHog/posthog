@@ -130,6 +130,7 @@ describe('spaceScoutsUtils', () => {
     it.each<[ScoutRunHistoryState, string]>([
         ['loading', '…'],
         ['unavailable', 'History unavailable'],
+        ['unknown', ''],
         ['loaded', 'No recent runs'],
     ])('formats empty run history for %s as %s', (state, expected) => {
         expect(scoutEmptyRunHistoryLabel(state)).toBe(expected)

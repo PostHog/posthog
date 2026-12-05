@@ -5,6 +5,7 @@ import {
     afterMount,
     beforeUnmount,
     connect,
+    getContext,
     kea,
     key,
     listeners,
@@ -36,10 +37,10 @@ import {
     type SpaceSpecDetailApi,
 } from 'products/signals/frontend/generated/api.schemas'
 
-import { isSelfDrivingSpacesEnabled } from '../selfDrivingSpaces'
+import { isSelfDrivingSpacesEnabled, isSpacesGateAndTeamActive } from '../selfDrivingSpaces'
 import { parseSpaceApiError } from '../spaceErrors'
 import { isSpaceWriteInFlight, SPACE_SPEC_WRITE_KEY_PREFIX, spaceLogic, spaceSpecWriteKey } from '../spaceLogic'
-import { spacesListLogic } from '../spacesListLogic'
+import { refreshSpaceSurfaces } from '../spaceSync'
 import { isSpaceId, type SpaceId, type SpaceSection } from '../spaceTypes'
 import { inboxSpaceUrl } from '../spaceUrls'
 import {
@@ -187,6 +188,9 @@ export interface spaceSpecsLogicActions {
     ) => {
         field: SpecErrorField | null
         message: string
+    }
+    createSpecSettled: () => {
+        value: true
     }
     createSpecSucceeded: (spec: SpaceSpecApi) => {
         spec: SpaceSpecApi
@@ -399,6 +403,7 @@ export const spaceSpecsLogic: LogicWrapper<spaceSpecsLogicType> = kea<spaceSpecs
         createSpecSucceeded: (spec: SpaceSpecApi) => ({ spec }),
         specCreatedInBackground: (spec: SpaceSpecApi) => ({ spec }),
         createSpecFailed: (field: SpecErrorField | null, message: string) => ({ field, message }),
+        createSpecSettled: true,
     }),
 
     loaders(({ props, values, cache }) => ({
@@ -687,6 +692,7 @@ export const spaceSpecsLogic: LogicWrapper<spaceSpecsLogicType> = kea<spaceSpecs
                 submitCreateSpec: () => true,
                 createSpecSucceeded: () => false,
                 createSpecFailed: () => false,
+                createSpecSettled: () => false,
             },
         ],
         createTitleError: [
@@ -896,17 +902,6 @@ export const spaceSpecsLogic: LogicWrapper<spaceSpecsLogicType> = kea<spaceSpecs
         const isCurrentMount = (): boolean =>
             !cache.unmounted && spaceSpecsLogic.findMounted({ spaceId: props.spaceId })?.cache === cache
 
-        const isGateAndTeamActive = (): boolean => {
-            const flagsLogic = featureFlagLogic.findMounted()
-            const mountedTeam = teamLogic.findMounted()
-            return Boolean(
-                flagsLogic &&
-                flagsLogic.values.receivedFeatureFlags &&
-                isSelfDrivingSpacesEnabled(flagsLogic.values.featureFlags) &&
-                mountedTeam?.values.currentTeamId
-            )
-        }
-
         const recordMutationOnActiveMount = (spec: SpaceSpecApi): void => {
             const activeCache = spaceSpecsLogic.findMounted({ spaceId: props.spaceId })?.cache
             if (!activeCache) {
@@ -917,11 +912,6 @@ export const spaceSpecsLogic: LogicWrapper<spaceSpecsLogicType> = kea<spaceSpecs
                 activeCache.mutatedSpecs ?? new Map<string, { seq: number; spec: SpaceSpecApi }>()
             mutated.set(spec.id, { seq: activeCache.specsMutationSeq, spec })
             activeCache.mutatedSpecs = mutated
-        }
-
-        const refreshSpaceCounts = (): void => {
-            spaceLogic.findMounted({ spaceId: props.spaceId })?.actions.loadSpace()
-            spacesListLogic.findMounted()?.actions.loadSpaces()
         }
 
         const syncSelectedSpecDetail = (source: 'url' | 'row' | 'nav' | 'created' = 'url'): void => {
@@ -1025,6 +1015,8 @@ export const spaceSpecsLogic: LogicWrapper<spaceSpecsLogicType> = kea<spaceSpecs
                 if (!ownerSpace || isSpaceWriteInFlight(ownerSpace.values.inFlightWrites, writeKey)) {
                     return
                 }
+                const requestContext = getContext()
+                const submittingTeamId = values.currentTeamId
                 const targetSpec =
                     values.specs.find((candidate) => candidate.id === specId) ??
                     getOwn(values.localSpecsById, specId) ??
@@ -1034,28 +1026,30 @@ export const spaceSpecsLogic: LogicWrapper<spaceSpecsLogicType> = kea<spaceSpecs
                 ownerSpace.actions.markWriteStarted(writeKey)
                 try {
                     const updated = await signalsSpacesSpecsPartialUpdate(
-                        String(values.currentTeamId),
+                        String(submittingTeamId),
                         props.spaceId,
                         specId,
                         { state: nextState }
                     )
-                    if (spaceLogic.findMounted({ spaceId: props.spaceId }) !== ownerSpace) {
-                        return
-                    }
-                    if (!isGateAndTeamActive()) {
+                    if (!isSpacesGateAndTeamActive(requestContext, submittingTeamId)) {
                         return
                     }
                     const activeMount = spaceSpecsLogic.findMounted({ spaceId: props.spaceId })
                     recordMutationOnActiveMount(updated)
                     captureSpaceSpecStateChanged(props.spaceId, specId, previousState, nextState, source)
                     activeMount?.actions.specStateUpdated(updated)
-                    refreshSpaceCounts()
-                    toast.success({ title: specTransitionToastTitle(nextState) })
+                    refreshSpaceSurfaces(props.spaceId, 'spec_state', {
+                        requestContext,
+                        expectedTeamId: submittingTeamId,
+                    })
+                    if (spaceLogic.findMounted({ spaceId: props.spaceId }) === ownerSpace) {
+                        toast.success({ title: specTransitionToastTitle(nextState) })
+                    }
                 } catch (error) {
                     if (spaceLogic.findMounted({ spaceId: props.spaceId }) !== ownerSpace) {
                         return
                     }
-                    if (!isGateAndTeamActive()) {
+                    if (!isSpacesGateAndTeamActive(requestContext, submittingTeamId)) {
                         return
                     }
                     const parsed = parseSpaceApiError(error, 'Could not update the spec state. Try again.')
@@ -1079,9 +1073,11 @@ export const spaceSpecsLogic: LogicWrapper<spaceSpecsLogicType> = kea<spaceSpecs
                 if (!values.spacesEnabled) {
                     return
                 }
+                const requestContext = getContext()
+                const submittingTeamId = values.currentTeamId
                 const prompt = buildSpecAgentPrompt(props.spaceId, spec)
                 const outcome = await writeToClipboard(prompt)
-                if (!isGateAndTeamActive()) {
+                if (!submittingTeamId || !isSpacesGateAndTeamActive(requestContext, submittingTeamId)) {
                     return
                 }
                 if (outcome === 'copied') {
@@ -1112,18 +1108,25 @@ export const spaceSpecsLogic: LogicWrapper<spaceSpecsLogicType> = kea<spaceSpecs
 
                 const trimmedTitle = values.draftTitle.trim()
                 const bodyMarkdown = values.draftBody
-                const teamId = String(values.currentTeamId)
+                const requestContext = getContext()
+                const submittingTeamId = values.currentTeamId
                 cache.creatingSpec = true
                 try {
-                    const created = await signalsSpacesSpecsCreate(teamId, props.spaceId, {
+                    const created = await signalsSpacesSpecsCreate(String(submittingTeamId), props.spaceId, {
                         title: trimmedTitle,
                         body_markdown: bodyMarkdown,
                     })
-                    if (!isGateAndTeamActive()) {
+                    if (!isSpacesGateAndTeamActive(requestContext, submittingTeamId)) {
+                        if (isCurrentMount()) {
+                            actions.createSpecSettled()
+                        }
                         return
                     }
                     captureSpaceSpecCreated(props.spaceId, created.id, bodyMarkdown.trim().length > 0)
-                    refreshSpaceCounts()
+                    refreshSpaceSurfaces(props.spaceId, 'spec_created', {
+                        requestContext,
+                        expectedTeamId: submittingTeamId,
+                    })
                     recordMutationOnActiveMount(created)
                     if (!isCurrentMount()) {
                         spaceSpecsLogic
@@ -1135,6 +1138,10 @@ export const spaceSpecsLogic: LogicWrapper<spaceSpecsLogicType> = kea<spaceSpecs
                     actions.openSpec(created.id, 'created')
                 } catch (error) {
                     if (!isCurrentMount()) {
+                        return
+                    }
+                    if (!isSpacesGateAndTeamActive(requestContext, submittingTeamId)) {
+                        actions.createSpecSettled()
                         return
                     }
                     const parsed = parseSpaceApiError(error, 'Could not create the spec. Try again.', SPEC_ERROR_FIELDS)

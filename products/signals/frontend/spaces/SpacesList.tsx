@@ -43,6 +43,7 @@ export function SpacesList({ visible = true }: SpacesListProps): JSX.Element | n
     const {
         spaces,
         spacesCount,
+        spacesLoaded,
         spacesLoading,
         spacesResponseLoading,
         spacesUnavailable,
@@ -77,7 +78,7 @@ export function SpacesList({ visible = true }: SpacesListProps): JSX.Element | n
                 data-quill
                 data-attr="inbox-spaces-list"
             >
-                {spacesLoading && !spaces.length ? (
+                {(!spacesLoaded && !spacesUnavailable) || (spacesLoading && !spaces.length) ? (
                     <div className="flex flex-col gap-2" aria-busy="true" aria-label={`Loading ${SPACES_LABEL}`}>
                         {[0, 1, 2, 3].map((row) => (
                             <Skeleton key={row} className="h-14 w-full rounded-md" />

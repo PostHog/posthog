@@ -1,4 +1,4 @@
-import { MOCK_DEFAULT_USER } from 'lib/api.mock'
+import { MOCK_DEFAULT_TEAM, MOCK_DEFAULT_USER } from 'lib/api.mock'
 
 /* oxlint-disable react-hooks/rules-of-hooks -- useMocks is a test helper, not a React hook */
 import { router } from 'kea-router'
@@ -7,12 +7,15 @@ import posthog from 'posthog-js'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
+import { SPACE_REPORTS_EVENTS } from '../../spaces/reports/spaceReportsAnalytics'
+import { inboxSpaceUrl } from '../../spaces/spaceUrls'
 import { INBOX_EVENTS } from '../inboxAnalytics'
 import { inboxBackPath, inboxReportDetailUrl } from '../utils/inboxReportUrls'
 import {
@@ -680,6 +683,77 @@ describe('inboxFiltersLogic', () => {
 
                 expect(logic.values.spaceId).toBe(SPACE_B)
                 expect(logic.values.activeSpaceId).toBe(SPACE_B)
+            })
+
+            it('keeps space filter off and silent until currentTeamId is known, then hydrates space_id from the URL', async () => {
+                ;(posthog.capture as jest.Mock).mockClear()
+                teamLogic.actions.loadCurrentTeamSuccess(null)
+                featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
+
+                router.actions.push(urls.inbox('reports'), { space_id: SPACE_UUID })
+                await expectLogic(logic).toFinishAllListeners()
+
+                expect(logic.values.spaceFilterAvailable).toBe(false)
+                expect(logic.values.activeSpaceId).toBeNull()
+
+                logic.actions.setSpaceId(SPACE_UUID)
+                logic.actions.setSpaceId(null)
+                await expectLogic(logic).toFinishAllListeners()
+                expect(posthog.capture).not.toHaveBeenCalledWith(SPACE_REPORTS_EVENTS.FILTER_CHANGED, expect.anything())
+
+                await expectLogic(logic, () => {
+                    teamLogic.actions.loadCurrentTeamSuccess(MOCK_DEFAULT_TEAM)
+                })
+                    .toDispatchActions(['setFilters'])
+                    .toFinishAllListeners()
+
+                expect(logic.values.spaceFilterAvailable).toBe(true)
+                expect(logic.values.activeSpaceId).toBe(SPACE_UUID)
+            })
+
+            it.each<[string, Record<string, boolean | string>, boolean, Record<string, string>, string[]]>([
+                [
+                    'leaves the space page URL and saved filters unchanged when the gate is on and team is known',
+                    FLAGS_ON,
+                    true,
+                    {},
+                    ['P0'],
+                ],
+                [
+                    'reflects saved filters on /inbox/spaces/<uuid> when the gate is off',
+                    FLAGS_OFF,
+                    true,
+                    { scope: 'entire-project', priority: 'P0' },
+                    ['P0'],
+                ],
+                [
+                    'reflects saved filters on /inbox/spaces/<uuid> when the gate is on and currentTeamId is unknown',
+                    FLAGS_ON,
+                    false,
+                    { scope: 'entire-project', priority: 'P0' },
+                    ['P0'],
+                ],
+            ])('%s', async (_label, flags, teamKnown, expectedParams, expectedPriorities) => {
+                if (!teamKnown) {
+                    teamLogic.actions.loadCurrentTeamSuccess(null)
+                }
+                featureFlagLogic.actions.setFeatureFlags([], flags)
+                logic.actions.setPriorityFilter(['P0'])
+                await expectLogic(logic).toFinishAllListeners()
+
+                router.actions.push(inboxSpaceUrl(SPACE_UUID))
+                await expectLogic(logic).toFinishAllListeners()
+
+                expect(router.values.location.pathname).toBe(`/project/997${inboxSpaceUrl(SPACE_UUID)}`)
+                expect(router.values.searchParams).toEqual(expectedParams)
+                expect(logic.values.priorityFilter).toEqual(expectedPriorities)
+
+                if (flags === FLAGS_ON && teamKnown) {
+                    router.actions.push(inboxSpaceUrl(SPACE_UUID), { priority: 'P1' })
+                    await expectLogic(logic).toFinishAllListeners()
+                    expect(router.values.searchParams).toEqual({ priority: 'P1' })
+                    expect(logic.values.priorityFilter).toEqual(['P0'])
+                }
             })
         })
     })

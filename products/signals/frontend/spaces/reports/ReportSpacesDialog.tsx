@@ -5,6 +5,7 @@ import { IconFolderOpen } from '@posthog/icons'
 import {
     Button,
     Callout,
+    CalloutActions,
     CalloutContent,
     CalloutDescription,
     CalloutIcon,
@@ -48,7 +49,7 @@ export interface ReportSpacesDialogProps {
 function ReportSpacesDialogContent(): JSX.Element {
     const { isOpen, reportTitle, selectedSpaceIds, saving, saveError, hasChanges } = useValues(reportSpacesDialogLogic)
     const { closeDialog, toggleSpace, saveReportSpaces } = useActions(reportSpacesDialogLogic)
-    const { spaces, spacesLoading, spacesUnavailable } = useValues(spacesListLogic)
+    const { spaces, spacesLoaded, spacesLoading, spacesResponseLoading, spacesUnavailable } = useValues(spacesListLogic)
     const { loadSpaces } = useActions(spacesListLogic)
 
     const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
@@ -57,7 +58,7 @@ function ReportSpacesDialogContent(): JSX.Element {
     }
 
     const saveDisabledReason =
-        spacesLoading && spaces.length === 0
+        (!spacesLoaded && !spacesUnavailable) || (spacesLoading && spaces.length === 0)
             ? 'Loading spaces'
             : spacesUnavailable && spaces.length === 0
               ? 'Load spaces to save changes'
@@ -93,7 +94,7 @@ function ReportSpacesDialogContent(): JSX.Element {
                                 </Callout>
                             )}
 
-                            {spacesLoading && spaces.length === 0 ? (
+                            {(!spacesLoaded && !spacesUnavailable) || (spacesLoading && spaces.length === 0) ? (
                                 <div className="flex flex-col gap-2" aria-busy="true" aria-label="Loading spaces">
                                     {[0, 1, 2].map((row) => (
                                         <Skeleton key={row} className="h-10 w-full rounded-md" />
@@ -109,7 +110,7 @@ function ReportSpacesDialogContent(): JSX.Element {
                                         <Button
                                             type="button"
                                             variant="outline"
-                                            loading={spacesLoading}
+                                            loading={spacesResponseLoading}
                                             onClick={() => loadSpaces()}
                                             data-attr="inbox-report-spaces-retry"
                                         >
@@ -139,48 +140,76 @@ function ReportSpacesDialogContent(): JSX.Element {
                                     </EmptyContent>
                                 </Empty>
                             ) : (
-                                <div className="flex min-w-0 flex-col gap-1" role="group" aria-label="Spaces">
-                                    {spaces.map((space) => {
-                                        const checked = selectedSpaceIds.includes(space.id)
-                                        const summary = firstLine(space.description)
-                                        return (
-                                            <div
-                                                key={space.id}
-                                                className="flex min-w-0 max-w-full items-start overflow-hidden rounded-md px-2 py-2 transition-colors hover:bg-fill-hover [&_[data-slot=control-label]]:w-full [&_[data-slot=control-label]]:max-w-full [&_[data-slot=control-label]]:min-w-0 [&_[data-slot=control-label-text]]:min-w-0 [&_[data-slot=control-label-text]]:flex-1 [&_[data-slot=control-label-text]]:overflow-hidden"
-                                                data-attr="inbox-report-spaces-option"
-                                                data-space-id={space.id}
-                                            >
-                                                <Checkbox
-                                                    checked={checked}
-                                                    onCheckedChange={() => toggleSpace(space.id)}
-                                                    disabledReason={saving ? 'Saving spaces' : undefined}
-                                                    data-attr="inbox-report-spaces-checkbox"
+                                <>
+                                    {spacesUnavailable && (
+                                        <Callout
+                                            tone="destructive"
+                                            role="alert"
+                                            data-attr="inbox-report-spaces-refresh-error"
+                                        >
+                                            <CalloutIcon />
+                                            <CalloutContent>
+                                                <CalloutDescription>
+                                                    Couldn&apos;t refresh spaces. Showing the last loaded list.
+                                                </CalloutDescription>
+                                            </CalloutContent>
+                                            <CalloutActions>
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    size="sm"
+                                                    loading={spacesResponseLoading}
+                                                    onClick={() => loadSpaces()}
+                                                    data-attr="inbox-report-spaces-refresh-retry"
                                                 >
-                                                    <span className="flex min-w-0 flex-col">
-                                                        <Text
-                                                            size="sm"
-                                                            weight="medium"
-                                                            render={<span />}
-                                                            className="block truncate"
-                                                        >
-                                                            {space.name}
-                                                        </Text>
-                                                        {summary && (
+                                                    Try again
+                                                </Button>
+                                            </CalloutActions>
+                                        </Callout>
+                                    )}
+                                    <div className="flex min-w-0 flex-col gap-1" role="group" aria-label="Spaces">
+                                        {spaces.map((space) => {
+                                            const checked = selectedSpaceIds.includes(space.id)
+                                            const summary = firstLine(space.description)
+                                            return (
+                                                <div
+                                                    key={space.id}
+                                                    className="flex min-w-0 max-w-full items-start overflow-hidden rounded-md px-2 py-2 transition-colors hover:bg-fill-hover [&_[data-slot=control-label]]:w-full [&_[data-slot=control-label]]:max-w-full [&_[data-slot=control-label]]:min-w-0 [&_[data-slot=control-label-text]]:min-w-0 [&_[data-slot=control-label-text]]:flex-1 [&_[data-slot=control-label-text]]:overflow-hidden"
+                                                    data-attr="inbox-report-spaces-option"
+                                                    data-space-id={space.id}
+                                                >
+                                                    <Checkbox
+                                                        checked={checked}
+                                                        onCheckedChange={() => toggleSpace(space.id)}
+                                                        disabledReason={saving ? 'Saving spaces' : undefined}
+                                                        data-attr="inbox-report-spaces-checkbox"
+                                                    >
+                                                        <span className="flex min-w-0 flex-col">
                                                             <Text
-                                                                size="xs"
-                                                                variant="muted"
+                                                                size="sm"
+                                                                weight="medium"
                                                                 render={<span />}
                                                                 className="block truncate"
                                                             >
-                                                                {summary}
+                                                                {space.name}
                                                             </Text>
-                                                        )}
-                                                    </span>
-                                                </Checkbox>
-                                            </div>
-                                        )
-                                    })}
-                                </div>
+                                                            {summary && (
+                                                                <Text
+                                                                    size="xs"
+                                                                    variant="muted"
+                                                                    render={<span />}
+                                                                    className="block truncate"
+                                                                >
+                                                                    {summary}
+                                                                </Text>
+                                                            )}
+                                                        </span>
+                                                    </Checkbox>
+                                                </div>
+                                            )
+                                        })}
+                                    </div>
+                                </>
                             )}
                         </div>
                     </CredenzaBody>

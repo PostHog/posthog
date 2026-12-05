@@ -1,8 +1,10 @@
 import { MOCK_DEFAULT_TEAM } from '~/lib/api.mock'
 
 /* oxlint-disable react-hooks/rules-of-hooks -- useMocks is a test helper, not a React hook */
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
+import { createElement } from 'react'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
@@ -20,6 +22,7 @@ import {
 } from 'products/signals/frontend/generated/api.schemas'
 
 import { SPACES_EVENTS } from './spacesAnalytics'
+import { SpacesList } from './SpacesList'
 import { SETUP_POLL_INTERVAL_MS, spacesListLogic } from './spacesListLogic'
 
 const SPACE_UUID_1 = '11111111-1111-4111-8111-111111111111'
@@ -71,6 +74,7 @@ describe('spacesListLogic', () => {
     })
 
     afterEach(() => {
+        cleanup()
         jest.useRealTimers()
         jest.restoreAllMocks()
         logic?.unmount()
@@ -351,6 +355,119 @@ describe('spacesListLogic', () => {
         expect(logic.values.spaces).toEqual([freshSpace])
         expect(logic.values.spacesUnavailable).toBe(false)
     })
+
+    it('restarts the list load for a new team when the team changes mid-request and never shows No spaces yet for an unread list', async () => {
+        const teamADeferred = createDeferred<PaginatedSpaceListApi>()
+        const teamBDeferred = createDeferred<PaginatedSpaceListApi>()
+        const teamASpace = makeSpace({ id: SPACE_UUID_1, name: 'Team A space' })
+        const teamBSpace = makeSpace({ id: SPACE_UUID_2, name: 'Team B space', collection_id: COLLECTION_UUID_2 })
+        const requestedTeams: string[] = []
+        const teamBId = MOCK_DEFAULT_TEAM.id + 1
+
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/spaces/': async ({ params }) => {
+                    const teamId = String(params.team_id)
+                    requestedTeams.push(teamId)
+                    if (teamId === String(MOCK_DEFAULT_TEAM.id)) {
+                        return [200, await teamADeferred.promise]
+                    }
+                    return [200, await teamBDeferred.promise]
+                },
+                '/api/projects/:team_id/signals/spaces/setup/': () => [
+                    200,
+                    { status: SpaceSetupStatusEnumApi.None, run_id: null, space_id: null },
+                ],
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+
+        render(createElement(SpacesList))
+        logic = spacesListLogic()
+        await waitFor(() => {
+            expect(requestedTeams).toEqual([String(MOCK_DEFAULT_TEAM.id)])
+        })
+        expect(screen.queryByText('No spaces yet')).toBeNull()
+
+        // Switch teams while Team A's list request is still pending.
+        teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, id: teamBId })
+        teamADeferred.resolve({ count: 1, next: null, previous: null, results: [teamASpace] })
+        await waitFor(() => {
+            expect(requestedTeams).toEqual([String(MOCK_DEFAULT_TEAM.id), String(teamBId)])
+        })
+        expect(logic.values.spacesLoaded).toBe(false)
+        expect(screen.queryByText('No spaces yet')).toBeNull()
+
+        teamBDeferred.resolve({ count: 1, next: null, previous: null, results: [teamBSpace] })
+        await expectLogic(logic).toDispatchActions(['loadSpacesSuccess']).toFinishAllListeners()
+
+        expect(logic.values.spaces).toEqual([teamBSpace])
+        expect(screen.getByText('Team B space')).toBeTruthy()
+    })
+
+    it.each<['empty' | 'nonempty', 'success' | 'error']>([
+        ['empty', 'success'],
+        ['nonempty', 'error'],
+    ])(
+        'clears a settled %s team list when switching teams so the new team stays loading until its %s read answers',
+        async (initialKind, nextOutcome) => {
+            const teamBDeferred = createDeferred<[number, PaginatedSpaceListApi | Record<string, string>]>()
+            const teamASpace = makeSpace({ id: SPACE_UUID_1, name: 'Team A space' })
+            const teamBSpace = makeSpace({ id: SPACE_UUID_2, name: 'Team B space', collection_id: COLLECTION_UUID_2 })
+            const teamBId = MOCK_DEFAULT_TEAM.id + 1
+
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/signals/spaces/': async ({ params }) => {
+                        if (String(params.team_id) === String(MOCK_DEFAULT_TEAM.id)) {
+                            const results = initialKind === 'empty' ? [] : [teamASpace]
+                            return [200, { count: results.length, next: null, previous: null, results }]
+                        }
+                        return await teamBDeferred.promise
+                    },
+                    '/api/projects/:team_id/signals/spaces/setup/': () => [
+                        200,
+                        { status: SpaceSetupStatusEnumApi.None, run_id: null, space_id: null },
+                    ],
+                },
+            })
+            featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+
+            render(createElement(SpacesList))
+            logic = spacesListLogic()
+            await expectLogic(logic).toDispatchActions(['loadSpacesSuccess']).toFinishAllListeners()
+
+            if (initialKind === 'empty') {
+                expect(screen.getByText('No spaces yet')).toBeTruthy()
+            } else {
+                expect(screen.getByText('Team A space')).toBeTruthy()
+            }
+
+            teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, id: teamBId })
+
+            expect(logic.values.spacesResponse).toBeNull()
+            expect(logic.values.spacesLoaded).toBe(false)
+            expect(logic.values.spacesLoading).toBe(true)
+            await waitFor(() => {
+                expect(screen.queryByText('No spaces yet')).toBeNull()
+                expect(screen.queryByText('Team A space')).toBeNull()
+            })
+
+            if (nextOutcome === 'success') {
+                teamBDeferred.resolve([200, { count: 1, next: null, previous: null, results: [teamBSpace] }])
+                await expectLogic(logic).toDispatchActions(['loadSpacesSuccess']).toFinishAllListeners()
+                expect(logic.values.spaces).toEqual([teamBSpace])
+                expect(screen.getByText('Team B space')).toBeTruthy()
+            } else {
+                teamBDeferred.resolve([500, { detail: 'Server error' }])
+                await expectLogic(logic).toDispatchActions(['loadSpacesFailure']).toFinishAllListeners()
+                expect(logic.values.spaces).toEqual([])
+                expect(logic.values.spacesUnavailable).toBe(true)
+                expect(screen.queryByText('Team A space')).toBeNull()
+                expect(screen.getByText('Spaces didn’t load')).toBeTruthy()
+            }
+        }
+    )
 
     it('captures the list-viewed event only once the list is visible, not when a hidden list loads', async () => {
         const captureSpy = jest.spyOn(posthog, 'capture')

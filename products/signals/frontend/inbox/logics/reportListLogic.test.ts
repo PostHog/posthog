@@ -1440,6 +1440,12 @@ describe('reportListLogic', () => {
                     },
                 })
 
+                // Hold unrelated flags constant while receivedFeatureFlags starts false.
+                featureFlagLogic.actions.setFeatureFlags([], FLAGS_OFF)
+                initKeaTests()
+                featureFlagLogic.mount()
+                expect(featureFlagLogic.values.receivedFeatureFlags).toBe(false)
+
                 router.actions.push(urls.inbox('reports'), { space_id: SPACE_UUID })
                 const filters = inboxFiltersLogic()
                 filters.mount()
@@ -1452,10 +1458,9 @@ describe('reportListLogic', () => {
                     await expectLogic(countOnly).toFinishAllListeners()
                     await expectLogic(loaded, () => loaded.actions.ensureLoaded()).toFinishAllListeners()
 
-                    // Loads immediately without space_id while flags are pending.
+                    // Loads immediately without space_id while flags are pending (two mount counts plus the loaded list).
                     expect(loaded.values.isLoaded).toBe(true)
-                    expect(requestedSpaceIds.length).toBeGreaterThan(0)
-                    expect(requestedSpaceIds.every((id) => id === null)).toBe(true)
+                    expect(requestedSpaceIds).toEqual([null, null, null])
 
                     requestedSpaceIds.length = 0
 
@@ -1473,8 +1478,8 @@ describe('reportListLogic', () => {
                         await expectLogic(countOnly).toFinishAllListeners()
                         await expectLogic(loaded).toFinishAllListeners()
 
-                        // Gate resolved off: no space_id is ever sent even if other flags trigger a scope refresh.
-                        expect(requestedSpaceIds.every((id) => id === null)).toBe(true)
+                        // Gate resolved off with unrelated flags unchanged: no extra reloads occur.
+                        expect(requestedSpaceIds).toEqual([])
                     }
                 } finally {
                     countOnly.unmount()

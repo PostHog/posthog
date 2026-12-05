@@ -8,6 +8,7 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import type { FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
 import { isUUIDLike } from 'lib/utils/guards'
+import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
@@ -372,6 +373,7 @@ export function buildSignalReportListSortParams(
 export interface inboxFiltersLogicValues {
     featureFlags: FeatureFlagsSet // featureFlagLogic
     receivedFeatureFlags: boolean // featureFlagLogic
+    currentTeamId: number | null // teamLogic
     user: UserType | null // userLogic
     activeCreatedWindow: InboxCreatedWindow | null
     activeScope: InboxScope
@@ -609,7 +611,11 @@ export interface inboxFiltersLogicMeta {
         activeScoutFilter: (scoutFilter: string[], sourceFilterAvailable: boolean) => string[]
         tagFilterAvailable: (featureFlags: FeatureFlagsSet) => boolean
         activeTagFilter: (tagFilter: string[], tagFilterAvailable: boolean) => string[]
-        spaceFilterAvailable: (featureFlags: FeatureFlagsSet, receivedFeatureFlags: boolean) => boolean
+        spaceFilterAvailable: (
+            featureFlags: FeatureFlagsSet,
+            receivedFeatureFlags: boolean,
+            currentTeamId: number | null
+        ) => boolean
         activeSpaceId: (spaceId: string | null, spaceFilterAvailable: boolean) => SpaceId | null
         visibleStateFilter: (
             stateFilter: (
@@ -672,7 +678,14 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
     path(['scenes', 'inbox', 'logics', 'inboxFiltersLogic']),
 
     connect(() => ({
-        values: [featureFlagLogic, ['featureFlags', 'receivedFeatureFlags'], userLogic, ['user']],
+        values: [
+            featureFlagLogic,
+            ['featureFlags', 'receivedFeatureFlags'],
+            userLogic,
+            ['user'],
+            teamLogic,
+            ['currentTeamId'],
+        ],
     })),
 
     actions({
@@ -1135,9 +1148,9 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
             (tagFilter: string[], tagFilterAvailable: boolean): string[] => (tagFilterAvailable ? tagFilter : []),
         ],
         spaceFilterAvailable: [
-            (s) => [s.featureFlags, s.receivedFeatureFlags],
-            (featureFlags: FeatureFlagsSet, receivedFeatureFlags: boolean): boolean =>
-                receivedFeatureFlags && isSelfDrivingSpacesEnabled(featureFlags),
+            (s) => [s.featureFlags, s.receivedFeatureFlags, s.currentTeamId],
+            (featureFlags: FeatureFlagsSet, receivedFeatureFlags: boolean, currentTeamId: number | null): boolean =>
+                receivedFeatureFlags && isSelfDrivingSpacesEnabled(featureFlags) && currentTeamId !== null,
         ],
         activeSpaceId: [
             (s) => [s.spaceId, s.spaceFilterAvailable],
@@ -1308,10 +1321,13 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
             }
         }
 
+        const isSpacesRouteActive = (tab: string | undefined): boolean =>
+            tab === 'spaces' && values.spaceFilterAvailable
+
         return {
             [urls.inbox()]: applyFromUrl,
             [urls.inbox(':tab')]: ({ tab }, searchParams) => {
-                if (tab !== 'scout-trials' && !(values.spaceFilterAvailable && tab === 'spaces')) {
+                if (tab !== 'scout-trials' && !isSpacesRouteActive(tab)) {
                     applyFromUrl({ tab }, searchParams)
                 }
             },
@@ -1321,7 +1337,11 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
             [urls.inboxTriage()]: applyFromUrl,
             [urls.inboxScout(':skillName')]: applyFromUrl,
             [urls.inboxScout(':skillName', ':findingId')]: applyFromUrl,
-            [urls.inboxReport(':tab', ':reportId')]: applyFromUrl,
+            [urls.inboxReport(':tab', ':reportId')]: ({ tab, reportId }, searchParams) => {
+                if (!isSpacesRouteActive(tab)) {
+                    applyFromUrl({ tab, reportId }, searchParams)
+                }
+            },
         }
     }),
 

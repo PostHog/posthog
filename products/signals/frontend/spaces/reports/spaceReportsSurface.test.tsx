@@ -1,3 +1,5 @@
+import { MOCK_DEFAULT_TEAM } from '~/lib/api.mock'
+
 /* oxlint-disable react-hooks/rules-of-hooks -- useMocks is a test helper, not a React hook */
 import '@testing-library/jest-dom'
 
@@ -9,6 +11,7 @@ import { TooltipProvider } from '@posthog/quill'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
@@ -21,10 +24,14 @@ import { ScoutReportCard } from '../../inbox/components/config/scouts/ScoutRepor
 import { QuillReportFactActions } from '../../inbox/components/detail/QuillReportFactActions'
 import { QuillInboxFilterChips } from '../../inbox/components/shell/QuillInboxFilterChips'
 import { QuillInboxFilterMenu } from '../../inbox/components/shell/QuillInboxFilterMenu'
+import { inboxBulkActionsLogic } from '../../inbox/logics/inboxBulkActionsLogic'
 import { inboxFiltersLogic } from '../../inbox/logics/inboxFiltersLogic'
 import { reportListLogic } from '../../inbox/logics/reportListLogic'
 import { type SignalReport, SignalReportStatus } from '../../inbox/types'
 import { inboxReportDetailUrl } from '../../inbox/utils/inboxReportUrls'
+import { spaceOverviewLogic } from '../overview/spaceOverviewLogic'
+import { spaceLogic } from '../spaceLogic'
+import { spacesListLogic } from '../spacesListLogic'
 import { inboxSpaceUrl } from '../spaceUrls'
 import { spaceReportsListLogicProps } from './reportSpaceIds'
 import { ReportSpacesDialog } from './ReportSpacesDialog'
@@ -121,42 +128,57 @@ describe('spaces reports surfaces', () => {
         window.PointerEvent = originalPointerEvent
     })
 
-    it('renders no Space entry in QuillInboxFilterMenu and sends no spaces request when flag is off', async () => {
-        let spacesRequests = 0
-        useMocks({
-            get: {
-                '/api/projects/:team_id/signals/reports/available_reviewers': {},
-                '/api/projects/:team_id/signals/source_configs': { results: [] },
-                '/api/projects/:team_id/signals/scout/configs': [],
-                '/api/projects/:team_id/signals/spaces/': () => {
-                    spacesRequests += 1
-                    return [200, { count: 1, next: null, previous: null, results: [makeSpace(SPACE_A, 'Checkout')] }]
+    it.each<[string, Record<string, boolean | string>, boolean]>([
+        ['flag is off', FLAGS_OFF, true],
+        ['team is unknown', FLAGS_ON, false],
+    ])(
+        'renders no Space entry in QuillInboxFilterMenu and sends no spaces request when %s',
+        async (_label, flags, hasTeam) => {
+            let spacesRequests = 0
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/signals/reports/available_reviewers': {},
+                    '/api/projects/:team_id/signals/source_configs': { results: [] },
+                    '/api/projects/:team_id/signals/scout/configs': [],
+                    '/api/projects/:team_id/signals/spaces/': () => {
+                        spacesRequests += 1
+                        return [
+                            200,
+                            { count: 1, next: null, previous: null, results: [makeSpace(SPACE_A, 'Checkout')] },
+                        ]
+                    },
+                    '/api/projects/:team_id/signals/spaces/setup/': () => {
+                        spacesRequests += 1
+                        return [200, { status: SpaceSetupStatusEnumApi.None, run_id: null, space_id: null }]
+                    },
                 },
-                '/api/projects/:team_id/signals/spaces/setup/': () => {
-                    spacesRequests += 1
-                    return [200, { status: SpaceSetupStatusEnumApi.None, run_id: null, space_id: null }]
-                },
-            },
-        })
-        featureFlagLogic.actions.setFeatureFlags([], FLAGS_OFF)
+            })
+            if (!hasTeam) {
+                teamLogic.actions.loadCurrentTeamSuccess(null)
+            }
+            featureFlagLogic.actions.setFeatureFlags([], flags)
 
-        const { container } = render(
-            <TooltipProvider>
-                <QuillInboxFilterMenu />
-            </TooltipProvider>
-        )
+            const { container } = render(
+                <TooltipProvider>
+                    <QuillInboxFilterMenu />
+                </TooltipProvider>
+            )
 
-        const trigger = container.querySelector<HTMLButtonElement>('[data-attr="inbox-filter-menu"]')
-        expect(trigger).not.toBeNull()
-        fireEvent.click(trigger!)
+            const trigger = container.querySelector<HTMLButtonElement>('[data-attr="inbox-filter-menu"]')
+            expect(trigger).not.toBeNull()
+            fireEvent.click(trigger!)
 
-        await waitFor(() => {
-            expect(document.body.querySelector('[data-attr="inbox-sort"]')).toBeInTheDocument()
-        })
+            await waitFor(() => {
+                expect(document.body.querySelector('[data-attr="inbox-sort"]')).toBeInTheDocument()
+            })
 
-        expect(document.body.querySelector('[data-attr="inbox-space-filter"]')).not.toBeInTheDocument()
-        expect(spacesRequests).toBe(0)
-    })
+            expect(document.body.querySelector('[data-attr="inbox-space-filter"]')).not.toBeInTheDocument()
+            expect(spacesRequests).toBe(0)
+            if (!hasTeam) {
+                teamLogic.actions.loadCurrentTeamSuccess(MOCK_DEFAULT_TEAM)
+            }
+        }
+    )
 
     it('renders the Space entry in QuillInboxFilterMenu when flag is on', async () => {
         useMocks({
@@ -1006,5 +1028,241 @@ describe('spaces reports surfaces', () => {
         expect(label).toBeInTheDocument()
         expect(labelText).toBeInTheDocument()
         expect(labelText?.querySelector('.truncate')).toHaveTextContent(unbrokenName)
+    })
+
+    it('refreshes space and spaces-list counts when a report is dismissed or restored on SpaceReportsTab', async () => {
+        let openReportsCount = 2
+        let spaceFetchCalls = 0
+        let spacesListCalls = 0
+        const readyReport = makeReport([SPACE_A])
+        const dismissedReport = { ...makeReport([SPACE_A]), status: SignalReportStatus.SUPPRESSED } as SignalReport
+        let currentReport = readyReport
+
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/reports/available_reviewers': {},
+                '/api/projects/:team_id/signals/reports/': () => [
+                    200,
+                    { count: 1, next: null, previous: null, results: [currentReport] },
+                ],
+                '/api/projects/:team_id/signals/spaces/': () => {
+                    spacesListCalls += 1
+                    return [
+                        200,
+                        {
+                            count: 1,
+                            next: null,
+                            previous: null,
+                            results: [
+                                {
+                                    ...makeSpace(SPACE_A, 'Checkout'),
+                                    counts: { open_reports: openReportsCount, scouts: 1, open_specs: 0 },
+                                },
+                            ],
+                        },
+                    ]
+                },
+                '/api/projects/:team_id/signals/spaces/setup/': () => [
+                    200,
+                    { status: SpaceSetupStatusEnumApi.None, run_id: null, space_id: null },
+                ],
+                '/api/projects/:team_id/signals/spaces/:id/': () => {
+                    spaceFetchCalls += 1
+                    return [
+                        200,
+                        {
+                            ...makeSpace(SPACE_A, 'Checkout'),
+                            counts: { open_reports: openReportsCount, scouts: 1, open_specs: 0 },
+                        },
+                    ]
+                },
+                '/api/projects/:team_id/signals/spaces/:id/reports/': () => [
+                    200,
+                    { count: openReportsCount, next: null, previous: null, results: [] },
+                ],
+                '/api/projects/:team_id/signals/spaces/:id/specs/': () => [
+                    200,
+                    { count: 0, next: null, previous: null, results: [] },
+                ],
+            },
+            post: {
+                '/api/projects/:team_id/signals/reports/source_metadata/': () => [200, { reports: [] }],
+                '/api/projects/:team_id/signals/reports/:id/state/': async ({ request }) => {
+                    const body = (await request.json()) as { state: string }
+                    if (body.state === 'suppressed') {
+                        openReportsCount = 1
+                        currentReport = dismissedReport
+                    } else {
+                        openReportsCount = 2
+                        currentReport = readyReport
+                    }
+                    return [200, currentReport]
+                },
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
+
+        const bulkLogic = inboxBulkActionsLogic()
+        bulkLogic.mount()
+        const listLogic = spacesListLogic()
+        listLogic.mount()
+        const mountedSpaceLogic = spaceLogic({ spaceId: SPACE_A })
+        mountedSpaceLogic.mount()
+        const overviewLogic = spaceOverviewLogic({ spaceId: SPACE_A })
+        overviewLogic.mount()
+        const spaceReportsLogic = reportListLogic(spaceReportsListLogicProps(SPACE_A))
+        spaceReportsLogic.mount()
+        try {
+            await expectLogic(listLogic).toFinishAllListeners()
+            await expectLogic(mountedSpaceLogic).toFinishAllListeners()
+            await expectLogic(overviewLogic).toFinishAllListeners()
+            await expectLogic(spaceReportsLogic, () => spaceReportsLogic.actions.ensureLoaded()).toFinishAllListeners()
+
+            const spaceFetchesBeforeDismiss = spaceFetchCalls
+            const listCallsBeforeDismiss = spacesListCalls
+            spaceReportsLogic.actions.dismissReport(REPORT_ID, {
+                reason: 'wontfix_irrelevant',
+                note: '',
+                correctedRepository: null,
+            })
+            await expectLogic(spaceReportsLogic).toFinishAllListeners()
+            await expectLogic(mountedSpaceLogic).toFinishAllListeners()
+            await expectLogic(listLogic).toFinishAllListeners()
+
+            expect(spaceFetchCalls).toBeGreaterThan(spaceFetchesBeforeDismiss)
+            expect(spacesListCalls).toBeGreaterThan(listCallsBeforeDismiss)
+            expect(mountedSpaceLogic.values.space?.counts.open_reports).toBe(1)
+            expect(listLogic.values.spaces[0]?.counts.open_reports).toBe(1)
+
+            const spaceFetchesBeforeRestore = spaceFetchCalls
+            const listCallsBeforeRestore = spacesListCalls
+            spaceReportsLogic.actions.restoreReport(REPORT_ID, 'list_row')
+            await expectLogic(spaceReportsLogic).toFinishAllListeners()
+            await expectLogic(mountedSpaceLogic).toFinishAllListeners()
+            await expectLogic(listLogic).toFinishAllListeners()
+
+            expect(spaceFetchCalls).toBeGreaterThan(spaceFetchesBeforeRestore)
+            expect(spacesListCalls).toBeGreaterThan(listCallsBeforeRestore)
+            expect(mountedSpaceLogic.values.space?.counts.open_reports).toBe(2)
+            expect(listLogic.values.spaces[0]?.counts.open_reports).toBe(2)
+        } finally {
+            spaceReportsLogic.unmount()
+            overviewLogic.unmount()
+            mountedSpaceLogic.unmount()
+            listLogic.unmount()
+            bulkLogic.unmount()
+        }
+    })
+
+    it('shows an inline refresh error with retry in ReportSpacesDialog and SpaceFilterSubMenu when a reload fails while cached spaces remain', async () => {
+        let shouldFail = false
+        let listCalls = 0
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/reports/available_reviewers': {},
+                '/api/projects/:team_id/signals/source_configs': { results: [] },
+                '/api/projects/:team_id/signals/scout/configs': [],
+                '/api/projects/:team_id/signals/spaces/': () => {
+                    listCalls += 1
+                    if (shouldFail) {
+                        return [500, { detail: 'Spaces reload failed' }]
+                    }
+                    return [
+                        200,
+                        {
+                            count: 1,
+                            next: null,
+                            previous: null,
+                            results: [makeSpace(SPACE_A, 'Checkout')],
+                        },
+                    ]
+                },
+                '/api/projects/:team_id/signals/spaces/setup/': () => [
+                    200,
+                    { status: SpaceSetupStatusEnumApi.None, run_id: null, space_id: null },
+                ],
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
+
+        const listLogic = spacesListLogic()
+        listLogic.mount()
+        try {
+            await expectLogic(listLogic).toDispatchActions(['loadSpacesSuccess']).toFinishAllListeners()
+
+            // Trigger a failed reload while Checkout stays cached.
+            shouldFail = true
+            listLogic.actions.loadSpaces()
+            await expectLogic(listLogic).toDispatchActions(['loadSpacesFailure']).toFinishAllListeners()
+
+            // 1. ReportSpacesDialog shows cached spaces plus the inline refresh error and retry.
+            const dialogRender = render(
+                <TooltipProvider>
+                    <ReportSpacesDialog surface="inbox_row" />
+                </TooltipProvider>
+            )
+            openReportSpacesDialog(makeReport([SPACE_A]), 'inbox_row')
+
+            await waitFor(() => {
+                expect(document.body.querySelector('[data-attr="inbox-report-spaces-option"]')).toBeInTheDocument()
+                expect(
+                    document.body.querySelector('[data-attr="inbox-report-spaces-refresh-error"]')
+                ).toBeInTheDocument()
+            })
+
+            shouldFail = false
+            const callsBeforeDialogRetry = listCalls
+            fireEvent.click(
+                document.body.querySelector<HTMLButtonElement>('[data-attr="inbox-report-spaces-refresh-retry"]')!
+            )
+            await waitFor(() => {
+                expect(listCalls).toBeGreaterThan(callsBeforeDialogRetry)
+                expect(
+                    document.body.querySelector('[data-attr="inbox-report-spaces-refresh-error"]')
+                ).not.toBeInTheDocument()
+            })
+            reportSpacesDialogLogic.findMounted()?.actions.closeDialog()
+            dialogRender.unmount()
+
+            // 2. SpaceFilterSubMenu also shows cached spaces plus the inline refresh error and retry.
+            shouldFail = true
+            listLogic.actions.loadSpaces()
+            await expectLogic(listLogic).toDispatchActions(['loadSpacesFailure']).toFinishAllListeners()
+
+            const menuRender = render(
+                <TooltipProvider>
+                    <QuillInboxFilterMenu />
+                </TooltipProvider>
+            )
+            fireEvent.click(menuRender.container.querySelector<HTMLButtonElement>('[data-attr="inbox-filter-menu"]')!)
+            const spaceTrigger = await waitFor(() => {
+                const el = document.body.querySelector<HTMLButtonElement>('[data-attr="inbox-space-filter"]')
+                if (!el) {
+                    throw new Error('Space filter submenu trigger not rendered yet')
+                }
+                return el
+            })
+            fireEvent.click(spaceTrigger)
+
+            await waitFor(() => {
+                expect(document.body.querySelector('[data-attr="inbox-space-filter-option"]')).toBeInTheDocument()
+                expect(
+                    document.body.querySelector('[data-attr="inbox-space-filter-refresh-error"]')
+                ).toBeInTheDocument()
+            })
+
+            shouldFail = false
+            const callsBeforeMenuRetry = listCalls
+            fireEvent.click(document.body.querySelector<HTMLButtonElement>('[data-attr="inbox-space-filter-retry"]')!)
+            await waitFor(() => {
+                expect(listCalls).toBeGreaterThan(callsBeforeMenuRetry)
+                expect(
+                    document.body.querySelector('[data-attr="inbox-space-filter-refresh-error"]')
+                ).not.toBeInTheDocument()
+            })
+            menuRender.unmount()
+        } finally {
+            listLogic.unmount()
+        }
     })
 })

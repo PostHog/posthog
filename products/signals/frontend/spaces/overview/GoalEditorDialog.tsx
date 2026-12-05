@@ -25,7 +25,7 @@ import {
 
 import type { SpaceId } from '../spaceTypes'
 import { GoalInsightPicker } from './GoalInsightPicker'
-import { isForbiddenLoadError, MAX_GOAL_TEXT_LENGTH } from './overviewHelpers'
+import { isForbiddenLoadError } from './overviewHelpers'
 import { spaceOverviewLogic } from './spaceOverviewLogic'
 
 export interface GoalEditorDialogProps {
@@ -98,7 +98,6 @@ export function GoalEditorDialog({ spaceId }: GoalEditorDialogProps): JSX.Elemen
                                     rows={3}
                                     placeholder="e.g. Keep checkout completion above 65% on web and mobile."
                                     value={goalEditorText}
-                                    maxLength={MAX_GOAL_TEXT_LENGTH}
                                     aria-invalid={Boolean(goalEditorTextError)}
                                     disabledReason={savingReason}
                                     onChange={(event: ChangeEvent<HTMLTextAreaElement>) =>

@@ -87,6 +87,9 @@ export interface spacesListLogicActions {
     clearSetupError: () => {
         value: true
     }
+    clearSpacesResponse: () => {
+        value: true
+    }
     loadSetupStatus: () => {
         value: true
     }
@@ -169,6 +172,7 @@ export const spacesListLogic = kea<spacesListLogicType>([
 
     actions({
         upsertSpace: (space: SpaceApi) => ({ space }),
+        clearSpacesResponse: true,
         setListVisible: (visible: boolean) => ({ visible }),
         loadSetupStatus: true,
         startFirstSpaceSetup: true,
@@ -197,6 +201,9 @@ export const spacesListLogic = kea<spacesListLogicType>([
                         const teamId = String(values.currentTeamId)
                         if (expectedTeamId !== null && teamId !== expectedTeamId) {
                             return null
+                        }
+                        if (expectedTeamId === null) {
+                            cache.lastLoadTeamId = values.currentTeamId
                         }
                         expectedTeamId = teamId
                         let page: PaginatedSpaceListApi
@@ -272,6 +279,7 @@ export const spacesListLogic = kea<spacesListLogicType>([
                     : [...state.results, space].sort((a, b) => a.name.localeCompare(b.name))
                 return { ...state, count: exists ? state.count : state.count + 1, results }
             },
+            clearSpacesResponse: () => null,
         },
         spacesUnavailable: [
             false,
@@ -279,6 +287,7 @@ export const spacesListLogic = kea<spacesListLogicType>([
                 loadSpaces: () => false,
                 loadSpacesSuccess: () => false,
                 loadSpacesFailure: () => true,
+                clearSpacesResponse: () => false,
             },
         ],
         listVisible: [
@@ -379,10 +388,19 @@ export const spacesListLogic = kea<spacesListLogicType>([
         }
 
         const syncInitialLoads = (): void => {
+            const teamChanged = cache.lastLoadTeamId !== undefined && cache.lastLoadTeamId !== values.currentTeamId
+            if (teamChanged) {
+                cache.mutatedSpaces = undefined
+                if (values.spacesResponse !== null || values.spacesUnavailable) {
+                    actions.clearSpacesResponse()
+                }
+            }
             if (!values.spacesEnabled || !values.currentTeamId) {
                 return
             }
-            if (values.spacesResponse === null && !values.spacesResponseLoading) {
+            if (teamChanged) {
+                actions.loadSpaces()
+            } else if (values.spacesResponse === null && !values.spacesResponseLoading) {
                 actions.loadSpaces()
             }
             if (cache.setupStatusCheckedForTeamId !== values.currentTeamId && values.setupStatus === null) {
@@ -398,7 +416,17 @@ export const spacesListLogic = kea<spacesListLogicType>([
                 mutated.set(space.id, { seq: cache.spacesMutationSeq, space })
                 cache.mutatedSpaces = mutated
             },
-            loadSpacesSuccess: () => {
+            loadSpacesSuccess: ({ spacesResponse }) => {
+                if (
+                    spacesResponse === null &&
+                    values.spacesEnabled &&
+                    values.currentTeamId &&
+                    cache.lastLoadTeamId !== values.currentTeamId
+                ) {
+                    cache.mutatedSpaces = undefined
+                    actions.loadSpaces()
+                    return
+                }
                 maybeCaptureListViewed()
             },
             setListVisible: () => {
