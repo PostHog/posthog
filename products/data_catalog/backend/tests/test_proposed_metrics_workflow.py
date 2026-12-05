@@ -1,0 +1,206 @@
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import datetime, timedelta
+
+import pytest
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from django.test import override_settings
+
+import pytest_asyncio
+from temporalio import activity
+from temporalio.client import Client, ScheduleDescription, ScheduleState, ScheduleUpdate, ScheduleUpdateInput
+from temporalio.exceptions import ApplicationError
+from temporalio.service import RPCError, RPCStatusCode
+from temporalio.testing import ActivityEnvironment, WorkflowEnvironment
+from temporalio.worker import UnsandboxedWorkflowRunner, Worker
+
+from products.data_catalog.backend.logic.metric_suggestions import SuggestionRun
+from products.data_catalog.backend.logic.proposed_metrics_gate import ComputeListUnavailable
+from products.data_catalog.backend.temporal.proposed_metrics.activities import list_proposed_metrics_teams
+from products.data_catalog.backend.temporal.proposed_metrics.types import ProposedMetricsInput, SuggestTeamInput
+from products.data_catalog.backend.temporal.proposed_metrics.workflows import (
+    _TEAM_CONCURRENCY,
+    DataCatalogProposedMetricsWorkflow,
+)
+from products.data_catalog.backend.temporal.schedule import (
+    PROPOSED_METRICS_SCHEDULE_ID,
+    create_data_catalog_proposed_metrics_schedule,
+)
+
+QUEUE = "test-data-catalog-proposed-metrics"
+
+
+@pytest_asyncio.fixture
+async def environment() -> AsyncIterator[WorkflowEnvironment]:
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        yield env
+
+
+@pytest.mark.parametrize(
+    "team_ids,ran,expected",
+    [
+        (
+            None,
+            [1, 2, 3],
+            {"teams": 3, "not_eligible": 0, "suggested": 1, "skipped": 1, "failed": 1, "draft_failures": 3},
+        ),
+        # Team 7 is not on the compute list, so a start that names it does not run it. Team 2 is named twice and runs
+        # once.
+        (
+            [2, 7, 2],
+            [2],
+            {"teams": 2, "not_eligible": 1, "suggested": 1, "skipped": 0, "failed": 0, "draft_failures": 3},
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eligible_teams_run(
+    environment: WorkflowEnvironment, team_ids: list[int] | None, ran: list[int], expected: dict[str, int]
+) -> None:
+    windows: set[tuple[datetime, datetime]] = set()
+    teams_run: list[int] = []
+
+    @activity.defn(name="data-catalog-proposed-metrics-list-teams")
+    async def list_teams() -> list[int]:
+        return [1, 2, 3]
+
+    @activity.defn(name="data-catalog-proposed-metrics-suggest-for-team")
+    async def suggest(input: SuggestTeamInput) -> SuggestionRun:
+        windows.add((input.window_start, input.window_end))
+        teams_run.append(input.team_id)
+        if input.team_id == 1:
+            raise ApplicationError("ClickHouse refused the query.", non_retryable=True)
+        if input.team_id == 3:
+            return SuggestionRun(skipped=True)
+        return SuggestionRun(skipped=False, drafted=4, proposals=2, draft_failures=3)
+
+    async with Worker(
+        environment.client,
+        task_queue=QUEUE,
+        workflows=[DataCatalogProposedMetricsWorkflow],
+        activities=[list_teams, suggest],
+        workflow_runner=UnsandboxedWorkflowRunner(),
+    ):
+        result = await environment.client.execute_workflow(
+            DataCatalogProposedMetricsWorkflow.run,
+            ProposedMetricsInput(team_ids=team_ids),
+            id=f"test-{uuid.uuid4()}",
+            task_queue=QUEUE,
+            execution_timeout=timedelta(days=1),
+        )
+
+    assert (result, sorted(teams_run)) == (expected, ran)
+    # Every team of one run reads the same window.
+    [(start, end)] = windows
+    assert end - start == timedelta(days=ProposedMetricsInput().lookback_days)
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_compute_list_fails_the_run_instead_of_taking_no_team() -> None:
+    with patch(
+        "products.data_catalog.backend.temporal.proposed_metrics.activities.teams_due_for_proposed_metrics",
+        side_effect=ComputeListUnavailable("The payload is not an object with an organization_ids list."),
+    ):
+        with pytest.raises(ApplicationError) as raised:
+            await ActivityEnvironment().run(list_proposed_metrics_teams)
+
+    assert raised.value.non_retryable
+
+
+@pytest.mark.parametrize("teams,peak", [(_TEAM_CONCURRENCY + 2, _TEAM_CONCURRENCY), (2, 2)])
+@pytest.mark.asyncio
+async def test_a_proposed_metrics_run_holds_at_most_the_bound_of_teams_at_once(
+    environment: WorkflowEnvironment, teams: int, peak: int
+) -> None:
+    @activity.defn(name="data-catalog-proposed-metrics-list-teams")
+    async def list_teams() -> list[int]:
+        return list(range(1, teams + 1))
+
+    @activity.defn(name="data-catalog-proposed-metrics-suggest-for-team")
+    async def suggest(input: SuggestTeamInput) -> SuggestionRun:
+        return SuggestionRun(skipped=False)
+
+    async with Worker(
+        environment.client,
+        task_queue=QUEUE,
+        workflows=[DataCatalogProposedMetricsWorkflow],
+        activities=[list_teams, suggest],
+        workflow_runner=UnsandboxedWorkflowRunner(),
+    ):
+        handle = await environment.client.start_workflow(
+            DataCatalogProposedMetricsWorkflow.run,
+            ProposedMetricsInput(),
+            id=f"test-{uuid.uuid4()}",
+            task_queue=QUEUE,
+            execution_timeout=timedelta(days=1),
+        )
+        result = await handle.result()
+        history = await handle.fetch_history()
+
+    # The history shows which team steps the run held open at once.
+    open_steps: set[int] = set()
+    peaks = [0]
+    for event in history.events:
+        if (
+            event.HasField("activity_task_scheduled_event_attributes")
+            and event.activity_task_scheduled_event_attributes.activity_type.name
+            == "data-catalog-proposed-metrics-suggest-for-team"
+        ):
+            open_steps.add(event.event_id)
+            peaks.append(len(open_steps))
+        elif event.HasField("activity_task_completed_event_attributes"):
+            open_steps.discard(event.activity_task_completed_event_attributes.scheduled_event_id)
+
+    assert (result["suggested"], max(peaks)) == (teams, peak)
+
+
+def _schedule_client(description: MagicMock) -> MagicMock:
+    async def update(*, updater: Callable[[ScheduleUpdateInput], Awaitable[ScheduleUpdate | None]]) -> None:
+        result = await updater(ScheduleUpdateInput(description=description))
+        assert result is not None
+        description.schedule = result.schedule
+
+    client = MagicMock(spec=Client)
+    handle = client.get_schedule_handle.return_value
+    handle.describe = AsyncMock(return_value=description)
+    handle.update = AsyncMock(side_effect=update)
+    return client
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("paused,note", [(True, "Stop the model calls"), (False, None)])
+@override_settings(DEBUG=True)
+async def test_a_deploy_keeps_an_operator_pause_of_the_proposed_metrics_schedule(
+    paused: bool, note: str | None
+) -> None:
+    description = MagicMock(spec=ScheduleDescription, schedule=MagicMock(state=ScheduleState(paused=paused, note=note)))
+
+    await create_data_catalog_proposed_metrics_schedule(_schedule_client(description))
+
+    assert (description.schedule.state.paused, description.schedule.state.note) == (paused, note)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "debug,cloud_deployment,registered",
+    [(False, None, []), (False, "US", [PROPOSED_METRICS_SCHEDULE_ID]), (True, None, [PROPOSED_METRICS_SCHEDULE_ID])],
+)
+async def test_the_proposed_metrics_schedule_registers_only_on_cloud_and_on_a_debug_install(
+    debug: bool, cloud_deployment: str | None, registered: list[str]
+) -> None:
+    created: list[str] = []
+
+    async def create_schedule(id: str, **_: object) -> None:
+        created.append(id)
+
+    client = MagicMock(spec=Client)
+    client.get_schedule_handle.return_value.describe = AsyncMock(
+        side_effect=RPCError("The schedule does not exist.", RPCStatusCode.NOT_FOUND, b"")
+    )
+    client.create_schedule = AsyncMock(side_effect=create_schedule)
+
+    with override_settings(DEBUG=debug, CLOUD_DEPLOYMENT=cloud_deployment):
+        await create_data_catalog_proposed_metrics_schedule(client)
+
+    assert created == registered
