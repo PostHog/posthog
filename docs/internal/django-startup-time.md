@@ -71,6 +71,8 @@ Periodic task registration in `posthog/celery.py` runs on Celery's `import_modul
 2. Every model registers at app-population — importing the router adds none.
 3. No signal receiver connects _only_ when the router is built.
 
+The same file also guards the web entry. `FORBIDDEN_AT_WEB_ENTRYPOINT` lists libraries that start threads when they load, such as `duckdb`, and asserts that importing `posthog.asgi` loads none of them. `bin/granian_preload.py` forks the web workers, and it only does so from a parent with no such threads. Once you defer a library like that off the web path, add it to this list.
+
 It runs in the `repo-checks` CI job on every backend-touching PR regardless of test selection, because a products-only diff skips the Django suite entirely.
 
 **When a guard fails, fix the import — do not widen the list.**
