@@ -19,10 +19,11 @@ ROUTE_FILES = (
     REPO_ROOT / "products" / "messaging" / "backend" / "routes.py",
 )
 UNION_MEMBER = re.compile(r"^ {4}(?!//|\})(\S.*)$", re.MULTILINE)
+UNION_MEMBER_END = re.compile(r"^ {4}(\}.*)$", re.MULTILINE)
 UNION_MEMBER_TYPE = re.compile(r"^ {8}type: z\.literal\((['\"])([^'\"]+)\1\),$", re.MULTILINE)
 STRING_ARRAY = re.compile(r"\s*(['\"][^'\"]+['\"]\s*,\s*)*(['\"][^'\"]+['\"]\s*,?\s*)?")
 QUOTED = re.compile(r"['\"]([^'\"]+)['\"]")
-COMMENT_STARTS = ("//", "/*", "*")
+BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
 SCENE_LINE = re.compile(r"^ {8}(?:(\w+): \{|\},)$")
 
 
@@ -45,8 +46,14 @@ def block(text: str, opening: str, closing: str, path: Path) -> str:
 def union_types(opening: str) -> set[str]:
     members = block(HOGFLOW_SCHEMA.read_text(), opening, "\n])", HOGFLOW_SCHEMA)
     declared = UNION_MEMBER.findall(members)
+    ends = UNION_MEMBER_END.findall(members)
     types = [match[1] for match in UNION_MEMBER_TYPE.findall(members)]
-    if any(member != "z.object({" for member in declared) or len(types) != len(declared):
+    if (
+        any(member != "z.object({" for member in declared)
+        or any(end != "})," for end in ends)
+        or len(ends) != len(declared)
+        or len(types) != len(declared)
+    ):
         raise UnreadableSource(
             f"a member of `{opening.strip()}` in {relative(HOGFLOW_SCHEMA)} is not "
             "a `z.object` with a quoted `type: z.literal(...)` of its own"
@@ -63,8 +70,9 @@ def catalog_channels() -> set[str]:
 
 def scenes() -> set[str]:
     keys = set()
-    for line in block(MANIFEST.read_text(), "\n    scenes: {\n", "\n    },\n", MANIFEST).splitlines():
-        if line.startswith(" " * 8) and not line.startswith(" " * 9) and not line.lstrip().startswith(COMMENT_STARTS):
+    entries = BLOCK_COMMENT.sub("", block(MANIFEST.read_text(), "\n    scenes: {\n", "\n    },\n", MANIFEST))
+    for line in map(str.rstrip, entries.splitlines()):
+        if line.startswith(" " * 8) and not line.startswith(" " * 9) and not line.lstrip().startswith("//"):
             matched = SCENE_LINE.match(line)
             if matched is None:
                 raise UnreadableSource(f"`{line.strip()}` in the scenes of {relative(MANIFEST)} is not a scene key")
@@ -115,7 +123,13 @@ def url_pattern_paths(tree: ast.Module, path: Path) -> set[str]:
         or isinstance(node, ast.Assign)
         and any(is_url_pattern_list(target) for target in node.targets)
     ]
-    if sum(map(is_url_pattern_list, ast.walk(tree))) != len(assignments):
+    targets = [
+        target
+        for assignment in assignments
+        for target in ([assignment.target] if isinstance(assignment, ast.AnnAssign) else assignment.targets)
+    ]
+    names = [target.id for target in targets if isinstance(target, ast.Name)]
+    if sum(map(is_url_pattern_list, ast.walk(tree))) != len(assignments) or len(set(names)) != len(names):
         raise UnreadableSource(f"a URL pattern list in {relative(path)} is used or changed after its assignment")
     paths = set()
     for assignment in assignments:
