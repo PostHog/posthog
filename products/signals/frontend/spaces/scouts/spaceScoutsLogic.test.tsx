@@ -1294,7 +1294,7 @@ describe('spaceScoutsLogic', () => {
         [FIRST_REPORT_SCOUT_NAME, true],
         [FIRST_SPACE_SCOUT_NAME, false],
         [FIRST_SPACE_SCOUT_NAME, true],
-    ])('hides system scout %s from space rows and Add scouts unless staff=%s', async (systemSkillName, isStaff) => {
+    ])('hides system scout %s from Add scouts, and from rows unless staff=%s', async (systemSkillName, isStaff) => {
         userLogic.actions.loadUserSuccess({ ...MOCK_DEFAULT_USER, is_staff: isStaff })
         const regularInSpace = makeScout({ id: 'scout-1', display_name: 'Error Watch', space_id: SPACE_A_ID })
         const systemInSpace = makeScout({
@@ -1350,9 +1350,7 @@ describe('spaceScoutsLogic', () => {
         logic.actions.openAddDialog()
         await expectLogic(logic).toDispatchActions(['loadAllProjectScoutsSuccess']).toFinishAllListeners()
 
-        expect(logic.values.addableScouts.unassigned.map((scout) => scout.id)).toEqual(
-            isStaff ? ['scout-system-free', 'scout-2'] : ['scout-2']
-        )
+        expect(logic.values.addableScouts.unassigned.map((scout) => scout.id)).toEqual(['scout-2'])
     })
 
     it('shows a retryable refresh error instead of stale empty state when reload fails after a successful add', async () => {

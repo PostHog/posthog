@@ -119,7 +119,12 @@ def file_scout_report(run: SignalScoutRun, report_id: UUID) -> None:
     # while it waits for a report that a merge holds, and the merge can wait for that advisory lock, so
     # a wait for NO KEY UPDATE here would close the cycle. The report is new in this transaction, so no
     # other writer holds it.
-    lock_key_share(SignalSpace, [space.id])
+    # SKIP LOCKED, because this transaction holds the run row: a space delete holds the space row and waits
+    # for the scout config row, which `reserve_scout_report_action` holds while it waits for the run row.
+    # Only a delete takes a lock on the space row that conflicts with key share, so a skipped row is a space
+    # being deleted, and the report stays out of it even when that delete rolls back.
+    if not lock_key_share(SignalSpace, [space.id], skip_locked=True):
+        return
     # Decided again under the lock, because the space can be deleted or leave the top level, and the scout
     # can leave it, after the read above. The lock stops a delete of the space until commit. A detach or a move
     # of the collection that commits after this query is not stopped.
@@ -161,17 +166,20 @@ def inherit_report_spaces(report: SignalReport, *, from_report_ids: Collection[U
     )
 
 
-def lock_key_share(model: type[Model], ids: Collection[UUID]) -> set[UUID]:
+def lock_key_share(model: type[Model], ids: Collection[UUID], *, skip_locked: bool = False) -> set[UUID]:
     """Lock these rows FOR KEY SHARE, in ID order, and return the IDs of the ones that exist.
 
     Key share keeps a row from being deleted until the transaction ends, and conflicts with nothing weaker
-    than FOR UPDATE. Django's `select_for_update` has no mode for it.
+    than FOR UPDATE. Django's `select_for_update` has no mode for it. With `skip_locked`, a row that another
+    transaction holds in a conflicting mode is left out of the result instead of waited for.
     """
     if not ids:
         return set()
     # The identifiers come from the model's metadata, not from input, and the IDs go in as a parameter.
     table = connection.ops.quote_name(model._meta.db_table)
     query = f"SELECT id FROM {table} WHERE id = ANY(%s) ORDER BY id FOR KEY SHARE"
+    if skip_locked:
+        query += " SKIP LOCKED"
     with connection.cursor() as cursor:
         cursor.execute(query, [sorted(ids)])
         return {row[0] for row in cursor.fetchall()}

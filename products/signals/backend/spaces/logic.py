@@ -19,6 +19,7 @@ from posthog.utils import absolute_uri
 from products.notebooks.backend.facade import api as notebooks
 from products.notebooks.backend.facade.content import markdown_with_title
 from products.product_analytics.backend.facade import api as product_analytics
+from products.signals.backend.constants import SYSTEM_SCOUT_NAMES
 from products.signals.backend.models import SignalReport, SignalScoutConfig
 from products.signals.backend.spaces.contracts import Goal, GoalDraft, GoalInsight, Space, SpaceCounts
 from products.signals.backend.spaces.models import SignalSpace, SignalSpaceGoal, SignalSpaceReport, SignalSpaceSpec
@@ -510,7 +511,14 @@ def attach_scouts(space: SignalSpace, scout_ids: Collection[UUID]) -> None:
 
     Raises `SignalSpace.DoesNotExist` when the space was deleted after the caller read it.
     """
-    scouts = SignalScoutConfig.objects.for_team(space.team_id, canonical=True).filter(id__in=scout_ids)
+    # The scout pickers leave the built-in scouts out, so a request that names one gets the same refusal
+    # as an unknown scout. A built-in scout in a space would also let a space delete wait,
+    # through its config row, for the first-space setup's run row.
+    scouts = (
+        SignalScoutConfig.objects.for_team(space.team_id, canonical=True)
+        .filter(id__in=scout_ids)
+        .exclude(skill_name__in=SYSTEM_SCOUT_NAMES)
+    )
     with transaction.atomic():
         # The space row comes before the scout rows, in the order a space delete takes them when it
         # detaches its scouts, so the two cannot deadlock. A space deleted meanwhile raises

@@ -31,6 +31,7 @@ from products.access_control.backend.models.access_control import AccessControl
 from products.notebooks.backend.facade import api as notebooks
 from products.notebooks.backend.facade.content import build_markdown_notebook_content
 from products.product_analytics.backend.facade.models import Insight
+from products.signals.backend.constants import FIRST_SPACE_SCOUT
 from products.signals.backend.models import SignalReport, SignalScoutConfig, SignalScoutRun
 from products.signals.backend.presentation.space_serializers import (
     ScoutSpaceSetupSerializer,
@@ -712,10 +713,22 @@ class TestSpaceIsolation(SpacesAPITestCase):
 
         assert [row["id"] for row in self.client.get(self._url()).json()["results"]] == [own["id"]]
 
-    @parameterized.expand([("reports", "report_ids"), ("scouts", "scout_ids")])
-    def test_refuses_another_teams_ids_in_the_body(self, collection: str, field: str) -> None:
+    @parameterized.expand(
+        [
+            ("another_teams_report", "reports", "report_ids"),
+            ("another_teams_scout", "scouts", "scout_ids"),
+            ("built_in_scout", "scouts", "scout_ids"),
+        ]
+    )
+    def test_refuses_ids_that_the_space_cannot_take(self, case: str, collection: str, field: str) -> None:
         other_team = self._other_team()
-        theirs = _report(other_team) if collection == "reports" else _scout(other_team)
+        theirs: SignalReport | SignalScoutConfig
+        if case == "built_in_scout":
+            theirs = _scout(self.team, FIRST_SPACE_SCOUT)
+        elif collection == "reports":
+            theirs = _report(other_team)
+        else:
+            theirs = _scout(other_team)
         own = _report(self.team) if collection == "reports" else _scout(self.team)
         space = self._create_space("Checkout")
 

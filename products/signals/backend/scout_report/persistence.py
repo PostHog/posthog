@@ -436,6 +436,10 @@ def create_scout_report(
                 )
             # In-txn and before the signal emits below: the autostart gate reads authorship from this
             # tally, so a report must never commit without it, and a failed Kafka emit must not skip it.
+            # The tally locks the run row before the filing locks the space row. A filing that held the space
+            # row while it waited for the run row could deadlock with structured output, which holds the run
+            # row and waits for the scout config row, and a Library delete, which holds that config row and
+            # waits to delete the space.
             if run is not None:
                 _record_report_emit(team_id=team_id, run_id=run.id, report_id=report_id)
                 file_scout_report(run, uuid.UUID(report_id))

@@ -47,6 +47,39 @@ def _in_another_thread(work: Callable[[], None]) -> None:
     assert not thread.is_alive()
 
 
+def _reporting_scout_run(team: Team) -> SignalScoutRun:
+    team.organization.is_ai_data_processing_approved = True
+    team.organization.save(update_fields=["is_ai_data_processing_approved"])
+    SignalSourceConfig.objects.update_or_create(
+        team=team, source_product="signals_scout", source_type="cross_source_issue", defaults={"enabled": True}
+    )
+    with team_scope(team.id):
+        return _make_run(team)
+
+
+def _emit(team: Team, run: SignalScoutRun) -> EmitReportResult:
+    with (
+        team_scope(team.id),
+        patch(
+            "products.signals.backend.scout_report.judge.judge_report_safety",
+            new=AsyncMock(return_value=SafetyJudgeResponse(choice=True, explanation="")),
+        ),
+        patch("products.signals.backend.scout_report.persistence.emit_embedding_request"),
+        patch("products.signals.backend.scout_harness.tools.report.capture_internal"),
+        patch("products.signals.backend.auto_start.maybe_autostart_from_report_artefacts", new=AsyncMock()),
+    ):
+        return emit_report_sync(
+            team=team,
+            author=ScoutRunReportAuthor(run=run),
+            title="Checkout retries",
+            summary="The checkout form submitted twice.",
+            evidence=[ReportEvidence(source_id="checkout-retry", description="Duplicate submit")],
+            actionability="immediately_actionable",
+            actionability_explanation="Disable the button after submission.",
+            idempotency_key="checkout-retry",
+        )
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     "case",
@@ -64,13 +97,7 @@ def _in_another_thread(work: Callable[[], None]) -> None:
 )
 def test_scout_report_membership(team: Team, case: str) -> None:
     space = _space(team, "Checkout")
-    team.organization.is_ai_data_processing_approved = True
-    team.organization.save(update_fields=["is_ai_data_processing_approved"])
-    SignalSourceConfig.objects.update_or_create(
-        team=team, source_product="signals_scout", source_type="cross_source_issue", defaults={"enabled": True}
-    )
-    with team_scope(team.id):
-        run = _make_run(team)
+    run = _reporting_scout_run(team)
     assert run.scout_config_id is not None
     if case != "not_stamped":
         run.metadata = {"space_id": str(space.id), "space_dry_run": case == "dispatched_dry"}
@@ -84,44 +111,24 @@ def test_scout_report_membership(team: Team, case: str) -> None:
         folders = FileSystem.objects.filter(pk=space.collection_id)
         folders._raw_delete(folders.db)
 
-    def emit() -> EmitReportResult:
-        return emit_report_sync(
-            team=team,
-            author=ScoutRunReportAuthor(run=run),
-            title="Checkout retries",
-            summary="The checkout form submitted twice.",
-            evidence=[ReportEvidence(source_id="checkout-retry", description="Duplicate submit")],
-            actionability="immediately_actionable",
-            actionability_explanation="Disable the button after submission.",
-            idempotency_key="checkout-retry",
-        )
-
-    def change_the_space_first(model: type, ids: Any) -> set[UUID]:
+    def change_the_space_first(model: type, ids: Any, **options: Any) -> set[UUID]:
         if case == "space_deleted_after_read":
             SignalSpace.all_teams.filter(pk=space.pk).delete()
         else:
             FileSystem.objects.filter(pk=space.collection_id).update(path="Old/Checkout", depth=2)
-        return lock_key_share(model, ids)
+        return lock_key_share(model, ids, **options)
 
     with (
         patch("products.signals.backend.spaces.membership.lock_key_share", side_effect=change_the_space_first)
         if case.endswith("_after_read")
         else nullcontext(),
-        team_scope(team.id),
-        patch(
-            "products.signals.backend.scout_report.judge.judge_report_safety",
-            new=AsyncMock(return_value=SafetyJudgeResponse(choice=True, explanation="")),
-        ),
-        patch("products.signals.backend.scout_report.persistence.emit_embedding_request"),
-        patch("products.signals.backend.scout_harness.tools.report.capture_internal"),
-        patch("products.signals.backend.auto_start.maybe_autostart_from_report_artefacts", new=AsyncMock()),
         CaptureQueriesContext(connection) as queries,
     ):
-        result = emit()
+        result = _emit(team, run)
         assert result.emitted and result.report_id is not None
         if case == "replay":
             config.update(space=_space(team, "Payments"))
-            replay = emit()
+            replay = _emit(team, run)
             assert replay.idempotent_replay and replay.report_id == result.report_id
 
     connection.check_constraints()
@@ -136,7 +143,45 @@ def test_scout_report_membership(team: Team, case: str) -> None:
         if f'FROM "{SignalSpace._meta.db_table}"' in query["sql"] and " FOR " in query["sql"]
     ]
     reaches_the_lock = filed or case.endswith("_after_read")
-    assert [sql.endswith("FOR KEY SHARE") for sql in space_locks] == ([True] if reaches_the_lock else [])
+    assert [sql.endswith("FOR KEY SHARE SKIP LOCKED") for sql in space_locks] == ([True] if reaches_the_lock else [])
+
+
+@pytest.mark.django_db(transaction=True)
+def test_an_emit_does_not_wait_for_a_space_that_a_delete_holds(team: Team) -> None:
+    space = _space(team, "Checkout")
+    run = _reporting_scout_run(team)
+    assert run.scout_config_id is not None
+    run.metadata = {"space_id": str(space.id), "space_dry_run": False}
+    run.save(update_fields=["metadata"])
+    SignalScoutConfig.objects.for_team(team.id).filter(id=run.scout_config_id).update(space=space)
+    locked, emitted = threading.Event(), threading.Event()
+
+    def hold_the_space_as_a_delete_does() -> None:
+        try:
+            with transaction.atomic():
+                SignalSpace.all_teams.select_for_update().get(pk=space.pk)
+                locked.set()
+                emitted.wait(timeout=30)
+        finally:
+            connection.close()
+
+    holder = threading.Thread(target=hold_the_space_as_a_delete_does)
+    holder.start()
+    try:
+        assert locked.wait(timeout=30)
+        with connection.cursor() as cursor:
+            # Bounded, so that an emit that waits for the space row fails here instead of hanging.
+            cursor.execute("SET lock_timeout = '200ms'")
+        result = _emit(team, run)
+    finally:
+        emitted.set()
+        holder.join(timeout=30)
+        with connection.cursor() as cursor:
+            cursor.execute("RESET lock_timeout")
+
+    assert result.emitted and result.report_id is not None
+    assert SignalReport.objects.filter(team=team, pk=result.report_id).exists()
+    assert not SignalSpaceReport.all_teams.filter(report_id=result.report_id).exists()
 
 
 @pytest.mark.django_db

@@ -57,6 +57,7 @@ import {
     type AddableScoutsPartition,
     hasUnknownScoutSpace,
     indexSpacesById,
+    isScoutAddableToSpace,
     isScoutVisibleToUser,
     partitionAddableScouts,
     resolveScoutSpace,
@@ -482,7 +483,9 @@ export const spaceScoutsLogic: LogicWrapper<spaceScoutsLogicType> = kea<spaceSco
                         return state
                     }
                     const addableIds = new Set(
-                        allProjectScouts.filter((scout) => scout.space_id !== props.spaceId).map((scout) => scout.id)
+                        allProjectScouts
+                            .filter((scout) => isScoutAddableToSpace(scout, props.spaceId))
+                            .map((scout) => scout.id)
                     )
                     const reconciled = state.filter((id) => addableIds.has(id))
                     return reconciled.length === state.length ? state : reconciled

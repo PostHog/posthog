@@ -88,6 +88,15 @@ function scoutMatchesSearch(scout: SignalScoutConfigApi, needle: string, spaceNa
     return candidates.some((value) => value.toLowerCase().includes(needle))
 }
 
+// The backend refuses a built-in scout in a space, so the add dialog never offers one, not even to staff,
+// who see built-in scouts elsewhere.
+export function isScoutAddableToSpace(
+    scout: Pick<SignalScoutConfigApi, 'skill_name' | 'space_id'>,
+    spaceId: SpaceId
+): boolean {
+    return scout.space_id !== spaceId && !isSystemScoutName(scout.skill_name)
+}
+
 export function partitionAddableScouts(
     allScouts: readonly SignalScoutConfigApi[],
     currentSpaceId: SpaceId,
@@ -100,7 +109,7 @@ export function partitionAddableScouts(
 
     const sorted = [...allScouts].sort(compareScoutsByName)
     for (const scout of sorted) {
-        if (scout.space_id === currentSpaceId) {
+        if (!isScoutAddableToSpace(scout, currentSpaceId)) {
             continue
         }
         const otherSpace = resolveScoutSpace(scout.space_id, spacesById)
