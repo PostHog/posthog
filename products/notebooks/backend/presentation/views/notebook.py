@@ -119,6 +119,8 @@ from products.notebooks.backend.facade.sql_v2 import (
     NodeRunRequest,
     build_ref_specs,
     dispatch_cell_run,
+    gate_content_result_previews,
+    gate_markdown_result_previews,
     kernel_sandbox_is_live,
 )
 from products.notebooks.backend.facade.widget_snapshots import WidgetSnapshots
@@ -495,6 +497,10 @@ class NotebookSerializer(NotebookMinimalSerializer):
         if not self.app_builder_enabled:
             for field in ("app_draft", "app_published", "app_revision"):
                 data.pop(field, None)
+        if "content" in data:
+            request = self.context.get("request")
+            principal = request.user if request is not None and isinstance(request.user, User) else None
+            data["content"] = gate_content_result_previews(data["content"], instance.team, principal, request)
         return data
 
     def validate_variables(self, value: list[dict]) -> list[dict]:
@@ -974,7 +980,11 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         release = read_release(notebook.team_id, notebook.pk)
         if release is None:
             raise Http404()
-        return Response(NotebookAppReleaseSerializer(release).data)
+        data = NotebookAppReleaseSerializer(release).data
+        data["markdown"] = gate_markdown_result_previews(
+            data["markdown"], self.team, self._current_user(), self.request
+        )
+        return Response(data)
 
     @extend_schema(request=NotebookAppViewerRequestSerializer, responses=NotebookAppViewerQuerySerializer(many=True))
     @action(
@@ -1115,9 +1125,10 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
     @action(methods=["GET"], url_path="markdown", detail=True, required_scopes=["notebook:read"])
     def markdown(self, request: Request, **kwargs) -> Response:
         notebook = self.get_object()
-        serializer = NotebookMarkdownSerializer(
-            {"markdown": markdown_collab.get_markdown_notebook_markdown(notebook.content)}
-        )
+        markdown = markdown_collab.get_markdown_notebook_markdown(notebook.content)
+        if markdown is not None:
+            markdown = gate_markdown_result_previews(markdown, self.team, self._current_user(), self.request)
+        serializer = NotebookMarkdownSerializer({"markdown": markdown})
         return Response(serializer.data)
 
     def _widget_error_response(self, error: WidgetError) -> Response:
@@ -2292,7 +2303,8 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
             .first()
         )
         sandbox_config = build_notebook_sandbox_config(notebook)
-        markdown = markdown_collab.get_markdown_notebook_markdown(notebook.content)
+        content = gate_content_result_previews(notebook.content, self.team, user, self.request)
+        markdown = markdown_collab.get_markdown_notebook_markdown(content)
         payload = {
             "notebook_id": notebook.short_id,
             "title": notebook.title,
@@ -2300,7 +2312,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
             "markdown": markdown,
             # The document rides exactly one field: markdown notebooks would duplicate
             # their whole source if content were included too.
-            "content": notebook.content if markdown is None else None,
+            "content": content if markdown is None else None,
             "kernel": {
                 "status": runtime.status if runtime else KernelRuntime.Status.STOPPED,
                 "cpu_cores": sandbox_config.cpu_cores,

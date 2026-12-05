@@ -1810,6 +1810,84 @@ class TestSQLV2RunResult(APIBaseTest):
 
     @parameterized.expand(
         [
+            ("markdown_denied", "markdown", "none", True, False),
+            ("markdown_allowed", "markdown", "viewer", True, True),
+            ("markdown_missing_run", "markdown", "viewer", False, False),
+            ("rich_text_denied", "rich_text", "none", True, False),
+            ("rich_text_allowed", "rich_text", "viewer", True, True),
+        ]
+    )
+    def test_saved_result_preview_follows_the_readers_access_to_its_run(
+        self, _name, document, access_level, run_exists, expected_preview
+    ):
+        _set_tracing_access(self, access_level)
+        run = self._create_run(
+            NotebookNodeRun.Status.DONE,
+            envelope={"status": "ok", "read_scopes": ["tracing"], "first_page": [["GET /api"]]},
+            node_type=NotebookNodeRun.NodeType.PYTHON,
+        )
+        run_id = str(run.id)
+        if not run_exists:
+            run.delete()
+        preview = {"columns": ["name"], "first_page": [["GET /api"]], "stdout": "GET /api"}
+        if document == "markdown":
+            markdown = (
+                f'<PythonV2 nodeId="n1" code="spans" runId="{run_id}" '
+                f'result={{{json.dumps(preview)}}} returnVariable="spans" />'
+            )
+            nodes = [
+                {"type": "ph-markdown-notebook", "attrs": {"nodeId": "markdown-notebook-v2", "markdown": markdown}}
+            ]
+        else:
+            nodes = [
+                {"type": "paragraph"},
+                {
+                    "type": "ph-python-v2",
+                    "attrs": {"nodeId": "n1", "code": "spans", "runId": run_id, "result": preview},
+                },
+            ]
+        self.notebook.content = {"type": "doc", "content": nodes}
+        self.notebook.save()
+        base = f"/api/projects/{self.team.id}/notebooks/{self.notebook.short_id}"
+
+        documents = [self.client.get(f"{base}/").json()["content"], self.client.get(f"{base}/sql_v2/state/").json()]
+        if document == "markdown":
+            documents.append(self.client.get(f"{base}/markdown/").json()["markdown"])
+        for served in documents:
+            text = json.dumps(served)
+            self.assertEqual("GET /api" in text, expected_preview, text)
+            # The rest of the node, its run id included, still reaches the reader.
+            self.assertIn(run_id, text)
+
+        self.notebook.refresh_from_db()
+        self.assertIn("GET /api", json.dumps(self.notebook.content))
+
+    @parameterized.expand([("denied", "none", False), ("allowed", "viewer", True)])
+    def test_saved_result_preview_in_a_component_too_large_to_parse_is_still_gated(
+        self, _name, access_level, expected_preview
+    ):
+        _set_tracing_access(self, access_level)
+        run = self._create_run(
+            NotebookNodeRun.Status.DONE,
+            envelope={"status": "ok", "read_scopes": ["tracing"], "first_page": [["GET /api"]]},
+            node_type=NotebookNodeRun.NodeType.PYTHON,
+        )
+        preview = {"first_page": [["GET /api"]], "stdout": "x" * (300 * 1024)}
+        # Multi-line, so past the parser's size limit it has no single-line fallback either.
+        markdown = f'<PythonV2\n  nodeId="n1"\n  runId="{run.id}"\n  result={{{json.dumps(preview)}}}\n/>'
+        self.notebook.content = {
+            "type": "doc",
+            "content": [
+                {"type": "ph-markdown-notebook", "attrs": {"nodeId": "markdown-notebook-v2", "markdown": markdown}}
+            ],
+        }
+        self.notebook.save()
+        base = f"/api/projects/{self.team.id}/notebooks/{self.notebook.short_id}"
+        for served in (self.client.get(f"{base}/").json()["content"], self.client.get(f"{base}/markdown/").json()):
+            self.assertEqual("GET /api" in json.dumps(served), expected_preview)
+
+    @parameterized.expand(
+        [
             ("stored_run_none", False, "none", 403),
             ("stored_run_viewer", False, "viewer", 200),
             # A status a pre-deploy worker completed carries no labels, which must not read as "no gated reads".
