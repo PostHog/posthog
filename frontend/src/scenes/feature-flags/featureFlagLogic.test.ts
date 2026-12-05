@@ -1134,7 +1134,9 @@ describe('featureFlagLogic', () => {
                 logic.actions.setFeatureFlag({ ...logic.values.featureFlag, name: 'edited' })
                 await expectLogic(logic, () => {
                     logic.actions.submitFeatureFlag()
-                }).toDispatchActions(['saveFeatureFlagFailure'])
+                })
+                    .toDispatchActions(['saveFeatureFlagFailure'])
+                    .toFinishAllListeners()
 
                 expect(toastSpy).toHaveBeenCalledWith(
                     "We couldn't save this feature flag. Your changes are still here.",
@@ -1159,6 +1161,76 @@ describe('featureFlagLogic', () => {
                 resumeKeaLoadersErrors()
             }
         })
+
+        // A dependency's change raises `version` without touching `updated_at` or `last_modified_by`.
+        it.each<[string, { stored?: Record<string, unknown>; editDuringLookup?: boolean; outcome: string }]>([
+            ['the current user wrote it', { stored: {}, outcome: 'landed' }],
+            [
+                'another user wrote it',
+                {
+                    stored: { last_modified_by: { ...MOCK_DEFAULT_USER, id: MOCK_DEFAULT_USER.id + 1 } },
+                    outcome: 'not_landed',
+                },
+            ],
+            [
+                'only a dependency raised its version',
+                { stored: { updated_at: MOCK_FEATURE_FLAG.updated_at }, outcome: 'not_landed' },
+            ],
+            ['the same user wrote other values', { stored: { name: 'written elsewhere' }, outcome: 'not_landed' }],
+            ['the lookup fails', { outcome: 'lookup_failed' }],
+            ['the user edits during the lookup', { stored: {}, editDuringLookup: true, outcome: 'landed' }],
+        ])(
+            'after a lost update response when %s, adopts the stored flag only if this save wrote it',
+            async (_label, scenario) => {
+                silenceKeaLoadersErrors()
+                const update = jest.spyOn(api, 'update').mockRejectedValue(new NetworkError('network'))
+                try {
+                    await expectLogic(logic, () => logic.actions.editFeatureFlag(true)).toFinishAllListeners()
+                    logic.actions.setFeatureFlag({ ...logic.values.featureFlag, name: 'edited' })
+                    const stored = {
+                        ...MOCK_FEATURE_FLAG,
+                        name: 'edited',
+                        version: (MOCK_FEATURE_FLAG.version ?? 0) + 1,
+                        last_modified_by: MOCK_DEFAULT_USER,
+                        updated_at: '2026-01-02T00:00:00Z',
+                        ...scenario.stored,
+                    }
+                    useMocks({
+                        get: {
+                            [FLAG_URL]: () => {
+                                if (scenario.editDuringLookup) {
+                                    logic.actions.setFeatureFlag({ ...logic.values.featureFlag, name: 'edited again' })
+                                }
+                                return scenario.stored ? [200, stored] : [500, SERVER_ERROR_BODY]
+                            },
+                        },
+                    })
+
+                    await expectLogic(logic, () => {
+                        logic.actions.submitFeatureFlag()
+                    })
+                        .toDispatchActions(['saveFeatureFlagFailure'])
+                        .toFinishAllListeners()
+
+                    const adopted = scenario.outcome === 'landed' && !scenario.editDuringLookup
+                    expect(jest.mocked(lemonToast.error).mock.calls.map(([message]) => message)).toEqual(
+                        adopted ? [] : ["We couldn't save this feature flag. Your changes are still here."]
+                    )
+                    expect(logic.values.isEditingFlag).toBe(!adopted)
+                    expect(logic.values.featureFlag.name).toBe(scenario.editDuringLookup ? 'edited again' : 'edited')
+                    // The next save sends this baseline as `original_flag`, so it must hold the stored version.
+                    expect(logic.values.originalFeatureFlag?.version).toBe(
+                        adopted ? stored.version : MOCK_FEATURE_FLAG.version
+                    )
+                    expect(capturesOf('feature flag save failed')).toEqual([
+                        ['feature flag save failed', { reason: 'NetworkError', outcome: scenario.outcome }],
+                    ])
+                } finally {
+                    update.mockRestore()
+                    resumeKeaLoadersErrors()
+                }
+            }
+        )
 
         it('links the duplicate-key toast to the flag already using that key', async () => {
             useMocks({
@@ -3242,6 +3314,61 @@ describe('featureFlagLogic', () => {
 
             await expectLogic(newLogic).toFinishAllListeners()
         })
+
+        // The live key check can fail or never run, so an older flag with the key must not pass for the new one.
+        it.each([
+            ['opens it and makes the copies the lost response skipped', null, 'new flag', true],
+            ['offers a retry when the key check had already found that flag', 7, 'new flag', false],
+            ['offers a retry when that flag holds other values', null, 'older flag', false],
+        ])(
+            'after a lost create response that a flag of the user matches, %s',
+            async (_label, knownFlagId, storedName, landed) => {
+                silenceKeaLoadersErrors()
+                const create = jest.spyOn(api, 'create').mockRejectedValueOnce(new NetworkError('network'))
+                const created = { ...MOCK_FEATURE_FLAG, id: 7, name: storedName, created_by: MOCK_DEFAULT_USER }
+                useMocks({
+                    ...createAndCopyMocks([200, { success: [copiedFlagInProject(TARGET_A)], failed: [] }]),
+                    get: {
+                        [`/api/projects/${MOCK_DEFAULT_PROJECT.id}/feature_flags/`]: () => [
+                            200,
+                            { results: [created], count: 1 },
+                        ],
+                        [`/api/projects/${MOCK_DEFAULT_PROJECT.id}/feature_flags/7/`]: () => [200, created],
+                    },
+                })
+                try {
+                    newLogic.actions.setFeatureFlag({
+                        ...newLogic.values.featureFlag,
+                        key: MOCK_FEATURE_FLAG.key,
+                        name: 'new flag',
+                    })
+                    if (knownFlagId !== null) {
+                        newLogic.actions.checkKeyConflictSuccess({
+                            key: MOCK_FEATURE_FLAG.key,
+                            existingFlagId: knownFlagId,
+                            existingFlagKey: MOCK_FEATURE_FLAG.key,
+                            exact: true,
+                        })
+                    }
+
+                    await expectLogic(newLogic, () => {
+                        newLogic.actions.setAlsoCreateInProjects([TARGET_A])
+                        newLogic.actions.saveFeatureFlag(newLogic.values.featureFlag)
+                    })
+                        .toDispatchActions(['saveFeatureFlagFailure'])
+                        .toFinishAllListeners()
+
+                    expect(newLogic.values.featureFlag).toMatchObject({ id: landed ? 7 : null, name: 'new flag' })
+                    expect(copyRequests).toHaveLength(landed ? 1 : 0)
+                    expect(jest.mocked(lemonToast.error).mock.calls.map(([message]) => message)).toEqual(
+                        landed ? [] : ["We couldn't save this feature flag. Your changes are still here."]
+                    )
+                } finally {
+                    create.mockRestore()
+                    resumeKeaLoadersErrors()
+                }
+            }
+        )
 
         it('makes no copy call when no additional projects are selected', async () => {
             useMocks(createAndCopyMocks([200, { success: [], failed: [] }]))
