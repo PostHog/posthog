@@ -6039,13 +6039,13 @@ Note: Parsed the full operation metadata embedded in the official V3 reference a
 
 Today (7): `apps`, `machine_events`, `machine_versions`, `machines`, `regions`, `volume_snapshots`, `volumes`
 
-Diffed against: <https://docs.machines.dev/spec/openapi3.json>
+Diffed against: <https://docs.fly.io/api/machines/openapi.json>
 
 - [x] `/apps/{app_name}/machines/{machine_id}/events` — machine state-transition history (start/stop/OOM/restart) - the only way to analyze uptime and crash patterns (high)
 - [x] `/platform/regions` — lookup resolving the region codes already carried on machines and volumes (medium)
 - [x] `/apps/{app_name}/machines/{machine_id}/versions` — per-machine config version history, gives deploy/rollout timeline (medium)
 - [x] `/apps/{app_name}/volumes/{volume_id}/snapshots` — snapshot history per volume for backup coverage reporting (medium)
-- [ ] `/postgres` — managed Postgres cluster inventory (plus /postgres/{id}/databases) missing from the infra picture (low)
+- [x] `/postgres` — managed Postgres cluster inventory (plus /postgres/{id}/databases) missing from the infra picture (low)
 
 Note: PostHog syncs machines/volumes via the org-wide /orgs/{org_slug}/... routes. Events, versions and volume snapshots only exist per app resource, so each fans out over its org-wide parent listing and carries the parent's app name and id onto every row. Those three endpoints return a bare array with no cursor, so each sync stores the history the API returns at that moment. secrets/secretkeys, certificates and lease endpoints excluded as plumbing.
 
@@ -13044,10 +13044,10 @@ Diffed against: <https://api.scarf.sh/static/api-v2.yaml>
 - [x] `Package aggregates export (GET /v2/packages/{owner}/aggregates)` — Aggregated download counts per package and period, cheaper than raw events (medium) → `daily_aggregates` (built on `GET /v3/insights/{owner}/aggregations/export`, which the spec names as the replacement for the deprecated v2 route; daily rollup, by-total breakdown, incremental on `date`)
 - [x] `Company package rollup (GET /v2/companies/{owner}/package-rollup)` — Event rollup per company and package (medium) → `company_package_rollup` (daily rollup, incremental on `date`)
 - [x] `Company pixel rollup (GET /v2/companies/{owner}/pixel-rollup)` — Event rollup per company and tracking pixel (medium) → `company_pixel_rollup` (daily rollup, incremental on `date`)
-- [ ] `Collections (GET /v2/collections/{owner})` — Groupings of packages, to roll up downloads by product (medium)
-- [ ] `Organization members (GET /v2/organizations/{organization_name}/members)` — Members and roles of the organization (low)
-- [ ] `Package domains (GET /v2/packages/{owner}/{package_id}/domains)` — Custom domains per package, a fan-out under packages (low)
-- [ ] `Package routes (GET /v2/packages/{owner}/{package_id}/routes)` — File package routes, only for File Packages (low)
+- [x] `Collections (GET /v2/collections/{owner})` — Groupings of packages, to roll up downloads by product (medium) → `collections` (container image collections by domain and name pattern, full refresh)
+- [x] `Organization members (GET /v2/organizations/{organization_name}/members)` — Members and roles of the organization (low) → `organization_members` (full refresh)
+- [x] `Package domains (GET /v2/packages/{owner}/{package_id}/domains)` — Custom domains per package, a fan-out under packages (low) → `package_domains` (fan-out over packages, full refresh)
+- [x] `Package routes (GET /v2/packages/{owner}/{package_id}/routes)` — File package routes, only for File Packages (low) → `package_routes` (fan-out over file packages, paged by the last route id, full refresh)
 - [ ] `Tracking pixel domains (GET /v2/tracking-pixels/{owner}/{tracking_pixel_id}/domains)` — Domains per tracking pixel, a fan-out under pixels (low)
 
 Note: Parsed the v2 OpenAPI YAML. We sync packages, tracking pixels, the two event exports and the company rollup. The scoring, aggregates and rollup routes are CSV exports like our existing rollup, so they can reuse that export path. Imports, filters, search and AI chat routes were left out as write or query actions. The v3 public AI provider adoption route is unauthenticated market data and was not judged.
@@ -14490,10 +14490,10 @@ Diffed against: <https://api.sumologic.com/docs/sumologic-api.yaml>
 - [x] `/v1/logSearches` — saved log searches, the reusable query definitions behind scheduled views and dashboards (medium) → `log_searches`
 - [x] `/v2/metricsSearches` — saved metrics searches, the metrics-side counterpart (medium) → `metrics_searches`
 - [ ] `/v1/lookupTables` — user-maintained lookup tables used to enrich queries; genuine reference data (medium) Skipped: the API has no list operation, only create and read by id.
-- [ ] `/v1/organizations/usages (and /v1/account/usage/report)` — ingest and credit consumption over time - the core cost-analysis dataset for a Sumo warehouse (medium)
-- [ ] `/v1/budgets (and /v1/budgets/usage)` — capacity budgets and their consumption; distinct from the ingestBudgets already synced (medium)
-- [ ] `/v1/parsers` — parser definitions that shape how log fields are extracted (low)
-- [ ] `/v2/macros` — query macro definitions referenced by saved searches (low)
+- [ ] `/v1/organizations/usages (and /v1/account/usage/report)` — ingest and credit consumption over time - the core cost-analysis dataset for a Sumo warehouse (medium) Skipped: organizations/usages only reports child orgs of a Sumo Orgs parent, and the usage report is an async CSV export for credits-plan accounts with no documented columns or row key.
+- [x] `/v1/budgets (and /v1/budgets/usage)` — capacity budgets and their consumption; distinct from the ingestBudgets already synced (medium) → `budgets`, `budget_usages`
+- [x] `/v1/parsers` — parser definitions that shape how log fields are extracted (low) → `parsers` (via `/v1/parsers/search`)
+- [x] `/v2/macros` — query macro definitions referenced by saved searches (low) → `macros`
 
 Note: Diffed against the vendor's own OpenAPI 3.0 spec (294 paths). The synced collectors and collector_sources tables come from the separate Collector Management API documented on help.sumologic.com and are correctly absent from this spec. Excluded config/plumbing: accessKeys, tokens, oauth clients, saml, policies, passwordPolicy, serviceAllowlist, data masking/deletion/forwarding rules, sourceTemplates. The tracing API (spanquery/tracequery) is asynchronous job-based and not a practical warehouse table.
 
