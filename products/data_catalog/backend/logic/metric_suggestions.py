@@ -174,14 +174,14 @@ def store_suggestions(
     proposals: list[ProposedMetric],
     sample_sql: Mapping[str, str],
     *,
-    renewed: Iterable[str] = (),
+    renewed: Iterable[str],
 ) -> None:
     """Store the new drafts and replace the team's list with ``proposals`` in one transaction.
 
     A reader sees the whole old list or the whole new list. A row from an earlier run keeps its draft for reuse.
     ``sample_sql`` holds an example query of each measure. Each measure of a proposal stores it, because a read of
-    the list checks it against the reader's table access. ``renewed`` holds the measures that the run listed, and
-    their rows get a new renewal time.
+    the list checks it against the reader's table access. ``renewed`` holds the run's draft candidates, noise rows
+    included, and their rows get a new renewal time.
     """
     samples = {
         digest: sample_sql.get(digest, "")[:STORED_SAMPLE_SQL_CHARS]
@@ -201,7 +201,6 @@ def store_suggestions(
             definition=draft.definition if draft else "",
             merge_key=draft.merge_key if draft else "",
             draft_model=DRAFT_MODEL,
-            renewed_at=renewed_at,
         )
         for digest, draft in drafted.items()
     ]
@@ -217,15 +216,7 @@ def store_suggestions(
             new_rows,
             update_conflicts=True,
             unique_fields=["team", "fingerprint_digest"],
-            update_fields=[
-                "noise",
-                "name",
-                "description",
-                "definition",
-                "merge_key",
-                "draft_model",
-                "renewed_at",
-            ],
+            update_fields=["noise", "name", "description", "definition", "merge_key", "draft_model"],
         )
         rows.filter(proposal__isnull=False).update(proposal=None)
         # The first measure of a proposal ranks highest of its measures, so its row holds the proposal.
@@ -439,12 +430,14 @@ async def _suggest_metrics_for_team(
     if drafted.failed and not drafted.drafts:
         raise DraftsUnavailable(f"All {drafted.failed} draft calls failed, and no measure has a stored draft.")
 
+    # The stored drafts pass the check too, so a format added after a row was drafted applies to that row.
+    checked = _without_credentials(drafted.drafts)
+    caught = {digest: None for digest, draft in checked.items() if draft is None and stored.get(digest)}
     new_drafts = await asyncio.to_thread(
-        _readable,
-        _without_credentials({digest: draft for digest, draft in drafted.drafts.items() if digest not in stored}),
+        _readable, {digest: draft for digest, draft in checked.items() if digest not in stored}
     )
     heartbeat()
-    drafts = {**drafted.drafts, **new_drafts}
+    drafts = {**checked, **new_drafts}
     proposals = await database_sync_to_async(proposed_metrics_for, thread_sensitive=False)(
         team=team,
         window=window,
@@ -459,7 +452,7 @@ async def _suggest_metrics_for_team(
         return SuggestionRun(skipped=True)
     await database_sync_to_async(store_suggestions, thread_sensitive=False)(
         team_id,
-        new_drafts,
+        {**new_drafts, **caught},
         proposals,
         {group.fingerprint_digest: group.sample_sql for group in candidates},
         renewed=[group.fingerprint_digest for group in candidates],

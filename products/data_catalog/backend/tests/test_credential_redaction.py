@@ -36,6 +36,9 @@ class TestRedactCredentials(SimpleTestCase):
             ("url_with_a_port_and_an_email", "https://example.com:443?to=ann@example.com", None),
             ("surrogate_key_column", "sk_customer_account_identifier", None),
             ("ordinary_password", "hunter22", None),
+            # Two rare matches of ordinary text. Each one fails safe: the draft becomes noise.
+            ("text_like_an_openai_key", "count of sk-learn-model-predictions-by-version", f"count of {REDACTED}"),
+            ("like_pattern_for_a_url_password", "%://%:%@%", f"%://%:{REDACTED}@%"),
         ]
     )
     def test_redacts_only_known_formats(self, _name: str, value: str, expected: str | None) -> None:

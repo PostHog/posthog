@@ -362,15 +362,21 @@ class TestSuggestMetricsForTeam(BaseTest):
 
     @parameterized.expand(
         [
-            ("marker_in_the_definition", {"definition": WEBHOOK.replace(API_KEY, "[redacted]")}),
-            ("credential_in_the_merge_key", {"merge_key": f"webhooks sent with {API_KEY}"}),
+            ("marker_in_the_definition", {"definition": WEBHOOK.replace(API_KEY, "[redacted]")}, False),
+            ("credential_in_the_merge_key", {"merge_key": f"webhooks sent with {API_KEY}"}, False),
+            # The first run stores the draft unchecked, as a run did before the credential's format joined the list.
+            ("credential_in_a_stored_draft", {"merge_key": f"webhooks sent with {API_KEY}"}, True),
         ]
     )
     def test_a_draft_that_holds_a_credential_or_its_marker_is_stored_as_noise(
-        self, _name: str, reply: dict[str, str]
+        self, _name: str, reply: dict[str, str], stored_unchecked: bool
     ) -> None:
+        shapes = [self._shape(1, WEBHOOK), self._shape(3, DURATION)]
         with patch.dict(_DRAFTS, {"webhook_sent": {**_DRAFTS["webhook_sent"], **reply}}):
-            self._run(_Drafter(), [self._shape(1, WEBHOOK), self._shape(3, DURATION)])
+            if stored_unchecked:
+                with patch.object(metric_suggestions, "_without_credentials", dict):
+                    self._run(_Drafter(), shapes)
+            self._run(_Drafter(), shapes)
 
         assert [item.proposal.name for item in suggested_metrics(self.team.id)] == ["proSessionLength"]
         assert sorted(MetricSuggestion.objects.for_team(self.team.id).values_list("name", "noise")) == [
@@ -450,7 +456,7 @@ class TestMetricSuggestionAPI(APIBaseTest):
             for proposal in proposals
         }
         samples = {digest: (sample_sql or {}).get(digest, "select count() from events") for digest in drafts}
-        store_suggestions(self.team.id, drafts, list(proposals), samples)
+        store_suggestions(self.team.id, drafts, list(proposals), samples, renewed=list(drafts))
 
     def _deny_query_access(self) -> None:
         self.organization.available_product_features = [
@@ -561,7 +567,7 @@ class TestMetricSuggestionAPI(APIBaseTest):
             digest: ProposalDraft(name="paidRevenue", description="d", definition=definition, merge_key="paid revenue")
             for digest in samples
         }
-        store_suggestions(self.team.id, drafts, [proposal], samples)
+        store_suggestions(self.team.id, drafts, [proposal], samples, renewed=list(drafts))
 
         with patch(_UI_FLAG, return_value=True):
             response = self.client.get(self.url)

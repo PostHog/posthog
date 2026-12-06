@@ -42,10 +42,11 @@ async def environment() -> AsyncIterator[WorkflowEnvironment]:
 
 
 @pytest.mark.parametrize(
-    "team_ids,ran,expected",
+    "team_ids,cleanup_fails,ran,expected",
     [
         (
             None,
+            False,
             [1, 2, 3],
             {
                 "teams": 3,
@@ -57,10 +58,25 @@ async def environment() -> AsyncIterator[WorkflowEnvironment]:
                 "expired": 5,
             },
         ),
+        (
+            None,
+            True,
+            [1, 2, 3],
+            {
+                "teams": 3,
+                "not_eligible": 0,
+                "suggested": 1,
+                "skipped": 1,
+                "failed": 1,
+                "draft_failures": 3,
+                "expired": 0,
+            },
+        ),
         # Team 7 is not on the compute list, so a start that names it does not run it. Team 2 is named twice and runs
         # once. A manual run does not clean up.
         (
             [2, 7, 2],
+            False,
             [2],
             {
                 "teams": 2,
@@ -76,7 +92,11 @@ async def environment() -> AsyncIterator[WorkflowEnvironment]:
 )
 @pytest.mark.asyncio
 async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eligible_teams_run(
-    environment: WorkflowEnvironment, team_ids: list[int] | None, ran: list[int], expected: dict[str, int]
+    environment: WorkflowEnvironment,
+    team_ids: list[int] | None,
+    cleanup_fails: bool,
+    ran: list[int],
+    expected: dict[str, int],
 ) -> None:
     windows: set[tuple[datetime, datetime]] = set()
     teams_run: list[int] = []
@@ -85,6 +105,8 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eli
     @activity.defn(name="data-catalog-proposed-metrics-delete-expired")
     async def delete_expired(input: DeleteExpiredInput) -> int:
         cutoffs.append(input.renewed_before)
+        if cleanup_fails:
+            raise ApplicationError("Postgres refused the delete.", non_retryable=True)
         return 5
 
     @activity.defn(name="data-catalog-proposed-metrics-list-teams")
@@ -120,9 +142,8 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eli
     # Every team of one run reads the same window.
     [(start, end)] = windows
     assert end - start == timedelta(days=ProposedMetricsInput().lookback_days)
-    assert [timedelta(days=30) <= end - cutoff < timedelta(days=30, minutes=1) for cutoff in cutoffs] == (
-        [True] if team_ids is None else []
-    )
+    assert len(cutoffs) == (1 if team_ids is None else 0)
+    assert all(timedelta(days=30) <= end - cutoff < timedelta(days=30, minutes=1) for cutoff in cutoffs)
 
 
 @pytest.mark.asyncio
