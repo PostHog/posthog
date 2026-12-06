@@ -1498,6 +1498,7 @@ async def _vacuum_in_batches(delta_table: deltalake.DeltaTable, logger: Filterin
     The files that are left stay out of the delta log, so the next run's vacuum lists and deletes
     them again.
     """
+    deadline = time.monotonic() + VACUUM_BATCH_TIME_BUDGET_SECONDS
     files = await asyncio.to_thread(
         delta_table.vacuum,
         retention_hours=DELTA_TABLE_RETENTION_HOURS,
@@ -1508,7 +1509,6 @@ async def _vacuum_in_batches(delta_table: deltalake.DeltaTable, logger: Filterin
     DELTA_VACUUM_BATCH_FILES_TOTAL.labels(action="candidate").inc(len(files))
     s3 = get_s3_client()
     bucket, prefix, _ = s3.split_path(delta_table.table_uri.rstrip("/"))
-    deadline = time.monotonic() + VACUUM_BATCH_TIME_BUDGET_SECONDS
     deleted = 0
     for start in range(0, len(files), VACUUM_DELETE_BATCH_SIZE):
         if time.monotonic() >= deadline:
