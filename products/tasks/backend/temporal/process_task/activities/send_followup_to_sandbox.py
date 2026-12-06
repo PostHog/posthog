@@ -316,7 +316,7 @@ def _deliver_followup(input: SendFollowupToSandboxInput) -> str | None:
         )
         raise RuntimeError(f"send_followup failed: {error_msg}")
 
-    if input.actor_user_id is not None and actor_user is not None and is_slack_interaction_state(state):
+    if actor_user is not None and is_slack_interaction_state(state):
         access_error = get_model_access_error((state or {}).get("model"), distinct_id=get_actor_distinct_id(actor_user))
         if access_error is not None:
             logger.info("send_followup_model_access_denied", run_id=input.run_id, actor_user_id=actor_user.id)
