@@ -4,7 +4,6 @@ import { useState } from 'react'
 import { IconChevronDown } from '@posthog/icons'
 import { Button } from '@posthog/quill'
 
-import { cn } from 'lib/utils/css-classes'
 import { playerSettingsLogic } from 'scenes/session-recordings/player/playerSettingsLogic'
 import { isFeedReplayLayout } from 'scenes/session-recordings/playlist/replayLayout'
 
@@ -20,8 +19,6 @@ import { RecordingCommentsList } from './RecordingCommentsList'
 import { RecordingTitleBlock } from './RecordingTitleBlock'
 import { WatchPanelSections } from './WatchPanelSections'
 import { WatchPanelSectionsWithObservations } from './WatchPanelSectionsWithObservations'
-
-export const WATCH_PANEL_COLLAPSED_SIZE = '2.5rem'
 
 export function WatchPanel({ stacked = false }: { stacked?: boolean }): JSX.Element | null {
     const { sessionRecordingId, isFullScreen } = useValues(sessionRecordingPlayerLogic)
@@ -71,10 +68,7 @@ export function WatchPanel({ stacked = false }: { stacked?: boolean }): JSX.Elem
     return (
         <div
             data-quill
-            className={cn(
-                'flex flex-col gap-3 px-1 pt-2 pb-1.5 text-foreground isolate [&>*]:shrink-0',
-                !stacked && 'h-full min-h-0 overflow-y-auto'
-            )}
+            className="flex flex-col gap-3 px-1 pt-2 pb-1.5 text-foreground isolate [&>*]:shrink-0"
             data-attr="watch-panel"
         >
             <RecordingTitleBlock stacked={stacked} hideProperties={feed} actions={actions} trailingActions={toggle} />
