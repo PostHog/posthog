@@ -591,6 +591,8 @@ async def test_shadow_labelers_record_one_event_per_scored_answer(flag: bool | N
         )
 
     assert result == {"scored": 1, "answers": 1, "brands_scored": 1}
+    # The shadow's aspect label comes from the live pass's probabilities, so the model runs once per mention.
+    assert classify.call_count == 2
     assert capture.call_count == expected_events
     if not expected_events:
         return
@@ -627,7 +629,6 @@ async def test_shadow_labeler_failures_leave_the_live_scores_intact(settings) ->
     with (
         _aspect_model(classify),
         patch(f"{_SHADOW}.get_feature_flag_or_none", return_value=True),
-        patch(f"{_SHADOW}._run_aspect", side_effect=FileNotFoundError("no aspect model")),
         patch(f"{_SHADOW}.ml_inference.decide_when_available", side_effect=TimeoutError()),
         patch(f"{_SHADOW}.capture_internal", side_effect=ConnectionError()),
     ):
@@ -914,6 +915,39 @@ async def test_a_pass_that_runs_out_of_time_keeps_the_scores_it_finished_and_rea
 
     # Newest first: the run's newest answer is scored, and the older one waits for the next pass.
     assert await sync_to_async(labels)() == {"other_run": None, "two_sentences": "positive"}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_pass_out_of_time_classifies_no_further_brand_of_the_page_it_is_on(settings) -> None:
+    team = await sync_to_async(_team)()
+
+    def seed() -> list[AEOCitationCheck]:
+        with team_scope(team.pk):
+            prompt = AEOPrompt.objects.create(
+                team=team, prompt="best tool?", prompt_hash="h", prompt_source=AEOPrompt.Source.MANUAL
+            )
+        checks = [_check(team, prompt, uuid.uuid4(), text) for text in ("Rival is slow.", "Rival is fine.")]
+        _add_rival_rows(team, checks)
+        return checks
+
+    checks = await sync_to_async(seed)()
+    classify = MagicMock(
+        side_effect=lambda texts, aspect: [_result(positive=0.01, neutral=0.02, negative=0.97) for _ in texts]
+    )
+
+    # Both rows fit on one page. The first is always scored, and the deadline has passed by the second.
+    with _aspect_model(classify), patch(f"{_MODULE}.SCORING_BUDGET", dt.timedelta(0)):
+        result = await ActivityEnvironment().run(classify_aeo_brand_sentiment, AEOBrandSentimentInputs(team_id=team.id))
+
+    def sentiments() -> list[str | None]:
+        with team_scope(team.pk):
+            rows = AEOCheckBrand.objects.filter(team=team, citation_check__in=checks)
+            return sorted(rows.values_list("sentiment", flat=True), key=lambda label: label or "")
+
+    assert result["brands_scored"] == 1
+    assert classify.call_count == 1
+    assert await sync_to_async(sentiments)() == [None, "negative"]
 
 
 @pytest.mark.django_db(transaction=True)

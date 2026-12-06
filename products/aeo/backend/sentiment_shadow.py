@@ -2,7 +2,7 @@
 
 The live pass labels each brand mention with the aspect sentiment model and stores mixed as positive. Behind the
 `aeo-sentiment-shadow` flag, two labelers read the same mentions after the live scores are written: the aspect model's
-four-way label, mixed kept, and Jev, PostHog's decision model, with one four-way choice per mention. Their labels are
+four-way label, mixed kept, taken from the probabilities the live pass already computed, and Jev, PostHog's decision model, with one four-way choice per mention. Their labels are
 captured into the team's own project as one `aeo sentiment shadow` event per answer, next to the live label, so they
 can be compared with it. Nothing here writes to the check rows, and nothing here raises into the live pass.
 """
@@ -85,6 +85,11 @@ class ShadowMention:
     sentences: tuple[str, ...]
     live_label: str
     live_score: float
+    # The aspect model's output per sentence from the live pass, for the same sentences and brand. The shadow reads
+    # its label from these, so it never runs the local model again for a mention.
+    sentence_probabilities: tuple[Mapping[str, float], ...] = ()
+    # How long the live pass took to classify this mention.
+    latency_ms: int = 0
 
 
 @frozen
@@ -127,9 +132,8 @@ async def _record(team_id: int, mentions: list[ShadowMention], *, deadline: floa
     if not mentions:
         return 0
     trace_id = str(uuid.uuid4())
-    aspect, jev = await asyncio.gather(
-        _aspect_labels(mentions, deadline=deadline), _jev_labels(team_id, mentions, trace_id, deadline=deadline)
-    )
+    aspect = _aspect_labels(mentions)
+    jev = await _jev_labels(team_id, mentions, trace_id, deadline=deadline)
     progress = _CaptureProgress()
     try:
         await asyncio.wait_for(
@@ -239,27 +243,22 @@ def jev_label(probabilities: Mapping[str, float]) -> str:
     return "negative" if probabilities.get("negative", 0.0) > probabilities.get("neutral", 0.0) else "neutral"
 
 
-async def _aspect_labels(mentions: list[ShadowMention], *, deadline: float) -> list[_Label]:
+def _aspect_labels(mentions: list[ShadowMention]) -> list[_Label]:
     labels: list[_Label] = []
     for mention in mentions:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            labels.append(_Label(label=None, probabilities={}, latency_ms=0, error="deadline"))
-            continue
-        started = time.monotonic()
-        try:
-            sentence_probabilities = await asyncio.wait_for(_run_aspect(mention), timeout=remaining)
-        except Exception as error:
-            labels.append(
-                _Label(label=None, probabilities={}, latency_ms=_elapsed_ms(started), error=type(error).__name__)
-            )
+        if not mention.sentence_probabilities:
+            labels.append(_Label(label=None, probabilities={}, latency_ms=0, error="no_probabilities"))
             continue
         summary = {
-            "positive": round(max(p["positive"] for p in sentence_probabilities), 4),
-            "negative": round(max(p["negative"] for p in sentence_probabilities), 4),
+            "positive": round(max(p["positive"] for p in mention.sentence_probabilities), 4),
+            "negative": round(max(p["negative"] for p in mention.sentence_probabilities), 4),
         }
         labels.append(
-            _Label(label=aspect_label(sentence_probabilities), probabilities=summary, latency_ms=_elapsed_ms(started))
+            _Label(
+                label=aspect_label(mention.sentence_probabilities),
+                probabilities=summary,
+                latency_ms=mention.latency_ms,
+            )
         )
     return labels
 
@@ -341,7 +340,3 @@ def _jev_chunks(lengths: Sequence[int]) -> list[range]:
 
 def _elapsed_ms(started: float) -> int:
     return round(1000 * (time.monotonic() - started))
-
-
-async def _run_aspect(mention: ShadowMention) -> list[dict[str, float]]:
-    return await aspect_model.classify_in_executor(list(mention.sentences), mention.brand)

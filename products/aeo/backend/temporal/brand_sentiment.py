@@ -122,6 +122,9 @@ class _ScoredAnswer:
     check_id: str
     sentiment: AnswerSentiment
     sentences: list[SentenceSentiment]
+    # The model's output per sentence, which the shadow labels again without running the model a second time.
+    probabilities: list[dict[str, float]]
+    latency_ms: int
 
 
 @dataclasses.dataclass(frozen=True)
@@ -512,9 +515,10 @@ class _Pass:
     brands_read: int = 0
     shadow_mentions: list[sentiment_shadow.ShadowMention] = dataclasses.field(default_factory=list)
 
-    def out_of_time(self) -> bool:
-        # The first answer is always scored, so a pass that starts late still makes progress.
-        return (self.classified + self.brands_classified) > 0 and time.monotonic() > self.deadline
+    def out_of_time(self, unsaved: int = 0) -> bool:
+        # The first answer is always scored, so a pass that starts late still makes progress. `unsaved` counts what
+        # the current group has classified but not written yet.
+        return (self.classified + self.brands_classified + unsaved) > 0 and time.monotonic() > self.deadline
 
 
 async def _score_answers(pass_: _Pass, queue: _AnswerQueue) -> None:
@@ -537,6 +541,7 @@ async def _score_answers(pass_: _Pass, queue: _AnswerQueue) -> None:
                 return
             scored: list[_ScoredAnswer] = []
             for answer in group:
+                started = time.monotonic()
                 try:
                     sentence_scores = await _classify_each(answer.sentences, answer.aspects)
                 except (ImportError, FileNotFoundError, ModelIntegrityError) as error:
@@ -551,6 +556,8 @@ async def _score_answers(pass_: _Pass, queue: _AnswerQueue) -> None:
                                 sentence_sentiment(sentence, scores)
                                 for sentence, scores in zip(answer.sentences, sentence_scores)
                             ],
+                            probabilities=sentence_scores,
+                            latency_ms=_elapsed_ms(started),
                         )
                     )
             pass_.written += await database_sync_to_async(_write_scores, thread_sensitive=False)(
@@ -577,23 +584,31 @@ async def _score_brands(pass_: _Pass, refs: Sequence[_BrandRef]) -> None:
         if not await _within_inference_budget(team_id, len(page.brands)):
             return
         brand_scores: dict[str, AnswerSentiment] = {}
+        classified: list[_PendingBrand] = []
+        shadow: list[sentiment_shadow.ShadowMention] = []
         for brand in page.brands:
+            # Each brand is its own model call, so the deadline is checked before each one. A pass that stops
+            # here still writes what the page has scored.
+            if pass_.out_of_time(unsaved=len(classified)):
+                break
+            started = time.monotonic()
             try:
-                sentiment = aggregate_sentiment(await _classify(brand.sentences, brand.brand))
+                probabilities = await _classify(brand.sentences, brand.brand)
             except (ImportError, FileNotFoundError, ModelIntegrityError) as error:
                 raise _ModelUnavailable(error) from error
+            classified.append(brand)
+            sentiment = aggregate_sentiment(probabilities)
             if sentiment is not None:
                 brand_scores[brand.check_brand_id] = sentiment
+                shadow.append(_brand_shadow_mention(brand, sentiment, probabilities, _elapsed_ms(started)))
         pass_.brands_written += await database_sync_to_async(_write_brand_scores, thread_sensitive=False)(
             team_id, brand_scores
         )
-        pass_.shadow_mentions.extend(
-            _brand_shadow_mention(brand, brand_scores[brand.check_brand_id])
-            for brand in page.brands
-            if brand.check_brand_id in brand_scores
-        )
-        pass_.brands_classified += len(page.brands)
+        pass_.shadow_mentions.extend(shadow)
+        pass_.brands_classified += len(classified)
         activity.heartbeat(pass_.classified + pass_.brands_classified)
+        if len(classified) < len(page.brands):
+            return
 
 
 async def _record_shadow(team_id: int, mentions: list[sentiment_shadow.ShadowMention], *, started: float) -> None:
@@ -621,13 +636,17 @@ def _own_shadow_mentions(
             sentences=tuple(sentence.text for sentence in by_check[answer.check_id].sentences),
             live_label=answer.sentiment.label,
             live_score=answer.sentiment.score,
+            sentence_probabilities=tuple(answer.probabilities),
+            latency_ms=answer.latency_ms,
         )
         for answer in scored
         if by_check[answer.check_id].brand
     ]
 
 
-def _brand_shadow_mention(brand: _PendingBrand, sentiment: AnswerSentiment) -> sentiment_shadow.ShadowMention:
+def _brand_shadow_mention(
+    brand: _PendingBrand, sentiment: AnswerSentiment, probabilities: Sequence[Mapping[str, float]], latency_ms: int
+) -> sentiment_shadow.ShadowMention:
     return sentiment_shadow.ShadowMention(
         check_id=brand.check_id,
         brand=brand.brand,
@@ -635,7 +654,13 @@ def _brand_shadow_mention(brand: _PendingBrand, sentiment: AnswerSentiment) -> s
         sentences=tuple(sentence.text for sentence in brand.sentences),
         live_label=sentiment.label,
         live_score=sentiment.score,
+        sentence_probabilities=tuple(probabilities),
+        latency_ms=latency_ms,
     )
+
+
+def _elapsed_ms(started: float) -> int:
+    return round(1000 * (time.monotonic() - started))
 
 
 def _model_unavailable(inputs: AEOBrandSentimentInputs, answers: int, error: Exception) -> dict[str, Any]:

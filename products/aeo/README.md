@@ -47,6 +47,7 @@ The sentiment run only scores, and only writes, checks that carry the current ke
 It reads each sentence about a brand together with the brand's name with an aspect sentiment model (DeBERTa-v3, baked into the AEO worker image), so praise of a competitor in the same sentence does not count for the brand.
 An answer is positive when one of its sentences is clearly positive, negative when one is confidently negative and none is positive, and neutral otherwise; one with both is stored as positive.
 With the `aeo-sentiment-shadow` flag on, the sentiment run also labels the mentions it scored with the aspect model's four-way label, mixed kept, and with Jev.
+The four-way label is read from the probabilities the live pass already computed, so the shadow never runs the aspect model again.
 It captures their labels as an `aeo sentiment shadow` event per answer in the team's project, next to the live label, and changes nothing on the checks.
 Each label stores the labeler version that wrote it (`SENTIMENT_LABELER` in `sentiment.py`).
 After a change to how sentiment is labeled, bump the version: the sentiment run then scores the rows in its 30-day window again, competitors before other brands and newest first, and keeps the old labels until it replaces them.
