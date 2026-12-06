@@ -509,7 +509,7 @@ The bar is the set of constants at the top of `training/online_gate.py`, so a ch
 | Condition        | Rule                                                                                                                                                                               |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Read age         | `open` 3 days, `action` 7 days, `fixed` 7 days                                                                                                                                     |
-| Floors per head  | 7 birth days, 300 graded teams, 500 positives                                                                                                                                      |
+| Floors per head  | 7 birth days, 100 graded teams, 500 positives                                                                                                                                      |
 | Win              | at least one head, at its read age, has an interval lower bound above zero and a delta of at least 0.015                                                                           |
 | Practically flat | every head has a delta of at least -0.01 and an interval lower bound of at least -0.03; a head below the floors at its read age is checked on its 3-day read, and cannot win on it |
 | Calibration      | no head's calibration error is more than 0.02 above the served recipe's, on the read the head was judged on                                                                        |
