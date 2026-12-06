@@ -16,6 +16,7 @@ import type {
     ProjectLimitsApi,
     ResearchIntervalDaysEnumApi,
 } from './generated/api.schemas'
+import { researchScheduleLine } from './researchMode'
 
 export const MIN_ITERATIONS_PER_RUN = 1
 export const MAX_ITERATIONS_PER_RUN = 50
@@ -87,17 +88,7 @@ export function trainingScheduleStatus(
     if (limitReason) {
         return limitReason
     }
-    if (pipeline.research_interval_days === null || !pipeline.next_research_at) {
-        return 'Training starts only when you ask for it.'
-    }
-    if (pipeline.training_phase === 'explore') {
-        return 'Exploring: training on each scoring day until a run stops improving the model.'
-    }
-    const next = dayjs(pipeline.next_research_at)
-    if (!next.isAfter(now)) {
-        return 'Next research run on the next scoring day.'
-    }
-    return `Next research run on ${next.format('MMM D')}.`
+    return researchScheduleLine(pipeline, now)
 }
 
 /** Why the model has no live version after its best model failed the final check, or null. */

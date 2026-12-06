@@ -132,3 +132,15 @@ export const AwaitingCheckNamedAsQuestion: Story = {
     args: { pipeline: { ...BASE, name: 'Who will come back next week?', target_event: '$pageview' } },
     parameters: { testOptions: { snapshotBrowsers: [] } },
 }
+
+export const ConfirmedNeedsAttention: Story = {
+    args: {
+        pipeline: {
+            ...CONFIRMED,
+            research_mode: 'needs_attention',
+            research_mode_source: 'agent',
+            research_mode_reason: 'file_shared stopped arriving on Feb 22.',
+        },
+    },
+    parameters: { testOptions: { snapshotBrowsers: [] } },
+}
