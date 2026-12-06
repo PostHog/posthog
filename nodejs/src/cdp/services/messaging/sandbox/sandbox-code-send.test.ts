@@ -904,37 +904,45 @@ describe('a transactional email sent from code on the sandbox sender', () => {
             expect(metricNames(results).filter((name) => name.startsWith('email_sandbox'))).toEqual([])
         })
 
-        it('does not send to a non-member that the test sender accepted once the step moved to a verified sender', async () => {
-            const recipient = `other-${new UUIDT().toString()}@example.com`
-            const res = await sendTemplate(recipient, { 'x-posthog-member-check': 'at-send' })
-            expect(res.status).toEqual(202)
-            const emailTemplateId = `template-email-${new UUIDT().toString()}`
-            await insertHogFunctionTemplate(world.postgres, { ...emailTemplate, id: emailTemplateId })
-            await world.postgres.query(
-                PostgresUse.COMMON_WRITE,
-                `UPDATE posthog_hogflow SET actions = jsonb_set(actions, '{1}', $2::jsonb) WHERE id = $1`,
-                [
-                    hogFlow.id,
-                    JSON.stringify({
-                        ...hogFlow.actions[1],
-                        ...codeSendEmail,
-                        config: {
-                            ...codeSendEmail.config,
-                            template_id: emailTemplateId,
-                            inputs: templateInputs,
-                        },
-                    }),
-                ],
-                'test:move-template-step-to-own-sender'
-            )
+        it.each<[string, (outsider: string) => { to: string; cc: string }]>([
+            ['to a non-member', (outsider) => ({ to: outsider, cc: '' })],
+            ['a copy to a non-member', (outsider) => ({ to: member, cc: outsider })],
+        ])(
+            'does not send %s that the test sender accepted once the step moved to a verified sender',
+            async (_, sendTo) => {
+                const { to, cc } = sendTo(`other-${new UUIDT().toString()}@example.com`)
+                const res = await sendTemplate(to, { 'x-posthog-member-check': 'at-send' })
+                expect(res.status).toEqual(202)
+                const emailTemplateId = `template-email-${new UUIDT().toString()}`
+                await insertHogFunctionTemplate(world.postgres, { ...emailTemplate, id: emailTemplateId })
+                await world.postgres.query(
+                    PostgresUse.COMMON_WRITE,
+                    `UPDATE posthog_hogflow SET actions = jsonb_set(actions, '{1}', $2::jsonb) WHERE id = $1`,
+                    [
+                        hogFlow.id,
+                        JSON.stringify({
+                            ...hogFlow.actions[1],
+                            ...codeSendEmail,
+                            config: {
+                                ...codeSendEmail.config,
+                                template_id: emailTemplateId,
+                                inputs: {
+                                    email: { ...templateInputs.email, value: { ...templateInputs.email.value, cc } },
+                                },
+                            },
+                        }),
+                    ],
+                    'test:move-template-step-to-own-sender'
+                )
 
-            await deliver()
+                await deliver()
 
-            expect(world.ses.delivered).toEqual([])
-            expect(deliveryStatuses(res.body.invocation_id)).toEqual([
-                { status: 'failed', reason: 'sandbox_recipient_not_member' },
-            ])
-        })
+                expect(world.ses.delivered).toEqual([])
+                expect(deliveryStatuses(res.body.invocation_id)).toEqual([
+                    { status: 'failed', reason: 'sandbox_recipient_not_member' },
+                ])
+            }
+        )
 
         it('answers a caller that cannot see members the same for a non-member, and the worker drops the email', async () => {
             const recipient = `other-${new UUIDT().toString()}@example.com`

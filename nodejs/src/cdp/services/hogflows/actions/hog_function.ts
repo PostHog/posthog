@@ -25,6 +25,7 @@ import { isLiquidRenderTimeout } from '../../hog-inputs.service'
 import { getEmailQueuePriority } from '../../messaging/email-priority'
 import { EmailSkipReason, EmailStatusService } from '../../messaging/email-status.service'
 import { EmailValidationService } from '../../messaging/email-validation.service'
+import { extractEmailsFromAddressList } from '../../messaging/email.service'
 import {
     FrequencyCapCheck,
     FrequencyCapLine,
@@ -570,22 +571,28 @@ export class HogFunctionHandler implements ActionHandler {
         action: Action,
         hogExecutorOptions?: HogExecutorExecuteAsyncOptions
     ): Promise<(CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction> & { skipped: true }) | null> {
-        const recipient = invocation.state.globals.inputs?.email?.to?.email
+        const email = invocation.state.globals.inputs?.email
+        const to = email?.to?.email
+        const recipients = [
+            ...(typeof to === 'string' && to.trim() ? [to] : []),
+            ...extractEmailsFromAddressList(email?.cc),
+            ...extractEmailsFromAddressList(email?.bcc),
+        ]
         const check = this.options.testSenderMembership
-        const membership: TestSenderMembership =
-            typeof recipient === 'string' && recipient.trim() && check
-                ? await check(invocation.teamId, recipient)
-                : 'not_member'
-        if (membership === 'member') {
+        const memberships: TestSenderMembership[] =
+            recipients.length && check
+                ? await Promise.all(recipients.map((recipient) => check(invocation.teamId, recipient)))
+                : ['not_member']
+        if (memberships.every((membership) => membership === 'member')) {
             return null
         }
-        if (membership === 'unavailable') {
+        if (memberships.includes('unavailable')) {
             throw new Error(
                 'Could not check that the recipient is a member of the organization, so the email was not sent'
             )
         }
         const message =
-            'Skipping send: the PostHog test sender accepted this email, and the recipient is not a member of the organization.'
+            'Skipping send: the PostHog test sender accepted this email, and a recipient is not a member of the organization.'
         this.recordSkippedEmail(invocation, action, 'sandbox_recipient_not_member', hogExecutorOptions)
         return {
             finished: true,
