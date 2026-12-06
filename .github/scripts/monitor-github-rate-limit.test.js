@@ -50,7 +50,13 @@ const createGithubMock = (resources) => ({
 
 const createCore = () => ({ info: recordingFn(), warning: recordingFn(), setOutput: recordingFn() })
 
-const fetchOk = () => Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve('ok') })
+const captureAnswer = (result, details) => (_url, opts) =>
+    Promise.resolve(
+        new Response(JSON.stringify({ results: { [sentEvent(opts).uuid]: { result, details } } }), { status: 200 })
+    )
+const fetchOk = (url, opts) => captureAnswer('ok')(url, opts)
+
+const sentEvent = (opts) => JSON.parse(opts.body).batch[0]
 
 const context = { repo: { owner: 'PostHog', repo: 'posthog' } }
 
@@ -63,8 +69,8 @@ describe('monitor-github-rate-limit', () => {
         process.env.POSTHOG_DEVEX_PROJECT_API_TOKEN = 'devex-key'
         const captured = []
         const fetchMock = recordingFn((_url, opts) => {
-            captured.push(JSON.parse(opts.body))
-            return fetchOk()
+            captured.push(sentEvent(opts))
+            return fetchOk(_url, opts)
         })
         const github = createGithubMock({
             core: snapshot({ remaining: 3000, limit: 15000, resetSecondsFromBase: 600 }),
@@ -75,8 +81,22 @@ describe('monitor-github-rate-limit', () => {
         await monitor({ github, context, core }, { now: () => T_BASE, fetch: fetchMock })
 
         assert.equal(captured.length, 2)
+        const [url, opts] = fetchMock.calls[0]
+        assert.equal(url, 'https://us.i.posthog.com/i/v1/analytics/events')
+        assertMatch(opts.headers, {
+            Authorization: 'Bearer devex-key',
+            'Content-Type': 'application/json',
+            'User-Agent': 'posthog-ci-rate-limit-monitor/1.0',
+            'PostHog-Sdk-Info': 'posthog-ci-rate-limit-monitor/1.0',
+            'PostHog-Attempt': '1',
+        })
+        const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+        assert.match(opts.headers['PostHog-Request-Id'], uuid)
+        assert.match(captured[0].uuid, uuid)
+        assert.notEqual(captured[0].uuid, captured[1].uuid)
+        assert.equal(JSON.parse(opts.body).created_at, opts.headers['PostHog-Request-Timestamp'])
         assertMatch(captured[0], {
-            api_key: 'devex-key',
+            timestamp: T_BASE.toISOString(),
             event: 'github_rate_limit_observed',
             distinct_id: 'PostHog/posthog',
             properties: {
@@ -96,8 +116,8 @@ describe('monitor-github-rate-limit', () => {
         process.env.POSTHOG_DEVEX_PROJECT_API_TOKEN = 'devex-key'
         const captured = []
         const fetchMock = recordingFn((_url, opts) => {
-            captured.push(JSON.parse(opts.body))
-            return fetchOk()
+            captured.push(sentEvent(opts))
+            return fetchOk(_url, opts)
         })
         const github = createGithubMock({ core: snapshot({ remaining: 14500, limit: 15000 }) })
         const core = createCore()
@@ -117,8 +137,8 @@ describe('monitor-github-rate-limit', () => {
             process.env.POSTHOG_DEVEX_PROJECT_API_TOKEN = 'devex-key'
             const captured = []
             const fetchMock = recordingFn((_url, opts) => {
-                captured.push(JSON.parse(opts.body))
-                return fetchOk()
+                captured.push(sentEvent(opts))
+                return fetchOk(_url, opts)
             })
             const used = spent ? 15000 : 8030
             const headers = {
@@ -157,33 +177,49 @@ describe('monitor-github-rate-limit', () => {
         })
     }
 
-    it('counts capture failures without aborting later emissions', async () => {
-        process.env.POSTHOG_DEVEX_PROJECT_API_TOKEN = 'devex-key'
-        let calls = 0
-        const fetchMock = recordingFn(() =>
-            ++calls === 1
-                ? Promise.resolve({ ok: false, status: 500, text: () => Promise.resolve('boom') })
-                : fetchOk()
-        )
-        const github = createGithubMock({
-            core: snapshot({ remaining: 3000, limit: 15000 }),
-            graphql: snapshot({ remaining: 4000, limit: 5000 }),
+    for (const [name, failedAnswer, message] of [
+        ['a failed request', () => Promise.resolve(new Response('boom', { status: 500 })), 'capture 500: boom'],
+        ['an event capture dropped', captureAnswer('drop', 'invalid_options'), 'capture drop (invalid_options)'],
+        ['an event capture asks to retry', captureAnswer('retry', 'kafka_unavailable'), 'capture retry'],
+        ['an unreadable response', () => Promise.resolve(new Response('not json', { status: 200 })), 'capture unconfirmed'],
+        ['a response without the event', () => Promise.resolve(new Response('{"results":{}}', { status: 200 })), 'capture unconfirmed'],
+    ]) {
+        it(`counts ${name} as a failure without aborting later emissions`, async () => {
+            process.env.POSTHOG_DEVEX_PROJECT_API_TOKEN = 'devex-key'
+            let calls = 0
+            const fetchMock = recordingFn((url, opts) => (++calls === 1 ? failedAnswer(url, opts) : fetchOk(url, opts)))
+            const github = createGithubMock({
+                core: snapshot({ remaining: 3000, limit: 15000 }),
+                graphql: snapshot({ remaining: 4000, limit: 5000 }),
+            })
+            const core = createCore()
+
+            await monitor({ github, context, core }, { now: () => T_BASE, fetch: fetchMock })
+
+            assert.ok(calledWith(core.setOutput, 'emitted', '1'))
+            assert.ok(calledWith(core.setOutput, 'failures', '1'))
+            assert.ok(calledWithStringContaining(core.warning, message))
         })
+    }
+
+    it('counts a stored event as emitted when capture answers with a warning', async () => {
+        process.env.POSTHOG_DEVEX_PROJECT_API_TOKEN = 'devex-key'
+        const fetchMock = recordingFn(captureAnswer('warning', 'personless'))
+        const github = createGithubMock({ core: snapshot({ remaining: 3000, limit: 15000 }) })
         const core = createCore()
 
         await monitor({ github, context, core }, { now: () => T_BASE, fetch: fetchMock })
 
         assert.ok(calledWith(core.setOutput, 'emitted', '1'))
-        assert.ok(calledWith(core.setOutput, 'failures', '1'))
-        assert.ok(calledWithStringContaining(core.warning, 'capture 500'))
+        assert.ok(calledWith(core.setOutput, 'failures', '0'))
     })
 
     it('captures the triggering event context on each sample', async () => {
         process.env.POSTHOG_DEVEX_PROJECT_API_TOKEN = 'devex-key'
         const captured = []
         const fetchMock = recordingFn((_url, opts) => {
-            captured.push(JSON.parse(opts.body))
-            return fetchOk()
+            captured.push(sentEvent(opts))
+            return fetchOk(_url, opts)
         })
         const github = createGithubMock({ core: snapshot({ remaining: 3000, limit: 15000 }) })
         const core = createCore()
@@ -249,8 +285,8 @@ describe('monitor-github-rate-limit', () => {
             process.env.POSTHOG_DEVEX_PROJECT_API_TOKEN = 'devex-key'
             const captured = []
             const fetchMock = recordingFn((_url, opts) => {
-                captured.push(JSON.parse(opts.body))
-                return fetchOk()
+                captured.push(sentEvent(opts))
+                return fetchOk(_url, opts)
             })
             const core = createCore()
 
@@ -273,8 +309,8 @@ describe('monitor-github-rate-limit', () => {
         process.env.POSTHOG_DEVEX_PROJECT_API_TOKEN = 'devex-key'
         const captured = []
         const fetchMock = recordingFn((_url, opts) => {
-            captured.push(JSON.parse(opts.body))
-            return fetchOk()
+            captured.push(sentEvent(opts))
+            return fetchOk(_url, opts)
         })
         const core = createCore()
 
@@ -292,7 +328,6 @@ describe('monitor-github-rate-limit', () => {
 
         assert.equal(captured.length, 1)
         assertMatch(captured[0], {
-            api_key: 'devex-key',
             event: 'github_app_token_mint_failed',
             distinct_id: 'PostHog/posthog',
             properties: { repo: 'PostHog/posthog', source: 'posthog-paths-filter' },
