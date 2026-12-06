@@ -10,6 +10,8 @@ from products.warehouse_sources.sources.folk.settings import (
     FOLK_BASE_URL,
     FOLK_BUILTIN_ENTITY_TYPES,
     FOLK_ENDPOINTS,
+    FOLK_INTERACTION_ENTITY_PATHS,
+    FOLK_INTERACTION_TIMEFRAMES,
     FolkEndpointConfig,
 )
 from products.warehouse_sources.sources.sdk import (
@@ -77,6 +79,12 @@ class FolkResumeConfig:
     # (custom field entity types or object types) still to sync. The head of each list is in progress.
     remaining_group_ids: list[str] | None = None
     remaining_child_keys: list[str] | None = None
+    # Entity fan-out position: the entity listings still to walk (the head is in progress), the cursor
+    # of the listing page after the current one, and the current page's entities still to sync (the
+    # head is in progress). `remaining_child_keys` holds the head entity's timeframes still to sync.
+    remaining_entity_paths: list[str] | None = None
+    next_entity_page_url: str | None = None
+    remaining_entity_ids: list[str] | None = None
 
 
 def probe_credentials(api_key: str, endpoint: str | None = None) -> int | None:
@@ -88,8 +96,12 @@ def probe_credentials(api_key: str, endpoint: str | None = None) -> int | None:
     if config is None:
         url = f"{FOLK_BASE_URL}/v1/users/me"
     else:
-        # Group-scoped endpoints have no listing without a group id, so probe the groups they fan out over.
-        path = "/v1/groups" if config.group_fanout else config.path
+        # Fan-out endpoints have no listing without a parent id, so probe the parents they fan out over.
+        path = config.path
+        if config.group_fanout:
+            path = "/v1/groups"
+        elif config.entity_fanout:
+            path = FOLK_INTERACTION_ENTITY_PATHS[0]
         url = f"{FOLK_BASE_URL}{path}?limit=1"
     _ok, status = validate_via_probe(
         lambda: make_tracked_session(redact_values=(api_key,)),
@@ -110,14 +122,15 @@ def folk_source(
 ) -> SourceResponse:
     config = schema_for_resource(FOLK_ENDPOINTS, endpoint)
 
-    if config.group_fanout:
+    if config.group_fanout or config.entity_fanout:
         client = RESTClient(
             base_url=FOLK_BASE_URL,
             auth=BearerTokenAuth(token=api_key),
             paginator=FolkPaginator(),
             capture=False,
         )
-        return _source_response(config, lambda: _iter_group_fanout(client, config, resumable_source_manager))
+        iterate = _iter_entity_fanout if config.entity_fanout else _iter_group_fanout
+        return _source_response(config, lambda: iterate(client, config, resumable_source_manager))
 
     rest_config: RESTAPIConfig = {
         "client": {
@@ -330,3 +343,93 @@ def _iter_group_fanout(
 
         group_ids = group_ids[1:]
         child_keys = None
+
+
+def _entity_pages(
+    client: RESTClient, path: str, next_page_url: str | None, resumed_ids: list[str] | None
+) -> Iterator[tuple[list[str], str | None]]:
+    """Yield the entity ids of each listing page with the cursor of the page after it.
+
+    A resumed walk first yields the entities its saved page had left, then continues at the saved cursor."""
+    if resumed_ids is not None:
+        yield resumed_ids, next_page_url
+        if next_page_url is None:
+            return
+    cursor: dict[str, str | None] = {"next": None}
+
+    def capture(state: Optional[dict[str, Any]], has_next: bool) -> None:
+        cursor["next"] = state["next_url"] if has_next and state else None
+
+    for page in _paginate(client, path, next_url=next_page_url, page_state_hook=capture):
+        yield [entity["id"] for entity in page], cursor["next"]
+
+
+def _stage_entity_position(
+    manager: ResumableSourceManager[FolkResumeConfig],
+    position: Callable[..., FolkResumeConfig],
+    entity_ids: list[str],
+    timeframes: list[str],
+    index: int,
+    state: Optional[dict[str, Any]],
+    has_next: bool,
+) -> None:
+    """Stage the position of the page after the one about to be yielded."""
+    if has_next and state:
+        staged = position(
+            next_url=state["next_url"], remaining_entity_ids=entity_ids, remaining_child_keys=timeframes[index:]
+        )
+    elif index + 1 < len(timeframes):
+        staged = position(remaining_entity_ids=entity_ids, remaining_child_keys=timeframes[index + 1 :])
+    else:
+        staged = position(remaining_entity_ids=entity_ids[1:])
+    manager.save_state(staged)
+
+
+def _iter_entity_fanout(
+    client: RESTClient,
+    config: FolkEndpointConfig,
+    manager: ResumableSourceManager[FolkResumeConfig],
+) -> Iterator[list[dict[str, Any]]]:
+    resume = manager.load_state() if manager.can_resume() else None
+    if resume is not None and resume.remaining_entity_paths is not None:
+        # Only known listing paths, so a poisoned resume state cannot retarget a request.
+        paths = [path for path in resume.remaining_entity_paths if path in FOLK_INTERACTION_ENTITY_PATHS]
+        resumed_ids, next_page_url = resume.remaining_entity_ids, resume.next_entity_page_url
+        resumed_timeframes, next_url = resume.remaining_child_keys, resume.next_url
+    else:
+        paths = list(FOLK_INTERACTION_ENTITY_PATHS)
+        resumed_ids, next_page_url, resumed_timeframes, next_url = None, None, None, None
+
+    while paths:
+        for entity_ids, page_cursor in _entity_pages(client, paths[0], next_page_url, resumed_ids):
+            position = partial(FolkResumeConfig, remaining_entity_paths=paths, next_entity_page_url=page_cursor)
+            for entity_index, entity_id in enumerate(entity_ids):
+                remaining_ids = entity_ids[entity_index:]
+                timeframes = resumed_timeframes if resumed_timeframes is not None else list(FOLK_INTERACTION_TIMEFRAMES)
+                resumed_timeframes = None
+                # Every row before this position is already yielded, so the run can hand off here.
+                manager.save_state(
+                    position(next_url=next_url, remaining_entity_ids=remaining_ids, remaining_child_keys=timeframes)
+                )
+                manager.safe_point()
+                for index, timeframe in enumerate(timeframes):
+                    try:
+                        for page in client.paginate(
+                            path=config.path,
+                            params={"entity.id": entity_id, "timeframe": timeframe},
+                            data_selector="data.items",
+                            data_selector_required=True,
+                            initial_paginator_state={"next_url": next_url} if next_url else None,
+                            page_state_hook=partial(
+                                _stage_entity_position, manager, position, remaining_ids, timeframes, index
+                            ),
+                        ):
+                            if page:
+                                yield [{**row, "entityId": entity_id, "timeframe": timeframe} for row in page]
+                            else:
+                                manager.safe_point()
+                    except HTTPError as error:
+                        _raise_unless_not_found(error)
+                    next_url = None
+        paths = paths[1:]
+        resumed_ids, next_page_url = None, None

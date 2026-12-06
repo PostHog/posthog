@@ -90,15 +90,28 @@ class TestMedusaTransport:
     def test_to_iso8601(self, value: Any, expected: str | None) -> None:
         assert _to_iso8601(value) == expected
 
-    def test_incremental_resource_filters_and_sorts_on_the_cursor(self) -> None:
+    @pytest.mark.parametrize(
+        ("name", "path", "data_selector"),
+        [
+            ("Orders", "/admin/orders", "orders"),
+            ("ShippingProfiles", "/admin/shipping-profiles", "shipping_profiles"),
+            ("TaxRegions", "/admin/tax-regions", "tax_regions"),
+            ("TaxRates", "/admin/tax-rates", "tax_rates"),
+            ("Users", "/admin/users", "users"),
+        ],
+    )
+    def test_incremental_resource_filters_and_sorts_on_the_cursor(
+        self, name: str, path: str, data_selector: str
+    ) -> None:
         resource = cast(
             dict[str, Any],
-            get_resource(MEDUSA_ENDPOINTS["Orders"], should_use_incremental_field=True),
+            get_resource(MEDUSA_ENDPOINTS[name], should_use_incremental_field=True),
         )
 
         assert resource["write_disposition"] == {"disposition": "merge", "strategy": "upsert"}
         endpoint = resource["endpoint"]
-        assert endpoint["path"] == "/admin/orders"
+        assert endpoint["path"] == path
+        assert endpoint["data_selector"] == data_selector
         assert endpoint["params"]["order"] == "updated_at"
         assert endpoint["incremental"]["start_param"] == "updated_at[$gte]"
         assert endpoint["incremental"]["cursor_path"] == "updated_at"

@@ -18,6 +18,7 @@ from products.warehouse_sources.sources.amplitude.settings import (
     AMPLITUDE_ENDPOINTS,
     AMPLITUDE_EXPERIMENT_HOSTS,
     AMPLITUDE_HOSTS,
+    AVERAGE_SESSION_LENGTH_ENDPOINT,
     COMPOSITION_ENDPOINT,
     COMPOSITION_PROPERTIES,
     DASHBOARD_LOOKBACK_DAYS,
@@ -30,6 +31,8 @@ from products.warehouse_sources.sources.amplitude.settings import (
     RETENTION_START_EVENT,
     REVENUE_LTV_ENDPOINT,
     REVENUE_LTV_METRICS,
+    USER_COUNT_METRICS,
+    USER_COUNTS_ENDPOINT,
     AmplitudeApi,
     AmplitudeEndpointConfig,
 )
@@ -439,6 +442,9 @@ def _get_fanout_rows(
             yield row
 
 
+_CHART_DATE_FORMATS = ("%b %d, %Y", "%b %d %Y", "%B %d, %Y")
+
+
 def _parse_chart_date(label: Any, end: date) -> date:
     if not isinstance(label, str):
         raise ValueError(f"Amplitude returned an unrecognized chart date: {label!r}")
@@ -446,8 +452,13 @@ def _parse_chart_date(label: Any, end: date) -> date:
         return date.fromisoformat(label)
     except ValueError:
         pass
-    # The retention chart labels its dates as "Aug 14", with no year. Every date in the window is
-    # on or before `end`, and the window is shorter than a year, so the year is the latest one
+    for fmt in _CHART_DATE_FORMATS:
+        try:
+            return datetime.strptime(label, fmt).date()
+        except ValueError:
+            continue
+    # Retention charts can also label dates as "Aug 14", with no year. Every date in the window
+    # is on or before `end`, and the window is shorter than a year, so the year is the latest one
     # that does not put the date after `end`.
     for year in (end.year, end.year - 1):
         try:
@@ -474,6 +485,47 @@ def _dashboard_window() -> DashboardWindow:
     return DashboardWindow(start=end - timedelta(days=DASHBOARD_LOOKBACK_DAYS - 1), end=end)
 
 
+def _is_missing_user_property_error(response: requests.Response) -> bool:
+    if response.status_code != 400:
+        return False
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    if not isinstance(body, dict):
+        return False
+    error = body.get("error")
+    if not isinstance(error, dict):
+        return False
+    metadata = error.get("metadata")
+    return isinstance(metadata, dict) and metadata.get("reason") == "user_property_not_found"
+
+
+def _request_chart(
+    session: requests.Session,
+    host: str,
+    headers: dict[str, str],
+    config: AmplitudeEndpointConfig,
+    params: dict[str, str],
+) -> requests.Response:
+    url = f"{host}{config.path}?{urlencode(params)}"
+    return _get(session, url, headers)
+
+
+def _read_chart_data(
+    response: requests.Response,
+    config: AmplitudeEndpointConfig,
+    logger: FilteringBoundLogger,
+) -> dict[str, Any]:
+    if not response.ok:
+        logger.error(f"Amplitude {config.name} error: status={response.status_code}, body={response.text[:500]}")
+        response.raise_for_status()
+
+    body = response.json()
+    data = body.get(config.data_selector) if isinstance(body, dict) and config.data_selector else None
+    return data if isinstance(data, dict) else {}
+
+
 def _fetch_chart(
     session: requests.Session,
     host: str,
@@ -482,15 +534,8 @@ def _fetch_chart(
     logger: FilteringBoundLogger,
     params: dict[str, str],
 ) -> dict[str, Any]:
-    url = f"{host}{config.path}?{urlencode(params)}"
-    response = _get(session, url, headers)
-    if not response.ok:
-        logger.error(f"Amplitude {config.name} error: status={response.status_code}, body={response.text[:500]}")
-        response.raise_for_status()
-
-    body = response.json()
-    data = body.get(config.data_selector) if isinstance(body, dict) and config.data_selector else None
-    return data if isinstance(data, dict) else {}
+    response = _request_chart(session, host, headers, config, params)
+    return _read_chart_data(response, config, logger)
 
 
 def _first_series(data: dict[str, Any]) -> dict[str, Any]:
@@ -551,14 +596,14 @@ def _get_composition_rows(
     session = make_tracked_session()
 
     for prop in COMPOSITION_PROPERTIES:
-        data = _fetch_chart(
-            session,
-            host,
-            headers,
-            config,
-            logger,
-            params={**window.params, "p": prop},
-        )
+        response = _request_chart(session, host, headers, config, params={**window.params, "p": prop})
+        # Amplitude rejects queries for built-in user properties a project has never ingested
+        # with user_property_not_found, so skip that property rather than failing the table.
+        if _is_missing_user_property_error(response):
+            logger.warning(f"Amplitude {config.name}: skipping property={prop} (user property not found)")
+            resumable_source_manager.safe_point()
+            continue
+        data = _read_chart_data(response, config, logger)
         series = data.get("series")
         counts = series[0] if isinstance(series, list) and series and isinstance(series[0], list) else []
         x_values = data.get("xValues")
@@ -602,6 +647,50 @@ def _get_revenue_ltv_rows(
         resumable_source_manager.safe_point()
 
 
+def _iter_daily_series(data: dict[str, Any], end: date) -> Iterator[tuple[date, Any]]:
+    # We send no segments or group by, so `series[0]` holds one value per date in `xValues`.
+    series = data.get("series")
+    values = series[0] if isinstance(series, list) and series and isinstance(series[0], list) else []
+    x_values = data.get("xValues")
+    for label, value in zip(x_values if isinstance(x_values, list) else [], values):
+        yield _parse_chart_date(label, end), value
+
+
+def _get_user_counts_rows(
+    api_key: str,
+    secret_key: str,
+    region: str,
+    config: AmplitudeEndpointConfig,
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[AmplitudeResumeConfig],
+) -> Iterator[dict[str, Any]]:
+    window = _dashboard_window()
+    host = _host(region)
+    headers = _auth_headers(api_key, secret_key)
+    session = make_tracked_session()
+
+    for metric in USER_COUNT_METRICS:
+        data = _fetch_chart(session, host, headers, config, logger, params={**window.params, "m": metric, "i": "1"})
+        for day, users in _iter_daily_series(data, window.end):
+            yield {"date": day, "metric": metric, "users": users}
+        resumable_source_manager.safe_point()
+
+
+def _get_average_session_length_rows(
+    api_key: str,
+    secret_key: str,
+    region: str,
+    config: AmplitudeEndpointConfig,
+    logger: FilteringBoundLogger,
+) -> Iterator[dict[str, Any]]:
+    window = _dashboard_window()
+    data = _fetch_chart(
+        make_tracked_session(), _host(region), _auth_headers(api_key, secret_key), config, logger, window.params
+    )
+    for day, seconds in _iter_daily_series(data, window.end):
+        yield {"date": day, "average_length_seconds": seconds}
+
+
 def _get_rows(
     api_key: str,
     secret_key: str,
@@ -630,6 +719,10 @@ def _get_rows(
         yield from _get_composition_rows(api_key, secret_key, region, config, logger, resumable_source_manager)
     elif endpoint == REVENUE_LTV_ENDPOINT:
         yield from _get_revenue_ltv_rows(api_key, secret_key, region, config, logger, resumable_source_manager)
+    elif endpoint == USER_COUNTS_ENDPOINT:
+        yield from _get_user_counts_rows(api_key, secret_key, region, config, logger, resumable_source_manager)
+    elif endpoint == AVERAGE_SESSION_LENGTH_ENDPOINT:
+        yield from _get_average_session_length_rows(api_key, secret_key, region, config, logger)
     elif config.requires_management_api_key:
         yield from _get_experiment_management_rows(management_api_key, region, config, logger, resumable_source_manager)
     elif config.fanout is not None:

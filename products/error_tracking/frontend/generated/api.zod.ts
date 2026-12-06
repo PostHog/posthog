@@ -1595,10 +1595,13 @@ export const errorTrackingTagRulesCreateBodyLabelMax = 128
 export const errorTrackingTagRulesCreateBodyDescriptionDefault = ``
 export const errorTrackingTagRulesCreateBodyDescriptionMax = 1000
 
+export const errorTrackingTagRulesCreateBodyKindDefault = `property`
 export const errorTrackingTagRulesCreateBodyFiltersOneValuesItemOneValuesItemOperatorDefault = `exact`
 export const errorTrackingTagRulesCreateBodyFiltersOneValuesItemOneValuesItemTypeDefault = `event`
 export const errorTrackingTagRulesCreateBodyFiltersOneValuesItemTwoOperatorDefault = `exact`
 export const errorTrackingTagRulesCreateBodyFiltersOneValuesItemTwoTypeDefault = `event`
+export const errorTrackingTagRulesCreateBodyQuestionMax = 500
+
 export const errorTrackingTagRulesCreateBodyOrderKeyDefault = 0
 export const errorTrackingTagRulesCreateBodyOrderKeyMin = -2147483648
 export const errorTrackingTagRulesCreateBodyOrderKeyMax = 2147483647
@@ -1625,6 +1628,13 @@ export const ErrorTrackingTagRulesCreateBody = /* @__PURE__ */ zod.object({
         .optional()
         .describe(
             'Color of the tag, from a fixed set of named colors. Null shows the tag in a color picked from its label. Defaults to null.\n\n\* `blue` - Blue\n\* `teal` - Teal\n\* `green` - Green\n\* `yellow` - Yellow\n\* `orange` - Orange\n\* `red` - Red\n\* `pink` - Pink\n\* `purple` - Purple'
+        ),
+    kind: zod
+        .enum(['property', 'decision_model'])
+        .describe('\* `property` - Properties match\n\* `decision_model` - Decision model says yes')
+        .default(errorTrackingTagRulesCreateBodyKindDefault)
+        .describe(
+            'How the rule decides which issues get the tag. A `property` rule tags issues whose event properties match `filters`. A `decision_model` rule asks the decision model, an AI model that answers yes\/no questions about an error. It reads the first exception of each new issue, and the issue gets the tag when its answer to `question` is yes. Existing issues are not checked. A rule keeps the kind it was created with. Defaults to `property`.\n\n\* `property` - Properties match\n\* `decision_model` - Decision model says yes'
         ),
     filters: zod
         .object({
@@ -1769,8 +1779,16 @@ export const ErrorTrackingTagRulesCreateBody = /* @__PURE__ */ zod.object({
                 ])
             ),
         })
+        .optional()
         .describe(
-            'Property-group filters on event properties. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected.'
+            'Property-group filters on event properties, for a `property` rule. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected. Required for a `property` rule. A `decision_model` rule does not take filters.'
+        ),
+    question: zod
+        .string()
+        .max(errorTrackingTagRulesCreateBodyQuestionMax)
+        .optional()
+        .describe(
+            'The yes\/no question of a `decision_model` rule. Required for that kind. A `property` rule does not take a question. Ask what caused the error, for example \"Did this error happen because a network request failed or timed out?\". The decision model is rarely confident about how an error affects a person, so those questions tag few issues. The decision model reads the error type and message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not read custom properties or the person. To tag by those, use a `property` rule. When the decision model is not confident that the answer is yes, the issue gets no tag.'
         ),
     order_key: zod
         .number()
@@ -1788,6 +1806,7 @@ export const errorTrackingTagRulesUpdateBodyFiltersOneValuesItemOneValuesItemOpe
 export const errorTrackingTagRulesUpdateBodyFiltersOneValuesItemOneValuesItemTypeDefault = `event`
 export const errorTrackingTagRulesUpdateBodyFiltersOneValuesItemTwoOperatorDefault = `exact`
 export const errorTrackingTagRulesUpdateBodyFiltersOneValuesItemTwoTypeDefault = `event`
+export const errorTrackingTagRulesUpdateBodyQuestionMax = 500
 
 export const ErrorTrackingTagRulesUpdateBody = /* @__PURE__ */ zod.object({
     label: zod
@@ -1958,7 +1977,14 @@ export const ErrorTrackingTagRulesUpdateBody = /* @__PURE__ */ zod.object({
         })
         .optional()
         .describe(
-            'Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags.'
+            'Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. A `decision_model` rule does not take filters.'
+        ),
+    question: zod
+        .string()
+        .max(errorTrackingTagRulesUpdateBodyQuestionMax)
+        .optional()
+        .describe(
+            'Replacement yes\/no question for a `decision_model` rule. Omit to keep the existing question. A `property` rule does not take a question. A new question applies to new issues. Issues that already have the tag keep it, and the rule keeps its key. Ask what caused the error, for example \"Did this error happen because a network request failed or timed out?\". The decision model is rarely confident about how an error affects a person, so those questions tag few issues. The decision model reads the error type and message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not read custom properties or the person. To tag by those, use a `property` rule. When the decision model is not confident that the answer is yes, the issue gets no tag.'
         ),
 })
 
@@ -1970,6 +1996,7 @@ export const errorTrackingTagRulesPartialUpdateBodyFiltersOneValuesItemOneValues
 export const errorTrackingTagRulesPartialUpdateBodyFiltersOneValuesItemOneValuesItemTypeDefault = `event`
 export const errorTrackingTagRulesPartialUpdateBodyFiltersOneValuesItemTwoOperatorDefault = `exact`
 export const errorTrackingTagRulesPartialUpdateBodyFiltersOneValuesItemTwoTypeDefault = `event`
+export const errorTrackingTagRulesPartialUpdateBodyQuestionMax = 500
 
 export const ErrorTrackingTagRulesPartialUpdateBody = /* @__PURE__ */ zod.object({
     label: zod
@@ -2140,7 +2167,14 @@ export const ErrorTrackingTagRulesPartialUpdateBody = /* @__PURE__ */ zod.object
         })
         .optional()
         .describe(
-            'Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags.'
+            'Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. A `decision_model` rule does not take filters.'
+        ),
+    question: zod
+        .string()
+        .max(errorTrackingTagRulesPartialUpdateBodyQuestionMax)
+        .optional()
+        .describe(
+            'Replacement yes\/no question for a `decision_model` rule. Omit to keep the existing question. A `property` rule does not take a question. A new question applies to new issues. Issues that already have the tag keep it, and the rule keeps its key. Ask what caused the error, for example \"Did this error happen because a network request failed or timed out?\". The decision model is rarely confident about how an error affects a person, so those questions tag few issues. The decision model reads the error type and message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not read custom properties or the person. To tag by those, use a `property` rule. When the decision model is not confident that the answer is yes, the issue gets no tag.'
         ),
 })
 

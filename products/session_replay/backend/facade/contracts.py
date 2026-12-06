@@ -287,7 +287,7 @@ class RecordingBlock:
     ref: str | None = None
 
 
-VALID_RETENTION_PERIODS: list[str] = ["30d", "90d", "1y", "5y"]
+VALID_RETENTION_PERIODS: list[str] = ["30d", "90d", "6m", "1y", "5y"]
 
 PLAYLIST_COUNT_REDIS_PREFIX: str = "@posthog/replay/playlist_filters_match_count/"
 
