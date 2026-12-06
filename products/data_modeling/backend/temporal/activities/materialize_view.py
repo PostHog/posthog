@@ -21,6 +21,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import botocore.exceptions
 from opentelemetry import trace
+from prometheus_client import Counter
 from pyarrow.lib import concat_batches
 from structlog.contextvars import bind_contextvars
 from structlog.types import FilteringBoundLogger
@@ -1403,6 +1404,16 @@ S3_SLOW_DOWN_ERROR = "SlowDown"
 # smaller batches itself and waits between them.
 VACUUM_DELETE_BATCH_SIZE = 200
 VACUUM_DELETE_BATCH_PAUSE_SECONDS = 2.0
+DELTA_VACUUM_BATCH_FALLBACK_TOTAL = Counter(
+    "data_modeling_delta_vacuum_batch_fallback_total",
+    "Delta table vacuums that used batched S3 deletion after throttling, by terminal outcome",
+    labelnames=("outcome",),
+)
+DELTA_VACUUM_BATCH_FILES_TOTAL = Counter(
+    "data_modeling_delta_vacuum_batch_files_total",
+    "Files considered or deleted by the batched Delta table vacuum after S3 throttling",
+    labelnames=("action",),
+)
 
 
 @tracer.start_as_current_span("materialize_view.vacuum")
@@ -1452,6 +1463,7 @@ async def _vacuum_in_batches(delta_table: deltalake.DeltaTable, logger: Filterin
         dry_run=True,
         full=True,
     )
+    DELTA_VACUUM_BATCH_FILES_TOTAL.labels(action="candidate").inc(len(files))
     s3 = get_s3_client()
     table_uri = delta_table.table_uri.rstrip("/")
     deleted = 0
@@ -1462,13 +1474,24 @@ async def _vacuum_in_batches(delta_table: deltalake.DeltaTable, logger: Filterin
         except (OSError, botocore.exceptions.ClientError) as e:
             if S3_SLOW_DOWN_ERROR not in str(e):
                 raise
+            DELTA_VACUUM_BATCH_FALLBACK_TOTAL.labels(outcome="still_throttled").inc()
             await logger.awarning(
-                f"Stopped the batched vacuum because S3 is still throttling: deleted={deleted} of={len(files)}"
+                "Stopped the batched vacuum because S3 is still throttling",
+                candidate_files=len(files),
+                deleted_files=deleted,
+                batch_size=VACUUM_DELETE_BATCH_SIZE,
             )
             return
         deleted += len(batch)
+        DELTA_VACUUM_BATCH_FILES_TOTAL.labels(action="deleted").inc(len(batch))
         await asyncio.sleep(VACUUM_DELETE_BATCH_PAUSE_SECONDS)
-    await logger.ainfo(f"Deleted vacuum files in batches: deleted={deleted}")
+    DELTA_VACUUM_BATCH_FALLBACK_TOTAL.labels(outcome="completed").inc()
+    await logger.ainfo(
+        "Deleted vacuum files in batches",
+        candidate_files=len(files),
+        deleted_files=deleted,
+        batch_size=VACUUM_DELETE_BATCH_SIZE,
+    )
 
 
 KEY_RANGE_ALIAS = "__ph_key_range"
