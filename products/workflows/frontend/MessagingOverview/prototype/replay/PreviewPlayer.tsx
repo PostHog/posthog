@@ -8,7 +8,7 @@ import { LemonButton, LemonTag } from '@posthog/lemon-ui'
 
 import { humanFriendlyDuration } from 'lib/utils/durations'
 
-import { Journey } from './replayJourney'
+import { Journey } from './journeyData'
 
 const SPEED = 4
 

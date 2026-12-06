@@ -22,8 +22,8 @@ import { codeEmailLogic } from '../../Transactional/code/codeEmailLogic'
 import { transactionalEmailLogEntryLogic } from '../../Transactional/log/transactionalEmailLogEntryLogic'
 import { MessagingKindIcon } from '../MessagingKindIcon'
 import { OpenMode, usePrototypeParams } from './prototypeParams'
+import type { JourneyInput } from './replay/journeyData'
 import { ReplayJourney } from './replay/ReplayJourney'
-import type { JourneyInput } from './replay/replayJourney'
 
 const BroadcastScene = lazy(() =>
     import('../../Broadcasts/BroadcastScene').then((m) => ({ default: m.BroadcastScene }))

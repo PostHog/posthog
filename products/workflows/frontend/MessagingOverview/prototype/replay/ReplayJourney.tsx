@@ -11,8 +11,8 @@ import { humanFriendlyDuration } from 'lib/utils/durations'
 import { SessionRecordingPlayer } from 'scenes/session-recordings/player/SessionRecordingPlayer'
 import { urls } from 'scenes/urls'
 
+import { JourneyInput, JourneyStep, buildJourney, recordingFor, useRealRecordings } from './journeyData'
 import { PreviewPlayer } from './PreviewPlayer'
-import { JourneyInput, JourneyStep, buildJourney, recordingFor, useRealRecordings } from './replayJourney'
 
 function StepIcon({ step }: { step: JourneyStep }): JSX.Element {
     const className = 'text-lg'

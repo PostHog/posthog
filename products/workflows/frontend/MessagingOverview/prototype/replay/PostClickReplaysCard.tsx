@@ -15,7 +15,7 @@ import type { MessagingFilterOptionApi } from 'products/workflows/frontend/gener
 
 import { useOpenMessage } from '../OpenMessage'
 import { setPrototypeParams } from '../prototypeParams'
-import { JourneyInput, buildJourney } from './replayJourney'
+import { JourneyInput, buildJourney } from './journeyData'
 
 const SHOWN = 4
 

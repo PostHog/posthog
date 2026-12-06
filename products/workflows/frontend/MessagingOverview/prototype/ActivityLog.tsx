@@ -26,7 +26,7 @@ import { FacetDefinition, FacetFilter, FacetSearchValue, createFacetMatcher } fr
 import { FacetSearchBar } from './FacetSearchBar/FacetSearchBar'
 import { TargetLink, clickRowLink, useOpenMessage } from './OpenMessage'
 import { PrototypeKindIcon } from './PrototypeKindIcon'
-import type { JourneyInput } from './replay/replayJourney'
+import type { JourneyInput } from './replay/journeyData'
 import { PrototypeSavedViewTabs } from './savedViews/PrototypeSavedViewTabs'
 import { PrototypeSavedView, usePrototypeSavedViews } from './savedViews/usePrototypeSavedViews'
 
