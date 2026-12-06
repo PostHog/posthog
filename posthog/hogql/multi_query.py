@@ -45,6 +45,8 @@ class SharingQuery:
     output_columns: tuple[str, ...] | None = None
     sharing_enabled: bool = False
     default_limit: int | None = None
+    # The timezone the query's datetimes print in. Unknown means relative times such as now() are not pinned.
+    timezone: str | None = None
 
 
 class ResultRouter(Protocol):

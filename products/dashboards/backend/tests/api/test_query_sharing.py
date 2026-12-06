@@ -1,8 +1,10 @@
 import json
 from collections.abc import Iterator
-from typing import cast
+from datetime import timedelta
+from typing import Any, cast
 from uuid import uuid4
 
+import time_machine
 from posthog.test.base import (
     APIBaseTest,
     ClickhouseTestMixin,
@@ -17,9 +19,12 @@ from django.utils import timezone
 
 from parameterized import parameterized
 
+from posthog.schema import HogQLQuery
+
 from posthog.hogql.query import sync_execute
 
 from posthog.constants import AvailableFeature
+from posthog.hogql_queries.hogql_query_runner import HogQLQueryRunner
 from posthog.models.organization import OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team import Team
@@ -125,22 +130,45 @@ class TestDashboardQuerySharingExecution(ClickhouseTestMixin, NonAtomicAPIBaseTe
         self.assertEqual(sum(event["type"] == "tile" for event in events), 2)
         self.assertEqual(lookup.call_count, 1)
 
-    def test_forced_refresh_runs_the_shared_query_once(self) -> None:
+    @parameterized.expand(
+        [
+            ("unbounded", "", None),
+            ("date_range_filters", " AND {filters}", {"dateRange": {"date_from": "-30d"}}),
+            ("relative_to_now", " AND timestamp >= now() - INTERVAL 30 DAY", None),
+        ]
+    )
+    def test_forced_refresh_runs_the_shared_query_once(
+        self, _name: str, bounds: str, filters: dict[str, Any] | None
+    ) -> None:
         dashboard = Dashboard.objects.create(team=self.team, name="Sharing test")
-        tiles = [
-            DashboardTile.objects.create(
-                dashboard=dashboard,
-                insight=Insight.objects.create(team=self.team, query={"kind": "HogQLQuery", "query": query}),
-            )
+        queries = [
+            {"kind": "HogQLQuery", "query": query + bounds, **({"filters": filters} if filters else {})}
             for query in (
-                "SELECT count() AS n FROM events",
+                "SELECT count() AS n FROM events WHERE true",
                 "SELECT count(uuid) AS n FROM events WHERE event = 'alpha'",
             )
         ]
+        tiles = [
+            DashboardTile.objects.create(
+                dashboard=dashboard, insight=Insight.objects.create(team=self.team, query=query)
+            )
+            for query in queries
+        ]
+        now = timezone.now()
         for event in ["alpha", "alpha", "beta"]:
-            _create_event(team=self.team, event=event, distinct_id="synthetic-person")
+            _create_event(
+                team=self.team, event=event, distinct_id="synthetic-person", timestamp=now - timedelta(days=5)
+            )
+        if bounds:
+            _create_event(
+                team=self.team, event="alpha", distinct_id="synthetic-person", timestamp=now - timedelta(days=40)
+            )
         flush_persons_and_events()
+        with time_machine.travel(now, tick=False):
+            separate = [HogQLQueryRunner(query=HogQLQuery(**query), team=self.team).calculate() for query in queries]
+        self.assertEqual([response.results for response in separate], [[(3,)], [(2,)]])
         with (
+            time_machine.travel(now, tick=False),
             patch(
                 "posthog.hogql.multi_query.posthoganalytics.feature_enabled",
                 side_effect=lambda key, *args, **kwargs: key == "hogql-query-sharing",
@@ -166,8 +194,14 @@ class TestDashboardQuerySharingExecution(ClickhouseTestMixin, NonAtomicAPIBaseTe
 
         tile_events = [event for event in events if event["type"] == "tile"]
         self.assertEqual(
-            {event["tile"]["id"]: event["tile"]["insight"]["result"] for event in tile_events},
-            {tiles[0].id: [[3]], tiles[1].id: [[2]]},
+            {
+                event["tile"]["id"]: (event["tile"]["insight"]["result"], event["tile"]["insight"]["hogql"])
+                for event in tile_events
+            },
+            {
+                tile.id: ([list(row) for row in response.results], response.hogql)
+                for tile, response in zip(tiles, separate)
+            },
         )
         self.assertEqual(sum(event["debug"]["query_count"] for event in tile_events), 1)
         statements = [str(call.args[0]) for call in execute.call_args_list]
