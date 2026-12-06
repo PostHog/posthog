@@ -42,12 +42,12 @@ def block(text: str, opening: str, closing: str, path: Path) -> str:
     end = text.find(closing, start)
     if end < 0:
         raise UnreadableSource(f"`{opening.strip()}` in {relative(path)} does not close")
-    found = text[start:end]
-    if "/*" in found or found.count("`") % 2:
+    read = text[:end]
+    if "/*" in read or read.count("`") % 2:
         raise UnreadableSource(
-            f"`{opening.strip()}` in {relative(path)} holds a block comment or an open template literal"
+            f"{relative(path)} has a block comment or an open template literal above the end of `{opening.strip()}`"
         )
-    return found
+    return text[start:end]
 
 
 def union_types(opening: str) -> set[str]:
