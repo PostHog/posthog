@@ -16,7 +16,6 @@ import {
     EmptyDescription,
     EmptyHeader,
     EmptyTitle,
-    Skeleton,
     Text,
     TooltipProvider,
 } from '@posthog/quill'
@@ -25,12 +24,14 @@ import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
 import { SpaceSetupStatusEnumApi } from 'products/signals/frontend/generated/api.schemas'
 
+import { SPACES_LABEL } from '../inbox/types'
 import { CreateSpaceDialog } from './CreateSpaceDialog'
 import { createSpaceLogic } from './createSpaceLogic'
-import { SPACES_LABEL, useSelfDrivingSpacesEnabled } from './selfDrivingSpaces'
+import { useSelfDrivingSpacesEnabled } from './selfDrivingSpaces'
 import { SpaceListRow } from './SpaceListRow'
 import { SpacesListEmptyState } from './SpacesListEmptyState'
 import { spacesListLogic } from './spacesListLogic'
+import { SPACES_LIST_CONTAINER_PROPS, SpacesListSkeleton } from './SpacesListSkeleton'
 import { inboxSpaceUrl } from './spaceUrls'
 
 export interface SpacesListProps {
@@ -96,13 +97,7 @@ export function SpacesList({ visible = true }: SpacesListProps): JSX.Element | n
     const renderBody = (): JSX.Element => {
         switch (viewState) {
             case 'loading':
-                return (
-                    <div className="flex flex-col gap-2" aria-busy="true" aria-label={`Loading ${SPACES_LABEL}`}>
-                        {[0, 1, 2, 3].map((row) => (
-                            <Skeleton key={row} className="h-14 w-full rounded-md" />
-                        ))}
-                    </div>
-                )
+                return <SpacesListSkeleton />
             case 'error':
                 return (
                     <Empty className="py-12">
@@ -196,11 +191,7 @@ export function SpacesList({ visible = true }: SpacesListProps): JSX.Element | n
 
     return (
         <TooltipProvider>
-            <div
-                className="@container/spaces-list mx-auto flex w-full max-w-4xl flex-col gap-4 px-4 py-5"
-                data-quill
-                data-attr="inbox-spaces-list"
-            >
+            <div data-quill {...SPACES_LIST_CONTAINER_PROPS}>
                 {renderBody()}
             </div>
             <CreateSpaceDialog />

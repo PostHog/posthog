@@ -2,18 +2,20 @@ import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 
 import { IconArrowLeft } from '@posthog/icons'
-import { Button, Skeleton, Tabs, TabsContent, TabsList, TabsTrigger, TooltipProvider } from '@posthog/quill'
+import { Button, Tabs, TabsContent, TabsList, TabsTrigger, TooltipProvider } from '@posthog/quill'
 
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
+import { SPACES_LABEL } from '../inbox/types'
 import { SpaceContextTab } from './context/SpaceContextTab'
 import { SpaceOverviewTab } from './overview/SpaceOverviewTab'
 import { SpaceReportsTab } from './reports/SpaceReportsTab'
 import { SpaceScoutsTab } from './scouts/SpaceScoutsTab'
-import { SPACES_LABEL, useSelfDrivingSpacesEnabled } from './selfDrivingSpaces'
+import { useSelfDrivingSpacesEnabled } from './selfDrivingSpaces'
 import { SpaceHeader } from './SpaceHeader'
 import { spaceLogic } from './spaceLogic'
 import { SpacePageRefreshError } from './SpacePageRefreshError'
+import { SPACE_PAGE_LOADING_CONTAINER_PROPS, SpacePageSkeleton } from './SpacePageSkeleton'
 import { SpacePageUnavailable } from './SpacePageUnavailable'
 import { captureSpaceTabChanged } from './spacesAnalytics'
 import { isSpaceSection, SPACE_SECTION_LABEL, SPACE_SECTIONS, type SpaceId } from './spaceTypes'
@@ -31,11 +33,7 @@ const SPACE_PAGE_CONTAINER_PROPS: Record<
     { className: string; 'aria-busy'?: 'true'; 'aria-label'?: string; 'data-attr'?: string }
 > = {
     unavailable: { className: 'mx-auto flex w-full max-w-4xl flex-col gap-4 px-4 py-4' },
-    loading: {
-        className: 'mx-auto flex w-full max-w-4xl flex-col gap-4 px-4 py-4',
-        'aria-busy': 'true',
-        'aria-label': 'Loading space',
-    },
+    loading: SPACE_PAGE_LOADING_CONTAINER_PROPS,
     ready: {
         className: '@container/space-page mx-auto flex w-full max-w-4xl flex-col gap-4 px-4 py-4',
         'data-attr': 'inbox-space-page',
@@ -107,14 +105,7 @@ export function SpacePage({ spaceId }: SpacePageProps): JSX.Element | null {
                         onRetry={() => loadSpace()}
                     />
                 ) : pageState === 'loading' ? (
-                    <>
-                        <div className="flex flex-col gap-2">
-                            <Skeleton className="h-8 w-56 rounded-md" />
-                            <Skeleton className="h-4 w-96 max-w-full rounded-md" />
-                        </div>
-                        <Skeleton className="h-9 w-full rounded-md" />
-                        <Skeleton className="h-40 w-full rounded-md" />
-                    </>
+                    <SpacePageSkeleton />
                 ) : (
                     <>
                         <SpaceHeader spaceId={spaceId} />

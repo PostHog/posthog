@@ -25,8 +25,6 @@ import {
     SignalSourceTypeApi as SignalSourceType,
 } from 'products/signals/frontend/generated/api.schemas'
 
-import { SPACES_LABEL } from '../spaces/selfDrivingSpaces'
-
 // The canonical signal taxonomy, generated from the backend enums via OpenAPI/Orval.
 // Re-exported under the domain names so consumers don't carry the `Api` suffix around.
 export { SignalSourceProduct, SignalSourceType }
@@ -356,6 +354,8 @@ export type InboxTabKey =
 
 /** The page tabs the inbox renders. */
 export const INBOX_TAB_KEYS: InboxTabKey[] = ['reports', 'monitoring', 'scouts', 'sources']
+
+export const SPACES_LABEL = 'Spaces'
 
 export const INBOX_TAB_LABEL: Record<InboxTabKey, string> = {
     reports: 'Reports',

@@ -2,8 +2,7 @@ import { Button } from '@posthog/quill'
 
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
-import type { InboxTabKey } from '../inbox/types'
-import { SPACES_LABEL } from './selfDrivingSpaces'
+import { type InboxTabKey, SPACES_LABEL } from '../inbox/types'
 import { SpacesHeaderActions } from './SpacesHeaderActions'
 import { inboxSpacesUrl } from './spaceUrls'
 

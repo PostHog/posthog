@@ -2,7 +2,7 @@ import { Button, Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle 
 
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
-import { SPACES_LABEL } from './selfDrivingSpaces'
+import { SPACES_LABEL } from '../inbox/types'
 import { inboxSpacesUrl } from './spaceUrls'
 
 export interface SpacePageUnavailableProps {

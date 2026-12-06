@@ -26,8 +26,9 @@ import { makeReport } from '../inbox/__mocks__/inboxMocks'
 import { QuillInboxHeader } from '../inbox/components/shell/QuillInboxHeader'
 import { InboxScene } from '../inbox/InboxScene'
 import { inboxSceneLogic } from '../inbox/inboxSceneLogic'
+import { SPACES_LABEL } from '../inbox/types'
 import { inboxReportBackLabel } from '../inbox/utils/inboxReportUrls'
-import { isSelfDrivingSpacesEnabled, SPACES_LABEL } from './selfDrivingSpaces'
+import { isSelfDrivingSpacesEnabled } from './selfDrivingSpaces'
 import { spaceLogic } from './spaceLogic'
 import { SpacePage } from './SpacePage'
 import { SpacesList } from './SpacesList'
@@ -953,4 +954,55 @@ describe('Self-driving spaces gating and routing', () => {
             expect(document.activeElement).toBe(backLinkBefore)
         }
     )
+
+    it('unmounts spaceLogic when switching between spaces and when leaving a space', async () => {
+        const secondSpaceId = '44444444-4444-4444-8444-444444444444'
+        const secondSpace: SpaceApi = {
+            ...MOCK_SPACE,
+            id: secondSpaceId,
+            name: 'Billing',
+            collection_path: 'Billing',
+        }
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/spaces/:id/': ({ params }) => {
+                    const id = String(params.id)
+                    spaceRetrieveIds.push(id)
+                    return [200, id === secondSpaceId ? secondSpace : MOCK_SPACE]
+                },
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+        router.actions.push(urls.inbox('reports'))
+        logic = inboxSceneLogic()
+        logic.mount()
+        render(<InboxScene />)
+
+        expect(spaceLogic.findMounted({ spaceId: SPACE_UUID })).toBeNull()
+        expect(spaceLogic.findMounted({ spaceId: secondSpaceId })).toBeNull()
+
+        router.actions.push(inboxSpaceUrl(SPACE_UUID))
+        await waitFor(() => {
+            expect(document.querySelector('[data-attr="inbox-space-page"]')).toBeInTheDocument()
+            expect(screen.getByText(MOCK_SPACE.name)).toBeInTheDocument()
+        })
+        expect(spaceLogic.findMounted({ spaceId: SPACE_UUID })).not.toBeNull()
+        expect(spaceRetrieveIds).toEqual([SPACE_UUID])
+
+        router.actions.push(inboxSpaceUrl(secondSpaceId))
+        await waitFor(() => {
+            expect(screen.getByText(secondSpace.name)).toBeInTheDocument()
+        })
+        expect(spaceLogic.findMounted({ spaceId: secondSpaceId })).not.toBeNull()
+        expect(spaceLogic.findMounted({ spaceId: SPACE_UUID })).toBeNull()
+        expect(spaceRetrieveIds).toEqual([SPACE_UUID, secondSpaceId])
+
+        router.actions.push(urls.inbox('reports'))
+        await waitFor(() => {
+            expect(document.querySelector('[data-attr="inbox-space-page"]')).not.toBeInTheDocument()
+        })
+        expect(spaceLogic.findMounted({ spaceId: SPACE_UUID })).toBeNull()
+        expect(spaceLogic.findMounted({ spaceId: secondSpaceId })).toBeNull()
+        expect(spaceRetrieveIds).toEqual([SPACE_UUID, secondSpaceId])
+    })
 })

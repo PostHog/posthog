@@ -19,6 +19,7 @@ import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
 import type { SpaceApi } from 'products/signals/frontend/generated/api.schemas'
 
+import { SPACES_LABEL } from '../../inbox/types'
 import { firstLine } from '../spaceErrors'
 import type { SpaceId } from '../spaceTypes'
 import { inboxSpacesUrl } from '../spaceUrls'
@@ -128,7 +129,7 @@ export function ReportSpacesDialogBody({
                     </CalloutActions>
                 </Callout>
             )}
-            <div className="flex min-w-0 flex-col gap-1" role="group" aria-label="Spaces">
+            <div className="flex min-w-0 flex-col gap-1" role="group" aria-label={SPACES_LABEL}>
                 {spaces.map((space) => {
                     const checked = selectedSpaceIds.includes(space.id)
                     const summary = firstLine(space.description)

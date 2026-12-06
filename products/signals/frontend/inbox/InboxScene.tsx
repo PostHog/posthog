@@ -15,9 +15,9 @@ import { urls } from 'scenes/urls'
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 
+import { LazySpacePage } from '../spaces/LazySpacePage'
+import { LazySpacesList } from '../spaces/LazySpacesList'
 import { reportSelfDrivingSpacesExposure, useSelfDrivingSpacesEnabled } from '../spaces/selfDrivingSpaces'
-import { SpacePage } from '../spaces/SpacePage'
-import { SpacesList } from '../spaces/SpacesList'
 import { isSpaceId } from '../spaces/spaceTypes'
 import { CardSkeleton } from './components/cards/CardSkeleton'
 import { QuillScoutSceneTitle } from './components/config/scouts/QuillScoutSceneTitle'
@@ -106,7 +106,7 @@ function ActiveTabBody({
         case 'sources':
             return <SourcesTab />
         case 'spaces':
-            return spacesEnabled ? <SpacesList visible={visible} /> : null
+            return spacesEnabled ? <LazySpacesList visible={visible} /> : null
         // Old-layout tab segments are redirected before they can become active.
         default:
             return null
@@ -431,7 +431,7 @@ export function InboxScene(): JSX.Element {
                         <ScoutDetailView skillName={scoutDetailSkillName} />
                     ) : activeSpaceId ? (
                         <div className="flex min-h-0 flex-1 flex-col overflow-auto">
-                            <SpacePage key={activeSpaceId} spaceId={activeSpaceId} />
+                            <LazySpacePage key={activeSpaceId} spaceId={activeSpaceId} />
                         </div>
                     ) : selectedReport ? (
                         <InboxDetailView report={selectedReport} />

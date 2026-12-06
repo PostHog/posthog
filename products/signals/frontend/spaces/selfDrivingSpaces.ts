@@ -12,8 +12,6 @@ import { teamLogic } from 'scenes/teamLogic'
 import { isSelfDrivingQuillUi } from '../inbox/utils/selfDrivingQuillUi'
 import { isSpaceId } from './spaceTypes'
 
-export const SPACES_LABEL = 'Spaces'
-
 // Peeks flags so logics mounted outside the spaces surface do not fire premature exposure events.
 export function isSelfDrivingSpacesEnabled(featureFlags: FeatureFlagsSet): boolean {
     return (
