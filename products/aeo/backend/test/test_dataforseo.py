@@ -21,6 +21,7 @@ from products.aeo.backend.engine_settings import list_engine_settings, update_en
 from products.aeo.backend.engines import (
     CHATGPT_APP,
     GEMINI_APP,
+    GEMINI_NO_SEARCH,
     GOOGLE_AI_MODE,
     GOOGLE_AI_OVERVIEW,
     PERPLEXITY_API,
@@ -321,7 +322,7 @@ def test_outside_the_flag_a_dataforseo_engine_is_not_listed_and_cannot_be_turned
     with _in_flag(True):
         inside = {setting.engine: setting.enabled for setting in list_engine_settings(team.id)}
 
-    alpha_engines = set(ENDPOINTS)
+    alpha_engines = {*ENDPOINTS, GEMINI_NO_SEARCH}
     assert not listed & alpha_engines
     assert {engine: inside[engine] for engine in alpha_engines} == dict.fromkeys(alpha_engines, False)
 
