@@ -269,6 +269,13 @@ def _report_unreachable_vendor(probe: CredentialProbe) -> CredentialProbe:
     return cast(CredentialProbe, guarded)
 
 
+@frozen
+class HistoryBackfillCoverage:
+    group_column: str
+    date_column: str
+    backfilled_marker_column: str
+
+
 @dataclasses.dataclass(frozen=True)
 class VersionDeprecation:
     """Deprecation metadata for a single supported version of a source's vendor API."""
@@ -393,6 +400,20 @@ class _BaseSource(ABC, Generic[ConfigType]):
         Override in a source whose API filters on a fixed set of fields. An empty tuple means the
         schema accepts no row filter. Only read when `supports_row_filters` is True.
         """
+        return None
+
+    def history_backfill_coverage(self, schema_name: str) -> HistoryBackfillCoverage | None:
+        return None
+
+    def history_backfill_cursor(
+        self, schema_name: str, plan_id: str, earliest_dates: Mapping[str, datetime.date]
+    ) -> dict[str, Any] | None:
+        return None
+
+    def history_backfill_pending(self, sync_type_config: Mapping[str, Any] | None) -> bool:
+        return False
+
+    def history_backfill_refusal(self, config: ConfigType, schema_name: str) -> str | None:
         return None
 
     @property

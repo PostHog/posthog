@@ -4430,6 +4430,7 @@ class TestExternalDataSource(APIBaseTest):
                 {
                     "id": str(schema.pk),
                     "incremental": False,
+                    "history_backfill_available": False,
                     "incremental_field": None,
                     "incremental_field_type": None,
                     "incremental_field_lookback_seconds": None,

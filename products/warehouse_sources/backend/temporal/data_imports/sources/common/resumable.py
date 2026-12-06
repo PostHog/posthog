@@ -27,6 +27,45 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.typ
 
 RESUMABLE_STATE_TTL_SECONDS = 60 * 60 * 24
 
+# Bounds the walk back over a chain of jobs that each continued the one before. The loader only sees
+# batches of the last 14 days anyway, which is a handful of jobs at the hand-off cap.
+MAX_CONTINUED_JOBS = 20
+
+
+def resumable_job_key(team_id: int, job_id: str) -> str:
+    return f"posthog:data_warehouse:resumable_source:{team_id}:{job_id}"
+
+
+def _write_with_stale_replica_retry(client: redis.Redis, write: collections.abc.Callable[[], object]) -> None:
+    """Run a Redis write, retrying once if the connection now points at a demoted replica.
+
+    `get_client` caches one connection pool for the lifetime of the worker process. A Redis
+    failover can promote a different node to primary while this pool still holds a connection
+    to the now-demoted node, so every write on it fails with ``ReadOnlyError`` until the pool
+    is forced to reconnect. Disconnecting and retrying once means a passing failover costs at
+    most one failed write instead of every write for the rest of the worker's life.
+    """
+    try:
+        write()
+    except redis_exceptions.ReadOnlyError:
+        client.connection_pool.disconnect()
+        write()
+
+
+def clear_resumable_state_of_jobs(team_id: int, job_ids: collections.abc.Iterable[str]) -> None:
+    if not settings.DATA_WAREHOUSE_REDIS_HOST or not settings.DATA_WAREHOUSE_REDIS_PORT:
+        raise Exception("Missing env vars for dwh row tracking: DATA_WAREHOUSE_REDIS_HOST or DATA_WAREHOUSE_REDIS_PORT")
+    redis_client = get_client(f"redis://{settings.DATA_WAREHOUSE_REDIS_HOST}:{settings.DATA_WAREHOUSE_REDIS_PORT}/")
+    bases = {resumable_job_key(team_id, job_id) for job_id in job_ids}
+    if not bases:
+        return
+    keys: list[str | bytes] = list(bases)
+    for key in redis_client.scan_iter(match=f"{resumable_job_key(team_id, '')}*", count=1000):
+        name = key.decode() if isinstance(key, bytes) else key
+        if ":".join(name.split(":", 5)[:5]) in bases:
+            keys.append(key)
+    _write_with_stale_replica_retry(redis_client, lambda: redis_client.delete(*keys))
+
 
 class _WriteFence:
     """Stops the writes of a source that the pipeline abandoned.
@@ -130,7 +169,7 @@ class ResumableSourceManager(Generic[ResumableData]):
         yield redis
 
     def _job_key(self, job_id: str) -> str:
-        return f"posthog:data_warehouse:resumable_source:{self._inputs.team_id}:{job_id}"
+        return resumable_job_key(self._inputs.team_id, job_id)
 
     @property
     def _key(self) -> str:
@@ -165,21 +204,6 @@ class ResumableSourceManager(Generic[ResumableData]):
         if unknown:
             self._logger.debug(f"Dropping unknown resumable state fields. key={self._key}, fields={unknown}")
         return self._data_class(**{name: value for name, value in parsed_data.items() if name in known})
-
-    def _write_with_stale_replica_retry(self, client: redis.Redis, write: collections.abc.Callable[[], None]) -> None:
-        """Run a Redis write, retrying once if the connection now points at a demoted replica.
-
-        `get_client` caches one connection pool for the lifetime of the worker process. A Redis
-        failover can promote a different node to primary while this pool still holds a connection
-        to the now-demoted node, so every write on it fails with ``ReadOnlyError`` until the pool
-        is forced to reconnect. Disconnecting and retrying once means a passing failover costs at
-        most one failed write instead of every write for the rest of the worker's life.
-        """
-        try:
-            write()
-        except redis_exceptions.ReadOnlyError:
-            client.connection_pool.disconnect()
-            write()
 
     def save_state(self, data: ResumableData) -> None:
         """Save `data` as the cursor to resume from once every row it covers is written.
@@ -223,7 +247,7 @@ class ResumableSourceManager(Generic[ResumableData]):
         with self._write_fence.writing(), self._get_redis() as redis_client:
             for key, json_data in list(self._staged.items()):
                 self._logger.debug(f"Saving resumable source state. key={key}")
-                self._write_with_stale_replica_retry(
+                _write_with_stale_replica_retry(
                     redis_client,
                     functools.partial(redis_client.set, key, json_data, ex=RESUMABLE_STATE_TTL_SECONDS),
                 )
@@ -267,7 +291,7 @@ class ResumableSourceManager(Generic[ResumableData]):
         self._staged.pop(self._key, None)
         with self._write_fence.writing(), self._get_redis() as redis_client:
             self._logger.debug(f"Clearing resumable source state. key={self._key}")
-            self._write_with_stale_replica_retry(redis_client, lambda: redis_client.delete(self._key))
+            _write_with_stale_replica_retry(redis_client, lambda: redis_client.delete(self._key))
 
     def clear_job_state(self) -> None:
         """Drop the resume state of this job in every namespace, so the next read starts from the first row."""
@@ -277,7 +301,7 @@ class ResumableSourceManager(Generic[ResumableData]):
         with self._write_fence.writing(), self._get_redis() as redis_client:
             keys = [base, *redis_client.scan_iter(match=f"{base}:*")]
             self._logger.debug(f"Clearing the resumable source state of the job. key={base}, keys={len(keys)}")
-            self._write_with_stale_replica_retry(redis_client, lambda: redis_client.delete(*keys))
+            _write_with_stale_replica_retry(redis_client, lambda: redis_client.delete(*keys))
 
     def continue_from_job(self, job_id: str) -> bool:
         """Copy the resume state that `job_id` committed to this job, and return whether `job_id` had any.
@@ -302,7 +326,7 @@ class ResumableSourceManager(Generic[ResumableData]):
                 if not data:
                     continue
                 target_key = target_base + source_key.removeprefix(source_base)
-                self._write_with_stale_replica_retry(
+                _write_with_stale_replica_retry(
                     redis_client,
                     functools.partial(redis_client.set, target_key, data, ex=RESUMABLE_STATE_TTL_SECONDS, nx=True),
                 )

@@ -1,4 +1,4 @@
-import { BindLogic, useActions, useValues } from 'kea'
+import { BindLogic, useActions, useAsyncActions, useValues } from 'kea'
 import { combineUrl, router } from 'kea-router'
 import { useEffect, useState } from 'react'
 
@@ -72,6 +72,7 @@ import type {
 
 import { addTableLogic } from './addTableLogic'
 import { AddTableModal } from './AddTableModal'
+import { BackfillHistoryMenuItem } from './BackfillHistoryMenuItem'
 import { DirectQuerySchemasTab } from './DirectQuerySchemasTab'
 import { replaceFileDisabledReason, replaceFileLogic, replaceFileTarget } from './replaceFileLogic'
 import { ReplaceFileModal } from './ReplaceFileModal'
@@ -558,6 +559,7 @@ function ManagedSchemaTable({
 }: ManagedSchemaTableProps): JSX.Element {
     const { schemaReloadingById } = useValues(sourceManagementLogic)
     const { inProgressRowsBySchema } = useValues(sourceSettingsLogic)
+    const { backfillSchemaHistory } = useAsyncActions(sourceSettingsLogic)
     const { setSelectedSchemas } = useActions(sourceSettingsLogic)
     const [initialLoad, setInitialLoad] = useState(true)
 
@@ -965,6 +967,7 @@ function ManagedSchemaTable({
                                     schema={schema}
                                     reloadSchema={reloadSchema}
                                     resyncSchema={resyncSchema}
+                                    backfillSchemaHistory={backfillSchemaHistory}
                                     cancelSchema={cancelSchema}
                                     deleteTable={deleteTable}
                                     onOpenAccessControl={openAccessControl}
@@ -1175,6 +1178,7 @@ export function SchemaRowMore({
     schema,
     reloadSchema,
     resyncSchema,
+    backfillSchemaHistory,
     cancelSchema,
     deleteTable,
     onOpenAccessControl,
@@ -1184,6 +1188,7 @@ export function SchemaRowMore({
     schema: ExternalDataSourceSchema
     reloadSchema: (schema: ExternalDataSourceSchema) => void
     resyncSchema: (schema: ExternalDataSourceSchema) => void
+    backfillSchemaHistory?: (schema: ExternalDataSourceSchema) => Promise<void> | void
     cancelSchema: (schema: ExternalDataSourceSchema) => void
     deleteTable: (schema: ExternalDataSourceSchema) => void
     onOpenAccessControl?: (schema: ExternalDataSourceSchema) => void
@@ -1298,6 +1303,7 @@ export function SchemaRowMore({
                             </LemonButton>
                         </Tooltip>
                     )}
+                    <BackfillHistoryMenuItem schema={schema} backfillSchemaHistory={backfillSchemaHistory} />
                     {(schema.incremental || schema.sync_type === 'webhook') && (
                         <Tooltip title="Completely resync data by deleting the existing table and re-importing. Only recommended if there is an issue with data quality in previously imported data.">
                             <LemonButton

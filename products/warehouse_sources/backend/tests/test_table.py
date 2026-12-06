@@ -39,6 +39,7 @@ from products.warehouse_sources.backend.models.table import (
     DataWarehouseTable,
     classify_warehouse_read_error,
     get_hogql_field_for_column,
+    history_coverage_query,
     is_expected_warehouse_read_error,
     run_chdb_query,
 )
@@ -798,6 +799,29 @@ class TestStructureAgainstTheEngine(ClickhouseTestMixin, BaseTest):
 
         # The row that carries the key reads it; the row that does not reads empty rather than failing.
         assert result == [(1, ""), (2, "5")]
+
+    def test_history_coverage_reads_each_groups_earliest_date_and_backfilled_rows(self) -> None:
+        data = "".join(
+            f"{row}\n"
+            for row in [
+                '{"app_id": "A1", "date": "2026-07-01", "_line": 1}',
+                '{"app_id": "A2", "date": "2026-05-01", "_line": 4}',
+                '{"app_id": "A1", "date": "2026-06-10", "_line": 2}',
+                '{"app_id": "A2", "date": "2026-05-03", "_line": 1}',
+                '{"app_id": "A1", "date": "2024-01-01", "_line": -1}',
+            ]
+        )
+        source = (
+            "format(JSONEachRow, "
+            f"{escape_param_clickhouse('app_id Nullable(String), date Nullable(Date), _line Nullable(Int64)')}, "
+            f"{escape_param_clickhouse(data)})"
+        )
+
+        result = sync_execute(
+            history_coverage_query(source, group_column="app_id", date_column="date", marker_column="_line")
+        )
+
+        assert result == [("A1", datetime.date(2024, 1, 1), 1), ("A2", datetime.date(2026, 5, 1), 0)]
 
 
 class TestSchemaInferenceMode(BaseTest):

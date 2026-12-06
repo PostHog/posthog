@@ -81,6 +81,7 @@ from products.warehouse_sources.backend.models.table import (
     SERIALIZED_FIELD_TO_CLICKHOUSE_MAPPING,
     DataWarehouseTable,
     DataWarehouseTableColumns,
+    HistoryCoverageRow,
     acreate_datawarehousetable,
     create_datawarehousetable,
 )
@@ -173,6 +174,7 @@ __all__ = [
     "self_managed_table_ref",
     "CDC_SNAPSHOT_LANE_KEY",
     "INCREMENTAL_HISTORY_KEY",
+    "HistoryCoverageRow",
     "validate_source_prefix",
     "validate_warehouse_table_url_pattern",
 ]

@@ -17,6 +17,7 @@ from posthog.models import Organization, Team
 
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.sync_lock import LOCK_TTL_SECONDS
 from products.warehouse_sources.backend.temporal.data_imports.workflow_activities.acquire_v3_lock import (
     CDC_NOTHING_TO_LOAD,
     AcquireV3LockActivityInputs,
@@ -350,7 +351,7 @@ class TestTakeOverStaleLock:
     @patch(f"{MODULE}.get_v3_pipeline_lock_holder", return_value=None)
     def test_retries_acquire_when_lock_vanished(self, _holder: MagicMock, mock_acquire: MagicMock) -> None:
         assert self._run() is True
-        mock_acquire.assert_called_once_with(TEAM_ID, str(SCHEMA_ID), WORKFLOW_RUN_ID)
+        mock_acquire.assert_called_once_with(TEAM_ID, str(SCHEMA_ID), WORKFLOW_RUN_ID, LOCK_TTL_SECONDS)
 
     @patch(f"{MODULE}.get_v3_pipeline_lock_meta", return_value=None)
     @patch(
