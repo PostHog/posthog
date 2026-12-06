@@ -1,10 +1,15 @@
 from dataclasses import replace
+from itertools import batched
 
 from django.db import transaction
 from django.utils import timezone
 
 from temporalio import activity
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Subject
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.replay_vision.backend.billing import observation_credits_for_model
 from products.replay_vision.backend.models.replay_observation import ObservationTrigger
 from products.replay_vision.backend.models.replay_scanner import (
@@ -75,13 +80,17 @@ def _notify_scanner_viewers(scanner: ReplayScanner, title: str, body: str) -> bo
                 ).exists()
                 if not has_object_rules:
                     return user_ids
-                return [
-                    user.id
-                    for user in User.objects.filter(id__in=user_ids)
-                    if UserAccessControl(user, scanner.team).check_access_level_for_object(
-                        scanner, required_level="viewer"
+                resource = resource_for_object(scanner, team=scanner.team)
+                viewers: list[int] = []
+                for audience in batched(user_ids, 100, strict=False):
+                    allowed = authorization.check(
+                        [
+                            CheckRequest(resource=resource, action=Action.VIEW, subject=Subject(user_id=uid))
+                            for uid in audience
+                        ]
                     )
-                ]
+                    viewers.extend(uid for uid, can_view in zip(audience, allowed, strict=True) if can_view)
+                return viewers
 
         create_notification(
             NotificationData(
