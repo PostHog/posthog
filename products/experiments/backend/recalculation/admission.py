@@ -51,8 +51,40 @@ _RATE_LIMITED_TRIGGERS = frozenset(
     {
         ExperimentMetricsRecalculation.Trigger.MANUAL,
         ExperimentMetricsRecalculation.Trigger.AGENT_MCP,
+        ExperimentMetricsRecalculation.Trigger.API,
+        ExperimentMetricsRecalculation.Trigger.API_RETRY,
     }
 )
+
+# Token-authenticated clients also wait after a failed run, so a loop on metrics that keep failing cannot rerun
+# their queries back to back. agent_mcp is included because the MCP user agent is client controlled. Web retries
+# after a failure stay immediate.
+_FAILED_RUN_RATE_LIMITED_TRIGGERS = frozenset(
+    {
+        ExperimentMetricsRecalculation.Trigger.AGENT_MCP,
+        ExperimentMetricsRecalculation.Trigger.API,
+        ExperimentMetricsRecalculation.Trigger.API_RETRY,
+    }
+)
+
+_API_RETRY_REQUEST_TRIGGERS = frozenset(
+    {
+        ExperimentMetricsRecalculation.Trigger.METRIC_CONFIG_CHANGE,
+        ExperimentMetricsRecalculation.Trigger.MANUAL_RETRY,
+        ExperimentMetricsRecalculation.Trigger.HEAL_LATEST_RUN,
+    }
+)
+
+
+def api_client_trigger(requested_trigger: str) -> str:
+    """The trigger recorded for a request that does not use a web session.
+
+    A window-reusing request keeps its reuse as api_retry; every other request is recorded as api.
+    """
+    if requested_trigger in _API_RETRY_REQUEST_TRIGGERS:
+        return ExperimentMetricsRecalculation.Trigger.API_RETRY
+    return ExperimentMetricsRecalculation.Trigger.API
+
 
 # A run scans every event from the start date to now, so the oldest experiments make the most expensive
 # ClickHouse queries. request_recalculation records them as rejected runs and starts no workflow.
@@ -365,7 +397,10 @@ def _request_recalculation(
             latest = runs.terminal_recalculations(experiment).order_by("-created_at").first()
             if (
                 latest is not None
-                and latest.status == ExperimentMetricsRecalculation.Status.COMPLETED
+                and (
+                    latest.status == ExperimentMetricsRecalculation.Status.COMPLETED
+                    or trigger in _FAILED_RUN_RATE_LIMITED_TRIGGERS
+                )
                 and latest.trigger != ExperimentMetricsRecalculation.Trigger.TIMESERIES_SYNC
                 and latest.completed_at is not None
                 and latest.completed_at >= timezone.now() - MIN_USER_RECALCULATION_INTERVAL
