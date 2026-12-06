@@ -1,5 +1,6 @@
 import {
     KAFKA_APP_METRICS_2,
+    KAFKA_INGESTION_WARNINGS,
     KAFKA_METRICS_CLICKHOUSE,
     KAFKA_METRICS_INGESTION,
     KAFKA_METRICS_INGESTION_DLQ,
@@ -13,6 +14,8 @@ export type MetricsIngestionOutputsConfig = {
     METRICS_INGESTION_OUTPUT_APP_METRICS_PRODUCER: MetricsProducerName
     METRICS_INGESTION_OUTPUT_METRICS_PRODUCER: MetricsProducerName
     METRICS_INGESTION_OUTPUT_DLQ_PRODUCER: MetricsProducerName
+    METRICS_INGESTION_OUTPUT_INGESTION_WARNINGS_TOPIC: string
+    METRICS_INGESTION_OUTPUT_INGESTION_WARNINGS_PRODUCER: MetricsProducerName
 }
 
 export function getDefaultMetricsIngestionOutputsConfig(): MetricsIngestionOutputsConfig {
@@ -21,6 +24,8 @@ export function getDefaultMetricsIngestionOutputsConfig(): MetricsIngestionOutpu
         METRICS_INGESTION_OUTPUT_APP_METRICS_PRODUCER: WARPSTREAM_INGESTION_PRODUCER,
         METRICS_INGESTION_OUTPUT_METRICS_PRODUCER: WARPSTREAM_METRICS_PRODUCER,
         METRICS_INGESTION_OUTPUT_DLQ_PRODUCER: WARPSTREAM_METRICS_PRODUCER,
+        METRICS_INGESTION_OUTPUT_INGESTION_WARNINGS_TOPIC: KAFKA_INGESTION_WARNINGS,
+        METRICS_INGESTION_OUTPUT_INGESTION_WARNINGS_PRODUCER: WARPSTREAM_INGESTION_PRODUCER,
     }
 }
 
@@ -42,6 +47,7 @@ export type MetricsIngestionConsumerConfig = {
     METRICS_LIMITER_TEAM_REFILL_RATE_KB_PER_SECOND: string
     METRICS_LIMITER_FAIL_OPEN: boolean
     METRICS_AGGREGATION_ENABLED_TEAMS: string
+    METRICS_LABEL_WARNINGS_ENABLED_TEAMS: string
     REDIS_URL: string
     REDIS_POOL_MIN_SIZE: number
     REDIS_POOL_MAX_SIZE: number
@@ -68,6 +74,7 @@ export function getDefaultMetricsIngestionConsumerConfig(): MetricsIngestionCons
         // When Redis is unavailable, allow every message instead of failing the batch.
         METRICS_LIMITER_FAIL_OPEN: false,
         METRICS_AGGREGATION_ENABLED_TEAMS: isProdEnv() ? '' : '*',
+        METRICS_LABEL_WARNINGS_ENABLED_TEAMS: isProdEnv() ? '' : '*',
         // Overlapping fields with CommonConfig, included for standalone usage
         // ok to connect to localhost over plaintext
         // nosemgrep: trailofbits.generic.redis-unencrypted-transport.redis-unencrypted-transport

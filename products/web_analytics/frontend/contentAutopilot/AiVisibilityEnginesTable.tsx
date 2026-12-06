@@ -21,6 +21,7 @@ import {
 
 import type { AEOEngineSettingApi, CheckFrequencyEnumApi } from 'products/web_analytics/frontend/generated/api.schemas'
 
+import { ContentAutopilotEngineLabel } from './ContentAutopilotEngineLabel'
 import { engineLabel } from './utils'
 
 export const AiVisibilityEnginesTable = ({
@@ -72,7 +73,7 @@ export const AiVisibilityEnginesTable = ({
                           <TableCell>
                               <div className="flex flex-col">
                                   <Text size="xs" render={<span className="font-semibold" />}>
-                                      {engineLabel(setting.engine)}
+                                      <ContentAutopilotEngineLabel engine={setting.engine} />
                                   </Text>
                                   {setting.mode === 'no_search' ? (
                                       <Text size="xs" variant="muted" render={<span />}>

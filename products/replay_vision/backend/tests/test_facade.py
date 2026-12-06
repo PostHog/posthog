@@ -17,12 +17,11 @@ from posthog.models.user import User
 from products.access_control.backend.models.access_control import AccessControl
 from products.experiments.backend.facade.testing import hide_experiment_from_access_filter
 from products.replay_vision.backend.facade.api import (
-    ObservationRequestRejected,
-    WorkflowInlineScan,
     fetch_page_session_observations,
     parse_workflow_scan_setup,
     start_workflow_observation_request,
 )
+from products.replay_vision.backend.facade.contracts import ObservationRequestRejected, WorkflowInlineScan
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -107,7 +106,7 @@ class TestFetchPageSessionObservations(APIBaseTest):
 class TestStartWorkflowObservationRequest(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
-        for target in ("api.trigger.async_to_sync", "api.trigger.sync_connect"):
+        for target in ("scan_trigger.async_to_sync", "scan_trigger.sync_connect"):
             patcher = patch(f"products.replay_vision.backend.{target}")
             self.addCleanup(patcher.stop)
             patcher.start()

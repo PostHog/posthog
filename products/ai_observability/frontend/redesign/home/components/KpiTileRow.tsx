@@ -30,7 +30,7 @@ export function KpiTileRow({
         return (
             <TileGrid>
                 {Array.from({ length: LOADING_TILE_COUNT }, (_, index) => (
-                    <KpiTile key={index} tile={null} />
+                    <KpiTile key={index} tile={null} lastBucketPartial={false} />
                 ))}
             </TileGrid>
         )
@@ -45,6 +45,7 @@ export function KpiTileRow({
                     key={tile.key}
                     tile={tile}
                     to={links[tile.key]}
+                    lastBucketPartial={metrics.lastBucketPartial}
                     chartOpen={tile.key === openChartKey}
                     onToggleChart={() => onToggleChart(tile.key)}
                 />

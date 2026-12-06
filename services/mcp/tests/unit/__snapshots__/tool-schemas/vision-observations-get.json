@@ -17,6 +17,14 @@
             "description": "Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.",
             "type": "string"
         },
+        "highlight_category": {
+            "description": "Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`.",
+            "type": "string"
+        },
+        "highlight_group": {
+            "description": "Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.",
+            "type": "string"
+        },
         "id": {
             "description": "A UUID string identifying this replay observation.",
             "type": "string"
@@ -71,14 +79,6 @@
         },
         "verdict": {
             "description": "Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).",
-            "type": "string"
-        },
-        "watch_category": {
-            "description": "Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.",
-            "type": "string"
-        },
-        "watch_group": {
-            "description": "Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.",
             "type": "string"
         }
     },

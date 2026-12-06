@@ -1,4 +1,4 @@
-import { BindLogic, useActions, useValues } from 'kea'
+import { BindLogic, useActions, useValues, useMountedLogic } from 'kea'
 import { router } from 'kea-router'
 import React, { Suspense } from 'react'
 
@@ -52,6 +52,7 @@ import { Intro } from './Intro'
 import { mainFocusUrl } from './mainFocusUrl'
 import { MaxLogicProps, maxLogic } from './maxLogic'
 import { MaxThreadLogicProps, maxThreadLogic } from './maxThreadLogic'
+import { phaiAiComposerSeedLogic } from './phaiAiComposerSeedLogic'
 import { SandboxComposerSurfaces, Thread } from './Thread'
 
 const ReportAiPanel = lazyWithRetry(() =>
@@ -114,6 +115,7 @@ export function Max({ tabId }: MaxProps): JSX.Element {
     const { todayRailEnabled } = useValues(todayShellLogic)
     const { conversationId: tabConversationId } = useValues(maxLogic({ panelId: tabId }))
     const { conversationId: sidepanelConversationId } = useValues(maxLogic({ panelId: SIDE_PANEL_PANEL_ID }))
+    useMountedLogic(phaiAiComposerSeedLogic({ tabId }))
     if (!taskId && sidePanelOpen && selectedTab === SidePanelTab.Max && sidepanelConversationId === tabConversationId) {
         if (todayRailEnabled) {
             return (

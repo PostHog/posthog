@@ -1,10 +1,10 @@
-import clsx from 'clsx'
 import { useCallback, useMemo } from 'react'
 
 import { DefaultTooltip, Sparkline as QuillSparklineChart, useChartTheme } from '@posthog/quill-charts'
 import type { Series, TooltipContext, ValueDomain } from '@posthog/quill-charts'
 
 import { getColorVar } from 'lib/colors'
+import { cn } from 'lib/utils/css-classes'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 
 import { LemonSkeleton } from '../lemon-ui/LemonSkeleton'
@@ -88,7 +88,7 @@ function normalizeSparklineData(
 
 /** Width scales with the number of buckets so short sparklines don't stretch their bars. */
 function sparklineClassName(dataPointCount: number, className?: string): string {
-    return clsx(
+    return cn(
         'relative',
         dataPointCount > 16 ? 'w-64' : dataPointCount > 8 ? 'w-48' : dataPointCount > 4 ? 'w-32' : 'w-24',
         className

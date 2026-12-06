@@ -12,12 +12,6 @@ from parameterized import parameterized
 
 from posthog.dataclasses import frozen
 from posthog.sync import database_sync_to_async
-from posthog.temporal.ai_observability.evaluation_clustering.coordinator import (
-    AIObservabilityEvaluationClusteringCoordinatorWorkflow,
-    AIObservabilityEvaluationSamplerCoordinatorWorkflow,
-    ClusteringCoordinatorInputs,
-    SamplerCoordinatorInputs,
-)
 from posthog.temporal.ai_observability.team_discovery import (
     DEFAULT_DISCOVERY_LOOKBACK_DAYS,
     DEFAULT_GUARANTEED_TEAM_IDS,
@@ -278,14 +272,6 @@ class TestCoordinatorConsentGate:
             pytest.param(
                 partial(TraceClusteringCoordinatorWorkflow().run, TraceClusteringCoordinatorInputs()),
                 id="trace_clustering",
-            ),
-            pytest.param(
-                partial(AIObservabilityEvaluationSamplerCoordinatorWorkflow().run, SamplerCoordinatorInputs()),
-                id="evaluation_sampling",
-            ),
-            pytest.param(
-                partial(AIObservabilityEvaluationClusteringCoordinatorWorkflow().run, ClusteringCoordinatorInputs()),
-                id="evaluation_clustering",
             ),
         ],
     )

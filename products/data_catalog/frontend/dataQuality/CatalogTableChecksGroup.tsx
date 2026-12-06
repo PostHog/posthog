@@ -5,7 +5,10 @@ import { Button, cn } from '@posthog/quill'
 
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
-import { dataQualityOverviewLogic } from 'products/data_quality/frontend/overview/dataQualityOverviewLogic'
+import {
+    dataQualityOverviewLogic,
+    subjectDisclosureId,
+} from 'products/data_quality/frontend/overview/dataQualityOverviewLogic'
 import { QuillSubjectRunBanners } from 'products/data_quality/frontend/overview/QuillSubjectRunBanners'
 
 import { ChecksSubject } from '../catalogTableRows'
@@ -56,6 +59,7 @@ export function CatalogTableChecksGroup({
             <div className="flex flex-wrap items-center gap-2 p-2">
                 {collapsible && (
                     <Button
+                        id={row.checkGroup ? subjectDisclosureId(row.checkGroup.subjectKey) : undefined}
                         size="icon"
                         aria-expanded={expanded}
                         aria-controls={checksRegionId(row)}

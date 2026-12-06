@@ -32,7 +32,11 @@ pub struct EncryptedFields {
 impl EncryptedFields {
     pub fn new(salt_keys: &str) -> anyhow::Result<Self> {
         let mut fernets = Vec::new();
-        for key in salt_keys.split(',').filter(|k| !k.is_empty()) {
+        for key in salt_keys
+            .split(',')
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+        {
             let fernet = Fernet::new(&URL_SAFE.encode(key.as_bytes())).ok_or_else(|| {
                 anyhow::anyhow!("ENCRYPTION_SALT_KEYS holds a key that is not 32 bytes")
             })?;
@@ -145,7 +149,7 @@ async fn fetch_functions(
     let rows = sqlx::query(
         "SELECT id::text AS id, team_id::int4 AS team_id, name::text AS name, type::text AS type, \
          execution_order::int4 AS execution_order, created_at::text AS created_at, \
-         bytecode::text AS bytecode, inputs::text AS inputs, encrypted_inputs::text AS encrypted_inputs \
+         bytecode::text AS bytecode, inputs::text AS inputs, encrypted_inputs::text AS encrypted_inputs, filters::text AS filters \
          FROM posthog_hogfunction WHERE id = ANY($1) AND deleted = FALSE",
     )
     .bind(&uuids)
@@ -178,6 +182,7 @@ async fn fetch_functions(
             bytecode: parse(row.try_get("bytecode")?),
             inputs: parse(row.try_get("inputs")?),
             encrypted_inputs: decrypt_encrypted_inputs(encrypted.as_deref(), fields),
+            filters: parse(row.try_get("filters")?),
         });
         out.insert(function.id.clone(), Some(Arc::new(function)));
     }
@@ -350,6 +355,12 @@ mod tests {
         let token = rotated.encrypt(plain).unwrap();
         assert_eq!(
             text(decrypt_encrypted_inputs(Some(&token), &fields)),
+            expected
+        );
+
+        let padded = EncryptedFields::new(&format!(" {} , {KEY} ,", "1".repeat(32))).unwrap();
+        assert_eq!(
+            text(decrypt_encrypted_inputs(Some(NODE_TOKEN), &padded)),
             expected
         );
 

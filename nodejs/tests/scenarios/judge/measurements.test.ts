@@ -2,7 +2,8 @@ import http from 'http'
 import { AddressInfo } from 'net'
 import { Registry, collectDefaultMetrics } from 'prom-client'
 
-import type { RoleTermination } from '../environment/supervisor'
+import type { RoleExit, RoleTermination } from '../environment/supervisor'
+import type { VacuumRead } from '../probe/vacuum-probe'
 import type { WriterSample } from '../probe/writer-probe'
 import type { TruthRecord } from '../provider-edge'
 import type { ValveTimelineEntry } from '../valves/valves'
@@ -136,6 +137,25 @@ const probedQueue = (lag: (second: number) => Read, step = 5): QueueSample[] =>
               : [{ at: atS(second), running: 1, inserted: (second + 5) / 2, ...read }]
     })
 
+const vacuumAt = (second: number, deadTuples: number): VacuumRead => ({
+    at: atS(second),
+    liveTuples: 0,
+    deadTuples,
+    autovacuums: 0,
+    vacuums: 0,
+    lastAutovacuumAt: null,
+    vacuumingSince: null,
+    untrackedWorkers: 0,
+    heapBytes: 0,
+    toastBytes: 0,
+    indexBytes: {},
+    oldestXminAge: null,
+    idleInTransactionSeconds: null,
+    indexReads: {},
+})
+
+const DEAD_TUPLES_PEAK = [{ name: 'step_dead_tuples_peak', params: {} }]
+
 const between = (fromS: number, toS: number) => (second: number) => second >= fromS && second <= toS
 
 describe('measurements', () => {
@@ -194,6 +214,73 @@ describe('measurements', () => {
     ])('keeps the largest resident set of each role across its replicas over %s', (_story, samples) => {
         expect(measure([{ name: 'role_rss_max_bytes', params: {} }], evidence({ samples }))).toEqual([
             { name: 'role_rss_max_bytes', key: ROLE, value: 900, unit: 'bytes' },
+        ])
+    })
+
+    it('counts the restarts of each sampled role, its liveness kills and valve kills alike', () => {
+        const exit = (role: RoleExit['role'], byLiveness?: true): RoleExit => ({
+            role,
+            replica: 0,
+            at: new Date(FROM).toISOString(),
+            code: null,
+            signal: 'SIGKILL',
+            byValve: !byLiveness,
+            ...(byLiveness && { byLiveness }),
+        })
+        const samples = [sample(0, -60, 1), { ...sample(0, -60, 1), role: 'cdp-processed-events' }]
+
+        expect(
+            measure(
+                [{ name: 'role_restarts', params: {} }],
+                evidence({
+                    samples,
+                    exits: [exit('cdp-processed-events', true), exit('cdp-processed-events', true), exit(ROLE)],
+                })
+            )
+        ).toEqual([
+            { name: 'role_restarts', key: ROLE, value: 1, unit: 'restarts' },
+            { name: 'role_restarts', key: 'cdp-processed-events', value: 2, unit: 'restarts' },
+        ])
+    })
+
+    it.each<[string, MeasureEvidence['reads'], object]>([
+        [
+            'counts only the bytes read during the drive',
+            [
+                { at: FROM - 5000, bytes: 100 },
+                { at: FROM, bytes: 400 },
+                { at: FROM + 30_000, bytes: 900 },
+                { at: FROM + 60_000, bytes: 1400 },
+                { at: FROM + 65_000, bytes: 9000 },
+            ],
+            { value: 1000 },
+        ],
+        [
+            'counts the reads between the samples on either side of the drive',
+            [
+                { at: FROM - 3000, bytes: 100 },
+                { at: FROM + 2000, bytes: 5100 },
+                { at: FROM + 30_000, bytes: 5600 },
+                { at: FROM + 62_000, bytes: 6100 },
+            ],
+            { value: 6000 },
+        ],
+        [
+            'reports no value when no sample came after the drive',
+            [
+                { at: FROM - 3000, bytes: 100 },
+                { at: FROM + 30_000, bytes: 5600 },
+            ],
+            { value: null, censored: true, unmeasured: expect.stringContaining('read proxy') },
+        ],
+        [
+            'reports no value when the events consumer read past the edge',
+            undefined,
+            { value: null, censored: true, unmeasured: expect.stringContaining('read proxy') },
+        ],
+    ])('pg_read_bytes %s', (_story, reads, measured) => {
+        expect(measure([{ name: 'pg_read_bytes', params: {} }], evidence({ reads }))).toEqual([
+            { name: 'pg_read_bytes', unit: 'bytes', ...measured },
         ])
     })
 
@@ -337,6 +424,103 @@ describe('measurements', () => {
             { name: 'delivery_latency_ms', key: 'p95', value: 1900, unit: 'ms' },
             { name: 'delivery_latency_ms', key: 'max', value: 2000, unit: 'ms' },
         ])
+    })
+
+    const throttledAt = (seq: number, unitId: string, atMs: number): TruthRecord => ({
+        ...record(seq, unitId, atMs, 429),
+        detail: { errorType: 'TooManyRequestsException' },
+    })
+    const THROTTLED_REQUESTS = [{ name: 'ses_throttled_requests', params: {} }]
+
+    it.each<[string, JournalEntry[], TruthRecord[], Partial<MeasureEvidence>, Omit<Measurement, 'name'>[]]>([
+        [
+            'counts each throttle of an accepted delivery, and none of a refused one or of an earlier run',
+            [
+                offered('run-a-1', 0),
+                offered('run-a-2', 0),
+                offered('run-a-3', 0),
+                { ...offered('run-a-refused', 0), answer: { accepted: false as const, status: 503 } },
+            ],
+            [
+                throttledAt(1, 'run-a-1', 0),
+                throttledAt(2, 'run-a-2', 500),
+                record(3, 'run-a-1', 600, 503),
+                throttledAt(4, 'run-a-1', 1000),
+                record(5, 'run-a-2', 1500),
+                record(6, 'run-a-3', 100),
+                record(7, 'run-a-1', 3000),
+                throttledAt(8, 'run-a-refused', 0),
+                throttledAt(9, 'run-earlier-1', 0),
+            ],
+            {},
+            [
+                { key: 'total', value: 3, unit: 'requests' },
+                { key: 'deliveries', value: 2, unit: 'requests' },
+                { key: 'max_per_delivery', value: 2, unit: 'requests' },
+            ],
+        ],
+        [
+            'counts a throttle after SES accepted the delivery',
+            [offered('run-a-1', 0)],
+            [record(1, 'run-a-1', 0), throttledAt(2, 'run-a-1', 500)],
+            {},
+            [
+                { key: 'total', value: 1, unit: 'requests' },
+                { key: 'deliveries', value: 1, unit: 'requests' },
+                { key: 'max_per_delivery', value: 1, unit: 'requests' },
+            ],
+        ],
+        [
+            'counts a delivery SES throttled and never accepted, and marks every row incomplete when the run did not converge',
+            [offered('run-a-1', 0)],
+            [throttledAt(1, 'run-a-1', 0)],
+            { converged: false },
+            [
+                { key: 'total', value: 1, unit: 'requests', incomplete: true },
+                { key: 'deliveries', value: 1, unit: 'requests', incomplete: true },
+                { key: 'max_per_delivery', value: 1, unit: 'requests', incomplete: true },
+            ],
+        ],
+        [
+            'marks every row incomplete when the run converged but the truth never settled',
+            [offered('run-a-1', 0)],
+            [throttledAt(1, 'run-a-1', 0), record(2, 'run-a-1', 100)],
+            { unsettled: 'a send arrived during the last truth read' },
+            [
+                { key: 'total', value: 1, unit: 'requests', incomplete: true },
+                { key: 'deliveries', value: 1, unit: 'requests', incomplete: true },
+                { key: 'max_per_delivery', value: 1, unit: 'requests', incomplete: true },
+            ],
+        ],
+        [
+            'reports no throttled requests when SES throttled nothing',
+            [offered('run-a-1', 0)],
+            [record(1, 'run-a-1', 100)],
+            {},
+            [
+                { key: 'total', value: 0, unit: 'requests' },
+                { key: 'deliveries', value: 0, unit: 'requests' },
+                { key: 'max_per_delivery', value: 0, unit: 'requests' },
+            ],
+        ],
+        [
+            'leaves it unmeasured when the truth could not be read',
+            [offered('run-a-1', 0)],
+            [throttledAt(1, 'run-a-1', 0)],
+            { unread: 'the edge did not answer' },
+            [
+                {
+                    value: null,
+                    unit: 'requests',
+                    censored: true,
+                    unmeasured: 'the truth could not be read (the edge did not answer)',
+                },
+            ],
+        ],
+    ])('ses_throttled_requests %s', (_, journal, truth, partial, expected) => {
+        expect(
+            measure(THROTTLED_REQUESTS, evidence({ journal, truth, ...partial })).map(({ name, ...rest }) => rest)
+        ).toEqual(expected)
     })
 
     it('samples the process metrics a role serves at start and at stop', async () => {
@@ -1536,6 +1720,70 @@ describe('measurements', () => {
             { name: 'step_writer_active_waits', key: '1x', unit: 'backends', value: 0, incomplete: true },
             { name: 'step_writer_active_waits', ...unread },
             { name: 'step_writer_active_waits', ...unlanded },
+        ])
+    })
+
+    it("reads each step's dead tuples at their highest read, from the step's start up to its end, and a halted step up to the halt", () => {
+        const recorded = evidence({
+            vacuum: [
+                vacuumAt(0, 300),
+                vacuumAt(30, 400),
+                vacuumAt(30, 450),
+                vacuumAt(59.999, 200),
+                vacuumAt(60, 900),
+                vacuumAt(119, 100),
+                vacuumAt(120, 700),
+                vacuumAt(150, 5000),
+            ],
+            drive: { startedAt: atS(0), endedAt: atS(150) },
+            steps: [
+                { scale: 1, fromMs: 0, toMs: 60_000 },
+                { scale: 10, fromMs: 60_000, toMs: 120_000 },
+                { scale: 100, fromMs: 120_000, toMs: 180_000 },
+            ],
+        })
+
+        expect(measure(DEAD_TUPLES_PEAK, recorded)).toEqual([
+            { name: 'step_dead_tuples_peak', key: '1x', unit: 'tuples', value: 450 },
+            { name: 'step_dead_tuples_peak', key: '10x', unit: 'tuples', value: 900 },
+            { name: 'step_dead_tuples_peak', key: '100x', unit: 'tuples', value: 700 },
+        ])
+    })
+
+    it("calls a step's dead tuples incomplete when some reads in it failed, and unmeasured when every one failed or none landed", () => {
+        const recorded = evidence({
+            vacuum: [
+                vacuumAt(10, 300),
+                { at: atS(20), error: 'timeout' },
+                { at: atS(70), error: 'timeout' },
+                { at: atS(80), error: 'connection refused' },
+            ],
+            drive: { startedAt: atS(0), endedAt: atS(180) },
+            steps: [
+                { scale: 1, fromMs: 0, toMs: 60_000 },
+                { scale: 10, fromMs: 60_000, toMs: 120_000 },
+                { scale: 100, fromMs: 120_000, toMs: 180_000 },
+            ],
+        })
+
+        expect(measure(DEAD_TUPLES_PEAK, recorded)).toEqual([
+            { name: 'step_dead_tuples_peak', key: '1x', unit: 'tuples', value: 300, incomplete: true },
+            {
+                name: 'step_dead_tuples_peak',
+                key: '10x',
+                unit: 'tuples',
+                value: null,
+                censored: true,
+                unmeasured: 'every vacuum read in the step failed: timeout',
+            },
+            {
+                name: 'step_dead_tuples_peak',
+                key: '100x',
+                unit: 'tuples',
+                value: null,
+                censored: true,
+                unmeasured: 'no vacuum read landed in the step',
+            },
         ])
     })
 

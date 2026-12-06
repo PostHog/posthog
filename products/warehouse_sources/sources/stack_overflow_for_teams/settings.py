@@ -24,7 +24,7 @@ class StackOverflowForTeamsEndpointConfig:
     should_sync_default: bool = True
     page_size: int = PAGE_SIZE
     fanout: DependentEndpointConfig | None = None
-    # The comments and subject-matter-experts endpoints take no paging params and return their
+    # The comments, subject-matter-experts and tag-watchers endpoints take no paging params and return their
     # whole result in one body: a bare array, or a single object.
     single_page: bool = False
     # No v3 list endpoint has a confirmed server-side timestamp filter (see INCREMENTAL_FIELDS
@@ -156,6 +156,71 @@ STACK_OVERFLOW_FOR_TEAMS_ENDPOINTS: dict[str, StackOverflowForTeamsEndpointConfi
                 {"status_code": 404, "action": "ignore"},
                 {"status_code": 422, "action": "ignore"},
             ],
+        ),
+    ),
+    "UserGroups": StackOverflowForTeamsEndpointConfig(
+        name="UserGroups",
+        path="/user-groups",
+        # UserGroupsSortParameter offers only "name" and "size", and user groups carry no
+        # creation date. Each row embeds its members as `users`.
+        sort="name",
+        order="asc",
+        partition_key=None,
+    ),
+    "ArticleComments": StackOverflowForTeamsEndpointConfig(
+        name="ArticleComments",
+        path="/articles/{articleId}/comments",
+        sort=None,
+        order=None,
+        primary_keys=["id", "articleId"],
+        single_page=True,
+        fanout=DependentEndpointConfig(
+            parent_name="Articles",
+            resolve_param="articleId",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "articleId"},
+            parent_params={"sort": "creation", "order": "asc"},
+            child_response_actions=[{"status_code": 404, "action": "ignore"}],
+        ),
+    ),
+    "TagWatchers": StackOverflowForTeamsEndpointConfig(
+        name="TagWatchers",
+        path="/tags/{tagId}/tag-watchers",
+        sort=None,
+        order=None,
+        partition_key=None,
+        # One row per user watching a tag.
+        primary_keys=["tagId", "id"],
+        single_page=True,
+        fanout=DependentEndpointConfig(
+            parent_name="Tags",
+            resolve_param="tagId",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "tagId"},
+            parent_params={"sort": "creationDate", "order": "asc"},
+            child_response_actions=[{"status_code": 404, "action": "ignore"}],
+        ),
+    ),
+    "LinkedQuestions": StackOverflowForTeamsEndpointConfig(
+        name="LinkedQuestions",
+        path="/questions/{questionId}/linked",
+        sort="creation",
+        order="asc",
+        # `id` is the linked question, `questionId` the question that links to it.
+        primary_keys=["id", "questionId"],
+        # Questions carry no count of their links, so this sends one request for every question.
+        should_sync_default=False,
+        fanout=DependentEndpointConfig(
+            parent_name="Questions",
+            resolve_param="questionId",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "questionId"},
+            parent_params={"sort": "creation", "order": "asc"},
+            child_params={"sort": "creation", "order": "asc"},
+            child_response_actions=[{"status_code": 404, "action": "ignore"}],
         ),
     ),
 }

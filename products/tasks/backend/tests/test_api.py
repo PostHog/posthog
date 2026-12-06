@@ -24,6 +24,7 @@ from django.utils import timezone as django_timezone
 from django.utils.html import escape
 
 import jwt
+import responses
 import posthoganalytics
 from parameterized import parameterized
 from prometheus_client import REGISTRY
@@ -32,6 +33,7 @@ from rest_framework.exceptions import APIException
 from rest_framework.response import Response
 from rest_framework.test import APIClient
 from rest_framework.views import APIView
+from structlog.testing import capture_logs
 from temporalio.service import RPCError, RPCStatusCode
 
 from posthog.clickhouse.query_tagging import get_query_tags
@@ -100,6 +102,8 @@ from products.tasks.backend.logic.services.connection_token import (
     get_sandbox_jwt_public_key,
     reset_sandbox_jwt_key_cache,
 )
+from products.tasks.backend.logic.services.model_catalogue import GatewayModel
+from products.tasks.backend.logic.services.sandbox_pricing import ComputeRateCard
 from products.tasks.backend.logic.services.staged_artifacts import (
     RUN_ARTIFACT_TTL_DAYS,
     build_task_artifact_entry,
@@ -119,7 +123,6 @@ from products.tasks.backend.logic.stream.redis_stream import (
 )
 from products.tasks.backend.models import (
     ENDED_BY_STALE_SWEEP_STATE_KEY,
-    TASK_OWNERSHIP_VERSION_STATE_KEY,
     Channel,
     ChannelMembership,
     SandboxCustomImage,
@@ -145,6 +148,7 @@ from products.tasks.backend.presentation.serializers import (
 )
 from products.tasks.backend.presentation.views import api as views_api
 from products.tasks.backend.redis import get_tasks_cache, get_tasks_stream_redis_sync
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY
 from products.tasks.backend.temporal.process_task.utils import get_cached_github_user_token
 
 from ee.billing.quota_limiting import QuotaResource
@@ -3775,6 +3779,8 @@ class TestTaskAPI(BaseTaskAPITest):
         [
             # a live implementation claims the report's one slot, and the message says it is live
             ("created_never_run", [], False, status.HTTP_429_TOO_MANY_REQUESTS, "already in progress"),
+            # a first run that never started stops holding the slot once its grace period ends
+            ("created_never_run_past_grace", [], False, status.HTTP_201_CREATED, None, timedelta(minutes=3)),
             (
                 "run_in_progress",
                 [("in_progress", None)],
@@ -3807,12 +3813,13 @@ class TestTaskAPI(BaseTaskAPITest):
         ]
     )
     def test_second_implementation_task_per_report_gated_on_prior_state(
-        self, _name, run_specs, prior_deleted, expected_status, expected_detail
+        self, _name, run_specs, prior_deleted, expected_status, expected_detail, prior_age=timedelta(0)
     ):
         from products.signals.backend.models import SignalReport
 
         report = SignalReport.objects.create(team=self.team)
-        self._create_implementation_task_with_runs(report, run_specs, deleted=prior_deleted)
+        prior = self._create_implementation_task_with_runs(report, run_specs, deleted=prior_deleted)
+        Task.objects.filter(id=prior.id).update(created_at=django_timezone.now() - prior_age)
 
         response = self._post_signal_report_task(report.id, "implementation")
 
@@ -4955,6 +4962,13 @@ class TestTaskAPI(BaseTaskAPITest):
         ]
         lookup = "products.tasks.backend.logic.services.prompt_model_switch"
         with (
+            patch(
+                "products.tasks.backend.logic.services.model_catalogue.list_gateway_models",
+                return_value=(
+                    GatewayModel(id="claude-opus-4-8", owned_by="anthropic", context_window=200_000),
+                    GatewayModel(id="gpt-5.5", owned_by="openai", context_window=400_000),
+                ),
+            ),
             patch(f"{lookup}.prompt_model_switch_enabled", return_value=True),
             patch("products.tasks.backend.logic.model_override.build_ai_gateway_openai_client") as build,
         ):
@@ -7944,8 +7958,8 @@ class TestTaskPublicCreateAPI(BaseTaskAPITest):
         [
             ("origin_omitted", {}, "user"),
             ("user_created", {"origin_product": "user_created"}, "user"),
-            ("error_tracking", {"origin_product": "error_tracking"}, "error_tracking"),
-            ("loop", {"origin_product": "loop"}, "loop"),
+            ("mcp_analytics", {"origin_product": "mcp_analytics"}, "mcp_analytics"),
+            ("hogdesk", {"origin_product": "hogdesk"}, "hogdesk"),
             ("posthog_ai", {"origin_product": "posthog_ai"}, "posthog_ai"),
         ]
     )
@@ -7959,8 +7973,7 @@ class TestTaskPublicCreateAPI(BaseTaskAPITest):
         self.assertEqual((task.profile, task.options, task.source_kind), (profile_key, None, None))
 
     def test_an_origin_only_create_without_a_public_profile_is_refused_like_a_reserved_origin(self) -> None:
-        with patch("products.tasks.backend.presentation.serializers.public_profile_for_origin", return_value=None):
-            response = self._create(origin_product="error_tracking")
+        response = self._create(origin_product="error_tracking")
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
         self.assertEqual(response.json()["attr"], "origin_product")
@@ -8899,6 +8912,32 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert response.status_code == status.HTTP_200_OK
         assert run.state.get(ENDED_BY_STALE_SWEEP_STATE_KEY) == kept
 
+    @parameterized.expand(
+        [
+            ("a_listed_client_key", {"fast_mode": True}, 0, []),
+            ("a_key_nobody_lists", {"made_up_key": 1}, 1, [["made_up_key"]]),
+            ("a_protected_key_dropped_before_the_count", {"sandbox_id": "sb-other"}, 0, []),
+            ("a_key_that_is_not_a_plain_name", {"someone@example.com": 1}, 1, [[]]),
+        ]
+    )
+    @patch("products.tasks.backend.models.TaskRun.publish_stream_state_event")
+    def test_patch_counts_and_logs_state_keys_outside_the_listed_set(
+        self, _name, state, expected_count, expected_logged_keys, _mock_publish
+    ):
+        run = TaskRun.objects.create(task=self.create_task(), team=self.team, status=TaskRun.Status.IN_PROGRESS)
+        metric, sample = "posthog_tasks_run_state_patch_unlisted_keys_total", {"caller": "client"}
+        before = REGISTRY.get_sample_value(metric, sample) or 0
+
+        with capture_logs() as logs:
+            response = self.client.patch(
+                f"/api/projects/@current/tasks/{run.task_id}/runs/{run.id}/", {"state": state}, format="json"
+            )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert (REGISTRY.get_sample_value(metric, sample) or 0) - before == expected_count
+        logged_keys = [entry["keys"] for entry in logs if entry["event"] == "task_run_state_patch_unlisted_keys"]
+        assert logged_keys == expected_logged_keys
+
     @patch("products.tasks.backend.models.TaskRun.publish_stream_state_event")
     def test_patch_cannot_mutate_protected_credential_state_keys(self, _mock_publish):
         trial_context = {"version": 1, "launch_id": "synthetic-launch"}
@@ -9025,6 +9064,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                     "stream_presence_gated": False,
                     "stream_thin_tail": False,
                     "snapshot_external_id": "im-attacker",
+                    "snapshot_pending_delete_external_id": "im-another-teams-image",
                     "snapshot_kind": "directory",
                     "snapshot_mount_path": "/tmp/workspace",
                     "same_run_resume": False,
@@ -9105,6 +9145,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert run.state["stream_presence_gated"] is True
         assert run.state["stream_thin_tail"] is True
         assert run.state["snapshot_external_id"] == "im-real"
+        assert "snapshot_pending_delete_external_id" not in run.state
         assert run.state["snapshot_kind"] == "directory"
         assert run.state["snapshot_mount_path"] == "/tmp"
         assert run.state["same_run_resume"] is True
@@ -10384,11 +10425,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
             task=task, team=self.team, status=run_status, environment=TaskRun.Environment.LOCAL
         )
 
-        with patch(
-            "products.tasks.backend.task_run_sync.posthoganalytics.get_feature_flag_payload",
-            return_value={"user": "enforce"},
-        ):
-            response = self.client.post(f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/heartbeat/")
+        response = self.client.post(f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/heartbeat/")
 
         self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
         run.refresh_from_db()
@@ -12597,6 +12634,21 @@ class TestTaskRunAPI(BaseTaskAPITest):
         # chain should contain exactly 3 entries (leaf + 2 ancestors).
         self.assertEqual(len(chain), 3)
 
+    @parameterized.expand([("unresumed_run", 0), ("twice_resumed_run", 2)])
+    def test_walk_resume_chain_reads_one_row_per_ancestor(self, _name: str, depth: int):
+        task = self.create_task()
+        for _ in range(5):
+            TaskRun.objects.create(task=task, team=self.team)
+        run = TaskRun.objects.create(task=task, team=self.team)
+        for _ in range(depth):
+            run = TaskRun.objects.create(task=task, team=self.team, state={"resume_from_run_id": str(run.id)})
+        run = TaskRun.objects.select_related("task").get(id=run.id)
+
+        with self.assertNumQueries(depth):
+            chain = run.get_resume_chain()
+
+        self.assertEqual(len(chain), depth + 1)
+
     def test_walk_resume_chain_does_not_cross_tasks(self):
         task_a = self.create_task(title="A")
         task_b = self.create_task(title="B")
@@ -12620,6 +12672,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                     '{"notification":{"method":"_posthog/legacy_event","params":{"source":"ancestor"}}}',
                     '{"notification":{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message"}}}}',
                 ],
+                "logs/",
             ),
             (
                 "unchained_returns_only_own_log",
@@ -12627,6 +12680,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                 {},
                 '{"hello":"world"}\n',
                 ['{"hello":"world"}'],
+                "logs/",
             ),
             (
                 "skips_missing_ancestor_logs",
@@ -12634,6 +12688,15 @@ class TestTaskRunAPI(BaseTaskAPITest):
                 {"a": None},
                 '{"only":"b"}\n',
                 ['{"only":"b"}'],
+                "logs/",
+            ),
+            (
+                "run_scope_returns_only_own_log",
+                True,
+                {"a": '{"source":"ancestor"}\n'},
+                '{"source":"own"}\n',
+                ['{"source":"own"}'],
+                "log_entries?scope=run",
             ),
         ]
     )
@@ -12645,6 +12708,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         ancestor_logs: dict[str, str | None],
         own_log: str,
         expected_lines: list[str],
+        path: str,
         mock_read,
     ):
         task = self.create_task()
@@ -12661,7 +12725,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
 
         mock_read.side_effect = fake_read
 
-        response = self.client.get(f"/api/projects/@current/tasks/{task.id}/runs/{target.id}/logs/")
+        response = self.client.get(f"/api/projects/@current/tasks/{task.id}/runs/{target.id}/{path}")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.content.decode("utf-8").splitlines(), expected_lines)
 
@@ -12672,6 +12736,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
             ("thread_drops_the_copy_from_a_page", "logs/?tail_bytes=1&view=thread", status.HTTP_200_OK, False),
             ("unknown_view_rejected", "logs/?view=compact", status.HTTP_400_BAD_REQUEST, None),
             ("log_entries_drops_the_copy", "log_entries?view=thread", status.HTTP_200_OK, False),
+            ("log_entries_page_drops_the_copy", "log_entries?start=0&view=thread", status.HTTP_200_OK, False),
             ("log_entries_rejects_unknown_view", "log_entries?view=compact", status.HTTP_400_BAD_REQUEST, None),
         ]
     )
@@ -12703,7 +12768,6 @@ class TestTaskRunAPI(BaseTaskAPITest):
             ("older_page_before_an_offset", "?tail_bytes=1&before=2", status.HTTP_200_OK, ("0", "3", "0"), ["older"]),
             ("before_needs_tail_bytes", "?before=2", status.HTTP_400_BAD_REQUEST, None, None),
             ("entries_after_a_start_index", "?tail_bytes=1&start=2", status.HTTP_200_OK, ("2", "3", "0"), ["latest"]),
-            ("start_needs_tail_bytes", "?start=2", status.HTTP_400_BAD_REQUEST, None, None),
         ]
     )
     @patch("posthog.storage.object_storage.read")
@@ -12747,14 +12811,94 @@ class TestTaskRunAPI(BaseTaskAPITest):
 
     @parameterized.expand(
         [
-            ("live_gated_run_is_marked", TaskRun.Status.IN_PROGRESS, True, True),
-            ("finished_gated_run_is_not_marked", TaskRun.Status.COMPLETED, True, False),
-            ("live_ungated_run_is_not_marked", TaskRun.Status.IN_PROGRESS, False, False),
+            ("start_reads_to_the_end", "?start=3", ("3", "4"), [3]),
+            ("limit_pages_across_runs", "?start=1&limit=2", ("1", "4"), [1, 2]),
+            (
+                "filters_index_the_matching_entries",
+                "?after=2026-01-01T10:00:00Z&event_types=agent_message,tool_call&exclude_types=tool_call&start=1",
+                ("1", "2"),
+                [3],
+            ),
+        ]
+    )
+    @patch("posthog.storage.object_storage.read")
+    def test_log_entries_endpoint_pages_through_entries(
+        self, _name: str, query: str, expected_headers: tuple[str, str], expected_indexes: list[int], mock_read
+    ):
+        task = self.create_task()
+        ancestor = TaskRun.objects.create(task=task, team=self.team)
+        target = TaskRun.objects.create(task=task, team=self.team, state={"resume_from_run_id": str(ancestor.id)})
+        kinds = ["user_message", "tool_call", "agent_message", "agent_message"]
+        lines = [
+            json.dumps(
+                {
+                    "timestamp": f"2026-01-01T10:0{minute}:00Z",
+                    "notification": {"method": "session/update", "params": {"update": {"sessionUpdate": kind}}},
+                }
+            )
+            for minute, kind in enumerate(kinds)
+        ]
+        logs = {ancestor.log_url: f"{lines[0]}\n{lines[1]}\n", target.log_url: f"{lines[2]}\n{lines[3]}\n"}
+        mock_read.side_effect = lambda path, missing_ok=False: logs.get(path)
+
+        response = self.client.get(f"/api/projects/@current/tasks/{task.id}/runs/{target.id}/log_entries/{query}")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual((response["X-Log-Offset"], response["X-Log-Count"]), expected_headers)
+        self.assertEqual(response["X-Log-Origin"], str(ancestor.id))
+        self.assertEqual(response["Access-Control-Expose-Headers"], "X-Log-Offset, X-Log-Count, X-Log-Origin")
+        self.assertEqual(response.content.decode("utf-8").splitlines(), [lines[index] for index in expected_indexes])
+
+    @patch("posthog.storage.object_storage.read", return_value=None)
+    def test_log_entries_endpoint_loads_each_chained_run_once(self, _mock_read):
+        task = self.create_task()
+        run = TaskRun.objects.create(task=task, team=self.team)
+        self.client.get(f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/log_entries/?limit=10")
+        query_counts: list[int] = []
+        for _ in range(3):
+            with CaptureQueriesContext(connection) as queries:
+                response = self.client.get(
+                    f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/log_entries/?limit=10"
+                )
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            query_counts.append(len(queries))
+            run = TaskRun.objects.create(task=task, team=self.team, state={"resume_from_run_id": str(run.id)})
+
+        self.assertEqual([later - earlier for earlier, later in zip(query_counts, query_counts[1:])], [1, 1])
+
+    @patch("posthog.storage.object_storage.read")
+    def test_log_entries_endpoint_returns_a_json_page(self, mock_read):
+        task = self.create_task()
+        run = TaskRun.objects.create(task=task, team=self.team)
+        content = '{"type":"a"}\n{"type":\n{"type":"c"}\n'
+        mock_read.side_effect = lambda path, missing_ok=False: content if path == run.log_url else None
+
+        response = self.client.get(
+            f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/log_entries/?output=json&start=1&limit=2"
+        )
+
+        self.assertEqual(
+            (response.status_code, response.json()),
+            (
+                status.HTTP_200_OK,
+                {"entries": [{"unparseable_line": '{"type":'}, {"type": "c"}], "offset": 1, "count": 3},
+            ),
+        )
+
+    @parameterized.expand(
+        [
+            ("live_gated_run_is_marked", TaskRun.Status.IN_PROGRESS, True, "", True),
+            ("finished_gated_run_is_not_marked", TaskRun.Status.COMPLETED, True, "", False),
+            ("live_ungated_run_is_not_marked", TaskRun.Status.IN_PROGRESS, False, "", False),
+            ("live_gated_catch_up_read_is_marked", TaskRun.Status.IN_PROGRESS, True, "?start=0", True),
+            ("live_gated_page_read_is_not_marked", TaskRun.Status.IN_PROGRESS, True, "?limit=10", False),
+            ("live_gated_filtered_read_is_not_marked", TaskRun.Status.IN_PROGRESS, True, "?event_types=x", False),
+            ("live_gated_json_read_is_not_marked", TaskRun.Status.IN_PROGRESS, True, "?output=json", False),
         ]
     )
     @patch("posthog.storage.object_storage.read")
     def test_logs_endpoint_marks_live_gated_stream_watched(
-        self, _name: str, run_status: str, gated: bool, expected_watched: bool, mock_read
+        self, _name: str, run_status: str, gated: bool, query: str, expected_watched: bool, mock_read
     ):
         task = self.create_task()
         run = TaskRun.objects.create(
@@ -12762,22 +12906,74 @@ class TestTaskRunAPI(BaseTaskAPITest):
         )
         mock_read.side_effect = lambda path, missing_ok=False: '{"line":"x"}\n' if path == run.log_url else None
 
-        response = self.client.get(f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/logs/")
+        response = self.client.get(f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/logs/{query}")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         watched_key = get_task_run_stream_watched_key(get_task_run_stream_key(str(run.id)))
         self.assertEqual(bool(get_tasks_stream_redis_sync(False).exists(watched_key)), expected_watched)
 
+    @patch("products.signals.backend.facade.metric_access.metric_context_reader")
+    @patch("posthog.storage.object_storage.read")
+    def test_logs_endpoint_denied_read_does_not_mark_stream_watched(self, mock_read, mock_reader):
+        task = self.create_task()
+        run = TaskRun.objects.create(
+            task=task,
+            team=self.team,
+            status=TaskRun.Status.IN_PROGRESS,
+            state={"stream_presence_gated": True, "analytics_query_context": {"insight": "x"}},
+        )
+        mock_read.side_effect = lambda path, missing_ok=False: '{"line":"x"}\n' if path == run.log_url else None
+        mock_reader.return_value = lambda _context: False
+
+        response = self.client.get(f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/logs/")
+
+        watched_key = get_task_run_stream_watched_key(get_task_run_stream_key(str(run.id)))
+        self.assertEqual(
+            (response.status_code, bool(get_tasks_stream_redis_sync(False).exists(watched_key))),
+            (status.HTTP_403_FORBIDDEN, False),
+        )
+
     @parameterized.expand(
         [
-            ("earlier_run_in_session", "same", -1, ["earlier", "target"]),
-            ("run_in_another_session", "other", -1, ["target"]),
-            ("later_run_in_session", "same", 1, ["target"]),
+            (
+                "earlier_run_in_session",
+                "same",
+                -1,
+                "",
+                [
+                    ("pi_run_started", "earlier", None),
+                    (None, None, "earlier"),
+                    ("pi_run_started", "target", None),
+                    (None, None, "target"),
+                ],
+            ),
+            ("run_in_another_session", "other", -1, "", [(None, None, "target")]),
+            ("later_run_in_session", "same", 1, "", [(None, None, "target")]),
+            (
+                "page_of_the_session",
+                "same",
+                -1,
+                "?start=1&limit=2",
+                [(None, None, "earlier"), ("pi_run_started", "target", None)],
+            ),
+            (
+                "page_of_a_lone_run_keeps_its_marker",
+                "other",
+                -1,
+                "?start=0&limit=2",
+                [("pi_run_started", "target", None), (None, None, "target")],
+            ),
         ]
     )
     @patch("posthog.storage.object_storage.read")
     def test_logs_endpoint_reads_pi_task_session(
-        self, _name: str, sibling_session: str, sibling_offset_minutes: int, expected_runs: list[str], mock_read
+        self,
+        _name: str,
+        sibling_session: str,
+        sibling_offset_minutes: int,
+        query: str,
+        expected_lines: list[tuple[str | None, str | None, str | None]],
+        mock_read,
     ):
         task = self.create_task(runtime=Task.Runtime.PI)
         session = TaskSession.create_for_task(task)
@@ -12791,22 +12987,13 @@ class TestTaskRunAPI(BaseTaskAPITest):
         logs = {sibling.log_url: '{"line":"earlier"}\n', target.log_url: '{"line":"target"}\n'}
         mock_read.side_effect = lambda path, missing_ok=False: logs.get(path)
 
-        response = self.client.get(f"/api/projects/@current/tasks/{task.id}/runs/{target.id}/logs/")
+        response = self.client.get(f"/api/projects/@current/tasks/{task.id}/runs/{target.id}/logs/{query}")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         lines = [json.loads(line) for line in response.content.decode("utf-8").splitlines()]
-        runs = {"earlier": str(sibling.id), "target": str(target.id)}
-        if len(expected_runs) == 1:
-            self.assertEqual(lines, [{"line": "target"}])
-            return
+        runs = {str(sibling.id): "earlier", str(target.id): "target"}
         self.assertEqual(
-            [(line.get("type"), line.get("runId"), line.get("line")) for line in lines],
-            [
-                ("pi_run_started", runs["earlier"], None),
-                (None, None, "earlier"),
-                ("pi_run_started", runs["target"], None),
-                (None, None, "target"),
-            ],
+            [(line.get("type"), runs.get(line.get("runId")), line.get("line")) for line in lines], expected_lines
         )
 
     @parameterized.expand([(None,), (True,), (False,)])
@@ -13188,6 +13375,50 @@ class TestTaskRunCancelAPI(BaseTaskAPITest):
         self.assertIsNotNone(run.completed_at)
         self.assertEqual(run.error_message, "Stopped by user")
         self.assertFalse(run.state["cancel_fallback_cleanup_complete"])
+
+    @parameterized.expand(
+        [
+            ("user_created_task", Task.OriginProduct.USER_CREATED, TaskRun.Status.CANCELLED),
+            (
+                "task_analysis_whose_status_a_person_cannot_set",
+                Task.OriginProduct.TASK_ANALYSIS,
+                TaskRun.Status.IN_PROGRESS,
+            ),
+        ]
+    )
+    @patch("products.tasks.backend.facade.api.create_sandbox_connection_token", return_value="token")
+    @patch("products.tasks.backend.facade.api.send_cancel")
+    @patch("products.tasks.backend.facade.cancellation._signal_complete_task", return_value="workflow_gone")
+    def test_cancel_revokes_gateway_tokens_when_workflow_gone(
+        self, _name, origin_product, status_after_cancel, _mock_signal, _mock_send_cancel, _mock_token
+    ):
+        token_hash = "a" * 64
+        task = self.create_task()
+        Task.objects.filter(id=task.id).update(origin_product=origin_product)
+        run = self._create_run(task, state={"sandbox_id": "sandbox-123", "gateway_token_hashes": [token_hash]})
+        sandbox = MagicMock()
+        sandbox.stop_agent_server.return_value.exit_code = 0
+        assert reset_task_run_stream(str(run.id))
+
+        with (
+            override_settings(
+                SANDBOX_AI_GATEWAY_URL="https://ai-gateway.example.com", SANDBOX_AI_GATEWAY_MINT_KEY="phs_test_mint"
+            ),
+            patch(
+                "products.tasks.backend.temporal.process_task.activities.cleanup_sandbox.get_sandbox_class_for_sandbox_id",
+                **{"return_value.get_by_id.return_value": sandbox},
+            ),
+            responses.RequestsMock(assert_all_requests_are_fired=False) as gateway,
+        ):
+            gateway.post("https://ai-gateway.example.com/v1/tokens/revoke", json={"revoked": True})
+            response = self.client.post(self._cancel_url(task, run), {}, format="json")
+            revoke_requests = [json.loads(call.request.body) for call in gateway.calls]
+
+        self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
+        run.refresh_from_db()
+        assert run.status == status_after_cancel
+        assert revoke_requests == [{"token_hashes": [token_hash]}]
+        assert "gateway_token_hashes" not in run.state
 
     @patch("products.tasks.backend.facade.api.create_sandbox_connection_token", return_value="token")
     @patch("products.tasks.backend.facade.api.send_cancel")
@@ -13769,6 +14000,51 @@ class TestTaskRunSessionLogsAPI(BaseTaskAPITest):
         assert "analytics_query_context" not in detail.json()["latest_run"]["state"]
         if route == "session_logs":
             assert detail.json()["latest_run"]["task_summary"] == "Protected metric findings"
+
+    @parameterized.expand(
+        [
+            ("pi_session_log_entries", True, "log_entries/?start=0"),
+            ("pi_session_logs", True, "logs/"),
+            ("pi_session_stream", True, "stream/"),
+            ("pi_session_stream_token", True, "stream_token/"),
+            ("resume_chain_log_entries", False, "log_entries/"),
+            ("resume_chain_session_logs", False, "session_logs/"),
+        ]
+    )
+    @override_settings(SANDBOX_JWT_PRIVATE_KEY=TEST_RSA_PRIVATE_KEY)
+    def test_log_reads_check_the_analytics_context_of_every_run_in_the_chain(
+        self, _name: str, pi_session: bool, route: str
+    ) -> None:
+        protected = {"analytics_query_context": [TASK_ANALYTICS_QUERY]}
+        if pi_session:
+            task = self.create_task(runtime=Task.Runtime.PI)
+            session = TaskSession.create_for_task(task)
+            TaskRun.objects.create(
+                task=task,
+                team=self.team,
+                active_task_session=session,
+                state=protected,
+                created_at=django_timezone.now() - timedelta(hours=1),
+            )
+            run = TaskRun.objects.create(task=task, team=self.team, active_task_session=session)
+        else:
+            task = self.create_task()
+            ancestor = TaskRun.objects.create(task=task, team=self.team, state=protected)
+            run = TaskRun.objects.create(task=task, team=self.team, state={"resume_from_run_id": str(ancestor.id)})
+        raw_key = generate_random_token_personal()
+        key = PersonalAPIKey.objects.create(
+            label="Log reader", user=self.user, secure_value=hash_key_value(raw_key), scopes=["task:read"]
+        )
+        self.client.logout()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {raw_key}")
+        url = f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/{route}"
+
+        denied = self.client.get(url)
+        key.scopes = ["task:read", "query:read", "event_definition:read"]
+        key.save(update_fields=["scopes"])
+        allowed = self.client.get(url)
+
+        self.assertEqual((denied.status_code, allowed.status_code), (status.HTTP_403_FORBIDDEN, status.HTTP_200_OK))
 
     def test_failure_detail_of_a_protected_run_stays_hidden_once_a_newer_run_exists(self) -> None:
         task = self.create_task()
@@ -15114,6 +15390,7 @@ class TestTaskHandoffAPI(BaseTaskAPITest):
         recipient_client.force_authenticate(recipient)
         run_url = f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/"
         self.assertEqual(recipient_client.get(run_url).status_code, status.HTTP_200_OK)
+        self.assertEqual(recipient_client.get(f"{run_url}compute_usage/").status_code, status.HTTP_200_OK)
         self.assertEqual(
             recipient_client.patch(run_url, {"stage": "build"}, format="json").status_code,
             status.HTTP_404_NOT_FOUND,
@@ -16171,7 +16448,6 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
             ),
         ]
     )
-    @patch("products.tasks.backend.task_run_sync.posthoganalytics.get_feature_flag_payload")
     @patch("products.tasks.backend.presentation.views.api.http_requests.post")
     def test_command_that_starts_a_turn_is_refused_on_a_done_task(
         self,
@@ -16180,9 +16456,7 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
         method: str,
         params: dict,
         mock_post: MagicMock,
-        mock_payload: MagicMock,
     ) -> None:
-        mock_payload.return_value = {"user": "enforce"}
         task = self.create_task(runtime=runtime)
         run = self._create_run_with_sandbox(task)
         Task.objects.filter(pk=task.pk).update(
@@ -16199,11 +16473,7 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
         mock_post.assert_not_called()
 
     @parameterized.expand([("run", "run/", {}), ("bootstrap", "runs/", {"environment": "cloud"})])
-    @patch("products.tasks.backend.task_run_sync.posthoganalytics.get_feature_flag_payload")
-    def test_run_and_bootstrap_return_conflict_on_a_done_task(
-        self, _name: str, path: str, body: dict, mock_payload: MagicMock
-    ) -> None:
-        mock_payload.return_value = {"user": "enforce"}
+    def test_run_and_bootstrap_return_conflict_on_a_done_task(self, _name: str, path: str, body: dict) -> None:
         task = self.create_task()
         Task.objects.filter(pk=task.pk).update(
             profile="user", status=Task.Status.DONE, status_reason=Task.StatusReason.CLOSED
@@ -16557,6 +16827,44 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
         self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
         self.assertEqual(response.json()["code"], "usage_limit_exceeded")
         mock_post.assert_not_called()
+
+    @override_settings(AI_CREDITS_COMPUTE_BILLED_ORIGINS=["slack"])
+    def test_compute_usage_returns_only_the_requested_runs_compute_and_its_meter(self):
+        rate_start = datetime(2026, 8, 1, tzinfo=UTC)
+        rate_card = ComputeRateCard(
+            version="test",
+            effective_at=rate_start,
+            expires_at=None,
+            cpu_core_second_usd=Decimal("0.01"),
+            memory_gib_second_usd=Decimal("0.01"),
+        )
+        task = Task.objects.create(
+            team=self.team, created_by=self.user, title="Slack task", origin_product=Task.OriginProduct.SLACK
+        )
+        runs = [TaskRun.objects.create(task=task, team=self.team) for _ in range(2)]
+        for run, seconds in zip(runs, (10, 50)):
+            SandboxSession.objects.unscoped().create(
+                team=self.team,
+                task_run=run,
+                sandbox_id=f"sandbox-{seconds}",
+                origin_product=Task.OriginProduct.SLACK,
+                cpu_cores=1,
+                memory_gb=1,
+                ttl_seconds=3600,
+                created_at=rate_start,
+                ttl_expires_at=rate_start + timedelta(hours=1),
+                user_attributed_at=rate_start,
+                ended_at=rate_start + timedelta(seconds=seconds),
+            )
+
+        with (
+            patch("products.tasks.backend.logic.services.task_usage.COMPUTE_RATE_CARDS", (rate_card,)),
+            time_machine.travel(rate_start + timedelta(minutes=5), tick=False),
+        ):
+            response = self.client.get(f"/api/projects/@current/tasks/{task.id}/runs/{runs[0].id}/compute_usage/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json(), {"compute_cost_usd": 0.2, "billing_meter": "ai_credits"})
 
     def test_empty_task_session_returns_read_only_storage_access(self):
         task = self.create_task(runtime=Task.Runtime.PI)
@@ -16987,6 +17295,39 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
 
         task.refresh_from_db()
         self.assertEqual((task.state or {}).get("mobile_push_user_ids", []), [self.user.id] if acknowledged else [])
+
+    @parameterized.expand(
+        [
+            ("task_scope_only", ["task:write"], status.HTTP_403_FORBIDDEN),
+            ("with_project_write", ["task:write", "project:write"], status.HTTP_200_OK),
+        ]
+    )
+    @override_settings(SANDBOX_JWT_PRIVATE_KEY=TEST_RSA_PRIVATE_KEY)
+    @patch("products.tasks.backend.presentation.views.api.http_requests.post")
+    def test_command_persistent_approval_requires_project_write(self, _name, scopes, expected_status, mock_post):
+        reset_sandbox_jwt_key_cache()
+        self._mock_agent_response(mock_post, {"jsonrpc": "2.0", "id": "req-4", "result": {"resolved": True}})
+        task = self.create_task()
+        run = self._create_run_with_sandbox(task)
+        api_key_value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            user=self.user, label="Approver", secure_value=hash_key_value(api_key_value), scopes=scopes
+        )
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {api_key_value}")
+
+        response = client.post(
+            self._command_url(task, run),
+            {
+                "jsonrpc": "2.0",
+                "method": "permission_response",
+                "params": {"requestId": "perm-1", "optionId": "allow", "confirmPersistentApproval": True},
+                "id": "req-4",
+            },
+            format="json",
+        )
+
+        assert (response.status_code, mock_post.called) == (expected_status, expected_status == status.HTTP_200_OK)
 
     @override_settings(SANDBOX_JWT_PRIVATE_KEY=TEST_RSA_PRIVATE_KEY)
     @patch("products.tasks.backend.presentation.views.api.http_requests.post")
@@ -20478,23 +20819,60 @@ class TestTaskRunSlackTaskApiAccess(BaseTaskAPITest):
 
 
 class TestModelCatalogueAPI(BaseTaskAPITest):
+    GATEWAY_MODELS = (
+        GatewayModel(id="claude-opus-5-5", owned_by="anthropic", context_window=1_000_000),
+        GatewayModel(id="moonshotai/kimi-k3.1-pro", owned_by="moonshotai", context_window=1_048_576),
+        GatewayModel(id="titan-express", owned_by="bedrock", context_window=8_000),
+    )
+
     @parameterized.expand([("paid", True), ("free", False)])
-    def test_returns_catalog_models_marked_by_plan(self, plan: str, opus_allowed: bool):
+    @override_settings(DEBUG=False)
+    def test_returns_routable_gateway_models_marked_by_plan(self, plan: str, opus_allowed: bool):
         self.organization.available_product_features = (
             [{"key": AvailableFeature.POSTHOG_CODE_USAGE, "name": "PostHog Code usage"}] if plan == "paid" else []
         )
         self.organization.save()
 
-        response = self.client.get("/api/projects/@current/tasks/models/")
+        with patch(
+            "products.tasks.backend.logic.services.model_catalogue.list_gateway_models",
+            return_value=self.GATEWAY_MODELS,
+        ):
+            response = self.client.get("/api/projects/@current/tasks/models/")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         models = {m["model"]: m for m in response.json()["models"]}
-        self.assertNotIn("claude-opus-4-7", models)
+        # Bedrock has no runtime adapter, so `titan-express` can't be offered.
+        self.assertEqual(list(models), ["claude-opus-5-5", "moonshotai/kimi-k3.1-pro"])
         self.assertEqual(models["claude-opus-5-5"]["runtime_adapter"], "claude")
+        self.assertEqual(models["claude-opus-5-5"]["display_name"], "Claude Opus 5.5")
         self.assertEqual(models["claude-opus-5-5"]["context_window"], 1_000_000)
         self.assertIn("max", models["claude-opus-5-5"]["supported_efforts"])
         self.assertIs(models["claude-opus-5-5"]["allowed"], opus_allowed)
         self.assertIs(models["moonshotai/kimi-k3.1-pro"]["allowed"], True)
+
+    def test_unreachable_cache_yields_an_empty_catalogue_rather_than_an_error(self):
+        # The cache is an optimization in front of the gateway; if Redis is down the endpoint still has to
+        # answer with the documented empty catalogue rather than 500 every caller.
+        with patch(
+            "products.tasks.backend.logic.services.gateway_models.cache.get",
+            side_effect=RuntimeError("redis down"),
+        ):
+            response = self.client.get("/api/projects/@current/tasks/models/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json(), {"models": []})
+
+    def test_unreachable_gateway_yields_an_empty_catalogue_rather_than_an_error(self):
+        # `list_gateway_models` swallows gateway failures into an empty tuple; the endpoint must pass
+        # that through so a client falls back to its own default instead of showing an error state.
+        with patch(
+            "products.tasks.backend.logic.services.model_catalogue.list_gateway_models",
+            return_value=(),
+        ):
+            response = self.client.get("/api/projects/@current/tasks/models/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json(), {"models": []})
 
 
 class TestTaskSerializerResponseRoundTrip(BaseTaskAPITest):

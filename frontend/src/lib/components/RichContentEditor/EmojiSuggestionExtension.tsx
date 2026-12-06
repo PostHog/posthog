@@ -3,10 +3,13 @@ import type { EditorView } from '@tiptap/pm/view'
 import { Editor, Extension, ReactRenderer } from '@tiptap/react'
 import Suggestion, { exitSuggestion } from '@tiptap/suggestion'
 import { useActions } from 'kea'
+import { forwardRef } from 'react'
 
 import { EmojiPickerPanel } from 'lib/components/EmojiPicker/EmojiPickerPanel'
+import { QuillEmojiShortlist, type QuillEmojiShortlistRef } from 'lib/components/EmojiPicker/QuillEmojiShortlist'
 import { emojiUsageLogic } from 'lib/lemon-ui/LemonTextArea/emojiUsageLogic'
 import { Popover } from 'lib/lemon-ui/Popover'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { EditorRange } from './types'
 
@@ -61,28 +64,50 @@ export function EmojiSuggestionPanel({
     )
 }
 
-function EmojiSuggestionPopover({ decorationNode, ...props }: EmojiSuggestionPopoverProps): JSX.Element {
-    return (
-        <Popover
-            placement="bottom-start"
-            fallbackPlacements={['top-start']}
-            padded={false}
-            overlay={<EmojiSuggestionPanel {...props} />}
-            referenceElement={decorationNode ?? null}
-            visible={props.visible}
-            onClickOutside={props.onClose}
-        >
-            <span />
-        </Popover>
-    )
-}
+const EmojiSuggestionPopover = forwardRef<QuillEmojiShortlistRef, EmojiSuggestionPopoverProps>(
+    function EmojiSuggestionPopover({ decorationNode, ...props }, ref) {
+        const quill = useQuillSurface()
+        const { emojiUsed } = useActions(emojiUsageLogic)
+
+        if (quill) {
+            return (
+                <QuillEmojiShortlist
+                    ref={ref}
+                    query={props.query}
+                    anchor={decorationNode ?? null}
+                    onSelect={(emoji) => {
+                        props.editor.chain().focus().deleteRange(props.range).insertContent(emoji).run()
+                        emojiUsed(emoji)
+                        props.onClose()
+                    }}
+                    onClose={props.onClose}
+                />
+            )
+        }
+
+        return (
+            <Popover
+                placement="bottom-start"
+                fallbackPlacements={['top-start']}
+                padded={false}
+                overlay={<EmojiSuggestionPanel {...props} />}
+                referenceElement={decorationNode ?? null}
+                visible={props.visible}
+                onClickOutside={props.onClose}
+            >
+                <span />
+            </Popover>
+        )
+    }
+)
 
 export const EmojiSuggestionPluginKey = new PluginKey('emojiSuggestion')
 
 /**
  * Slack-style `:` emoji type-ahead for TipTap editors. Typing `:` immediately followed by a
  * character opens the emoji picker at the cursor, seeded with the typed query; picking an emoji
- * replaces the `:query` text. A bare `:` does nothing until a character follows it.
+ * replaces the `:query` text. A bare `:` does nothing until a character follows it. Inside a
+ * `QuillSurfaceContext` it shows a short list of matches instead, and focus stays in the editor.
  *
  * Generic and dependency-free beyond the shared emoji picker — drop it into any editor's
  * `extensions` array.
@@ -120,7 +145,7 @@ export const EmojiSuggestionExtension = Extension.create({
                     return true
                 },
                 render: () => {
-                    let renderer: ReactRenderer<unknown, EmojiSuggestionPopoverProps> | null = null
+                    let renderer: ReactRenderer<QuillEmojiShortlistRef, EmojiSuggestionPopoverProps> | null = null
 
                     const dismiss = (view: EditorView, from: number): void => {
                         suppressedFrom = from
@@ -165,7 +190,8 @@ export const EmojiSuggestionExtension = Extension.create({
                                 dismiss(props.view, props.range.from)
                                 return true
                             }
-                            return false
+                            // The quill shortlist leaves focus in the editor, so its arrow, Enter and Tab keys arrive here.
+                            return renderer?.ref?.onKeyDown(props.event) ?? false
                         },
 
                         onExit() {
