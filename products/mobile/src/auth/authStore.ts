@@ -936,7 +936,11 @@ export const useAuthStore = create<AuthState>()(
                         settleLaunch({ key, host, userUuid: account.user.uuid })
                     }
                     if (!existing) {
-                        track('mobile_account_added', { account_count: get().accounts.length, region })
+                        track('mobile_account_added', {
+                            account_count: get().accounts.length,
+                            region,
+                            select_account: browser.selectAccount,
+                        })
                     }
                     if (slot.replaced && !sameCredentials(slot.replaced.tokens, tokens)) {
                         revokeStored(slot.replaced)
@@ -1146,7 +1150,7 @@ export const useAuthStore = create<AuthState>()(
                         null,
                         intent,
                         undefined,
-                        { privateSession: false },
+                        { privateSession: false, selectAccount: false },
                         { kept: false }
                     )
                 },

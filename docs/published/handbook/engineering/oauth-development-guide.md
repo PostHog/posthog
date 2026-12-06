@@ -420,6 +420,16 @@ Approving OAuth consent, approving a device login, and authorizing the legacy CL
 
 First-party apps, the toolbar among them, and automatic approval issue a code without a consent screen. On an older session, `/oauth/authorize/` renders the authorize page with `oauth_reauthentication_required` instead of redirecting with a code. The page opens the re-authentication modal and loads the same URL again after the person signs in, so every parameter of the request survives. A SAML re-authentication leaves the page and returns to the same URL through `next`. The CLI and device pages keep the typed code in their URL for the same reason. The toolbar's signed state expires after `TOOLBAR_OAUTH_STATE_TTL_SECONDS`, and a sign-in that takes longer ends on a page that says to open the toolbar again.
 
+## Account chooser
+
+`/oauth/authorize/` authorizes the account the browser is signed in to. A client that wants the person to pick the account can send `prompt=select_account`. Both discovery documents list the value in `prompt_values_supported`, and a client should send it only when it finds it there.
+
+- A signed-in person sees a chooser before any consent, with **Continue with this account** and **Use a different account**. The second one signs out through the `/logout` form, and the login screen comes next.
+- Both choices, and the login of a signed-out visitor, load the same request without the `select_account` token. The server builds that path, keeps every other parameter as the client sent it, and keeps the other `prompt` values. So the chooser shows at most once in a flow.
+- The chooser comes after the request is validated, and it never issues a code. A request whose `prompt` also has `none` or `login` does not show it.
+- The chooser sets the pending-connection cookie, so the login screen after **Use a different account** names the application.
+- The server captures `oauth_account_selection_shown` with the usual client properties. The page captures `oauth_account_selection_chosen` with `choice` (`current_account` or `different_account`) and `client_name`. `oauth_authorization_requested` fires on the request after the chooser, once per flow.
+
 ## Endpoints
 
 - **Authorization**: `/oauth/authorize/`
