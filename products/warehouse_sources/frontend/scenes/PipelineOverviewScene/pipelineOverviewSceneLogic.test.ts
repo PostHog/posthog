@@ -1,6 +1,8 @@
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
+import { lemonToast } from '@posthog/lemon-ui'
+
 import { ApiError } from 'lib/api-error'
 
 import { initKeaTests } from '~/test/init'
@@ -17,8 +19,11 @@ jest.mock('products/data_warehouse/frontend/generated/api', () => ({
 
 jest.mock('products/warehouse_sources/frontend/generated/api', () => ({
     externalDataDestinationsList: jest.fn(),
+    externalDataSchemasPartialUpdate: jest.fn(),
     externalDataSourcesList: jest.fn(),
 }))
+
+jest.unmock('lib/utils/concurrencyController')
 
 jest.mock('lib/components/AppMetrics/appMetricsLogic', () => ({
     loadAppMetricsTimeSeries: jest.fn(),
@@ -287,6 +292,125 @@ describe('pipelineOverviewSceneLogic', () => {
         await expectLogic(logic, () => logic.actions.loadHealthIssues()).toFinishAllListeners()
 
         expect(logic.values.issuesBySeverity.map((i: any) => i.id)).toEqual(['b'])
+    })
+
+    it('stops tracking only the tables PostHog turned off, then reloads the health list', async () => {
+        const halted = issue({ id: 'halted', status: 'disabled', user_access_level: 'editor' })
+        const others = [
+            issue({ id: 'read-only', status: 'disabled', user_access_level: 'viewer' }),
+            issue({ id: 'retrying', status: 'failed' }),
+            issue({ id: 'over-limit', status: 'billing_limit' }),
+            issue({ id: 'source', type: 'source', status: 'disabled' }),
+        ]
+        api.dataWarehouseDataHealthIssuesRetrieve.mockResolvedValue({ count: 5, results: [halted, ...others] })
+        await expectLogic(logic, () => logic.actions.loadHealthIssues()).toFinishAllListeners()
+        expect(logic.values.hasStoppableIssues).toBe(true)
+        wsApi.externalDataSchemasPartialUpdate.mockResolvedValue({})
+        const remaining = others.filter((other) => other.id !== 'read-only')
+        api.dataWarehouseDataHealthIssuesRetrieve.mockResolvedValue({ count: 3, results: remaining })
+        const capture = jest.spyOn(posthog, 'capture').mockImplementation(() => undefined)
+
+        await expectLogic(logic, () =>
+            logic.actions.stopTracking([halted, ...others] as any, 'bulk_selection')
+        ).toFinishAllListeners()
+
+        expect(wsApi.externalDataSchemasPartialUpdate.mock.calls).toEqual([
+            [expect.any(String), 'halted', { should_sync: false }],
+        ])
+        expect(logic.values.issuesBySeverity.map((i: any) => i.id)).toEqual(['retrying', 'over-limit', 'source'])
+        expect(logic.values.hasStoppableIssues).toBe(false)
+        expect(capture).toHaveBeenCalledWith(
+            'warehouse_sync_tracking_stopped',
+            expect.objectContaining({ entry: 'bulk_selection', count: 1, failed_count: 0 })
+        )
+        capture.mockRestore()
+    })
+
+    it('keeps at most five stops in flight across stops, sends one per table, and moves on past a failure', async () => {
+        const halted = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((id) =>
+            issue({ id, status: 'disabled', user_access_level: 'editor' })
+        )
+        const pending: Settle[] = []
+        wsApi.externalDataSchemasPartialUpdate.mockImplementation(
+            () => new Promise((resolve, reject) => pending.push({ resolve, reject }))
+        )
+
+        logic.actions.stopTracking(halted.slice(0, 6) as any, 'bulk_selection')
+        logic.actions.stopTracking([halted[0]] as any, 'row')
+        logic.actions.stopTracking([halted[6]] as any, 'row')
+        await new Promise((resolve) => setTimeout(resolve, 0))
+
+        expect(wsApi.externalDataSchemasPartialUpdate).toHaveBeenCalledTimes(5)
+        expect(logic.values.stoppingTrackingIds).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g'])
+        pending.shift()!.reject(new ApiError('Non-OK response (status 500: )', 500))
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        while (pending.length > 0) {
+            pending.shift()!.resolve({})
+            await new Promise((resolve) => setTimeout(resolve, 0))
+        }
+        await expectLogic(logic).toFinishAllListeners()
+        expect(wsApi.externalDataSchemasPartialUpdate.mock.calls.map(([, id]: [string, string]) => id).sort()).toEqual([
+            'a',
+            'b',
+            'c',
+            'd',
+            'e',
+            'f',
+            'g',
+        ])
+        expect(logic.values.stoppingTrackingIds).toEqual([])
+    })
+
+    it('reports the tables it could not stop and frees their buttons', async () => {
+        const stops = issue({ id: 'stops', status: 'disabled', user_access_level: 'editor' })
+        const refused = issue({ id: 'refused', status: 'disabled', user_access_level: 'editor' })
+        wsApi.externalDataSchemasPartialUpdate.mockImplementation(async (_: string, id: string) => {
+            if (id === 'refused') {
+                throw new ApiError('Non-OK response (status 403: )', 403, undefined, {
+                    detail: 'You do not have permission to perform this action.',
+                })
+            }
+            return {}
+        })
+        const error = jest.spyOn(lemonToast, 'error').mockImplementation(() => '')
+        const capture = jest.spyOn(posthog, 'capture').mockImplementation(() => undefined)
+        api.dataWarehouseDataHealthIssuesRetrieve.mockClear()
+
+        await expectLogic(logic, () =>
+            logic.actions.stopTracking([stops, refused] as any, 'bulk_selection')
+        ).toFinishAllListeners()
+
+        expect(error).toHaveBeenCalledWith(
+            expect.stringMatching(
+                /^Stopped tracking 1\stable\. Couldn't stop tracking 1\stable\. You do not have permission to perform this action\.$/
+            )
+        )
+        expect(capture).toHaveBeenCalledWith(
+            'warehouse_sync_tracking_stopped',
+            expect.objectContaining({ count: 1, failed_count: 1 })
+        )
+        expect(logic.values.stoppingTrackingIds).toEqual([])
+        expect(logic.values.accessDenied).toBe(false)
+        expect(api.dataWarehouseDataHealthIssuesRetrieve).toHaveBeenCalledTimes(1)
+        error.mockRestore()
+        capture.mockRestore()
+    })
+
+    it('keeps the newest health answer when an older poll lands after it', async () => {
+        const pending: Settle[] = []
+        api.dataWarehouseDataHealthIssuesRetrieve.mockImplementation(
+            () => new Promise((resolve, reject) => pending.push({ resolve, reject }))
+        )
+        logic.actions.loadHealthIssues()
+        logic.actions.loadHealthIssues()
+        const [older, newer] = pending.slice(-2)
+
+        newer.resolve({ count: 0, results: [] })
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        older.resolve({ count: 1, results: [issue({ id: 'stale', status: 'disabled' })] })
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.issuesBySeverity).toEqual([])
     })
 
     it('asks the runs endpoint for imports only', async () => {
