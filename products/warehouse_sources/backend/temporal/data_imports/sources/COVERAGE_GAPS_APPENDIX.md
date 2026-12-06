@@ -5390,7 +5390,7 @@ Note: eppo.cloud/api/docs is a Swagger UI shell; the machine-readable spec is at
 
 ## Etsy — gaps
 
-Today (14): `ledger_entries`, `listing_inventory`, `listing_properties`, `listings`, `payments`, `readiness_state_definitions`, `receipts`, `return_policies`, `reviews`, `seller_taxonomy_nodes`, `shipping_profiles`, `shop`, `shop_sections`, `transactions`
+Today (18): `ledger_entries`, `listing_inventory`, `listing_properties`, `listings`, `payments`, `production_partners`, `readiness_state_definitions`, `receipts`, `return_policies`, `reviews`, `seller_taxonomy_node_properties`, `seller_taxonomy_nodes`, `shipping_profile_destinations`, `shipping_profile_upgrades`, `shipping_profiles`, `shop`, `shop_sections`, `transactions`
 
 Diffed against: <https://www.etsy.com/openapi/generated/oas/3.0.0.json>
 
@@ -5406,14 +5406,16 @@ Note: The official OpenAPI spec supplied GET paths, parameters, and listing and 
 
 Re-audited 2026-11-19 against: <https://www.etsy.com/openapi/generated/oas/3.0.0.json>
 
-- [ ] `Shipping profile destinations (GET /v3/application/shops/{shop_id}/shipping-profiles/{shipping_profile_id}/destinations)` — per-destination shipping costs and delivery times for each shipping profile we sync (medium)
-- [ ] `Shipping profile upgrades (GET /v3/application/shops/{shop_id}/shipping-profiles/{shipping_profile_id}/upgrades)` — paid shipping upgrade options and prices per shipping profile (low)
-- [ ] `Seller taxonomy node properties (GET /v3/application/seller-taxonomy/nodes/{taxonomy_id}/properties)` — property and value definitions per taxonomy node, to resolve property_id on listing_properties (medium)
-- [ ] `Production partners (GET /v3/application/shops/{shop_id}/production-partners)` — list of manufacturing partners the shop declares, for compliance and sourcing reports (low)
+- [x] `Shipping profile destinations (GET /v3/application/shops/{shop_id}/shipping-profiles/{shipping_profile_id}/destinations)` — per-destination shipping costs and delivery times for each shipping profile we sync (medium)
+- [x] `Shipping profile upgrades (GET /v3/application/shops/{shop_id}/shipping-profiles/{shipping_profile_id}/upgrades)` — paid shipping upgrade options and prices per shipping profile (low)
+- [x] `Seller taxonomy node properties (GET /v3/application/seller-taxonomy/nodes/{taxonomy_id}/properties)` — property and value definitions per taxonomy node, to resolve property_id on listing_properties (medium)
+- [x] `Production partners (GET /v3/application/shops/{shop_id}/production-partners)` — list of manufacturing partners the shop declares, for compliance and sourcing reports (low)
 - [ ] `Economic operators (GET /v3/application/shops/{shop_id}/economic-operators)` — EU product safety contacts for the shop (low)
 - [ ] `Featured listings (GET /v3/application/shops/{shop_id}/listings/featured)` — which listings the shop features on its page (low)
 
 Note (2026-11-19): Parsed the full Etsy OpenAPI 3.0 spec and diffed all GET routes under shops, listings, payment-account and seller-taxonomy against the 14 tables we sync. Earlier gaps are all built. Remaining ones are fan-outs under shipping profiles (need one call per profile) or small config lists. Excluded images, videos, files, translations, personalization, and single-record GETs.
+
+Note (2026-12-05): Built the four ticked gaps. Destinations and upgrades fan out over `shipping_profiles`. Taxonomy node properties fan out over the distinct `taxonomy_id` values of the shop's listings, not every taxonomy node, to stay inside Etsy's daily request quota.
 
 ## European Central Bank (ECB Data Portal) — **thin**
 
