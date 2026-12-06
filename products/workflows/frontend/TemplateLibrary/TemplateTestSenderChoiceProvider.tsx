@@ -33,7 +33,11 @@ export function TemplateTestSenderChoiceProvider({
                       selected,
                       onlySender: false,
                       fromLine,
-                      onSelect: () => onChangeFrom({ ...from, integrationId: undefined, integrationIds: undefined }),
+                      // The API refuses a sender with a name but no address or integration.
+                      onSelect: () =>
+                          onChangeFrom(
+                              from?.email ? { ...from, integrationId: undefined, integrationIds: undefined } : {}
+                          ),
                       nextStepNote: testSenderMoveNote(from?.email),
                   }
                 : null,
