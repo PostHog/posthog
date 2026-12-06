@@ -118,6 +118,7 @@ export {
     type CalloutTone,
     type CalloutProps,
 } from './callout'
+export { CalloutStack, type CalloutStackProps } from './callout-stack'
 export { Card, CardHeader, CardFooter, CardTitle, CardAction, CardDescription, CardContent } from './card'
 export { CardGroup } from './card-group'
 export { Checkbox, CheckboxIndicator } from './checkbox'
