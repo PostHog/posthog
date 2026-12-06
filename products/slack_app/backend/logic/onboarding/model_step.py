@@ -18,8 +18,11 @@ from products.slack_app.backend.logic.onboarding.step import (
     OnboardingStepKey,
     StepClick,
 )
-from products.slack_app.backend.services.model_catalogue import offered_model_choices
-from products.slack_app.backend.services.slack_app_home import has_personal_model, set_personal_model
+from products.slack_app.backend.services.slack_app_home import (
+    has_personal_model,
+    offered_personal_models,
+    set_personal_model,
+)
 from products.slack_app.backend.services.slack_messages import section_block
 from products.slack_app.backend.services.slack_settings import resolve_auto_model_choice, set_auto_model_choice
 
@@ -48,7 +51,7 @@ class ModelStep(OnboardingStep):
                 "text": {"type": "plain_text", "text": choice.label[:75]},
                 "value": action_value(ctx, model=choice.model),
             }
-            for choice in offered_model_choices()[:SLACK_SELECT_MAX_OPTIONS]
+            for choice in offered_personal_models(ctx.integration, ctx.slack_user_id)[:SLACK_SELECT_MAX_OPTIONS]
         ]
         elements: list[dict] = [button(ctx, "Let PostHog choose", AUTO_MODEL_ACTION_ID, primary=True)]
         if options:
@@ -78,7 +81,7 @@ class ModelStep(OnboardingStep):
             self.record_completed(ctx, choice="auto")
             return StepClick()
         model = value.get("model")
-        if model not in {choice.model for choice in offered_model_choices()}:
+        if model not in {choice.model for choice in offered_personal_models(ctx.integration, ctx.slack_user_id)}:
             return StepClick(message="That model is no longer available. Pick another one.", refresh=False)
         try:
             set_personal_model(ctx.integration, ctx.slack_user_id, str(model))

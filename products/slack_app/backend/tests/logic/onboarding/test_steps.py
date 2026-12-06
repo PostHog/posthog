@@ -1,7 +1,7 @@
 from typing import Any
 
 import pytest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from slack_sdk.errors import SlackApiError
 
@@ -9,9 +9,10 @@ from posthog.models import Organization, OrganizationMembership
 from posthog.models.integration import Integration
 from posthog.models.user_integration import UserIntegration
 
-from products.slack_app.backend.logic.onboarding.actions import CONTINUE_ACTION_ID, SKIP_ACTION_ID
+from products.slack_app.backend.logic.onboarding.actions import CONTINUE_ACTION_ID, MODEL_ACTION_ID, SKIP_ACTION_ID
 from products.slack_app.backend.logic.onboarding.card import plan_onboarding
 from products.slack_app.backend.logic.onboarding.github_step import GithubStep
+from products.slack_app.backend.logic.onboarding.model_step import ModelStep
 from products.slack_app.backend.logic.onboarding.step import OnboardingContext, OnboardingStep, read_action_value
 from products.slack_app.backend.logic.onboarding.steps import ONBOARDING_STEPS
 from products.slack_app.backend.services.workspace_integrations import (
@@ -175,3 +176,25 @@ def test_workspace_admin_check_without_users_read_scope(
             _ = ctx.is_workspace_admin
     else:
         assert ctx.is_workspace_admin is expected
+
+
+@pytest.mark.django_db
+def test_the_model_step_lists_the_models_offered_to_this_person(org_team_user) -> None:
+    _, team, _ = org_team_user
+    integration = _install(team)
+    ctx = OnboardingContext(integration=integration, slack_user_id=SLACK_USER_ID)
+
+    with patch(
+        "products.slack_app.backend.logic.onboarding.model_step.offered_personal_models",
+        return_value=(MagicMock(model="claude-sonnet-example", label="Sonnet"),),
+    ) as offered:
+        blocks = ModelStep().render(ctx)
+
+    select = next(
+        element
+        for block in blocks
+        for element in block.get("elements") or []
+        if element.get("action_id") == MODEL_ACTION_ID
+    )
+    assert [option["text"]["text"] for option in select["options"]] == ["Sonnet"]
+    offered.assert_called_once_with(integration, SLACK_USER_ID)
