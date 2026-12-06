@@ -168,7 +168,7 @@ export function StackedBar({
                                         )}
                                     />
                                     {size === 'sm' ? (
-                                        <div className="flex flex-1 flex-wrap items-baseline justify-between gap-x-2">
+                                        <div className="flex flex-wrap items-baseline gap-x-2">
                                             <span className="text-secondary">{label}</span>
                                             <span className="tabular-nums whitespace-nowrap">
                                                 <span className="font-semibold">{humanFriendlyNumber(count)}</span>{' '}
