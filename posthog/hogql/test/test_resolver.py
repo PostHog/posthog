@@ -54,17 +54,11 @@ def _doubled_alias_chain(root: str, depth: int, group_by: str) -> str:
 class TestSavedViewBounds(SimpleTestCase):
     def _context(self, views: dict[str, str]) -> HogQLContext:
         database = Database()
-        database.tables.merge_with(
-            TableNode(
-                children={
-                    name: TableNode(
-                        name=name,
-                        table=SavedQuery(id=name, name=name, query=query, fields={"x": IntegerDatabaseField(name="x")}),
-                    )
-                    for name, query in views.items()
-                }
-            )
-        )
+        views_node = TableNode()
+        for name, query in views.items():
+            view = SavedQuery(id=name, name=name, query=query, fields={"x": IntegerDatabaseField(name="x")})
+            views_node.add_child(TableNode.create_nested_for_chain(name.split("."), table=view))
+        database._add_views(views_node)
         return HogQLContext(database=database, enable_select_queries=True)
 
     @parameterized.expand(
@@ -106,6 +100,22 @@ class TestSavedViewBounds(SimpleTestCase):
                     resolve_types(parse_select("select * from top"), context, "hogql")
         with patch("posthog.hogql.compilation.MAX_VIEW_EXPANSIONS", 7):
             self.assertIsNotNone(resolve_types(parse_select("select * from top"), context, "hogql").type)
+
+    @parameterized.expand(
+        [
+            ("inlined_view", "events_v2", "event", None, "Unknown table `event`. Did you mean: events?"),
+            ("seeded_view", "events_v2", "event", "events_v2", "Unknown table `event`. Did you mean: events?"),
+            ("posthog_namespace_view", "posthog.daily", "daily", None, "Unknown table `daily`."),
+        ]
+    )
+    def test_unknown_table_in_view_body_does_not_suggest_the_view(
+        self, _name: str, view_name: str, missing_table: str, initial_view_name: str | None, expected: str
+    ) -> None:
+        context = self._context({view_name: f"select * from {missing_table}"})
+        query = f"select * from {missing_table if initial_view_name else view_name}"
+        with self.assertRaises(QueryError) as error:
+            Resolver(context, "hogql", initial_view_name=initial_view_name).visit(parse_select(query))
+        self.assertEqual(str(error.exception), expected)
 
     def test_nested_depth_is_bounded(self) -> None:
         context = self._context({"first": "select * from second", "second": "select 1"})
