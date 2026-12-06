@@ -28,7 +28,7 @@ import decimal
 import hashlib
 import datetime
 from collections import OrderedDict, deque
-from collections.abc import Generator, Iterator, Mapping, Sequence
+from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, cast
 
@@ -78,6 +78,10 @@ class UnboundedStringStatsError(UnsupportedSourceTableError):
     A file with no max on a column is skipped by delta-rs's pyarrow reader for every filter on it.
     The rewrite would gather other rows into that file and hide them from reads, so it stops instead.
     """
+
+
+class PartitionLimitExceededError(Exception):
+    """The rows spread over more target partitions than the writer may create."""
 
 
 @frozen
@@ -682,6 +686,10 @@ class PartitionedFileWriter:
 
     A file closes at `target_file_bytes`, on eviction, or at `finish`. Closed files wait in
     `finish`'s result until the caller commits them.
+
+    `max_partitions` caps the distinct partitions, counting the `existing_partition_dirs` an earlier
+    attempt committed. The partition that would go over the cap raises `PartitionLimitExceededError`
+    before its file opens.
     """
 
     def __init__(
@@ -691,6 +699,8 @@ class PartitionedFileWriter:
         schema: pa.Schema,
         budget: StreamBudget,
         configuration: Mapping[str, str | None],
+        max_partitions: int | None = None,
+        existing_partition_dirs: Iterable[str] = (),
     ) -> None:
         self._filesystem = filesystem
         self._schema = schema
@@ -702,6 +712,9 @@ class PartitionedFileWriter:
         self._buffered_bytes = 0
         self.bytes_since_commit = 0
         self.max_open_seen = 0
+        self._max_partitions = max_partitions
+        # Directory names, not values, because that is all a committed file path records.
+        self._partition_dirs: set[str] = set(existing_partition_dirs)
 
     @property
     def schema(self) -> pa.Schema:
@@ -753,12 +766,19 @@ class PartitionedFileWriter:
         if open_file is not None:
             self._open.move_to_end(value)
             return open_file
+        directory = _partition_dir(value)
+        if self._max_partitions is not None and directory not in self._partition_dirs:
+            if len(self._partition_dirs) >= self._max_partitions:
+                raise PartitionLimitExceededError(
+                    f"the rewrite would write more than {self._max_partitions} partitions"
+                )
+            self._partition_dirs.add(directory)
         if len(self._open) >= self._budget.max_open_files:
             _, oldest = self._open.popitem(last=False)
             self._close(oldest)
         open_file = _OpenFile(
             filesystem=self._filesystem,
-            path=f"{_partition_dir(value)}/part-{uuid.uuid4()}-c000.snappy.parquet",
+            path=f"{directory}/part-{uuid.uuid4()}-c000.snappy.parquet",
             partition_value=value,
             file_schema=self._file_schema,
             stats_columns=self._stats_columns,
@@ -809,6 +829,18 @@ class TempTableCommitter:
                     storage_options=self._storage_options,
                 )
         return arrow_schema_of(self._table.schema())
+
+    def partition_dirs(self) -> frozenset[str]:
+        """The partition directories that temp's committed files are in. Reads the log, not the files."""
+        if self._table is None:
+            raise RuntimeError("partition_dirs before the temp table was opened")
+        prefix = f"{PARTITION_KEY}="
+        return frozenset(
+            segment
+            for path in self._table._table.get_add_file_sizes()
+            for segment in path.split("/")
+            if segment.startswith(prefix)
+        )
 
     def commit(self, files: Sequence[WrittenFile], source_paths: Sequence[str]) -> None:
         if self._table is None:

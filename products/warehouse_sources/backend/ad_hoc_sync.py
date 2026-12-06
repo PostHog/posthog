@@ -5,7 +5,7 @@ stage a reset first, cannot go through it. Operators reach this from "Trigger sy
 reaches it from the `resync_schemas_non_billable` management command. Those two share the sequence
 here so they cannot drift.
 
-The partition-tuning staff actions still hold their own copy in `SchemaStaffActions._pause_save_and_resync`. They stage
+The partition-tuning actions still hold their own copy in `logic/partitioning.py`. They stage
 arbitrary partition keys and skip the CDC re-snapshot, so folding them in would change their
 behavior rather than just their shape.
 """
@@ -214,8 +214,40 @@ def resume_schedule_after_ad_hoc_run(schema_id: str | uuid.UUID, team_id: int, j
         )
         if job_workflow_id != marker:
             return False
+    _unpause_schedule(schema_id)
+    update_sync_type_config_keys(schema_id, team_id, removes=["admin_unpause_schedule_after_run"])
+    return True
+
+
+def resume_schedule_after_skipped_ad_hoc_run(schema_id: str | uuid.UUID, team_id: int, workflow_id: str) -> bool:
+    """Unpause the schedule that an ad-hoc run paused when that run stood down before it made a job.
+
+    A run that stands down (a deferred failure streak, a CDC table with nothing to load, or a lock that
+    another run holds) never completes a job, so `resume_schedule_after_ad_hoc_run` never runs for it and
+    the schedule stays paused. Anything the run staged, such as a repartition target, stays for the next
+    scheduled run. Returns whether it unpaused. The marker goes only after the unpause succeeds.
+    """
+    schema = ExternalDataSchema.objects.filter(id=schema_id, team_id=team_id).only("sync_type_config").first()
+    config = (schema.sync_type_config or {}) if schema else {}
+    marker = config.get("admin_unpause_schedule_after_run")
+    # Only the run that the marker names. A legacy `True` marker cannot say which run paused the schedule.
+    if not workflow_id or not isinstance(marker, str) or marker != workflow_id:
+        return False
+    # Scheduled runs are billable, so the next one must not take over a reset that a non-billable run staged.
+    if config.get("reset_pipeline"):
+        return False
+    _unpause_schedule(schema_id)
+
+    def drop_marker(locked_config: dict[str, Any]) -> None:
+        # A later ad-hoc run can take over the marker while this one unpaused, and its marker must stay.
+        if locked_config.get("admin_unpause_schedule_after_run") == workflow_id:
+            locked_config.pop("admin_unpause_schedule_after_run")
+
+    update_sync_type_config_keys(schema_id, team_id, mutate=drop_marker)
+    return True
+
+
+def _unpause_schedule(schema_id: str | uuid.UUID) -> None:
     # The async variant connects and unpauses in one coroutine, so the Temporal client stays on the
     # event loop that created it. The sync variant runs those two steps on separate loops.
     async_to_sync(a_unpause_external_data_schedule)(str(schema_id))
-    update_sync_type_config_keys(schema_id, team_id, removes=["admin_unpause_schedule_after_run"])
-    return True
