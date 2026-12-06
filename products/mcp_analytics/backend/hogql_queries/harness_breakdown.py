@@ -17,7 +17,6 @@ from posthog.hogql_queries.utils.query_date_range import QueryDateRange
 
 from products.mcp_analytics.backend import mcp_harness
 from products.mcp_analytics.backend.constants import MCP_TOOL_CALL_EVENT
-from products.mcp_analytics.backend.custom_harnesses import custom_harness_rules
 from products.mcp_analytics.backend.hogql_queries.base import (
     CONVERSATION_ID_SQL,
     HarnessLabelQueryRunner,
@@ -30,6 +29,65 @@ from products.mcp_analytics.backend.hogql_queries.base import (
 
 if TYPE_CHECKING:
     from posthog.models.user import User
+
+
+_TOOL_BREAKDOWN_SQL = f"""
+SELECT
+    {{label}} AS harness,
+    sum(tool_calls) AS total_calls,
+    sum(tool_errors) AS errors,
+    round(sum(tool_errors) * 100.0 / sum(tool_calls), 1) AS error_rate_pct,
+    uniqExactMerge(tool_sessions) AS sessions,
+    uniqExactMerge(all_sessions) AS harness_sessions
+FROM (
+    SELECT
+        {{token}} AS h,
+        countIf(is_tool) AS tool_calls,
+        countIf(is_tool AND is_error) AS tool_errors,
+        uniqExactState(if(session_id != '' AND is_tool, session_id, NULL)) AS tool_sessions,
+        uniqExactState(if(session_id != '', session_id, NULL)) AS all_sessions
+    FROM (
+        SELECT
+            {mcp_harness.HARNESS_INPUTS_SQL},
+            {{conversation_id}} AS session_id,
+            toBool(properties.$mcp_is_error) AS is_error,
+            {{is_tool}} AS is_tool
+        FROM events
+        WHERE {{where}}
+    )
+    GROUP BY {mcp_harness.HARNESS_INPUT_COLUMNS_SQL}
+)
+GROUP BY harness
+HAVING sum(tool_calls) > 0
+ORDER BY total_calls DESC
+"""
+
+_BREAKDOWN_SQL = f"""
+SELECT
+    {{label}} AS harness,
+    sum(calls) AS total_calls,
+    sum(error_calls) AS errors,
+    round(sum(error_calls) * 100.0 / sum(calls), 1) AS error_rate_pct,
+    uniqExactMerge(session_states) AS sessions
+FROM (
+    SELECT
+        {{token}} AS h,
+        count() AS calls,
+        countIf(is_error) AS error_calls,
+        uniqExactState(if(session_id != '', session_id, NULL)) AS session_states
+    FROM (
+        SELECT
+            {mcp_harness.HARNESS_INPUTS_SQL},
+            {{conversation_id}} AS session_id,
+            toBool(properties.$mcp_is_error) AS is_error
+        FROM events
+        WHERE {{where}}
+    )
+    GROUP BY {mcp_harness.HARNESS_INPUT_COLUMNS_SQL}
+)
+GROUP BY harness
+ORDER BY total_calls DESC
+"""
 
 
 class MCPHarnessBreakdownQueryRunner(HarnessLabelQueryRunner[MCPHarnessBreakdownQueryResponse]):
@@ -80,65 +138,25 @@ class MCPHarnessBreakdownQueryRunner(HarnessLabelQueryRunner[MCPHarnessBreakdown
         return ast.And(exprs=exprs)
 
     def to_query(self) -> ast.SelectQuery | ast.SelectSetQuery:
-        # The harness label and token are HogQL fragments from mcp_harness; parse them
-        # to AST and inject as placeholders (like {where}) so nothing is string-interpolated.
         if self.query.toolName:
             return parse_select(
-                """
-                SELECT
-                    {label} AS harness,
-                    countIf(is_tool) AS total_calls,
-                    countIf(is_tool AND is_error) AS errors,
-                    round(countIf(is_tool AND is_error) * 100.0 / countIf(is_tool), 1) AS error_rate_pct,
-                    countDistinctIf(session_id, session_id != '' AND is_tool) AS sessions,
-                    countDistinctIf(session_id, session_id != '') AS harness_sessions
-                FROM (
-                    SELECT
-                        {token} AS h,
-                        {conversation_id} AS session_id,
-                        toBool(properties.$mcp_is_error) AS is_error,
-                        {is_tool} AS is_tool
-                    FROM events
-                    WHERE {where}
-                )
-                GROUP BY harness
-                HAVING countIf(is_tool) > 0
-                ORDER BY total_calls DESC
-                """,
+                _TOOL_BREAKDOWN_SQL,
                 placeholders={
-                    "label": parse_expr(mcp_harness.harness_label_sql("h", custom_harness_rules(self.team))),
-                    "token": parse_expr(mcp_harness.HARNESS_TOKEN_SQL),
+                    **self._harness_placeholders(),
                     "is_tool": effective_tool_expr(self.query.toolName),
-                    "conversation_id": parse_expr(CONVERSATION_ID_SQL),
                     "where": self._where_scoped_to_source(),
                 },
             )
-        return parse_select(
-            """
-            SELECT
-                {label} AS harness,
-                count() AS total_calls,
-                countIf(is_error) AS errors,
-                round(countIf(is_error) * 100.0 / count(), 1) AS error_rate_pct,
-                countDistinctIf(session_id, session_id != '') AS sessions
-            FROM (
-                SELECT
-                    {token} AS h,
-                    {conversation_id} AS session_id,
-                    toBool(properties.$mcp_is_error) AS is_error
-                FROM events
-                WHERE {where}
-            )
-            GROUP BY harness
-            ORDER BY total_calls DESC
-            """,
-            placeholders={
-                "label": parse_expr(mcp_harness.harness_label_sql("h", custom_harness_rules(self.team))),
-                "token": parse_expr(mcp_harness.HARNESS_TOKEN_SQL),
-                "conversation_id": parse_expr(CONVERSATION_ID_SQL),
-                "where": self._where(),
-            },
-        )
+        return parse_select(_BREAKDOWN_SQL, placeholders={**self._harness_placeholders(), "where": self._where()})
+
+    def _harness_placeholders(self) -> dict[str, ast.Expr]:
+        # The harness label and token are HogQL fragments from mcp_harness; parse them
+        # to AST and inject as placeholders (like {where}) so nothing is string-interpolated.
+        return {
+            "label": self.harness_label_expr("h"),
+            "token": parse_expr(mcp_harness.HARNESS_TOKEN_FROM_INPUTS_SQL),
+            "conversation_id": parse_expr(CONVERSATION_ID_SQL),
+        }
 
     def _calculate(self) -> MCPHarnessBreakdownQueryResponse:
         with tags_context(

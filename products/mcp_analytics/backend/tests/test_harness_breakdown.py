@@ -384,14 +384,15 @@ class TestMCPHarnessBreakdownQueryRunner(_MCPAnalyticsTeamScopedTestMixin, Click
         self._emit(properties={"$mcp_client_name": "codex-mcp-client"}, session_id="a", is_error=False)
         self._emit(properties={"$mcp_client_name": "codex-mcp-client"}, session_id="a", is_error=True)
         self._emit(properties={"$mcp_client_name": "codex-mcp-client"}, session_id="b", is_error=False)
+        self._emit(properties={"$mcp_client_user_agent": "openai-mcp/1.0.0 (Codex)"}, session_id="a", is_error=True)
         flush_persons_and_events()
 
         row = self._breakdown()["OpenAI Codex"]
 
-        assert row.total_calls == 3
-        assert row.errors == 1
+        assert row.total_calls == 4
+        assert row.errors == 2
         assert row.sessions == 2
-        assert row.error_rate_pct == 33.3
+        assert row.error_rate_pct == 50.0
 
     def test_date_range_excludes_older_events(self) -> None:
         now = datetime.now(tz=UTC)

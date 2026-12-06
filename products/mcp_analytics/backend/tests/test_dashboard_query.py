@@ -59,6 +59,7 @@ from posthog.query_scan.flag import QueryScanFlag, QueryScanMode
 
 from products.mcp_analytics.backend.facade.api import invalidate_custom_harness_rules
 from products.mcp_analytics.backend.hogql_queries.dashboard_query import LEAN_DATABASE_FLAG, MCPDashboardQueryRunner
+from products.mcp_analytics.backend.mcp_harness import HARNESS_TOKEN_SQL
 from products.mcp_analytics.backend.models import MCPCustomHarness
 from products.mcp_analytics.backend.tests import _MCPAnalyticsTeamScopedTestMixin
 
@@ -152,6 +153,11 @@ GROUP BY session_id HAVING tool_calls >= 1 ORDER BY tool_calls DESC LIMIT 500"""
         False,
     ),
     (MCPDashboardSection.TOOL_SHARE, bucketed_facet(TOOL_LABEL), False),
+    (
+        MCPDashboardSection.HARNESS,
+        bucketed_facet(label_of(f"if({HARNESS_TOKEN_SQL} = '', '', toString(properties.$virt_mcp_harness))")),
+        False,
+    ),
     (
         MCPDashboardSection.ERROR_TYPE_SHARE,
         bucketed_facet(label_of("toString(properties.$mcp_error_type)"), "AND toBool(properties.$mcp_is_error)"),
@@ -291,6 +297,9 @@ class TestMCPDashboardQueryRunner(_MCPAnalyticsTeamScopedTestMixin, ClickhouseTe
         self, _name: str, section: MCPDashboardSection, sql: str, spans_comparison_window: bool
     ) -> None:
         self._seed()
+        with self.captureOnCommitCallbacks(execute=True):
+            MCPCustomHarness.objects.create(team=self.team, name="Acme Agent", match_pattern="codex")
+            invalidate_custom_harness_rules(self.team)
         date_range = (
             DateRange(date_from=COMPARISON.dateFrom, date_to=DATE_RANGE.date_to)
             if spans_comparison_window

@@ -745,6 +745,21 @@ class TestMCPToolSampleIntentsQueryRunner(_MCPAnalyticsTeamScopedTestMixin, Clic
         assert len(rows) == 1
         assert "goal" in rows[0].intent
 
+    def test_returns_the_five_newest_intents_newest_first(self) -> None:
+        now = datetime.now(tz=UTC)
+        for hours_ago in range(7):
+            _emit_tool_call(
+                self.team,
+                intent=f"intent {hours_ago}",
+                client_name="claude-ai",
+                timestamp=now - timedelta(hours=hours_ago),
+            )
+        flush_persons_and_events()
+
+        rows = self._run()
+
+        assert [row.intent for row in rows] == [f"intent {hours_ago}" for hours_ago in range(5)]
+
 
 class TestMCPToolNeighborsQueryRunner(_MCPAnalyticsTeamScopedTestMixin, ClickhouseTestMixin, APIBaseTest):
     def _run(self, direction: NeighborDirection, tool_name: str = "query_run") -> list[Any]:
