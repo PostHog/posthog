@@ -21,6 +21,7 @@ import { logger } from '~/common/utils/logger'
 import type { ValueMatcher } from '~/types'
 
 import { TRANSACTIONAL_EMAIL_EVENT, isClickTrackingEnabled, isSensitiveMessage } from '../hogflows/hogflow-sensitivity'
+import type { RateLimitedQueueOptions } from '../job-queue/job-queue-rate-limited-postgres-v2'
 import { IntegrationManagerService } from '../managers/integration-manager.service'
 import { RecipientManagerRecipient, RecipientsManagerService } from '../managers/recipients-manager.service'
 import { TeamWorkflowsConfigService } from '../managers/team-workflows-config.service'
@@ -383,6 +384,17 @@ const workflowEmailPausedTotal = new Counter({
     name: 'cdp_workflow_email_paused_total',
     help: 'Email sends skipped because the workflow they belong to had its email paused for complaints or hard bounces.',
 })
+
+const sesCopyTokensTotal = new Counter({
+    name: 'cdp_email_ses_copy_tokens_total',
+    help: 'Global SES bucket tokens owed by the cc and bcc copies of real sends, on top of the one token the dequeue took for each email. outcome is charged when the bucket took them as debt, shadow when charging is off, and error when Valkey failed and the send went out without the charge.',
+    labelNames: ['outcome'],
+})
+
+// SES rejects a send to more addresses than this, so charging more copies would never match a real send.
+const SES_MAX_RECIPIENTS_PER_SEND = 50
+
+export type SesCopyBucket = Pick<RateLimitedQueueOptions, 'limiter' | 'key' | 'capacity' | 'refillPerSecond'>
 
 function pickTokenBucketRetryDelayMs(refillPerSecond: number): number {
     // Wake around when the next token accrues. The 1x-2x jitter spreads a queued backlog's
@@ -789,7 +801,9 @@ export class EmailService {
         private messageAssetsService?: MessageAssetsService,
         private workflowEmailRateLimiter: RateLimiterService | null = null,
         private teamEmailRateLimiter: RateLimiterService | null = null,
-        private attachmentStore: AttachmentStore | null = null
+        private attachmentStore: AttachmentStore | null = null,
+        // Null counts the copies without charging them.
+        private sesCopyBucket: SesCopyBucket | null = null
     ) {
         this.sesTransport = this.sesConfig.sesRegion
             ? new SesTransport({
@@ -929,14 +943,14 @@ export class EmailService {
             // Transactional sends bypass the delay too, and are counted instead.
             // Charged per recipient, not per send: SES counts every to/cc/bcc address against its
             // own quota, so a send with many copies must spend that many tokens.
-            const teamBudget = await this.claimTeamSendingBudget(
-                invocation,
-                isTest,
-                sendingCapRecipients(deliverableParams)
-            )
+            const recipients = sendingCapRecipients(deliverableParams)
+            const teamBudget = await this.claimTeamSendingBudget(invocation, isTest, recipients)
             teamBudgetCharged = teamBudget.charged
             if (teamBudget.delay) {
                 return this.parkOnTeamSendingLimit(result, invocation, params, teamBudget.delay, addLog)
+            }
+            if (provider === 'ses' && !isTest) {
+                await this.chargeSesCopies(recipients - 1)
             }
 
             const sendParams = await this.sendParamsFor(
@@ -1041,6 +1055,25 @@ export class EmailService {
             `Sending rate limit reached (${workflowRateLimit.count} emails per ${workflowRateLimit.period}); retrying this email in ${Math.round(retryDelayMs / 1000)}s`
         )
         return true
+    }
+
+    // The dequeue took one global SES token per email, but SES counts every to, cc and bcc address
+    // against the account's send rate. The copies are charged as debt rather than claimed: while a
+    // backlog drains, the dequeue takes each token as it refills, so a claim for many copies at once
+    // could wait as long as the backlog lasts. The debt slows the next dequeues instead. A Valkey
+    // failure lets the send go out uncharged, as the global gate's own dequeue has already passed.
+    private async chargeSesCopies(copies: number): Promise<void> {
+        const charge = Math.min(copies, SES_MAX_RECIPIENTS_PER_SEND - 1)
+        if (charge <= 0) {
+            return
+        }
+        if (!this.sesCopyBucket) {
+            sesCopyTokensTotal.inc({ outcome: 'shadow' }, charge)
+            return
+        }
+        const { limiter, key, capacity, refillPerSecond } = this.sesCopyBucket
+        const charged = await limiter.chargeWithDebt({ key, requested: charge, capacity, refillPerSecond })
+        sesCopyTokensTotal.inc({ outcome: charged ? 'charged' : 'error' }, charge)
     }
 
     private parkOnTeamSendingLimit(

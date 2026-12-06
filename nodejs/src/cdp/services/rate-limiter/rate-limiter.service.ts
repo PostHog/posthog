@@ -239,6 +239,34 @@ redis.call('expire', claimKey, claimTtlSeconds)
 return 1
 `
 
+// Takes the requested tokens whether or not the bucket holds them. The pool may go negative,
+// and every claim then waits until the refill has paid the debt back.
+const CHARGE_WITH_DEBT_LUA = `
+local key = KEYS[1]
+local requested = tonumber(ARGV[1])
+local capacity = tonumber(ARGV[2])
+local refillPerSecond = tonumber(ARGV[3])
+local ttlSeconds = tonumber(ARGV[4])
+
+local time = redis.call('TIME')
+local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+
+local existing = redis.call('hmget', key, 'ts', 'pool')
+local available = capacity
+if existing[1] ~= false then
+    local elapsedMs = math.max(0, now - tonumber(existing[1]))
+    local currentTokens = capacity
+    if existing[2] ~= false then
+        currentTokens = tonumber(existing[2])
+    end
+    available = math.min(capacity, currentTokens + (elapsedMs / 1000.0) * refillPerSecond)
+end
+
+redis.call('hset', key, 'ts', now, 'pool', available - requested)
+redis.call('expire', key, ttlSeconds)
+return 1
+`
+
 export const CLAIM_DEADLINE_MS = 2_000
 
 export interface RateLimiterConfig {
@@ -308,6 +336,40 @@ export class RateLimiterService {
     ): Promise<{ granted: boolean; retryAfterMs: number | null; reserved: boolean }> {
         const { granted, retryAfterMs, reserved } = await this.evalClaim(req, reserveOnDenyMs, true)
         return { granted: granted >= req.requested, retryAfterMs, reserved }
+    }
+
+    /**
+     * Takes `requested` tokens even when the bucket holds fewer, so the caller never waits.
+     * The debt slows down later claims instead. Returns false when Valkey failed, and then
+     * nothing was charged.
+     */
+    public async chargeWithDebt(req: ClaimRequest): Promise<boolean> {
+        try {
+            const result = await this.valkey.useClient(
+                {
+                    name: `rate-limiter:${this.config.name}:chargeWithDebt`,
+                    timeout: 1000,
+                    deadlineMs: this.config.claimDeadlineMs,
+                },
+                (client) =>
+                    client.eval(
+                        CHARGE_WITH_DEBT_LUA,
+                        1,
+                        req.key,
+                        String(req.requested),
+                        String(req.capacity),
+                        String(req.refillPerSecond),
+                        String(req.ttlSeconds ?? 3600)
+                    )
+            )
+            return result === 1
+        } catch (err) {
+            logger.warn('🪙', `RateLimiterService(${this.config.name}) chargeWithDebt threw`, {
+                key: req.key,
+                error: String(err),
+            })
+            return false
+        }
     }
 
     public async markClaimSpent(claim: { key: string; attempt: string }): Promise<boolean> {

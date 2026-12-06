@@ -77,6 +77,7 @@ import { EmailSuppressionService, emailSuppressionConfigFromEnv } from './email-
 import {
     EmailService,
     EmailServiceConfig,
+    SesCopyBucket,
     formatMailbox,
     parseAddressList,
     parseTierCaps,
@@ -255,7 +256,11 @@ describe('EmailService', () => {
     let ses: FakeSes
     const createService = (
         config: Partial<EmailServiceConfig> = {},
-        limiters: { workflowEmailRateLimiter?: RateLimiterService; teamEmailRateLimiter?: RateLimiterService } = {},
+        limiters: {
+            workflowEmailRateLimiter?: RateLimiterService
+            teamEmailRateLimiter?: RateLimiterService
+            sesCopyBucket?: SesCopyBucket
+        } = {},
         collaborators: {
             attachmentStore?: AttachmentStore
             teamConfigDb?: PostgresRouter
@@ -285,7 +290,8 @@ describe('EmailService', () => {
             undefined,
             limiters.workflowEmailRateLimiter ?? null,
             limiters.teamEmailRateLimiter ?? null,
-            collaborators.attachmentStore ?? null
+            collaborators.attachmentStore ?? null,
+            limiters.sesCopyBucket ?? null
         )
     // The limiter's script reads the time from Redis, which a test cannot freeze. This client answers
     // TIME from Date.now instead, so a test that freezes Date.now also stops the bucket's refill.
@@ -1749,6 +1755,104 @@ describe('EmailService', () => {
                 expect(transactional.logs.map((log) => log.message).join(' ')).not.toContain(
                     'reached its email sending limit'
                 )
+            })
+        })
+
+        describe('global SES bucket', () => {
+            let bucket: SesCopyBucket
+
+            beforeEach(() => {
+                bucket = {
+                    limiter: createRateLimiter('ses-copies-test'),
+                    key: `@posthog-test/ses/global/${randomUUID()}`,
+                    capacity: 10,
+                    refillPerSecond: 0,
+                }
+            })
+
+            const tokensLeft = (): Promise<number> => bucket.limiter.claimUpTo({ ...bucket, requested: 10 })
+
+            it.each([
+                {
+                    name: 'charges each cc and bcc copy past the first recipient',
+                    cc: 'a@example.com, b@example.com',
+                    bcc: 'c@example.com',
+                    left: 7,
+                },
+                { name: 'charges nothing for a send to one recipient', cc: undefined, bcc: undefined, left: 10 },
+                {
+                    name: 'charges no copy that the suppression list removed',
+                    cc: 'bounced@example.com, a@example.com',
+                    bcc: undefined,
+                    left: 9,
+                },
+            ])('$name', async ({ cc, bcc, left }) => {
+                const sender = createService({}, { sesCopyBucket: bucket })
+                jest.spyOn(sender['emailSuppressionService'], 'isSuppressed').mockImplementation((_teamId, email) =>
+                    Promise.resolve(email === 'bounced@example.com')
+                )
+                invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc, bcc })
+
+                const result = await sender.executeSendEmail(invocation)
+
+                expect(result.error).toBeUndefined()
+                expect(await tokensLeft()).toBe(left)
+            })
+
+            it('sends at once when the bucket holds fewer tokens than the copies, and leaves it in debt', async () => {
+                await tokensLeft()
+                bucket.refillPerSecond = 1
+                jest.useFakeTimers({
+                    now: Date.now(),
+                    doNotFake: [
+                        'nextTick',
+                        'queueMicrotask',
+                        'setImmediate',
+                        'clearImmediate',
+                        'setTimeout',
+                        'clearTimeout',
+                        'setInterval',
+                        'clearInterval',
+                        'hrtime',
+                        'performance',
+                    ],
+                })
+                try {
+                    invocation.queueParameters = createEmailParams({
+                        from: { integrationId: 1 },
+                        cc: 'a@example.com',
+                        bcc: 'b@example.com',
+                    })
+
+                    const result = await createService({}, { sesCopyBucket: bucket }).executeSendEmail(invocation)
+
+                    expect(result.finished).toBe(true)
+                    expect(deliveredTo(ses, 'test@example.com')).toHaveLength(1)
+                    jest.setSystemTime(Date.now() + 2_000)
+                    expect(await tokensLeft()).toBe(0)
+                    jest.setSystemTime(Date.now() + 1_000)
+                    expect(await tokensLeft()).toBe(1)
+                } finally {
+                    jest.useRealTimers()
+                }
+            })
+
+            it('sends without the charge when Valkey is down', async () => {
+                invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc: 'a@example.com' })
+                const sender = createService(
+                    {},
+                    {
+                        sesCopyBucket: {
+                            ...bucket,
+                            limiter: new RateLimiterService(unreachableValkey, { name: 'unreachable' }),
+                        },
+                    }
+                )
+
+                const result = await sender.executeSendEmail(invocation)
+
+                expect(result.error).toBeUndefined()
+                expect(deliveredTo(ses, 'test@example.com')).toHaveLength(1)
             })
         })
 
