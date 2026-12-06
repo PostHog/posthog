@@ -9,7 +9,11 @@ pub const DEFAULT_QUERY_OFFSET: i64 = 0;
 pub const SEARCH_TRIGGER_WORD: &str = "latest";
 pub const SEARCH_SCREEN_WORD: &str = "initial";
 
-pub const ENTERPRISE_PROP_DEFS_TABLE: &str = "ee_enterprisepropertydefinition";
+// The columns a caller may name in `search_fields`. Each one is written into the query as a column,
+// so a name outside this list is dropped rather than trusted.
+pub const SEARCHABLE_FIELDS: [&str; 2] = ["name", "property_type"];
+
+pub const PROP_DEFS_METADATA_TABLE: &str = "event_definitions_propertydefinitionmetadata";
 pub const PROPERTY_DEFS_TABLE: &str = "posthog_propertydefinition";
 pub const EVENT_PROPERTY_TABLE: &str = "posthog_eventproperty";
 pub const EVENT_PROPERTY_TABLE_ALIAS: &str = "check_for_matching_event_property";
@@ -24,15 +28,13 @@ pub const PROPERTY_DEFS_TABLE_COLUMNS: [&str; 6] = [
     // "type", "property_type_format", "volume_30_day", "query_usage_30_day"
 ];
 
-pub const ENTERPRISE_PROP_DEFS_TABLE_COLUMNS: [&str; 7] = [
+pub const PROP_DEFS_METADATA_TABLE_COLUMNS: [&str; 6] = [
     "description",
     "verified",
     "verified_at",
     "verified_by_id",
     "updated_at",
     "updated_by_id",
-    "tags",
-    // "deprecated_tags",
 ];
 
 // property definitions we don't want customers querying
