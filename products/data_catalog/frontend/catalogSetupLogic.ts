@@ -58,7 +58,7 @@ function takeSetupIntent(): SetupIntent | null {
 
 const SETUP_STEPS = [
     `Load the ${SETUP_SKILL} skill first and follow its setup flow.`,
-    'Find the measures in the insights, dashboards and notebooks this project uses most, and skip any that the catalog already has.',
+    'Find the measures in the insights, dashboards, notebooks and canvases this project uses most, and skip any that the catalog already has.',
     'Show me the shortlist and ask which ones to save before you create anything.',
     'Leave everything you add as proposed so my team can review it. Do not approve anything.',
 ]
