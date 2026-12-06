@@ -13,15 +13,19 @@ import re
 import sys
 import json
 import math
+import uuid
 import datetime as dt
 import subprocess
+import http.client
 import urllib.request
+from collections import Counter
 from collections.abc import Mapping
 from typing import Any
 
 JSONObject = dict[str, Any]
 
-POSTHOG_BATCH_URL = "https://us.i.posthog.com/batch/"
+CAPTURE_URL = "https://us.i.posthog.com/i/v1/analytics/events"
+SDK_INFO = "posthog-ci-depot-running-time/1.0"
 EVENT = "posthog-ci-running-time"
 DISTINCT_ID = "posthog-github-action"
 RUNNER = "depot-ci"
@@ -140,23 +144,70 @@ def build_events(
                     "$group_set": {"conclusion": properties["conclusion"]},
                 },
                 "distinct_id": f"$workflow_run_{group_key}",
+                # Matches posthog-node 6, which the action uses.
+                "options": {"process_person_profile": True},
             }
         )
     events.extend(job_events(jobs, context, groups))
-    timestamp = now.isoformat()
+    timestamp = now.isoformat(timespec="milliseconds")
     return [{"distinct_id": DISTINCT_ID, "timestamp": timestamp, **event} for event in events]
 
 
-def send_batch(token: str, events: list[JSONObject]) -> None:
-    request = urllib.request.Request(
-        POSTHOG_BATCH_URL,
-        data=json.dumps({"api_key": token, "batch": events}).encode(),
-        headers={"Content-Type": "application/json"},
+def capture_request(token: str, events: list[JSONObject], sent_at: dt.datetime) -> urllib.request.Request:
+    sent_at_text = sent_at.isoformat(timespec="milliseconds")
+    batch = [{**event, "uuid": str(uuid.uuid4())} for event in events]
+    return urllib.request.Request(
+        CAPTURE_URL,
+        data=json.dumps({"created_at": sent_at_text, "batch": batch}).encode(),
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "User-Agent": SDK_INFO,
+            "PostHog-Sdk-Info": SDK_INFO,
+            "PostHog-Attempt": "1",
+            "PostHog-Request-Id": str(uuid.uuid4()),
+            "PostHog-Request-Timestamp": sent_at_text,
+        },
         method="POST",
     )
+
+
+REASON_CODE = re.compile(r"^[a-z0-9_]{1,80}$")
+
+
+def not_stored(response_body: bytes, uuids: list[str]) -> Counter[str]:
+    """Counts the sent events capture did not confirm, by result and reason. Capture answers with one result per event."""
+    try:
+        results = json.loads(response_body)["results"]
+        outcomes = [results.get(event_uuid) for event_uuid in uuids]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return Counter({"unconfirmed (unreadable response)": len(uuids)})
+    rejected: Counter[str] = Counter()
+    for outcome in outcomes:
+        if not isinstance(outcome, dict):
+            rejected["unconfirmed (no result for the event)"] += 1
+        elif outcome.get("result") not in ("ok", "warning"):
+            result = outcome.get("result") if outcome.get("result") in ("drop", "retry") else "unrecognized"
+            details = outcome.get("details")
+            rejected[
+                f"{result} ({details if isinstance(details, str) and REASON_CODE.match(details) else 'no details'})"
+            ] += 1
+    return rejected
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    # urllib copies the Authorization header to a redirect target on another host, so a redirect is a failed send.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def send_batch(token: str, events: list[JSONObject]) -> Counter[str]:
+    request = capture_request(token, events, dt.datetime.now(dt.UTC))
+    uuids = [event["uuid"] for event in json.loads(request.data)["batch"]]  # type: ignore[arg-type]
+    opener = urllib.request.build_opener(_NoRedirect)
     # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- the URL is the module constant above, not input
-    with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS):
-        pass
+    with opener.open(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+        return not_stored(response.read(), uuids)
 
 
 def main() -> int:
@@ -182,9 +233,16 @@ def main() -> int:
             sys.stdout.write(f"::warning::{token_name} is not set, so its project gets no events\n")
             continue
         try:
-            send_batch(token, events)
-        except OSError as error:
+            rejected = send_batch(token, events)
+        except (OSError, http.client.HTTPException) as error:
             sys.stdout.write(f"::warning::Sending events with {token_name} failed: {error}\n")
+            failed = True
+            continue
+        if rejected:
+            summary = ", ".join(f"{reason} x{count}" for reason, count in sorted(rejected.items()))
+            sys.stdout.write(
+                f"::warning::Capture did not store {rejected.total()} of {len(events)} events sent with {token_name}: {summary}\n"
+            )
             failed = True
             continue
         sys.stdout.write(f"Sent {len(events)} events with {token_name}\n")
