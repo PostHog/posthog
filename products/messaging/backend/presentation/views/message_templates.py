@@ -1125,6 +1125,7 @@ class SendPushSerializer(serializers.Serializer):
         "everything it needs in `message_data`.",
     )
     message_data = serializers.DictField(
+        child=serializers.JSONField(allow_null=True),
         required=False,
         default=dict,
         help_text="Values for the template's {{ variables.* }} placeholders, keyed by variable name.",
