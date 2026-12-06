@@ -1150,7 +1150,14 @@ class TestBackgroundEnrollment:
             self._record_run(team, config, at + timedelta(minutes=1))
         return dispatched
 
-    def _record_run(self, team: Team, config: SignalScoutConfig, at: datetime, metadata: dict | None = None) -> None:
+    def _record_run(
+        self,
+        team: Team,
+        config: SignalScoutConfig,
+        at: datetime,
+        metadata: dict | None = None,
+        total_spend: Decimal | None = None,
+    ) -> None:
         with time_machine.travel(at, tick=False):
             task = Task.objects.create(
                 team=team,
@@ -1165,7 +1172,37 @@ class TestBackgroundEnrollment:
                 skill_name=_GENERAL,
                 skill_version=1,
                 metadata=metadata or {},
+                total_spend=total_spend,
             )
+
+    def test_a_background_scout_at_its_spend_limit_is_skipped_before_the_lane_budget(self):
+        at = datetime(2026, 3, 2, tzinfo=UTC)
+        with time_machine.travel(at, tick=False):
+            limited_team, other_team = self._team(), self._team()
+            # Never run, so the lane budget would admit it first if it stayed on the due list.
+            limited = self._weekly_background_config(
+                limited_team, spend_limit_usd=Decimal("5.00"), spend_limit_window="week"
+            )
+            self._weekly_background_config(other_team, last_run_at=at - timedelta(days=8))
+        self._record_run(limited_team, limited, at - timedelta(days=1), total_spend=Decimal(500))
+        background = _background(
+            {limited_team.id, other_team.id}, budget=BackgroundBudget(max_runs_per_day=10, max_runs_per_tick=1)
+        )
+
+        with (
+            time_machine.travel(at, tick=False),
+            patch("products.signals.backend.scout_harness.spend_limits.scout_spend_limit_enabled", return_value=True),
+            patch("products.signals.backend.temporal.agentic.scout_coordinator.posthoganalytics.capture") as capture,
+        ):
+            planned = _collect_planned_runs(_NO_ENROLLMENT, background_lanes=_lanes(background))
+
+        assert planned == [PlannedRun(team_id=other_team.id, skill_name=_GENERAL)]
+        (limited_project,) = [
+            c.kwargs["properties"]
+            for c in capture.call_args_list
+            if c.kwargs["event"] == CAPACITY_TICK_EVENT and c.kwargs["properties"]["project_id"] == limited_team.id
+        ]
+        assert (limited_project["due"], limited_project["skipped_spend_limit"]) == (0, 1)
 
     @parameterized.expand(
         [
