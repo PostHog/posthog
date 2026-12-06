@@ -1,0 +1,67 @@
+rules:
+    - id: dataforseo-api-calls-go-through-egress
+      message: |
+          Outbound DataForSEO API calls must go through the recorded egress domain.
+
+          Use `posthog.egress.dataforseo.transport.dataforseo_request`. It sends the credentials, draws on
+          the account's shared budget and records the call. Warehouse sources keep their own client.
+          See `posthog/egress/dataforseo/README.md`.
+
+          This rule only catches URLs that name the host inside a `requests` call, passed by position
+          or as `url=`. `dataforseo-api-calls-go-through-egress-wide` flags the host anywhere else.
+          Suppress a legitimate exception with
+          `# nosemgrep: dataforseo-api-calls-go-through-egress -- <reason>`.
+      languages: [python]
+      severity: ERROR
+      patterns:
+          - pattern-either:
+                - pattern: requests.$METHOD($URL, ...)
+                - pattern: requests.$METHOD(..., url=$URL, ...)
+                - pattern: requests.request($METHOD, $URL, ...)
+          - metavariable-regex:
+                metavariable: $URL
+                regex: .*api\.dataforseo\.com.*
+      paths:
+          include:
+              - common/**/*.py
+              - ee/**/*.py
+              - posthog/**/*.py
+              - products/**/*.py
+          exclude:
+              - posthog/egress/**
+              - products/warehouse_sources/**
+              - '**/test/**'
+              - '**/tests/**'
+
+    - id: dataforseo-api-calls-go-through-egress-wide
+      message: |
+          Outbound DataForSEO API calls must go through the recorded egress domain. This rule flags every
+          string that names the `api.dataforseo.com` host, so a URL kept in a constant and called later
+          through a variable, a session, `httpx`, `aiohttp` or `urllib.request` is caught where the
+          host is written. It skips strings inside a `requests` call, which
+          `dataforseo-api-calls-go-through-egress` reports.
+
+          Use `posthog.egress.dataforseo.transport.dataforseo_request`. See `posthog/egress/dataforseo/README.md`.
+
+          Suppress a legitimate exception with
+          `# nosemgrep: dataforseo-api-calls-go-through-egress-wide -- <reason>`.
+      languages: [python]
+      severity: ERROR
+      patterns:
+          - pattern-either:
+                - pattern: |
+                      "=~/api\.dataforseo\.com/"
+                - pattern: |
+                      f"=~/api\.dataforseo\.com/"
+          - pattern-not-inside: requests.$METHOD(...)
+      paths:
+          include:
+              - common/**/*.py
+              - ee/**/*.py
+              - posthog/**/*.py
+              - products/**/*.py
+          exclude:
+              - posthog/egress/**
+              - products/warehouse_sources/**
+              - '**/test/**'
+              - '**/tests/**'
