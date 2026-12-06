@@ -377,7 +377,7 @@ export const CheckFrequencyEnumApi = {
 } as const
 
 export interface AEOEngineSettingApi {
-    /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+    /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
     engine: string
     /** 'web_search' when the engine searches the web while answering, 'no_search' when it answers from training data alone. A no-search engine never cites, so read its mention rate.
      *
@@ -442,7 +442,7 @@ export interface AEOKeywordCreateResultApi {
 }
 
 export interface AEOModifierEngineCountApi {
-    /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+    /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
     engine: string
     /** Answers from this engine whose searches used the modifier. */
     answers: number
@@ -659,7 +659,7 @@ export interface AEOKeywordSuggestionJobApi {
 }
 
 export interface AEOPromptEngineCheckApi {
-    /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+    /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
     engine: string
     /** 'web_search' when the engine could search the web, 'no_search' when it answered from training data alone.
      *
@@ -818,7 +818,7 @@ export interface AEOPromptCheckApi {
     id: string
     /** Groups the checks of one daily run across prompts and engines. */
     run_id: string
-    /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+    /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
     engine: string
     /** 'web_search' when the engine could search the web, 'no_search' when it answered from training data alone and so never cites.
      *
@@ -900,7 +900,7 @@ export interface AEOPromptEngineStatsApi {
      * @nullable
      */
     readonly mention_rate: number | null
-    /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+    /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
     engine: string
     /** Checks of the prompt on this engine, failed ones included. */
     checks: number
@@ -924,7 +924,7 @@ export interface AEOPromptEngineStatsApi {
 export interface AEOPromptDailyEngineStatsApi {
     /** Day, in the project's timezone. */
     date: string
-    /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+    /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
     engine: string
     /** Checks on this engine that day, failed ones included. */
     checks: number
@@ -942,7 +942,7 @@ export interface AEOPromptDailyEngineStatsApi {
 }
 
 export interface AEOPromptEngineDomainShareApi {
-    /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+    /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
     engine: string
     /** One of the most cited domains across all engines in the window. */
     domain: string
@@ -953,7 +953,7 @@ export interface AEOPromptEngineDomainShareApi {
 }
 
 export interface AEOPromptEngineSentimentApi {
-    /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+    /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
     engine: string
     /** Answers in the last 30 days whose brand sentences read positive. */
     positive: number
@@ -1097,7 +1097,7 @@ export interface AEOPromptCitationApi {
     id: string
     /** Groups the checks of one daily run across prompts and engines. */
     run_id: string
-    /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+    /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
     engine: string
     /** 'web_search' when the engine could search the web, 'no_search' when it answered from training data alone and so never cites.
      *
@@ -1359,7 +1359,7 @@ export interface AEOPromptSetEngineCountsApi {
      * @nullable
      */
     avg_position: number | null
-    /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+    /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
     engine: string
 }
 
@@ -1400,7 +1400,7 @@ export interface AEOPromptSetTopicCountsApi {
 export interface AEOPromptSetEngineTopicCountsApi {
     /** Share (0-1) of the answers that name the brand: 'mentioned' over 'answers'. */
     readonly mention_rate: number
-    /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+    /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
     engine: string
     /** Topic the checks ran with. Empty for prompts that have no topic. Matches 'topic' in 'topics'. */
     topic: string
