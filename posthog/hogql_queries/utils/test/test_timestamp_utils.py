@@ -421,7 +421,7 @@ class TestTimestampUtils(APIBaseTest, ClickhouseDestroyTablesMixin):
         assert printed[0] is not None
         self.assertRegex(
             printed[0],
-            r"ORDER BY\s+toDate\(events\.timestamp\) ASC,\s+toTimeZone\(events\.timestamp, %\(hogql_val_\d+\)s\) ASC\s+LIMIT 1",
+            r"ORDER BY\s+toDate\(events\.timestamp\) ASC,\s+events\.timestamp ASC\s+LIMIT 1",
         )
         self.assertEqual(lookups, ["earliest_timestamp"])
 

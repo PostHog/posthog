@@ -2966,61 +2966,119 @@ class TestPrinter(BaseTest):
         self.assertEqual(
             self._select("select event from events order by event desc, timestamp"),
             self._with_active_events_table(
-                f"SELECT events.event AS event FROM events WHERE equals(events.team_id, {self.team.pk}) ORDER BY events.event DESC, toTimeZone(events.timestamp, %(hogql_val_0)s) ASC LIMIT {MAX_SELECT_RETURNED_ROWS}"
+                f"SELECT events.event AS event FROM events WHERE equals(events.team_id, {self.team.pk}) ORDER BY events.event DESC, events.timestamp ASC LIMIT {MAX_SELECT_RETURNED_ROWS}"
             ),
         )
 
     @parameterized.expand(
         [
+            ("bare_column", "SELECT event FROM events ORDER BY timestamp DESC", "ORDER BY events.timestamp DESC"),
+            ("table_alias", "SELECT e.event FROM events AS e ORDER BY e.timestamp", "ORDER BY e.timestamp ASC"),
             (
-                "utc",
-                "UTC",
-                True,
-                "SELECT event FROM events ORDER BY timestamp DESC LIMIT 10",
-                "ORDER BY toDate(events.timestamp) DESC, toTimeZone(events.timestamp, %(hogql_val_0)s) DESC LIMIT 10",
+                "select_alias",
+                "SELECT timestamp AS ts FROM events ORDER BY ts DESC",
+                "ORDER BY events.timestamp DESC",
             ),
             (
-                "non_utc",
-                "US/Pacific",
+                "function_over_column",
+                "SELECT event FROM events ORDER BY toStartOfDay(timestamp) DESC",
+                "ORDER BY toStartOfDay(toTimeZone(events.timestamp, %(hogql_val_0)s)) DESC",
+            ),
+            (
+                "select_alias_of_function",
+                "SELECT toDate(timestamp) AS day FROM events ORDER BY day DESC",
+                "ORDER BY day DESC",
+            ),
+            (
+                "group_by",
+                "SELECT timestamp, count() FROM events GROUP BY timestamp ORDER BY timestamp DESC",
+                "ORDER BY toTimeZone(events.timestamp, %(hogql_val_2)s) DESC",
+            ),
+            (
+                "with_fill",
+                "SELECT timestamp FROM events ORDER BY timestamp WITH FILL",
+                "ORDER BY toTimeZone(events.timestamp, %(hogql_val_1)s) ASC WITH FILL",
+            ),
+            (
+                "with_fill_on_a_later_key",
+                "SELECT timestamp, event FROM events ORDER BY timestamp, event WITH FILL",
+                "ORDER BY toTimeZone(events.timestamp, %(hogql_val_1)s) ASC, events.event ASC WITH FILL",
+            ),
+            (
+                "group_by_all",
+                "SELECT timestamp AS ts, count() FROM events GROUP BY ALL ORDER BY timestamp DESC",
+                "ORDER BY toTimeZone(events.timestamp, %(hogql_val_1)s) DESC",
+            ),
+            (
+                "scalar_subquery_alias",
+                "WITH (SELECT inner_events.timestamp FROM events AS inner_events LIMIT 1) AS cutoff SELECT event FROM events ORDER BY cutoff",
+                "ORDER BY cutoff ASC",
+            ),
+            (
+                "other_table",
+                "SELECT key FROM groups ORDER BY created_at DESC",
+                "ORDER BY groups.created_at DESC",
+            ),
+            (
+                "distinct",
+                "SELECT DISTINCT timestamp FROM events ORDER BY timestamp DESC",
+                "ORDER BY toTimeZone(events.timestamp, %(hogql_val_1)s) DESC",
+            ),
+            (
+                "select_alias_shadowing_column",
+                "SELECT toStartOfDay(timestamp) AS timestamp FROM events ORDER BY timestamp DESC",
+                "ORDER BY timestamp DESC",
+            ),
+            (
+                "limit_by",
+                "SELECT event FROM events ORDER BY timestamp DESC LIMIT 1 BY timestamp",
+                "ORDER BY events.timestamp DESC LIMIT 1  BY toTimeZone(events.timestamp, %(hogql_val_0)s)",
+            ),
+        ]
+    )
+    def test_order_by_datetime_column_sorts_by_stored_value(self, _name: str, query: str, expected_order_by: str):
+        self.team.timezone = "US/Pacific"
+        self.team.save()
+
+        self.assertIn(expected_order_by, self._select(query))
+
+    @parameterized.expand(
+        [
+            (
+                "bare_column",
                 True,
                 "SELECT event FROM events ORDER BY timestamp DESC LIMIT 10",
-                "ORDER BY toDate(events.timestamp) DESC, toTimeZone(events.timestamp, %(hogql_val_0)s) DESC LIMIT 10",
+                "ORDER BY toDate(events.timestamp) DESC, events.timestamp DESC LIMIT 10",
             ),
             (
                 "table_alias",
-                "UTC",
                 True,
                 "SELECT e.event FROM events AS e ORDER BY e.timestamp ASC LIMIT 10",
-                "ORDER BY toDate(e.timestamp) ASC, toTimeZone(e.timestamp, %(hogql_val_0)s) ASC LIMIT 10",
+                "ORDER BY toDate(e.timestamp) ASC, e.timestamp ASC LIMIT 10",
             ),
             (
                 "subquery_with_its_own_limit",
-                "UTC",
                 True,
                 "SELECT event FROM (SELECT event FROM events ORDER BY timestamp DESC LIMIT 10)",
-                "ORDER BY toDate(events.timestamp) DESC, toTimeZone(events.timestamp, %(hogql_val_0)s) DESC LIMIT 10)",
+                "ORDER BY toDate(events.timestamp) DESC, events.timestamp DESC LIMIT 10)",
             ),
             (
                 "cte_with_its_own_limit",
-                "UTC",
                 True,
                 "WITH recent AS (SELECT event FROM events ORDER BY timestamp DESC LIMIT 10) SELECT event FROM recent",
-                "ORDER BY toDate(events.timestamp) DESC, toTimeZone(events.timestamp, %(hogql_val_0)s) DESC LIMIT 10)",
+                "ORDER BY toDate(events.timestamp) DESC, events.timestamp DESC LIMIT 10)",
             ),
             (
                 "off_by_default",
-                "UTC",
                 False,
                 "SELECT event FROM events ORDER BY timestamp DESC LIMIT 10",
-                "ORDER BY toTimeZone(events.timestamp, %(hogql_val_0)s) DESC LIMIT 10",
+                "ORDER BY events.timestamp DESC LIMIT 10",
             ),
         ]
     )
     def test_order_by_events_timestamp_reads_in_sort_key_order(
-        self, _name: str, timezone: str, opted_in: bool, query: str, expected_order_by: str
+        self, _name: str, opted_in: bool, query: str, expected_order_by: str
     ):
-        self.team.timezone = timezone
-        self.team.save()
         context = HogQLContext(team_id=self.team.pk, enable_select_queries=True)
         if opted_in:
             context.order_events_reads_by_sort_key = True
@@ -3028,7 +3086,6 @@ class TestPrinter(BaseTest):
         printed = self._select(query, context)
 
         self.assertIn(expected_order_by, printed)
-        self.assertEqual(context.values["hogql_val_0"], timezone)
 
     @parameterized.expand(
         [
