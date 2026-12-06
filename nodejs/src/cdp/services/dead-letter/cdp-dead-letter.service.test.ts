@@ -375,6 +375,35 @@ describe('CdpDeadLetterService', () => {
         expect(produce).toHaveBeenCalledTimes(failing)
     })
 
+    it("ages out a topic's failures behind a batch that also carries another topic", async () => {
+        const service = new CdpDeadLetterService(
+            { CDP_DLQ_ENABLED: true, CDP_DLQ_BATCH_FAIL_RATIO: 0.1 },
+            intakeOptions()
+        )
+        const on = (topic: string, from: number, size: number): Message[] =>
+            Array.from({ length: size }, (_, index) => ({
+                ...message(`${topic}-${from + index}`, from + index),
+                topic,
+            }))
+        const [first, second, healthy, third] = [
+            on('a', 0, 1),
+            on('a', 1, 1),
+            [...on('a', 2, 30), ...on('b', 0, 30)],
+            on('a', 32, 1),
+        ]
+
+        for (const [messages, failing] of [
+            [first, first],
+            [second, second],
+            [healthy, []],
+            [third, third],
+        ]) {
+            await produceIntakeBatch(service, { messages, failing })
+        }
+
+        expect(parkedRuns()).toEqual(['a-0', 'a-1', 'a-32'])
+    })
+
     it('parks a failure the owner caused after a long batch that ended in unexpected ones', async () => {
         const service = createService()
         const [long, single] = [batchOf(40), [message('event-40', 40)]]

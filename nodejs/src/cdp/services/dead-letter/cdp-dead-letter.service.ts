@@ -338,7 +338,7 @@ export class CdpDeadLetterService implements InvocationFailureSink {
 
     private recentOutcomesWith(messages: Message[], unexpected: Set<Message>): Map<string, boolean[]> {
         const outcomesByTopic = new Map<string, boolean[]>()
-        for (const message of messages.slice(-BREAKER_WINDOW_MESSAGES)) {
+        for (const message of messages) {
             const outcomes = outcomesByTopic.get(message.topic) ?? [
                 ...(this.recentOutcomesByTopic.get(message.topic) ?? []),
             ]
