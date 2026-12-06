@@ -151,8 +151,12 @@ def minted_family_models(product: str) -> tuple[str, ...]:
 
 def minted_family_access_flags(product: str) -> dict[str, str | None]:
     listing = list_gateway_models(_LISTING_PRODUCT)
-    flags = {normalize_model_id(listed.id): MODEL_FAMILY_ACCESS_FLAGS.get(_family(listed)) for listed in listing}
-    return {model: flags[model] for model in family_models(product, listing).admitted}
+    flags = {
+        normalize_model_id(listed.id): flag
+        for listed in listing
+        if (flag := MODEL_FAMILY_ACCESS_FLAGS.get(_family(listed)))
+    }
+    return {model: flags.get(model) for model in family_models(product, listing).admitted}
 
 
 def family_listing_unavailable(product: str) -> bool:

@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
+from unittest.mock import patch
 
 from syrupy.extensions.json import JSONSnapshotExtension
 
@@ -14,6 +15,7 @@ from products.tasks.backend.logic.services.gateway_model_pin import (
     admitted_listing,
     family_models,
     gateway_pin,
+    minted_family_access_flags,
     model_allowed_by_product_pin,
     offered_listing,
     pinned_run_allows_model,
@@ -40,6 +42,9 @@ _V5 = _listed("gpt-6.5-sol", release_date="2027-05-01")
 _DEEPSEEK = _listed("deepseek-ai/deepseek-v4.1-flash-1017", family="")
 _TERRA_TRIAL = _listed("gpt-6.1-terra", family="gpt-terra", release_date="2026-09-29")
 _TERRA = _listed("gpt-5.6-terra", family="gpt-terra", release_date="2026-06-01")
+_LUNA = _listed("gpt-6.4-luna", family="gpt-luna")
+_LUNA_ALIAS = _listed("openai/gpt-6.4-luna", family="")
+_LUNA_FLAG = "tasks-test-model-gate"
 
 
 @pytest.mark.parametrize(
@@ -218,6 +223,27 @@ def test_what_a_product_is_offered_and_may_call(product: str, offered: list[str]
     listing = (_V2, _V3, _V4, _listed("claude-sonnet-5", family="claude-sonnet"), _listed("gpt-4o", family="gpt-omni"))
     assert [listed.id for listed in offered_listing(product, listing)] == offered
     assert [listed.id for listed in admitted_listing(product, listing)] == admitted
+
+
+@pytest.mark.parametrize(
+    "listing,expected",
+    [
+        pytest.param((_V3,), {"gpt-6.3-sol": None}, id="no_gated_family_listed"),
+        pytest.param(
+            (_V3, _LUNA), {"gpt-6.3-sol": None, "gpt-6.4-luna": _LUNA_FLAG}, id="gated_family_beside_an_open_one"
+        ),
+        pytest.param((_LUNA, _LUNA_ALIAS), {"gpt-6.4-luna": _LUNA_FLAG}, id="alias_with_no_family_listed_after"),
+        pytest.param((_LUNA_ALIAS, _LUNA), {"gpt-6.4-luna": _LUNA_FLAG}, id="alias_with_no_family_listed_before"),
+    ],
+)
+def test_a_minted_model_carries_the_flag_of_its_gated_family(
+    listing: tuple[GatewayModel, ...], expected: dict[str, str | None]
+) -> None:
+    with (
+        serve_gateway_listing(listing),
+        patch.dict("products.tasks.backend.model_catalog.MODEL_FAMILY_ACCESS_FLAGS", {"gpt-luna": _LUNA_FLAG}),
+    ):
+        assert minted_family_access_flags("slack_app") == expected
 
 
 def test_family_models_never_push_the_pin_past_the_gateway_limit() -> None:
