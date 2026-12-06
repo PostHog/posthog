@@ -326,6 +326,87 @@ class TestGetRows:
         assert [len(batch) for batch in result.items] == [1, 1]
 
 
+def _dependents_page(names: list[str], next_url: str | None = None) -> dict[str, Any]:
+    document: dict[str, Any] = {
+        "packages": [{"id": i, "name": name, "require": "^3.0", "abandoned": 0} for i, name in enumerate(names)],
+        "unordered": "https://packagist.org/packages/acme/logger/dependents.json?order_by=none&requires=all",
+    }
+    if next_url is not None:
+        document["next"] = next_url
+    return document
+
+
+_ACME_NEXT = "https://packagist.org/packages/acme/logger/dependents.json?after=42&order_by=none&requires=all"
+
+
+class TestDependents:
+    def test_walks_next_links_per_package_and_stages_cursor_before_each_page(self):
+        result = _driver("acme/logger\nacme/unused").run(
+            "dependents",
+            [
+                ScriptedResponse(json=_dependents_page(["example/app", "example/cli"], next_url=_ACME_NEXT)),
+                ScriptedResponse(
+                    json={"packages": [{"id": 9, "name": "example/web"}, {"id": 10, "description": "no name"}]}
+                ),
+                ScriptedResponse(json=_dependents_page([])),
+            ],
+        )
+
+        assert result.raised is None
+        assert [(row["package"], row["name"]) for row in result.rows] == [
+            ("acme/logger", "example/app"),
+            ("acme/logger", "example/cli"),
+            ("acme/logger", "example/web"),
+        ]
+        assert result.paths == [
+            "/packages/acme/logger/dependents.json",
+            "/packages/acme/logger/dependents.json",
+            "/packages/acme/unused/dependents.json",
+        ]
+        assert result.queries[0] == {"order_by": ("none",)}
+        assert result.params("after") == [None, "42", None]
+        assert result.saved_states == [
+            PackagistResumeConfig(next_package_index=0, next_url=_ACME_NEXT),
+            PackagistResumeConfig(next_package_index=1),
+            PackagistResumeConfig(next_package_index=2),
+        ]
+        # The package with no dependents yields nothing, so its cursor persists through the safe point.
+        assert result.final_state == PackagistResumeConfig(next_package_index=2)
+
+    def test_resumes_mid_package_from_saved_next_url(self):
+        result = _driver("acme/logger\nacme/unused").run(
+            "dependents",
+            [ScriptedResponse(json=_dependents_page(["example/web"])), ScriptedResponse(json=_dependents_page([]))],
+            resume_state=PackagistResumeConfig(next_package_index=0, next_url=_ACME_NEXT),
+        )
+
+        assert result.raised is None
+        assert result.urls[0] == _ACME_NEXT
+        assert [row["name"] for row in result.rows] == ["example/web"]
+        assert result.paths[1] == "/packages/acme/unused/dependents.json"
+
+    @pytest.mark.parametrize(
+        "next_url, max_pages",
+        [
+            ("https://evil.example.com/packages/acme/logger/dependents.json?after=1", 1000),
+            ("https://packagist.org/packages/other/pkg/dependents.json?after=1", 1000),
+            (_ACME_NEXT, 1),
+        ],
+        ids=["other_host", "other_package", "page_cap"],
+    )
+    def test_stops_package_walk_without_following_next(self, monkeypatch, next_url, max_pages):
+        monkeypatch.setattr(f"{MODULE}.MAX_DEPENDENT_PAGES_PER_PACKAGE", max_pages)
+
+        result = _driver("acme/logger").run(
+            "dependents",
+            [ScriptedResponse(json=_dependents_page(["example/app"], next_url=next_url))],
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/packages/acme/logger/dependents.json"]
+        assert result.saved_states == [PackagistResumeConfig(next_package_index=1)]
+
+
 class TestPackagistSource:
     def test_only_downloads_is_partitioned(self):
         driver = _driver("monolog/monolog")
