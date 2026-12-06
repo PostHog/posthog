@@ -6,6 +6,7 @@ import time_machine
 from posthog.test.base import BaseTest, ClickhouseTestMixin
 from unittest.mock import MagicMock, Mock, patch
 
+from django.conf import settings
 from django.core.cache import cache
 from django.test import override_settings
 from django.utils import timezone as tz
@@ -27,6 +28,7 @@ from posthog.models.flag_evaluations.sql import (
 from posthog.tasks.tasks import sync_feature_flag_last_called
 from posthog.tasks.test.utils import PushGatewayTaskTestMixin
 
+from products.feature_flags.backend.flag_status import STALE_FLAG_THRESHOLD_DAYS
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
 
@@ -809,6 +811,12 @@ class TestSyncFeatureFlagLastCalledChunking(PushGatewayTaskTestMixin, BaseTest):
         assert (REGISTRY.get_sample_value(recoveries_metric) or 0.0) == recoveries_before + 1
 
 
+def test_max_call_age_default_matches_the_stale_threshold() -> None:
+    # A call that the sync skips must already be past the stale threshold. Otherwise a flag that only late clients call
+    # looks stale.
+    assert settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_FLAG_EVALUATIONS_MAX_CALL_AGE_DAYS == STALE_FLAG_THRESHOLD_DAYS
+
+
 FLAG_CALL_INSERT_TABLE = {"events": EVENTS_RECENT_DATA_TABLE(), "flag_evaluations": FLAG_EVALUATIONS_WRITABLE_TABLE}
 
 
@@ -896,6 +904,22 @@ class TestSyncFeatureFlagLastCalledSource(ClickhouseTestMixin, BaseTest):
             sync_feature_flag_last_called()
 
         assert self._last_called_at_by_key()[flag_key] == called_at
+
+    @parameterized.expand([("inside_the_bound", 9, True), ("past_the_bound", 11, False)])
+    def test_flag_evaluations_reads_late_calls_only_inside_the_max_call_age(
+        self, _name: str, days_late: int, recorded: bool
+    ) -> None:
+        now = tz.now()
+        called_at = (now - timedelta(days=days_late)).replace(microsecond=0)
+        self._insert_flag_call("flag_evaluations", "called-in-flag-evaluations", called_at, now - timedelta(minutes=20))
+
+        with self.settings(
+            FEATURE_FLAG_LAST_CALLED_AT_SYNC_SOURCE="flag_evaluations",
+            FEATURE_FLAG_LAST_CALLED_AT_SYNC_FLAG_EVALUATIONS_MAX_CALL_AGE_DAYS=10,
+        ):
+            sync_feature_flag_last_called()
+
+        assert self._last_called_at_by_key()["called-in-flag-evaluations"] == (called_at if recorded else None)
 
     @parameterized.expand(
         [("events", "called-in-events", True), ("flag_evaluations", "called-in-flag-evaluations", False)]
