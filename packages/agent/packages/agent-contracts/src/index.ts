@@ -86,6 +86,7 @@ export {
   isModalModelId,
   isOpenAIModel,
   isServedModelId,
+  listedGatewayModels,
   normalizeGatewayModelsResponse,
   PAID_PLAN_REQUIRED_REASON,
   pickAllowedModel,

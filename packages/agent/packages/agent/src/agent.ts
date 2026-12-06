@@ -4,7 +4,6 @@ import {
   mergePrUrls,
   readPrUrls,
 } from "@posthog/agent-contracts";
-import { listedModelFor } from "@posthog/agent-contracts/model-catalog";
 import {
   buildPosthogDistinctIdHeaderLines,
   buildPosthogDistinctIdHeaderRecord,
@@ -218,18 +217,20 @@ export class Agent {
         }
         return model.id.startsWith("gpt-") || model.id.startsWith("openai/");
       });
-      const allowedModelIds = gatewayCodexModels
+      const offeredCodexModels = gatewayCodexModels.filter(
+        (model) => model.offered,
+      );
+      const allowedModelIds = offeredCodexModels
         .filter((model) => model.allowed)
         .map((model) => model.id);
 
-      if (gatewayCodexModels.length > 0) {
-        codexModels = gatewayCodexModels;
+      if (offeredCodexModels.length > 0) {
+        codexModels = offeredCodexModels;
       }
 
-      const savedModelIsServed =
-        sanitizedModel !== undefined &&
-        (allowedModelIds.includes(sanitizedModel) ||
-          listedModelFor(sanitizedModel)?.allowed === true);
+      const savedModelIsServed = gatewayCodexModels.some(
+        (model) => model.id === sanitizedModel && model.allowed,
+      );
       if (!savedModelIsServed) {
         sanitizedModel = allowedModelIds.includes(DEFAULT_CODEX_MODEL)
           ? DEFAULT_CODEX_MODEL

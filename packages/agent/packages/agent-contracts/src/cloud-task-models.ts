@@ -176,7 +176,7 @@ function listedFacts(row: object): Partial<ListedModel> {
   };
 }
 
-export function normalizeGatewayModelsResponse(value: unknown): GatewayModel[] {
+export function listedGatewayModels(value: unknown): GatewayModel[] {
   const response = value as GatewayModelsResponse;
   const entries = Array.isArray(value)
     ? value
@@ -199,8 +199,20 @@ export function normalizeGatewayModelsResponse(value: unknown): GatewayModel[] {
       : {}),
     ...listedFacts(model),
   }));
-  rememberGatewayModels(models);
-  return offeredModelsOf(models);
+  rememberGatewayModels(models.map(withoutCredentialMarks));
+  return models;
+}
+
+function withoutCredentialMarks({
+  allowed: _allowed,
+  restriction_reason: _reason,
+  ...facts
+}: GatewayModel): ListedModel {
+  return facts;
+}
+
+export function normalizeGatewayModelsResponse(value: unknown): GatewayModel[] {
+  return offeredModelsOf(listedGatewayModels(value));
 }
 
 export type GatewayModelRow = Pick<

@@ -1,7 +1,9 @@
 import {
   type GatewayModel,
+  listedGatewayModels,
   normalizeGatewayModelsResponse,
 } from "@posthog/agent-contracts";
+import { offeredModelsOf } from "@posthog/agent-contracts/model-catalog";
 import { buildPosthogProjectHeaderRecord } from "@posthog/agent-contracts/posthog-property-headers";
 
 export {
@@ -147,11 +149,15 @@ export interface ModelInfo {
   restriction_reason?: string | null;
 }
 
-let modelsListCache: ModelsCache<ModelInfo> | null = null;
+export interface ListedModelInfo extends ModelInfo {
+  offered: boolean;
+}
+
+let modelsListCache: ModelsCache<ListedModelInfo> | null = null;
 
 export async function fetchModelsList(
   options?: FetchGatewayModelsOptions,
-): Promise<ModelInfo[]> {
+): Promise<ListedModelInfo[]> {
   const gatewayUrl = options?.gatewayUrl ?? process.env.ANTHROPIC_BASE_URL;
   if (!gatewayUrl) {
     return [];
@@ -171,14 +177,15 @@ export async function fetchModelsList(
     if (!response.ok) {
       return [];
     }
-    const results = normalizeGatewayModelsResponse(await response.json()).map(
-      (model) => ({
-        id: model.id,
-        owned_by: model.owned_by || undefined,
-        allowed: model.allowed,
-        restriction_reason: model.restriction_reason,
-      }),
-    );
+    const listed = listedGatewayModels(await response.json());
+    const offered = new Set(offeredModelsOf(listed).map((model) => model.id));
+    const results = listed.map((model) => ({
+      id: model.id,
+      owned_by: model.owned_by || undefined,
+      allowed: model.allowed,
+      restriction_reason: model.restriction_reason,
+      offered: offered.has(model.id),
+    }));
     modelsListCache = {
       models: results,
       expiry: Date.now() + CACHE_TTL,
