@@ -131,6 +131,7 @@ from posthog.user_permissions import UserPermissions
 from posthog.utils import absolute_uri, get_instance_region, get_trusted_client_ip, render_template
 from posthog.views import login_required
 from posthog.workload_identity import token_exchange as workload_token_exchange
+from posthog.workload_identity.grant_types import TOKEN_EXCHANGE_GRANT_TYPE
 
 from products.access_control.backend.facade.api import user_organizations_use_access_controls
 from products.security.backend.facade.api import access_refused as security_access_refused
@@ -2503,10 +2504,10 @@ class OAuthTokenView(TokenView):
             }
         )
 
-    def _handle_token_exchange_grant(self, request) -> JsonResponse:
+    def _handle_token_exchange_grant(self, request: HttpRequest) -> JsonResponse:
         """Workload OIDC token exchange (RFC 8693). A workload has no client registration, so the grant takes
         no client authentication: the OIDC token, checked against a trust policy, is the only credential."""
-        grant_type = workload_token_exchange.TOKEN_EXCHANGE_GRANT_TYPE
+        grant_type = TOKEN_EXCHANGE_GRANT_TYPE
         try:
             # The IP throttles read only `request.META`, which a Django request has too.
             workload_token_exchange.check_exchange_attempts(cast(Request, request), self)
@@ -2584,7 +2585,7 @@ class OAuthTokenView(TokenView):
 
         if grant_type == id_jag.JWT_BEARER_GRANT_TYPE:
             return self._handle_jwt_bearer_grant(request)
-        if grant_type == workload_token_exchange.TOKEN_EXCHANGE_GRANT_TYPE:
+        if grant_type == TOKEN_EXCHANGE_GRANT_TYPE:
             return self._handle_token_exchange_grant(request)
 
         # DOT reads `device_code` with a bare subscript, which turns a missing one into a 500.

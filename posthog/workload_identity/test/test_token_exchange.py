@@ -17,7 +17,6 @@ from oauth2_provider.utils import jwk_from_pem
 from parameterized import parameterized
 from rest_framework import status
 
-from posthog.api.oauth.cimd import CIMDFetchError
 from posthog.auth import WorkloadAccessTokenAuthentication
 from posthog.models import Organization, OrganizationMembership, Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
@@ -26,16 +25,18 @@ from posthog.models.user_integration import UserIntegration
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.models.workload_trust_policy import WorkloadTrustPolicy, WorkloadTrustPolicyRequest
 from posthog.redis import TEST_clear_clients
+from posthog.security.json_documents import JSONDocumentFetchError
 from posthog.settings.utils import generate_rsa_private_key_pem
 from posthog.test.authentication_checks import covers_authentication
 from posthog.token_bucket import Budget, TEST_reset_scripts
 from posthog.workload_identity import token_exchange
+from posthog.workload_identity.grant_types import TOKEN_EXCHANGE_GRANT_TYPE
 from posthog.workload_identity.test.fixtures import (
     FAKE_WORKLOAD_ISSUER,
     FAKE_WORKLOAD_PROVIDER,
     with_fake_workload_provider,
 )
-from posthog.workload_identity.token_exchange import TOKEN_EXCHANGE_GRANT_TYPE, WorkloadExchangeBurstThrottle
+from posthog.workload_identity.token_exchange import WorkloadExchangeBurstThrottle
 
 from products.annotations.backend.facade.api import get_annotation
 from products.dashboards.backend.models.dashboard_templates import DashboardTemplate
@@ -81,9 +82,7 @@ class TestWorkloadTokenExchange(APIBaseTest):
         cache.clear()
         TEST_clear_clients()
         TEST_reset_scripts()
-        jwks_patcher = patch(
-            "posthog.api.oauth.client_assertion.fetch_client_json_document", return_value=(_jwks(), None)
-        )
+        jwks_patcher = patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(_jwks(), None))
         jwks_patcher.start()
         self.addCleanup(jwks_patcher.stop)
         self.organization_membership.level = OrganizationMembership.Level.OWNER
@@ -234,8 +233,8 @@ class TestWorkloadTokenExchange(APIBaseTest):
     def test_exchange_asks_for_a_retry_when_the_provider_keys_cannot_be_fetched(self) -> None:
         cache.clear()
         with patch(
-            "posthog.api.oauth.client_assertion.fetch_client_json_document",
-            side_effect=CIMDFetchError("connection timed out"),
+            "posthog.api.oauth.client_assertion.fetch_json_document",
+            side_effect=JSONDocumentFetchError("connection timed out"),
         ):
             response = self._exchange()
 
@@ -280,9 +279,7 @@ class TestWorkloadTokenExchange(APIBaseTest):
             {**other, "kid": f"rotated-{i}", "alg": "RS256", "use": "sig"} for i in range(extra_keys)
         ]
 
-        with patch(
-            "posthog.api.oauth.client_assertion.fetch_client_json_document", return_value=({"keys": keys}, None)
-        ):
+        with patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=({"keys": keys}, None)):
             response = self._exchange()
 
         assert (response.status_code == status.HTTP_200_OK) is accepted, response.json()

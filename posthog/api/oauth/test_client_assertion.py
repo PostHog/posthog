@@ -19,7 +19,7 @@ from rest_framework.parsers import JSONParser
 from rest_framework.request import Request
 from rest_framework.test import APIRequestFactory
 
-from posthog.api.oauth.cimd import THROWAWAY_JWKS_HOST_MESSAGE, CIMDFetchError
+from posthog.api.oauth.cimd import THROWAWAY_JWKS_HOST_MESSAGE
 from posthog.api.oauth.client_assertion import (
     CLIENT_ASSERTION_TYPE_JWT_BEARER,
     JWKS_CACHE_PREFIX,
@@ -32,6 +32,7 @@ from posthog.api.oauth.client_assertion import (
     verify_client_assertion,
 )
 from posthog.models.oauth import OAuthApplication, TokenEndpointAuthMethod
+from posthog.security.json_documents import JSONDocumentFetchError
 
 CLIENT_ID = "https://partner.example.com/.well-known/oauth-client-metadata.json"
 JWKS_URI = "https://partner.example.com/.well-known/jwks.json"
@@ -111,7 +112,7 @@ class TestClientAssertion(BaseTest):
         return jwt.encode(self._claims(**overrides), key or self.private_key, algorithm=algorithm, headers=headers)
 
     def _verify(self, assertion: str) -> None:
-        with patch("posthog.api.oauth.client_assertion.fetch_client_json_document", return_value=(self.jwks, None)):
+        with patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(self.jwks, None)):
             verify_client_assertion(self.app, assertion)
 
     def test_valid_assertion_verifies(self):
@@ -160,7 +161,7 @@ class TestClientAssertion(BaseTest):
         # Seeded straight into the cache so the check at verification runs without the loader's.
         cache.set(f"{JWKS_CACHE_PREFIX}{JWKS_URI}", _jwks_with_symmetric_key())
         with (
-            patch("posthog.api.oauth.client_assertion.fetch_client_json_document", side_effect=AssertionError),
+            patch("posthog.api.oauth.client_assertion.fetch_json_document", side_effect=AssertionError),
             self.assertRaisesMessage(ClientAssertionError, "must be an RSA or EC public key"),
         ):
             verify_client_assertion(self.app, _hmac_signed(self._claims(), header_alg))
@@ -189,38 +190,34 @@ class TestClientAssertion(BaseTest):
             self._verify(self._assertion(kid="rotated-out-key"))
 
     def test_rotated_key_verifies_after_one_jwks_refresh(self):
-        with patch("posthog.api.oauth.client_assertion.fetch_client_json_document", return_value=(self.jwks, None)):
+        with patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(self.jwks, None)):
             load_jwks(JWKS_URI)
 
         rotated = _jwks_for(self.private_key, kid="rotated-key")
-        with patch(
-            "posthog.api.oauth.client_assertion.fetch_client_json_document", return_value=(rotated, None)
-        ) as fetch:
+        with patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(rotated, None)) as fetch:
             verify_client_assertion(self.app, self._assertion(kid="rotated-key"))
             # The cached set doesn't hold the new kid, so exactly one forced re-fetch runs.
             fetch.assert_called_once()
 
     def test_failed_rotation_refresh_keeps_cached_keys(self):
-        with patch("posthog.api.oauth.client_assertion.fetch_client_json_document", return_value=(self.jwks, None)):
+        with patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(self.jwks, None)):
             load_jwks(JWKS_URI)
 
         with patch(
-            "posthog.api.oauth.client_assertion.fetch_client_json_document",
-            side_effect=CIMDFetchError("unreachable"),
+            "posthog.api.oauth.client_assertion.fetch_json_document",
+            side_effect=JSONDocumentFetchError("unreachable"),
         ):
             with self.assertRaises(ClientAssertionError):
                 verify_client_assertion(self.app, self._assertion(kid="bogus-kid"))
 
         # The failed forced fetch must not evict the cached set: an assertion signed with the
         # already-cached key still verifies, without another outbound fetch.
-        with patch("posthog.api.oauth.client_assertion.fetch_client_json_document") as fetch:
+        with patch("posthog.api.oauth.client_assertion.fetch_json_document") as fetch:
             verify_client_assertion(self.app, self._assertion())
             fetch.assert_not_called()
 
     def test_unknown_kid_refresh_is_rate_limited(self):
-        with patch(
-            "posthog.api.oauth.client_assertion.fetch_client_json_document", return_value=(self.jwks, None)
-        ) as fetch:
+        with patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(self.jwks, None)) as fetch:
             with self.assertRaises(ClientAssertionError):
                 verify_client_assertion(self.app, self._assertion(kid="bogus-1"))
             with self.assertRaises(ClientAssertionError):
@@ -262,9 +259,7 @@ class TestClientAssertion(BaseTest):
         self._verify(self._assertion())
 
     def test_jwks_is_cached_across_verifications(self):
-        with patch(
-            "posthog.api.oauth.client_assertion.fetch_client_json_document", return_value=(self.jwks, None)
-        ) as fetch:
+        with patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(self.jwks, None)) as fetch:
             verify_client_assertion(self.app, self._assertion(jti_suffix="a"))
             verify_client_assertion(self.app, self._assertion(jti_suffix="b"))
             # A second exchange must not mean a second outbound fetch.
@@ -272,8 +267,8 @@ class TestClientAssertion(BaseTest):
 
     def test_jwks_fetch_failure_is_negatively_cached(self):
         with patch(
-            "posthog.api.oauth.client_assertion.fetch_client_json_document",
-            side_effect=CIMDFetchError("unreachable"),
+            "posthog.api.oauth.client_assertion.fetch_json_document",
+            side_effect=JSONDocumentFetchError("unreachable"),
         ) as fetch:
             for _ in range(3):
                 with self.assertRaises(ClientAssertionError):
@@ -284,7 +279,7 @@ class TestClientAssertion(BaseTest):
     def test_stored_jwks_uri_on_a_throwaway_host_is_refused_before_any_fetch(self):
         self.app.jwks_uri = "https://x0.at/oXXP.json"
         self.app.save(update_fields=["jwks_uri"])
-        with patch("posthog.api.oauth.client_assertion.fetch_client_json_document") as fetch:
+        with patch("posthog.api.oauth.client_assertion.fetch_json_document") as fetch:
             for _ in range(2):
                 with self.assertRaises(ClientAssertionError) as ctx:
                     verify_client_assertion(self.app, self._assertion())
@@ -297,7 +292,7 @@ class TestClientAssertion(BaseTest):
         self.app.is_cimd_client = True
         self.app.jwks_uri = "https://keys.partner-cdn.net/jwks.json"
         self.app.save(update_fields=["is_cimd_client", "jwks_uri"])
-        with patch("posthog.api.oauth.client_assertion.fetch_client_json_document") as fetch:
+        with patch("posthog.api.oauth.client_assertion.fetch_json_document") as fetch:
             with self.assertRaisesMessage(ClientAssertionError, "same domain as your client_id (example.com"):
                 verify_client_assertion(self.app, self._assertion())
             fetch.assert_not_called()
@@ -319,7 +314,7 @@ class TestClientAssertion(BaseTest):
         ]
     )
     def test_unacceptable_jwks_is_rejected(self, _name, jwks, expected_message):
-        with patch("posthog.api.oauth.client_assertion.fetch_client_json_document", return_value=(jwks, None)):
+        with patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(jwks, None)):
             with self.assertRaisesMessage(ClientAssertionError, expected_message):
                 load_jwks(JWKS_URI)
 

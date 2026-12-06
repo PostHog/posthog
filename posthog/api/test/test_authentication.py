@@ -24,7 +24,6 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from django.utils.module_loading import import_string
 
-import requests
 from asgiref.sync import sync_to_async
 from django_otp.oath import totp
 from django_otp.plugins.otp_static.models import StaticDevice
@@ -1207,13 +1206,8 @@ class TestDevLoginAPI(APIBaseTest):
         emails = [user["email"] for user in response.json()["users"]]
         self.assertEqual(emails[:2], ["test@posthog.com", "zzz-recent@posthog.com"])
 
-    @parameterized.expand(
-        [
-            ("rejected_document", CIMDFetchError("Metadata document endpoint returned HTTP 503")),
-            ("dropped_connection", requests.exceptions.ChunkedEncodingError("Connection broken")),
-        ]
-    )
-    def test_dev_connector_seed_records_unreachable_documents(self, _name, error):
+    def test_dev_connector_seed_records_unreachable_documents(self):
+        error = CIMDFetchError("Metadata document endpoint returned HTTP 503")
         with patch("posthog.helpers.dev_oauth_connectors.get_or_create_cimd_application", side_effect=error):
             result = seed_dev_oauth_connectors()
 

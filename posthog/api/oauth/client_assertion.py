@@ -27,9 +27,6 @@ from jwt import PyJWK, PyJWKSet
 
 from posthog.api.oauth.cimd import (
     THROWAWAY_JWKS_HOST_MESSAGE,
-    CIMDFetchError,
-    CIMDValidationError,
-    fetch_client_json_document,
     is_throwaway_host,
     jwks_domain_mismatch_message,
     jwks_uri_shares_client_domain,
@@ -37,6 +34,7 @@ from posthog.api.oauth.cimd import (
 from posthog.dataclasses import frozen
 from posthog.jwt import ASYMMETRIC_SIGNING_ALGORITHMS
 from posthog.models.oauth import OAuthApplication
+from posthog.security.json_documents import JSONDocumentError, fetch_json_document
 
 logger = structlog.get_logger(__name__)
 
@@ -77,6 +75,7 @@ JWKS_NEGATIVE_CACHE_TTL_SECONDS = 60
 # turning every exchange into an outbound fetch.
 JWKS_ROTATION_REFRESH_MIN_INTERVAL_SECONDS = 60
 JWKS_MAX_DOCUMENT_SIZE = 16 * 1024
+JWKS_FETCH_TIMEOUT_SECONDS = 5
 JWKS_MAX_KEYS = 10
 
 JTI_CACHE_PREFIX = "oauth_client_assertion_jti:"
@@ -241,14 +240,14 @@ def _fetch_jwks_document(jwks_uri: str, *, max_keys: int = JWKS_MAX_KEYS) -> dic
     """Fetch and validate the JWKS, raising ClientAssertionError on any rejection so the
     caller has a single place to record the negative cache entry."""
     try:
-        parsed, _ = fetch_client_json_document(
+        parsed, _ = fetch_json_document(
             jwks_uri,
             what="JWKS",
             max_size=JWKS_MAX_DOCUMENT_SIZE,
+            timeout_seconds=JWKS_FETCH_TIMEOUT_SECONDS,
             user_agent="PostHog-OAuth-JWKS/1.0",
-            require_identity_url_shape=False,
         )
-    except (CIMDFetchError, CIMDValidationError) as e:
+    except JSONDocumentError as e:
         logger.warning("client_assertion_jwks_fetch_failed", jwks_uri=jwks_uri, error=str(e))
         raise JWKSUnavailableError("Client keys could not be retrieved") from e
 

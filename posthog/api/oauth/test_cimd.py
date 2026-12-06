@@ -1,6 +1,8 @@
+import io
 import json
 import base64
 import hashlib
+import contextlib
 from datetime import timedelta
 from typing import cast
 from urllib.parse import urlencode
@@ -15,6 +17,7 @@ from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 from django.utils.html import escape
 
+import urllib3
 import requests
 from oauth2_provider.models import AbstractApplication
 from oauth2_provider.settings import oauth2_settings
@@ -111,6 +114,33 @@ def _document_fetches(mock_get, url: str = VALID_CIMD_URL) -> list:
     return [call for call in mock_get.call_args_list if call.args and call.args[0] == url]
 
 
+class _CountingBody(io.BytesIO):
+    bytes_read = 0
+
+    def read(self, size: int | None = -1) -> bytes:
+        data = super().read(size)
+        self.bytes_read += len(data)
+        return data
+
+
+class _RedirectAdapter(requests.adapters.HTTPAdapter):
+    """Answers every request with a redirect whose large body records how much of it was read."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.body = _CountingBody(b"x" * 1_000_000)
+
+    def send(self, request, **kwargs):  # type: ignore[override]
+        response = requests.Response()
+        response.status_code = 302
+        response.headers["Location"] = "https://other.example.com/client.json"
+        response.raw = self.body
+        response.url = request.url
+        response.request = request
+        response.connection = self
+        return response
+
+
 def _mock_response(metadata: dict | None = None, status_code: int = 200, headers: dict | None = None):
     """Create a mock requests.Response."""
 
@@ -122,9 +152,9 @@ def _mock_response(metadata: dict | None = None, status_code: int = 200, headers
     resp.close = MagicMock()
     if metadata is not None:
         body = json.dumps(metadata).encode()
-        resp.iter_content = MagicMock(return_value=iter([body]))
+        resp.raw.read1 = MagicMock(side_effect=[body, b""])
     else:
-        resp.iter_content = MagicMock(return_value=iter([b""]))
+        resp.raw.read1 = MagicMock(side_effect=[b""])
     return resp
 
 
@@ -344,21 +374,68 @@ class TestFetchCimdMetadata(SimpleTestCase):
             with self.assertRaisesRegex(CIMDValidationError, "Content-Type: application/json"):
                 fetch_cimd_metadata(VALID_CIMD_URL)
 
+    @parameterized.expand(
+        [
+            ("honest_length", "6000"),
+            ("superscript_digit_length", "\u00b2"),
+            ("length_past_the_int_digit_limit", "9" * 5000),
+            ("non_numeric_length", "lots"),
+        ]
+    )
     @patch("posthog.api.oauth.cimd.requests.Session.get")
-    def test_too_large(self, mock_get, _url_mock):
+    def test_too_large(self, _name, content_length, mock_get, _url_mock):
         resp = _mock_response(_make_metadata())
-        resp.iter_content = MagicMock(return_value=iter([b"x" * 6000]))
-        resp.headers = {"Content-Length": "6000"}
+        resp.raw.read1 = MagicMock(side_effect=[b"x" * 6000, b""])
+        resp.headers = {"Content-Length": content_length}
         mock_get.return_value = resp
+
         with self.assertRaises(CIMDValidationError) as ctx:
             fetch_cimd_metadata(VALID_CIMD_URL)
         self.assertIn("limit", str(ctx.exception))
+
+    def test_a_redirect_is_refused_before_its_body_is_read(self, _url_mock):
+        adapter = _RedirectAdapter()
+        session = requests.Session()
+        session.mount("https://", adapter)
+
+        with patch("posthog.security.json_documents.pinned_session", return_value=contextlib.nullcontext(session)):
+            with self.assertRaisesRegex(CIMDFetchError, "redirect"):
+                fetch_cimd_metadata(VALID_CIMD_URL)
+
+        self.assertEqual(adapter.body.bytes_read, 0)
+
+    @parameterized.expand(
+        [
+            ("compressed_body", {"Content-Encoding": "gzip"}, None, CIMDValidationError, "must not be compressed"),
+            (
+                "read_timeout",
+                {},
+                urllib3.exceptions.ReadTimeoutError(
+                    urllib3.HTTPSConnectionPool("example.com"), "/client.json", "Read timed out."
+                ),
+                CIMDFetchError,
+                "timed out",
+            ),
+            ("truncated_body", {}, urllib3.exceptions.ProtocolError("Connection broken"), CIMDFetchError, "failed"),
+        ]
+    )
+    @patch("posthog.api.oauth.cimd.requests.Session.get")
+    def test_a_body_that_cannot_be_read_safely_is_refused(
+        self, _name, headers, read_error, expected_error, message, mock_get, _url_mock
+    ):
+        resp = _mock_response(_make_metadata(), headers=headers)
+        if read_error is not None:
+            resp.raw.read1 = MagicMock(side_effect=read_error)
+        mock_get.return_value = resp
+
+        with self.assertRaisesRegex(expected_error, message):
+            fetch_cimd_metadata(VALID_CIMD_URL)
 
     @patch("posthog.api.oauth.cimd.requests.Session.get")
     def test_invalid_json(self, mock_get, _url_mock):
         resp = _mock_response()
         resp.status_code = 200
-        resp.iter_content = MagicMock(return_value=iter([b"not json"]))
+        resp.raw.read1 = MagicMock(side_effect=[b"not json", b""])
         resp.headers = {}
         mock_get.return_value = resp
         with self.assertRaises(CIMDValidationError):
@@ -916,7 +993,7 @@ class TestGetOrCreateCimdApplication(APIBaseTest):
         fetch_and_upsert_cimd_application(VALID_CIMD_URL)
 
         # Refresh twice with the same script payload — each call needs its own response because
-        # _mock_response's iter_content is a one-shot iterator. Re-escaping the raw metadata each
+        # _mock_response's body reads are one-shot. Re-escaping the raw metadata each
         # time must not compound (it escapes the metadata value, not the already-escaped app.name).
         for _ in range(2):
             mock_get.return_value = _mock_response(_make_metadata(client_name=payload), headers={})
