@@ -3,7 +3,16 @@ import { router } from 'kea-router'
 
 import * as mailboxPng from '@posthog/brand/hoggies/png/mailbox'
 import { IconPlus } from '@posthog/icons'
-import { LemonBanner, LemonButton, LemonDropdown, LemonInput, LemonSkeleton, LemonSwitch } from '@posthog/lemon-ui'
+import {
+    LemonBanner,
+    LemonButton,
+    LemonDropdown,
+    LemonInput,
+    LemonSkeleton,
+    LemonSwitch,
+    LemonTag,
+    Tooltip,
+} from '@posthog/lemon-ui'
 
 import { pngHoggie } from 'lib/brand/hoggies'
 import { ConfirmDeleteButton } from 'lib/components/ConfirmDeleteButton'
@@ -192,27 +201,38 @@ export function SurveyNotificationsList(): JSX.Element {
                     const surveyId = getSurveyIdsFromNotificationFilters(fn.filters)[0] ?? null
 
                     const handleEdit = (): void => {
-                        if (surveyId) {
-                            push(surveyNotificationsUrl(surveyId, { notification: fn.id }))
-                        }
+                        // The survey dialog rebuilds a notification's filters around one survey, so a
+                        // notification for all surveys opens in the destination editor instead.
+                        push(
+                            surveyId
+                                ? surveyNotificationsUrl(surveyId, { notification: fn.id })
+                                : urls.hogFunction(fn.id)
+                        )
                     }
 
                     return (
                         <div key={fn.id} className="flex items-center gap-2 rounded border p-2">
                             <HogFunctionIcon src={fn.icon_url} size="small" />
                             <div className="flex-1 min-w-0">
-                                <LemonButton
-                                    type="tertiary"
-                                    size="xsmall"
-                                    onClick={handleEdit}
-                                    disabledReason={
-                                        surveyId ? undefined : 'This notification is not linked to a survey.'
-                                    }
-                                    className="font-medium p-0 h-auto min-h-0"
-                                    noPadding
-                                >
-                                    <span className="truncate">{fn.name}</span>
-                                </LemonButton>
+                                <div className="flex items-center gap-1 min-w-0">
+                                    <LemonButton
+                                        type="tertiary"
+                                        size="xsmall"
+                                        onClick={handleEdit}
+                                        className="font-medium p-0 h-auto min-h-0"
+                                        noPadding
+                                        truncate
+                                    >
+                                        {fn.name}
+                                    </LemonButton>
+                                    {surveyId ? null : (
+                                        <Tooltip title="Not limited to one survey. It sends responses from every survey that matches its filters.">
+                                            <LemonTag size="small" className="shrink-0">
+                                                All surveys
+                                            </LemonTag>
+                                        </Tooltip>
+                                    )}
+                                </div>
                                 {description ? <div className="text-xs text-muted truncate">{description}</div> : null}
                             </div>
                             <LemonSwitch
