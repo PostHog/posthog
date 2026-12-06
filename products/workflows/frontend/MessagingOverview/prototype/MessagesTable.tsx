@@ -151,12 +151,14 @@ function columns(tags: PrototypeTags): LemonTableColumns<MessagingMessageApi> {
                             tone={tone}
                             reason={tone === 'danger' && !reasons ? 'The broadcast failed to send.' : reasons}
                         />
-                        <div className="flex min-w-0 flex-col">
+                        <div className="flex min-w-0 max-w-[18rem] flex-col @min-[80rem]/main-content:max-w-[30rem]">
                             <TargetLink
                                 target={targetForMessage(message)}
                                 className="truncate font-semibold text-primary hover:underline"
                             >
-                                <span data-attr="messaging-overview-message-name">{message.name}</span>
+                                <span data-attr="messaging-overview-message-name" title={message.name}>
+                                    {message.name}
+                                </span>
                             </TargetLink>
                             <span className="truncate text-xs text-tertiary">
                                 {[

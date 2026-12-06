@@ -214,7 +214,9 @@ export function ActivityLog({ options }: { options: MessagingFilterOptionApi[] }
                                         <PrototypeKindIcon kind={row.kind} isCodeSend={!!row.code_email_id} />
                                     </span>
                                 ) : null}
-                                <span className="truncate font-medium">{row.messageName}</span>
+                                <span className="max-w-[20rem] truncate font-medium" title={row.messageName}>
+                                    {row.messageName}
+                                </span>
                             </div>
                         ),
                     },
