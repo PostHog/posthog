@@ -11,6 +11,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.api.scope_resolution import state_dependent_view
 from posthog.exceptions_capture import capture_exception
 from posthog.models.team import Team
 from posthog.models.user import User
@@ -226,6 +227,7 @@ class SdkHealthViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
 # --- Existing flat endpoint ------------------------------------------------
 
 
+@state_dependent_view()
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def sdk_health(request: Request) -> Response:

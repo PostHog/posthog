@@ -22,6 +22,7 @@ from rest_framework.response import Response
 
 from posthog.hogql.query import execute_hogql_query
 
+from posthog.api.scope_resolution import state_dependent_view
 from posthog.auth import PersonalAPIKeyAuthentication, SessionAuthentication
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.preaggregation.experiment_exposures_sql import (
@@ -262,6 +263,7 @@ def _bucket_axis(hours: int) -> tuple[str, str, list[str], dict[str, int]]:
     return bucket_fn, interval, bucket_keys, index_by_bucket
 
 
+@state_dependent_view()
 @extend_schema(exclude=True)
 class DebugCHQueries(viewsets.ViewSet):
     """

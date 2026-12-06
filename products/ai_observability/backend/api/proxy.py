@@ -29,6 +29,7 @@ from rest_framework.response import Response
 
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.monitoring import monitor
+from posthog.api.scope_resolution import state_dependent_view
 from posthog.api.streaming import sse_streaming_response
 from posthog.auth import SessionAuthentication
 from posthog.event_usage import groups, report_user_action
@@ -425,6 +426,7 @@ class PlaygroundAccessPermission(BasePermission):
         return False
 
 
+@state_dependent_view()
 class LLMProxyViewSet(viewsets.ViewSet):
     """
     ViewSet for AI observability proxy.

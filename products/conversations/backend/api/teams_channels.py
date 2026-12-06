@@ -9,6 +9,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from posthog.api.scope_resolution import state_dependent_view
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 from posthog.models.team.team import Team
@@ -31,6 +32,7 @@ class TeamsInstallAppRequestSerializer(serializers.Serializer):
     team_id = serializers.UUIDField(required=True)
 
 
+@state_dependent_view()
 class TeamsTeamsView(APIView):
     """List MS Teams groups the authenticated user has joined."""
 
@@ -70,6 +72,7 @@ class TeamsTeamsView(APIView):
             return Response({"error": "Failed to list Teams"}, status=502)
 
 
+@state_dependent_view()
 class TeamsChannelsView(APIView):
     """List channels in a specific MS Teams team."""
 
@@ -121,6 +124,7 @@ class TeamsChannelsView(APIView):
             return Response({"error": "Failed to list channels"}, status=502)
 
 
+@state_dependent_view()
 class TeamsInstallAppView(APIView):
     """Install the SupportHog Teams app into a selected MS Teams group.
 
@@ -270,6 +274,7 @@ def _update_legacy_scalars_from_list(settings_blob: dict, channels: list[dict]) 
         settings_blob["teams_channel_name"] = None
 
 
+@state_dependent_view()
 class TeamsSelectChannelView(APIView):
     """Persist the admin's MS Teams group/channel selection for this project.
 

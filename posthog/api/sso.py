@@ -37,6 +37,7 @@ from social_django.utils import load_backend, load_strategy
 
 from posthog.api.saml_signature_screen import install_signature_context_allowlist, screen_saml_response
 from posthog.api.scim.utils import mask_email
+from posthog.api.scope_resolution import state_dependent_view
 from posthog.constants import AvailableFeature
 from posthog.helpers.email_utils import EmailLookupHandler
 from posthog.helpers.sso import UNVERIFIED_SOCIAL_EMAIL_ERROR, saml_identity_issuer, validate_idp_partial
@@ -72,6 +73,7 @@ def _saml_log_context(email: str, organization_id: UUID | None = None) -> dict[s
     return ctx
 
 
+@state_dependent_view()
 @api_view(["GET"])
 def saml_metadata_view(request, *args, **kwargs):
     if (

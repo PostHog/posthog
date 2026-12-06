@@ -51,6 +51,7 @@ from posthog.api.integration import (
     validate_github_repository_name,
 )
 from posthog.api.mixins import ValidatedRequest, validated_request
+from posthog.api.scope_resolution import state_dependent_view
 from posthog.api.user_integration_codex import (
     UserCodexConnectRequestSerializer,
     UserCodexIntegrationSerializer,
@@ -679,6 +680,7 @@ class UserIntegrationViewSet(viewsets.GenericViewSet):
             raise exceptions.NotFound("No GitHub install request found.")
         return Response(status=status.HTTP_204_NO_CONTENT)
 
+    @state_dependent_view(only_without_body_team=True)
     @extend_schema(
         summary="Start GitHub personal integration linking",
         request=UserGitHubLinkStartRequestSerializer,
@@ -858,6 +860,7 @@ class UserIntegrationViewSet(viewsets.GenericViewSet):
             )
         return Response({"results": results})
 
+    @state_dependent_view(only_without_body_team=True)
     @extend_schema(
         summary="Start Slack identity link from settings",
         request=UserSlackLinkStartRequestSerializer,
@@ -940,6 +943,7 @@ class UserIntegrationViewSet(viewsets.GenericViewSet):
         integration.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
+    @state_dependent_view()
     @extend_schema(
         summary="Show the ChatGPT account connected for Codex cloud tasks",
         responses={200: UserCodexIntegrationSerializer},
