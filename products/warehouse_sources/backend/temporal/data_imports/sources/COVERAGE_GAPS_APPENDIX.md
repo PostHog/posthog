@@ -16196,7 +16196,7 @@ Note: Coverage is limited to the recruiting core; Workable's HR module (employee
 
 ## Workday — **thin**
 
-Today (11): `job_changes`, `job_families`, `job_profiles`, `jobs`, `locations`, `organization_assignment_changes`, `supervisory_organizations`, `worker_history`, `worker_pay_slips`, `worker_time_blocks`, `workers`
+Today (15): `job_changes`, `job_families`, `job_profiles`, `jobs`, `locations`, `organization_assignment_changes`, `supervisory_organization_members`, `supervisory_organizations`, `worker_history`, `worker_organizations`, `worker_pay_slips`, `worker_service_dates`, `worker_time_blocks`, `worker_time_off_entries`, `workers`
 
 Diffed against: <https://community.workday.com/sites/default/files/file-hosting/restapi/common_v1_20261003_oas2.json>
 
@@ -16204,10 +16204,10 @@ Diffed against: <https://community.workday.com/sites/default/files/file-hosting/
 - [x] `Worker history (Common v1, GET /workers/{ID}/history)` — analyze historical staffing events rather than only current workers and sparse change summaries (high)
 - [x] `Worker pay slips (Common v1, GET /workers/{ID}/paySlips)` — analyze payroll records and reconcile labor costs by worker and pay period (high)
 - [x] `Worker time blocks (Time Tracking v7, GET /workerTimeBlocks)` — analyze reported work hours and labor utilization over time (high)
-- [ ] `Worker organizations (Common v1, GET /workers/{ID}/organizations)` — record organization memberships beyond the primary supervisory organization on worker records (medium)
-- [ ] `Supervisory organization members (Staffing v7, GET /supervisoryOrganizations/{ID}/members)` — analyze organization staffing and membership across primary and additional jobs (medium)
-- [ ] `Worker service dates (Staffing v7, GET /workers/{ID}/serviceDates)` — measure worker tenure and distinguish hire, service, and other employment dates (medium)
-- [ ] `Worker time off entries (Common v1, GET /workers/{ID}/timeOffEntries)` — analyze time off by worker and compare availability with staffing levels (medium)
+- [x] `Worker organizations (Common v1, GET /workers/{ID}/organizations)` — record organization memberships beyond the primary supervisory organization on worker records (medium)
+- [x] `Supervisory organization members (Staffing v7, GET /supervisoryOrganizations/{ID}/members)` — analyze organization staffing and membership across primary and additional jobs (medium)
+- [x] `Worker service dates (Staffing v7, GET /workers/{ID}/serviceDates)` — measure worker tenure and distinguish hire, service, and other employment dates (medium)
+- [x] `Worker time off entries (Common v1, GET /workers/{ID}/timeOffEntries)` — analyze time off by worker and compare availability with staffing levels (medium)
 - [ ] `Leaves of absence (Absence Management v5, GET /workers/{ID}/leavesOfAbsence)` — analyze leave periods and workforce availability (medium)
 - [ ] `Job postings (Recruiting v4, GET /jobPostings)` — analyze recruiting demand and open vacancies alongside existing jobs and workers (medium)
 
