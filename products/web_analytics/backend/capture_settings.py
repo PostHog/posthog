@@ -1,3 +1,4 @@
+import re
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
@@ -35,15 +36,29 @@ def default_capture_mode(team: "Team") -> str:
     return TeamHeatmapConfig.CaptureMode.URL_ALLOWLIST
 
 
+def is_free_plan_capture_url(url: str) -> bool:
+    if "*" not in url:
+        return True
+    literal_prefix = url.split("*", 1)[0]
+    _, separator, after_scheme = literal_prefix.partition("://")
+    if not separator:
+        return False
+    host = re.match(r"[^/?#]+", after_scheme)
+    if host is None:
+        return False
+    return after_scheme[host.end() :].lstrip("/") != ""
+
+
 def oldest_saved_heatmap_urls(team: "Team", limit: int = HEATMAP_FREE_CAPTURE_URL_LIMIT) -> list[str]:
-    return list(
+    urls = (
         SavedHeatmap.objects.filter(team=team, deleted=False)
         .exclude(url="")
         .values("url")
         .annotate(first_created_at=Min("created_at"))
         .order_by("first_created_at", "url")
-        .values_list("url", flat=True)[:limit]
+        .values_list("url", flat=True)
     )
+    return [url for url in urls if is_free_plan_capture_url(url)][:limit]
 
 
 def effective_capture_settings(team: "Team", config: TeamHeatmapConfig | None) -> EffectiveCaptureSettings:
