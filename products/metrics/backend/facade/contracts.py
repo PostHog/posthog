@@ -519,7 +519,11 @@ class DashboardImportStorageError(DashboardImportError):
 
 
 class DashboardImportNotAllowed(DashboardImportError):
-    """The organization does not allow the import: AI data processing is off, or the AI credits ran out."""
+    """The organization does not allow the import, because AI data processing is off."""
+
+
+class DashboardImportLimitReached(DashboardImportError):
+    """The project used all of its free agent imports for the day."""
 
 
 @dataclass(frozen=True, slots=True)
