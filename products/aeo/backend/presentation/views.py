@@ -533,10 +533,10 @@ class AEOPromptCheckSerializer(DataclassSerializer):
                 "help_text": "Version of the prompt that ran. Null for checks recorded before prompts had versions."
             },
             "brand_sentiment": {
-                "help_text": "Sentiment of the sentences that name the brand: 'positive', 'neutral' or 'negative'. Null until scored, and when the answer never names the brand."
+                "help_text": "Sentiment of the sentences about the brand: 'positive', 'neutral' or 'negative'. An answer that both praises and criticizes the brand is 'positive'. Null until scored, and when the answer never names the brand."
             },
             "brand_sentiment_score": {
-                "help_text": "Classifier confidence (0-1) in 'brand_sentiment'. Null when 'brand_sentiment' is null."
+                "help_text": "Model confidence (0-1) behind 'brand_sentiment': the strongest positive or negative sentence, or the mean neutral probability. Null when 'brand_sentiment' is null."
             },
         }
 
