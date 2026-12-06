@@ -25,7 +25,7 @@ import {
 } from '../types'
 import { getAsyncFunctionHandler, getRegisteredAsyncFunctionNames } from './async-function-registry'
 import './async-functions'
-import { CdpOutputs, createCdpCoreServices } from './cdp-services'
+import { createCdpCoreServices } from './cdp-services'
 import { CdpConsumerBaseDeps } from './consumers/cdp-base.consumer'
 import {
     CdpSourceWebhooksConsumer,
@@ -62,11 +62,7 @@ import { InvocationResultsService } from './services/invocation-results.service'
 import { IdempotentJobQueue, JobQueue } from './services/job-queue/job-queue.interface'
 import { GroupsManagerService } from './services/managers/groups-manager.service'
 import { HogFunctionManagerService } from './services/managers/hog-function-manager.service'
-import { TeamWorkflowsConfigService } from './services/managers/team-workflows-config.service'
-import { EmailStatusService } from './services/messaging/email-status.service'
-import { EmailSuppressionService } from './services/messaging/email-suppression.service'
 import { EmailTrackingService } from './services/messaging/email-tracking.service'
-import { EmailValidationService } from './services/messaging/email-validation.service'
 import { RecipientTokensService } from './services/messaging/recipient-tokens.service'
 import { SandboxFeedbackService } from './services/messaging/sandbox/sandbox-feedback.service'
 import {
@@ -80,7 +76,7 @@ import { NativeDestinationExecutorService } from './services/native-destination-
 import { SegmentDestinationExecutorService } from './services/segment-destination-executor.service'
 import { CdpUsageReporterService } from './services/usage/cdp-usage-reporter.service'
 import { HOG_FUNCTION_TEMPLATES } from './templates'
-import { TransactionalEmailRouter } from './transactional-email.router'
+import { AsyncHandler, TransactionalEmailRouter } from './transactional-email.router'
 import { HogFunctionInvocationGlobals, HogFunctionType, MinimalLogEntry } from './types'
 import {
     convertToHogFunctionInvocationGlobals,
@@ -196,7 +192,6 @@ function parseAudienceSnapshot(value: unknown): BatchResolverState['audienceSnap
 }
 
 export class CdpApi {
-    private outputs: CdpOutputs
     private hogExecutorAsync: HogExecutorAsyncService
     private hogInputsService: HogInputsService
     private nativeDestinationExecutorService: NativeDestinationExecutorService
@@ -232,10 +227,6 @@ export class CdpApi {
     private scheduledRunsJwt: ScopedServiceJwt
     private stepResumeJwt: ScopedServiceJwt
     private liquidValidateJwt: ScopedServiceJwt
-    private emailSuppressionService: EmailSuppressionService
-    private emailValidationService: EmailValidationService
-    private teamWorkflowsConfigService: TeamWorkflowsConfigService
-    private emailStatusService: EmailStatusService
     private resumeBatchJwt: ScopedServiceJwt
     private transactionalEmail: TransactionalEmailRouter
 
@@ -250,9 +241,6 @@ export class CdpApi {
         this.hogFunctionManager = services.hogFunctionManager
         this.hogFlowManager = services.hogFlowManager
         this.recipientTokensService = services.recipientTokensService
-        this.emailSuppressionService = services.emailSuppressionService
-        this.emailValidationService = services.emailValidationService
-        this.teamWorkflowsConfigService = services.teamWorkflowsConfigService
         this.hogExecutorAsync = services.hogExecutorAsync
         this.hogInputsService = services.hogInputsService
         this.hogFlowExecutor = services.hogFlowExecutor
@@ -263,8 +251,6 @@ export class CdpApi {
         this.hogWatcherMirror = services.hogWatcherMirror
         this.invocationResultsService = services.invocationResultsService
         this.workflowsActivationReporter = services.workflowsActivationReporter
-        this.emailStatusService = services.emailStatusService
-        this.outputs = services.outputs
 
         // API-only services. The hog-transformer's monitoring service reuses the same
         // resolved outputs registry as the core CDP services — no separate construction.
@@ -336,11 +322,11 @@ export class CdpApi {
             hogFlowFunctionsService: services.hogFlowFunctionsService,
             groupsManager: this.groupsManager,
             personsManager: services.personsManager,
-            outputs: this.outputs,
-            emailStatusService: this.emailStatusService,
-            teamWorkflowsConfigService: this.teamWorkflowsConfigService,
-            emailSuppressionService: this.emailSuppressionService,
-            emailValidationService: this.emailValidationService,
+            outputs: services.outputs,
+            emailStatusService: services.emailStatusService,
+            teamWorkflowsConfigService: services.teamWorkflowsConfigService,
+            emailSuppressionService: services.emailSuppressionService,
+            emailValidationService: services.emailValidationService,
             invocationResultsService: this.invocationResultsService,
             attachmentStore: services.attachmentStore,
         })
@@ -393,10 +379,7 @@ export class CdpApi {
     router(): express.Router {
         const router = express.Router()
 
-        const asyncHandler =
-            (fn: (req: ModifiedRequest, res: express.Response) => Promise<void>) =>
-            (req: ModifiedRequest, res: express.Response, next: express.NextFunction): Promise<void> =>
-                fn(req, res).catch(next)
+        const asyncHandler: AsyncHandler = (fn) => (req, res, next) => fn(req, res).catch(next)
 
         // API routes (authentication handled globally by middleware)
         router.post('/api/projects/:team_id/hog_functions/:id/invocations', asyncHandler(this.postFunctionInvocation))

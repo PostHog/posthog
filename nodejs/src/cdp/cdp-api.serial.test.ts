@@ -211,7 +211,7 @@ describe('CDP API', () => {
     }
 
     const observeKafka = (): (() => Record<string, any>[]) => {
-        const outputs = api['emailStatusService']['outputs']['outputs'] as unknown as Record<
+        const outputs = api['transactionalEmail']['emailStatusService']['outputs']['outputs'] as unknown as Record<
             string,
             { producer: KafkaProducerWrapper }
         >
@@ -3251,12 +3251,12 @@ describe('CDP API', () => {
                     },
                     deadLetters: { recordMessageFailure: () => false, produceForBatch: () => Promise.resolve() },
                     invocationResults: api['invocationResultsService'].invocationResultsRowsService,
-                    emailStatus: api['emailStatusService'],
+                    emailStatus: api['transactionalEmail']['emailStatusService'],
                     stateOpener: opener,
                 },
                 { kind: 'transactional-email', claimRetry: { initialDelayMs: 0, maxElapsedMs: 0 } }
             )
-            await api['emailStatusService'].flush()
+            await api['transactionalEmail']['emailStatusService'].flush()
         }
 
         beforeEach(async () => {
@@ -3269,7 +3269,7 @@ describe('CDP API', () => {
                 }
                 return encoded
             })
-            produceOutput = jest.spyOn(api['emailStatusService']['outputs'], 'produce')
+            produceOutput = jest.spyOn(api['transactionalEmail']['emailStatusService']['outputs'], 'produce')
             emailStatusRecords = kafkaRecordsOn(api['config'].EMAIL_STATUS_TOPIC)
             const produce = RunIntake.prototype.produce
             jest.spyOn(RunIntake.prototype, 'produce').mockImplementation(async function (this: RunIntake, ...args) {
@@ -3370,9 +3370,10 @@ describe('CDP API', () => {
             })
 
             it('produces a send when its refusal checks do not answer in time', async () => {
-                jest.spyOn(api['teamWorkflowsConfigService'], 'getEmailSendingSuspension').mockReturnValue(
-                    new Promise(() => {})
-                )
+                jest.spyOn(
+                    api['transactionalEmail']['teamWorkflowsConfigService'],
+                    'getEmailSendingSuspension'
+                ).mockReturnValue(new Promise(() => {}))
 
                 const res = await send(hogFlow.id, authorized())
 
@@ -3381,9 +3382,10 @@ describe('CDP API', () => {
             })
 
             it('still refuses a marketing send over quota when its other refusal checks do not answer in time', async () => {
-                jest.spyOn(api['teamWorkflowsConfigService'], 'getEmailSendingSuspension').mockReturnValue(
-                    new Promise(() => {})
-                )
+                jest.spyOn(
+                    api['transactionalEmail']['teamWorkflowsConfigService'],
+                    'getEmailSendingSuspension'
+                ).mockReturnValue(new Promise(() => {}))
                 jest.spyOn(api['deps'].quotaLimiting, 'isTeamQuotaLimited').mockResolvedValue(true)
                 const marketingFlow = await insertHogFlow(transactionalFlow('api', 'active', 'marketing'))
 
@@ -3707,7 +3709,10 @@ describe('CDP API', () => {
                 it.each([
                     [
                         'its recipient is now suppressed',
-                        () => jest.spyOn(api['emailSuppressionService'], 'isKnownSuppressed').mockResolvedValue(true),
+                        () =>
+                            jest
+                                .spyOn(api['transactionalEmail']['emailSuppressionService'], 'isKnownSuppressed')
+                                .mockResolvedValue(true),
                     ],
                     [
                         'its workflow is gone',
@@ -4026,7 +4031,7 @@ describe('CDP API', () => {
                 { bcc: ['hidden@example.com'] },
                 () =>
                     jest
-                        .spyOn(api['emailSuppressionService'], 'isSuppressed')
+                        .spyOn(api['transactionalEmail']['emailSuppressionService'], 'isSuppressed')
                         .mockImplementation((_teamId, email) => Promise.resolve(email === 'hidden@example.com')),
             ],
             [
@@ -4035,7 +4040,7 @@ describe('CDP API', () => {
                 { cc: ['copy@example.com'] },
                 () =>
                     jest
-                        .spyOn(api['emailValidationService'], 'getRecipientSkipReason')
+                        .spyOn(api['transactionalEmail']['emailValidationService'], 'getRecipientSkipReason')
                         .mockImplementation((_teamId, email) =>
                             Promise.resolve(email === 'copy@example.com' ? 'Skipping send: no mail servers.' : null)
                         ),
@@ -5244,8 +5249,13 @@ describe('CDP API', () => {
             [
                 "the lookup of the recipient's mail servers fails",
                 () => {
-                    jest.spyOn(api['emailValidationService'], 'getRecipientSkipReason').mockRestore()
-                    const resolveMx = jest.mocked(api['emailValidationService']['resolver'].resolveMx)
+                    jest.spyOn(
+                        api['transactionalEmail']['emailValidationService'],
+                        'getRecipientSkipReason'
+                    ).mockRestore()
+                    const resolveMx = jest.mocked(
+                        api['transactionalEmail']['emailValidationService']['resolver'].resolveMx
+                    )
                     resolveMx.mockRejectedValueOnce(Object.assign(new Error('queryMx ETIMEOUT'), { code: 'ETIMEOUT' }))
                     // A domain no other test sends to, so no cached verdict answers before the lookup.
                     const domain = `${new UUIDT().toString()}.example.org`
@@ -5268,7 +5278,7 @@ describe('CDP API', () => {
         })
 
         it('queues the send for the email worker to hold when the suppression list cannot be read', async () => {
-            jest.spyOn(api['emailSuppressionService'], 'isSuppressed').mockRejectedValueOnce(
+            jest.spyOn(api['transactionalEmail']['emailSuppressionService'], 'isSuppressed').mockRejectedValueOnce(
                 new SuppressionLookupError()
             )
 
@@ -5302,7 +5312,7 @@ describe('CDP API', () => {
                     'sending_suspended',
                     () =>
                         jest
-                            .spyOn(api['teamWorkflowsConfigService'], 'getEmailSendingSuspension')
+                            .spyOn(api['transactionalEmail']['teamWorkflowsConfigService'], 'getEmailSendingSuspension')
                             .mockResolvedValueOnce('staff'),
                 ],
                 [
@@ -5316,14 +5326,17 @@ describe('CDP API', () => {
                 [
                     'the recipient is suppressed',
                     'recipient_suppressed',
-                    () => jest.spyOn(api['emailSuppressionService'], 'isSuppressed').mockResolvedValueOnce(true),
+                    () =>
+                        jest
+                            .spyOn(api['transactionalEmail']['emailSuppressionService'], 'isSuppressed')
+                            .mockResolvedValueOnce(true),
                 ],
                 [
                     "the recipient's domain has no mail servers",
                     'recipient_unreachable',
                     () =>
                         jest
-                            .spyOn(api['emailValidationService'], 'getRecipientSkipReason')
+                            .spyOn(api['transactionalEmail']['emailValidationService'], 'getRecipientSkipReason')
                             .mockResolvedValueOnce('Skipping send: the domain has no reachable mail servers.'),
                 ],
             ] as const)('refuses a send the email worker would skip because %s', async (_desc, code, refuse) => {
@@ -5465,19 +5478,21 @@ describe('CDP API', () => {
             const arrange: Record<(typeof reasons)[number], () => void> = {
                 sending_suspended: () =>
                     jest
-                        .spyOn(api['teamWorkflowsConfigService'], 'getEmailSendingSuspension')
+                        .spyOn(api['transactionalEmail']['teamWorkflowsConfigService'], 'getEmailSendingSuspension')
                         .mockResolvedValue('staff'),
                 sending_paused: () =>
                     jest
                         .spyOn(api['hogFlowManager'], 'getHogFlowCheckingPrimaryOnMiss')
                         .mockResolvedValue({ ...marketingFlow, email_sending_paused_at: Date.now() }),
                 recipient_suppressed: () =>
-                    jest.spyOn(api['emailSuppressionService'], 'isSuppressed').mockResolvedValue(true),
+                    jest
+                        .spyOn(api['transactionalEmail']['emailSuppressionService'], 'isSuppressed')
+                        .mockResolvedValue(true),
                 quota_limited: () =>
                     jest.spyOn(api['deps'].quotaLimiting, 'isTeamQuotaLimited').mockResolvedValue(true),
                 recipient_unreachable: () =>
                     jest
-                        .spyOn(api['emailValidationService'], 'getRecipientSkipReason')
+                        .spyOn(api['transactionalEmail']['emailValidationService'], 'getRecipientSkipReason')
                         .mockResolvedValue('Skipping send: the domain has no reachable mail servers.'),
             }
             reasons.forEach((reason) => arrange[reason]())
@@ -5684,10 +5699,13 @@ describe('CDP API', () => {
                 expect.objectContaining({ status: 'queued', replayed: false, invocation_id: invocationId })
             const refusableRecipients = async () => {
                 const suppressed = recipient(`bounced-${new UUIDT().toString()}@example.com`)
-                await api['emailSuppressionService'].recordHardBounces(team.id, [suppressed.to])
+                await api['transactionalEmail']['emailSuppressionService'].recordHardBounces(team.id, [suppressed.to])
                 // A domain no other test sends to, so no cached verdict answers before its null MX record does.
                 const noMailDomain = `${new UUIDT().toString()}.example.org`
-                jest.spyOn(api['emailValidationService']['resolver'], 'resolveMx').mockImplementation((domain) =>
+                jest.spyOn(
+                    api['transactionalEmail']['emailValidationService']['resolver'],
+                    'resolveMx'
+                ).mockImplementation((domain) =>
                     Promise.resolve([{ exchange: domain === noMailDomain ? '.' : 'mx.example.com', priority: 10 }])
                 )
                 return { suppressed, unreachable: recipient(`user@${noMailDomain}`) }
@@ -5708,7 +5726,7 @@ describe('CDP API', () => {
                 )
             let releaseStalledReads = () => {}
             const stallSuppressionReads = () => {
-                const postgres = api['emailSuppressionService']['postgres']
+                const postgres = api['transactionalEmail']['emailSuppressionService']['postgres']
                 const query = postgres.query.bind(postgres)
                 let reachedRead!: () => void
                 const reached = new Promise<void>((resolve) => (reachedRead = resolve))
@@ -5741,7 +5759,7 @@ describe('CDP API', () => {
                 releaseStalledReads()
                 api['transactionalEmail']['refusalDeadline'] = undefined
                 // The team outlives each test, so its cached workflows config would carry a suspension into the next one.
-                api['teamWorkflowsConfigService']['lazyLoader'].markForRefresh(String(team.id))
+                api['transactionalEmail']['teamWorkflowsConfigService']['lazyLoader'].markForRefresh(String(team.id))
             })
 
             it('publishes one intake run per sendable recipient, and answers each recipient in order with its run id', async () => {
@@ -5814,7 +5832,7 @@ describe('CDP API', () => {
                 const { suppressed, unreachable } = await refusableRecipients()
                 const sendable = recipient(`ada-${new UUIDT().toString()}@example.com`)
                 const read = stallSuppressionReads()
-                const validation = api['emailValidationService']
+                const validation = api['transactionalEmail']['emailValidationService']
                 const skipReason = validation.getRecipientSkipReason.bind(validation)
                 let mxAnswered!: () => void
                 const verdict = new Promise<void>((resolve) => (mxAnswered = resolve))
@@ -5863,7 +5881,7 @@ describe('CDP API', () => {
                 const single = await singleSendOf(replayed, body.variables)
                 await singleSendOf(reused, { ...body.variables, other: true })
                 const singleBeforeBounce = await singleSendOf(bouncedSince, body.variables)
-                await api['emailSuppressionService'].recordHardBounces(team.id, [bouncedSince.to])
+                await api['transactionalEmail']['emailSuppressionService'].recordHardBounces(team.id, [bouncedSince.to])
                 const afterSingles = kafkaRecordsOn(api['config'].CDP_INTAKE_TRANSACTIONAL_EMAIL_TOPIC)
 
                 const res = await sendBatch(TEMPLATE, {
@@ -5935,7 +5953,9 @@ describe('CDP API', () => {
                         await client.query('BEGIN')
                         await client.query(`SET LOCAL idle_in_transaction_session_timeout = '10s'`)
                         await client.query('LOCK TABLE workflows_teamworkflowsconfig IN ACCESS EXCLUSIVE MODE')
-                        api['teamWorkflowsConfigService']['lazyLoader'].markForRefresh(String(team.id))
+                        api['transactionalEmail']['teamWorkflowsConfigService']['lazyLoader'].markForRefresh(
+                            String(team.id)
+                        )
                         return async () => {
                             await client.query('COMMIT')
                             client.release()
@@ -5961,9 +5981,11 @@ describe('CDP API', () => {
                         )
                         await hub.pubSub.publish('reload-team-workflows-config', JSON.stringify({ teamId: team.id }))
                         await waitForExpect(async () =>
-                            expect(await api['teamWorkflowsConfigService'].getEmailSendingSuspension(team.id)).toEqual(
-                                'staff'
-                            )
+                            expect(
+                                await api['transactionalEmail']['teamWorkflowsConfigService'].getEmailSendingSuspension(
+                                    team.id
+                                )
+                            ).toEqual('staff')
                         )
                     },
                 ],
@@ -6176,7 +6198,7 @@ describe('CDP API', () => {
 
             it('answers each recipient with its own broker result when one ack fails and another succeeds', async () => {
                 const [unacked, acked] = [recipient('ada@example.com'), recipient('bo@example.com')]
-                const outputs = api['outputs']
+                const outputs = api['transactionalEmail']['outputs']
                 // The status rows' spy already wraps this instance's method, so the pass-through calls the class's own.
                 const produce = Object.getPrototypeOf(outputs).produce as typeof outputs.produce
                 jest.spyOn(outputs, 'produce').mockImplementation(((...args: Parameters<typeof produce>) =>

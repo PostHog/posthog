@@ -8,13 +8,12 @@ import { logger } from '~/common/utils/logger'
 import type { ValueMatcher } from '~/types'
 
 import { PluginsServerConfig } from '../types'
-import { CdpOutputs } from './cdp-services'
+import { CdpCoreServices, CdpOutputs } from './cdp-services'
 import { CdpConsumerBaseDeps } from './consumers/cdp-base.consumer'
 import { IntakeProducer, intakeClusterOf } from './intake/intake-producer'
 import { RunIntake } from './intake/run-intake'
 import type { CyclotronV2JobProducer } from './services/cyclotron-v2'
 import { filesWorkflowShape } from './services/hogflows/files-workflow-shape'
-import { HogFlowFunctionsService } from './services/hogflows/hogflow-functions.service'
 import { HogFlowManagerService } from './services/hogflows/hogflow-manager.service'
 import {
     ATTACHMENT_UPLOAD_TOKEN_CLAIMS,
@@ -55,9 +54,7 @@ import { InvocationResultsService } from './services/invocation-results.service'
 import { IdempotentJobQueue } from './services/job-queue/job-queue.interface'
 import { createInvocationSanitizer } from './services/job-queue/shared'
 import { GroupsManagerService } from './services/managers/groups-manager.service'
-import { PersonsManagerService } from './services/managers/persons-manager.service'
 import { TeamWorkflowsConfigService } from './services/managers/team-workflows-config.service'
-import { S3AttachmentStore } from './services/messaging/attachment-store'
 import { ATTACHMENT_VERIFICATION_DEADLINE_MS, AttachmentUploads } from './services/messaging/attachment-uploads'
 import { EmailStatusService } from './services/messaging/email-status.service'
 import { EmailSuppressionService } from './services/messaging/email-suppression.service'
@@ -143,23 +140,25 @@ export type TransactionalEmailRouterDeps = Pick<
     emailAttachmentsValkey?: RedisV2 | null
 }
 
-export type TransactionalEmailRouterServices = {
+export type TransactionalEmailRouterServices = Pick<
+    CdpCoreServices,
+    | 'hogFlowManager'
+    | 'hogFlowFunctionsService'
+    | 'personsManager'
+    | 'outputs'
+    | 'emailStatusService'
+    | 'teamWorkflowsConfigService'
+    | 'emailSuppressionService'
+    | 'emailValidationService'
+    | 'invocationResultsService'
+    | 'attachmentStore'
+> & {
     hogflowQueue: IdempotentJobQueue
     batchResolverProducer: CyclotronV2JobProducer | null
-    hogFlowManager: HogFlowManagerService
-    hogFlowFunctionsService: HogFlowFunctionsService
     groupsManager: GroupsManagerService
-    personsManager: PersonsManagerService
-    outputs: CdpOutputs
-    emailStatusService: EmailStatusService
-    teamWorkflowsConfigService: TeamWorkflowsConfigService
-    emailSuppressionService: EmailSuppressionService
-    emailValidationService: EmailValidationService
-    invocationResultsService: InvocationResultsService
-    attachmentStore: S3AttachmentStore | null
 }
 
-type AsyncHandler = (
+export type AsyncHandler = (
     fn: (req: ModifiedRequest, res: express.Response) => Promise<void>
 ) => (req: ModifiedRequest, res: express.Response, next: express.NextFunction) => Promise<void>
 
