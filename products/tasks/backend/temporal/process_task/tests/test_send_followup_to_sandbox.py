@@ -37,6 +37,8 @@ from products.tasks.backend.temporal.process_task.utils import (
 
 pytestmark = pytest.mark.django_db
 
+_SLACK_GATED_RUN = {"interaction_origin": "slack", "slack_actor_user_id": 42, "model": "gated-model"}
+
 
 @pytest.fixture(autouse=True)
 def _clear_session_cache():
@@ -950,6 +952,51 @@ class TestSendFollowupActivityRefreshOrdering:
             _patches["task_run"], new_actor, reason="slack_actor_change"
         )
         assert order == ["store_skills", "mcp"]
+
+    @pytest.mark.parametrize(
+        "state, actor_user_id, in_rollout, checked, delivered",
+        [
+            pytest.param(_SLACK_GATED_RUN, 99, True, True, True, id="slack_sender_in_the_rollout"),
+            pytest.param(_SLACK_GATED_RUN, 99, False, True, False, id="slack_sender_outside_the_rollout"),
+            pytest.param(_SLACK_GATED_RUN, None, False, False, True, id="slack_message_with_no_sender"),
+            pytest.param({"model": "gated-model"}, 99, False, False, True, id="run_outside_slack"),
+        ],
+    )
+    def test_a_slack_followup_needs_a_sender_who_may_use_the_run_model(
+        self, _patches, state, actor_user_id, in_rollout, checked, delivered
+    ):
+        _patches["user_msg"].return_value = CommandResult(success=True, status_code=200)
+        _patches["task_run"].state = dict(state)
+        followup = SendFollowupToSandboxInput(
+            run_id="run-1", message="hi", actor_user_id=actor_user_id, context={"actor_slack_user_id": "U_BOB"}
+        )
+        module = "products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox"
+
+        with (
+            patch(f"{module}.get_task_run_credential_user", return_value=MagicMock(id=99, distinct_id="bob")),
+            patch(
+                f"{module}.get_model_access_error",
+                return_value=None if in_rollout else "'gated-model' is not available for your account.",
+            ) as access,
+        ):
+            if delivered:
+                _run_activity(followup)
+            else:
+                with pytest.raises(ApplicationError, match="is not available for your account") as excinfo:
+                    _run_activity(followup)
+                assert excinfo.value.non_retryable
+
+        if checked:
+            access.assert_called_once_with("gated-model", distinct_id="bob")
+        else:
+            access.assert_not_called()
+        assert _patches["user_msg"].called is delivered
+        stamped = [
+            call
+            for call in _patches["task_run_cls"].update_state_atomic.call_args_list
+            if "slack_actor_user_id" in call.kwargs["updates"]
+        ]
+        assert bool(stamped) is (delivered and checked)
 
     def test_failed_slack_actor_stamp_prevents_delivery(self, _patches):
         _patches["user_msg"].return_value = CommandResult(success=True, status_code=200)

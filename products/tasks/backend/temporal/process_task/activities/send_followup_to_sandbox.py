@@ -15,7 +15,7 @@ from posthog.temporal.common.utils import close_db_connections
 from posthog.temporal.oauth import PosthogMcpScopes
 
 from products.tasks.backend.exceptions import ActiveSessionCapError, CredentialUnavailableError
-from products.tasks.backend.feature_flags import run_stream_presence_gated
+from products.tasks.backend.feature_flags import get_model_access_error, run_stream_presence_gated
 from products.tasks.backend.logic.services.agent_command import (
     FOLLOWUP_TIMEOUT_SECONDS,
     REFRESH_TIMEOUT_SECONDS,
@@ -315,6 +315,12 @@ def _deliver_followup(input: SendFollowupToSandboxInput) -> str | None:
             task_run.task.origin_product,
         )
         raise RuntimeError(f"send_followup failed: {error_msg}")
+
+    if input.actor_user_id is not None and actor_user is not None and is_slack_interaction_state(state):
+        access_error = get_model_access_error((state or {}).get("model"), distinct_id=get_actor_distinct_id(actor_user))
+        if access_error is not None:
+            logger.info("send_followup_model_access_denied", run_id=input.run_id, actor_user_id=actor_user.id)
+            raise ApplicationError(access_error, non_retryable=True)
 
     if input.steer:
         bound_user_id = get_sandbox_mcp_session_user(sandbox_identity_scope(str(task_run.id), task_run.state))
