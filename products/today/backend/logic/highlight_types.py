@@ -21,6 +21,9 @@ from products.access_control.backend.facade.user_access_control import (
     RESOURCE_INHERITANCE_MAP,
     UserAccessControl,
 )
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.highlights.backend.facade.contracts import (
     DailyValueNotReady,
     HighlightCandidate,
@@ -62,7 +65,13 @@ def _can_view(access: UserAccessControl, resource: str) -> bool:
     governed = RESOURCE_INHERITANCE_MAP.get(cast(APIScopeObject, resource), resource)
     if governed not in ACCESS_CONTROL_RESOURCES:
         return True
-    return access.check_access_level_for_resource(cast(APIScopeObject, resource), "viewer")
+    if access.team is None:
+        return False
+    return authorization.check(
+        resource=Resource(type=ResourceType(resource), project_id=access.team.pk),
+        action=Action.VIEW,
+        subject=Subject(user_id=access.user.pk),
+    )
 
 
 class Context:
