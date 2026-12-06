@@ -24,6 +24,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from posthog.caching.signed_provisioning_records import ProvisioningRecordType, get_signed_record
 from posthog.ip_restrictions import enforce_ip_restrictions
 from posthog.middleware import organization_block_page
 from posthog.models.oauth import OAuthApplication
@@ -141,7 +142,7 @@ def agentic_authorize(request: Any) -> HttpResponseBase:
         return HttpResponseRedirect(f"{settings.SITE_URL}?error=missing_state")
 
     pending_key = f"{PENDING_AUTH_CACHE_PREFIX}{state}"
-    pending = provisioning_cache.get(pending_key)
+    pending = get_signed_record(provisioning_cache, ProvisioningRecordType.AGENTIC_PENDING_CONSENT, pending_key)
     if pending is None:
         capture_provisioning_event("authorize", "expired_state")
         return HttpResponseRedirect(f"{settings.SITE_URL}?error=expired_or_invalid_state")
@@ -228,7 +229,9 @@ class AuthorizePendingView(APIView):
         if not state or not SAFE_STATE_RE.match(state):
             return Response({"error": "invalid_state"}, status=400)
 
-        pending = provisioning_cache.get(f"{PENDING_AUTH_CACHE_PREFIX}{state}")
+        pending = get_signed_record(
+            provisioning_cache, ProvisioningRecordType.AGENTIC_PENDING_CONSENT, f"{PENDING_AUTH_CACHE_PREFIX}{state}"
+        )
         if pending is None:
             return Response({"error": "expired_or_invalid_state"}, status=400)
 
@@ -261,7 +264,7 @@ class AuthorizeConfirmView(APIView):
             return Response({"error": "state and team_id are required"}, status=400)
 
         pending_key = f"{PENDING_AUTH_CACHE_PREFIX}{state}"
-        pending = provisioning_cache.get(pending_key)
+        pending = get_signed_record(provisioning_cache, ProvisioningRecordType.AGENTIC_PENDING_CONSENT, pending_key)
         if pending is None:
             capture_provisioning_event("authorize_confirm", "expired_state")
             return Response({"error": "expired_or_invalid_state"}, status=400)

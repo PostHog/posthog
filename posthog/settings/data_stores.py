@@ -971,6 +971,16 @@ def provisioning_caches(default: dict[str, Any], primary_location: str) -> dict[
 
 CACHES.update(provisioning_caches(CACHES["default"], REDIS_URL))
 
+# Signs the auth codes, consent states and deep links in the provisioning cache, so a process that can write that
+# Redis cannot forge one. Comma-separated, newest first: the first key signs and every key verifies. Give each
+# environment its own value, and never reuse SECRET_KEY or ENCRYPTION_SALT_KEYS here. To rotate, add the new key
+# last and deploy everywhere before you move it first, or pods without it refuse the records it signs.
+PROVISIONING_CACHE_SIGNING_KEYS: list[str] = [
+    key for key in get_list(os.getenv("PROVISIONING_CACHE_SIGNING_KEYS", "")) if key
+]
+if (TEST or DEBUG) and not PROVISIONING_CACHE_SIGNING_KEYS:
+    PROVISIONING_CACHE_SIGNING_KEYS = ["provisioning-cache-development-key"]
+
 # Batch reservations and the transactional email throttles read and write throttle history here. A read from
 # a lagging replica would miss the units that an earlier send charged and let a batch past its limit.
 # Keep default's key prefix and primary: other throttles count single requests through default and must see

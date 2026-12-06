@@ -24,6 +24,7 @@ import structlog
 
 from posthog.api.email_verification import email_verification_code_verifier
 from posthog.auth import ACCOUNT_BLOCKED_LOGIN_URL, account_refused
+from posthog.caching.signed_provisioning_records import ProvisioningRecordType, get_signed_record
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.normal_login import normal_login_required_reason, normal_login_url
 from posthog.models.oauth import has_live_oauth_connection, login_with_live_oauth_connection
@@ -123,7 +124,7 @@ def stripe_provisioning_login(request: Any) -> HttpResponseBase:
     cache_key = f"{DEEP_LINK_CACHE_PREFIX}{token}"
 
     try:
-        link_data = provisioning_cache.get(cache_key)
+        link_data = get_signed_record(provisioning_cache, ProvisioningRecordType.STRIPE_DEEP_LINK, cache_key)
     except Exception:
         capture_exception(additional_properties={"step": "stripe_deep_link_lookup"})
         return HttpResponseRedirect("/?error=service_unavailable")
@@ -138,11 +139,6 @@ def stripe_provisioning_login(request: Any) -> HttpResponseBase:
         _capture("expired_or_invalid_token")
         logger.warning("stripe_provisioning.login.token_already_consumed")
         return HttpResponseRedirect("/?error=expired_or_invalid_token")
-
-    if not isinstance(link_data, dict):
-        _capture("invalid_token_data")
-        logger.warning("stripe_provisioning.login.invalid_token_data")
-        return HttpResponseRedirect("/?error=invalid_token_data")
 
     user_id = link_data.get("user_id")
     team_id = link_data.get("team_id")
