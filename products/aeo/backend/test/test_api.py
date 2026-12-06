@@ -36,7 +36,7 @@ from posthog.rate_limit import (
     BurstRateThrottle,
 )
 
-from products.aeo.backend import brand, catalog, run_stats
+from products.aeo.backend import brand, catalog, rankings, run_stats
 from products.aeo.backend.check_brands import enrich_check_brands
 from products.aeo.backend.engine_settings import engine_schedule
 from products.aeo.backend.engines import top_domains
@@ -1503,6 +1503,30 @@ class TestAEOPromptAPI(APIBaseTest):
             "acme.co.uk": "Acme",
             "rival.io": "Rival",
         }
+
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_rankings_keep_the_most_visible_confirmed_competitors(self) -> None:
+        ids = self._import_prompts([{"prompt": "funnels?"}])
+        with team_scope(self.team.pk):
+            for name in ("Aardvark", "Mongoose", "Zebra"):
+                AEOBrand.objects.create(
+                    team=self.team,
+                    name=name,
+                    domain=f"{name.lower()}.io",
+                    kind="competitor",
+                    status="confirmed",
+                    source="manual",
+                )
+        self._record_check(ids["funnels?"], "claude-web-search", minutes_ago=10, answer_text="Zebra and Mongoose.")
+        self._record_check(ids["funnels?"], "exa-answer", minutes_ago=20, answer_text="Zebra.")
+
+        create_own_brand(self.team, "example.com")
+        with patch.object(rankings, "MAX_RANKED_COMPETITORS", 2):
+            result = self.client.get(f"{self.url}rankings/").json()
+
+        assert [row["domain"] for row in result["brands"] if not row["is_target"]] == ["zebra.io", "mongoose.io"]
+        assert result["competitors_total"] == 3
+        assert {row["domain"] for row in result["daily"]} == {"zebra.io", "mongoose.io", "example.com"}
 
     @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
     def test_rankings_fallback_skips_brands_ignored_or_labeled_otherwise(self) -> None:

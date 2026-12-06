@@ -789,6 +789,7 @@ export const EXAMPLE_PROMPT_SET_RANKINGS: AEOPromptSetRankingsApi = {
     topic: null,
     answers: 2468,
     competitors_confirmed: false,
+    competitors_total: RANKED_BRANDS.filter((brand) => !brand.is_target).length,
     brands: RANKED_BRANDS,
     daily: RANKED_DAYS.flatMap((date, index) =>
         RANKED_BRANDS.map((brand, brandIndex) => ({

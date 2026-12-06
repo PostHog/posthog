@@ -1044,6 +1044,7 @@ class PromptSetRankings:
     topic: str | None
     answers: int
     competitors_confirmed: bool
+    competitors_total: int
     brands: tuple[RankedBrand, ...]
     daily: tuple[RankedBrandDay, ...]
     top_domains: tuple[RankedDomain, ...]

@@ -280,6 +280,8 @@ def get_rankings(
         window_from=window_from,
         scope=scope,
     )
+    competitors_total = sum(1 for _, _, is_target in brands if not is_target)
+    brands, brand_days = _most_visible(brands, brand_days)
     own_sentiment = _own_sentiment(answered) if target_domain else _NO_SENTIMENT
     brand_sentiments = _brand_sentiments(team_id, answered, [ids[0] for _, ids, is_target in brands if not is_target])
     head_to_head = head_to_heads(
@@ -314,6 +316,7 @@ def get_rankings(
     )
     return PromptSetRankings(
         competitors_confirmed=bool(confirmed),
+        competitors_total=competitors_total,
         days=window.days,
         window_from=window_from,
         window_to=window_to,
@@ -561,10 +564,25 @@ def _catalog_competitors(team_id: int, status: BrandStatus) -> dict[str, str]:
     rows = (
         AEOBrand.objects.for_team(team_id)
         .filter(kind=BrandKind.COMPETITOR.value, status=status.value)
-        .order_by("domain")
-        .values_list("domain", "name")[:MAX_RANKED_COMPETITORS]
+        .values_list("domain", "name")
     )
     return dict(rows)
+
+
+def _most_visible(
+    brands: list[tuple[str, tuple[uuid.UUID, ...], bool]], brand_days: _BrandDays
+) -> tuple[list[tuple[str, tuple[uuid.UUID, ...], bool]], _BrandDays]:
+    """The target and the `MAX_RANKED_COMPETITORS` competitors most visible in the current window, with the
+    daily rows of the others dropped. Ties go to the domain that sorts first."""
+    competitors = sorted(
+        (brand for brand in brands if not brand[2]),
+        key=lambda brand: (-(_share(*brand_days.current[brand[0]]) or 0), brand[0]),
+    )[:MAX_RANKED_COMPETITORS]
+    kept = {domain for domain, _, _ in competitors}
+    kept_brands = [brand for brand in brands if brand[2] or brand[0] in kept]
+    kept_domains = {domain for domain, _, _ in kept_brands}
+    daily = tuple(row for row in brand_days.daily if row.domain in kept_domains)
+    return kept_brands, dataclasses.replace(brand_days, daily=daily)
 
 
 def _catalog_brand_ids(team_id: int) -> dict[str, uuid.UUID]:
