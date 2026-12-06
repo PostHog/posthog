@@ -1,4 +1,5 @@
 from collections.abc import Callable, Collection
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Self
@@ -860,13 +861,16 @@ def _fetch_stats(team_id: int, extra_filter: str, params: dict, *, user_id: int 
             settings={"max_execution_time": _STATS_MAX_EXECUTION_TIME},
         )
 
-    with tags_context(
-        product=Product.INTERNAL,
-        feature=Feature.DATA_DELETION,
-        team_id=team_id,
-        user_id=user_id,
-        workload=Workload.OFFLINE,
-        query_type="delete_part_count",
+    with (
+        tags_context(
+            product=Product.INTERNAL,
+            feature=Feature.DATA_DELETION,
+            team_id=team_id,
+            user_id=user_id,
+            workload=Workload.OFFLINE,
+            query_type="delete_part_count",
+        ),
+        _main_cluster_route(),
     ):
         cluster = settings.CLICKHOUSE_CLUSTER
 
@@ -1001,6 +1005,20 @@ def refresh_deletion_stats(request: "DataDeletionRequest", *, user_id: int | Non
     return stats
 
 
+def _main_cluster_route() -> AbstractContextManager[None]:
+    """Keeps a query on the main cluster for a project that reads events_json.
+
+    Such a project's queries connect to the events cluster, which holds neither local ``sharded_events``
+    nor the ``adhoc_events_deletion`` queue. The query keeps its ``team_id``, so the project's query
+    settings and kill switch still apply.
+    """
+    from posthog.schema import HogQLQueryModifiers
+
+    from posthog.models.event.new_events_schema import events_route_scope
+
+    return events_route_scope(HogQLQueryModifiers(useNewEventsSchema=False))
+
+
 def _count_via_sync_execute(team_id: int, sql: str, params: dict) -> int:
     from posthog.clickhouse.client import sync_execute
     from posthog.clickhouse.client.connection import ClickHouseUser
@@ -1017,12 +1035,15 @@ def count_pending_hogql_event_removals(request: "DataDeletionRequest") -> int:
     from posthog.clickhouse.query_tagging import Feature, Product, tags_context
     from posthog.clickhouse.workload import Workload
 
-    with tags_context(
-        product=Product.INTERNAL,
-        feature=Feature.DATA_DELETION,
-        team_id=request.team_id,
-        workload=Workload.OFFLINE,
-        query_type="data_deletion_request_verify_queued",
+    with (
+        tags_context(
+            product=Product.INTERNAL,
+            feature=Feature.DATA_DELETION,
+            team_id=request.team_id,
+            workload=Workload.OFFLINE,
+            query_type="data_deletion_request_verify_queued",
+        ),
+        _main_cluster_route(),
     ):
         return _count_via_sync_execute(
             request.team_id,
@@ -1052,12 +1073,15 @@ def count_adhoc_event_deletion_backlog(team_id: int) -> AdhocEventDeletionBacklo
     from posthog.clickhouse.query_tagging import Feature, Product, tags_context
     from posthog.clickhouse.workload import Workload
 
-    with tags_context(
-        product=Product.INTERNAL,
-        feature=Feature.DATA_DELETION,
-        team_id=team_id,
-        workload=Workload.OFFLINE,
-        query_type="data_deletion_request_adhoc_backlog",
+    with (
+        tags_context(
+            product=Product.INTERNAL,
+            feature=Feature.DATA_DELETION,
+            team_id=team_id,
+            workload=Workload.OFFLINE,
+            query_type="data_deletion_request_adhoc_backlog",
+        ),
+        _main_cluster_route(),
     ):
         result = sync_execute(
             f"SELECT count(), countIf(team_id = %(team_id)s) FROM {ADHOC_EVENTS_DELETION_TABLE} FINAL "
