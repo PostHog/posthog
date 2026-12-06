@@ -5,7 +5,7 @@ import { TeamManager } from '~/common/utils/team-manager'
 import { PluginsServerConfig } from '~/types'
 
 import { RateLimiterService } from '../../rate-limiter/rate-limiter.service'
-import { createSandboxSesSender } from '../ses-transport'
+import { SesTransport } from '../ses-transport'
 import { CAPS_VALKEY_TIMEOUT_MS } from './sandbox-deadlines'
 import { SandboxEmailEvents } from './sandbox-email-events'
 import { SandboxEmailService, createSandboxEmailService } from './sandbox-email.service'
@@ -105,7 +105,7 @@ export function createSandboxEmailRuntime(
         },
         pubSub,
         ses: new SandboxSesClient(
-            createSandboxSesSender({ region: config.SES_REGION, endpoint: config.SES_ENDPOINT || undefined }),
+            new SesTransport({ region: config.SES_REGION, endpoint: config.SES_ENDPOINT || undefined }),
             { configurationSet: config.SES_SANDBOX_CONFIGURATION_SET, tenantName: config.SES_SANDBOX_TENANT_NAME }
         ),
         fromAddress: config.SES_SANDBOX_FROM_ADDRESS,

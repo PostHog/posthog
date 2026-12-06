@@ -17,7 +17,7 @@ export type SesClientOptions = Pick<SESv2ClientConfig, 'region' | 'endpoint' | '
 export type SesClientMode = 'one_attempt' | 'pooled'
 
 export type SesSend =
-    | { email: SesEmail; mode: SesClientMode }
+    | { email: SesEmail; mode: SesClientMode; deadline?: AbortSignal }
     | { email: SesEmail; files: LoadedAttachment[]; deadline: AbortSignal; mode?: 'one_attempt' }
 
 export const sesClientMode = (send: SesSend): SesClientMode => ('files' in send ? 'one_attempt' : send.mode)
@@ -149,8 +149,6 @@ const isTheSdkConnectionTimeout = (error: unknown): boolean =>
 
 const isOneOf = <T extends string>(names: readonly T[], name: string | undefined): name is T =>
     (names as readonly (string | undefined)[]).includes(name)
-
-export const isSesThrottle = (error: unknown): boolean => isOneOf(SES_THROTTLE_ERROR_NAMES, errorNameOf(error))
 
 const connectionTriesOf = (error: unknown): unknown[] => {
     const tries = (error as { errors?: unknown } | null | undefined)?.errors
@@ -285,7 +283,7 @@ export class SesTransport {
 
     async send(send: SesSend): Promise<SesSendOutcome> {
         const kind: SendKind = 'files' in send ? 'files' : 'plain'
-        const deadline = 'files' in send ? send.deadline : undefined
+        const deadline = 'deadline' in send ? send.deadline : undefined
         const mode = sesClientMode(send)
         const client = mode === 'one_attempt' ? this.oneAttempt : this.pooled
         const command = new SendEmailCommand('files' in send ? withAttachments(send.email, send.files) : send.email)
@@ -325,13 +323,4 @@ export class SesTransport {
         this.oneAttempt.destroy()
         this.pooled.destroy()
     }
-}
-
-export type SandboxSesSender = { send(email: SesEmail, abortSignal: AbortSignal): Promise<{ MessageId?: string }> }
-
-export function createSandboxSesSender(
-    options: Pick<SESv2ClientConfig, 'region' | 'endpoint' | 'credentials'>
-): SandboxSesSender {
-    const client = new SESv2Client({ ...options, maxAttempts: 1 })
-    return { send: (email, abortSignal) => client.send(new SendEmailCommand(email), { abortSignal }) }
 }

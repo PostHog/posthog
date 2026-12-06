@@ -251,7 +251,7 @@ describe('SandboxEmailService', () => {
         [
             'fails in a way that may have sent it',
             SES_SERVER_ERROR,
-            { status: 'retry', reason: 'ses_transient' },
+            { status: 'failed', reason: 'ses_outcome_unknown' },
             { status: 'skipped', reason: 'daily_cap_reached' },
         ],
     ])(
@@ -280,7 +280,7 @@ describe('SandboxEmailService', () => {
         await expect(service.send(request())).resolves.toEqual({ status: 'skipped', reason: 'daily_cap_reached' })
         expect(recipients()).toEqual([member()])
         world.ses.dropConnections()
-        await expect(diedWaitingForSes).resolves.toEqual({ status: 'retry', reason: 'ses_transient' })
+        await expect(diedWaitingForSes).resolves.toEqual({ status: 'failed', reason: 'ses_outcome_unknown' })
     })
 
     it('sends one email when two overlapping attempts of one step visit both hold its claim at caps of one', async () => {
