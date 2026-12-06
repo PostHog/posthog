@@ -68,6 +68,8 @@ import {
     SurveyType,
 } from '~/types'
 
+import { SurveyMembersOnlySetting } from 'products/surveys/frontend/membersOnly/components/SurveyMembersOnlySetting'
+
 import { SurveyBranchingFlowModal } from './branching-flow/SurveyBranchingFlowModal'
 import { SurveyPublicContentNotice } from './components/SurveyPublicContentNotice'
 import { SurveyUrlAudienceEstimate } from './components/SurveyUrlAudienceEstimate'
@@ -318,6 +320,7 @@ export default function SurveyEdit({ id }: { id: string }): JSX.Element {
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const surveyTranslationsEnabled = !!featureFlags[FEATURE_FLAGS.SURVEYS_TRANSLATIONS]
     const hostedEditorEnabled = !!featureFlags[FEATURE_FLAGS.SURVEYS_HOSTED_EDITOR]
+    const membersOnlyEnabled = !!featureFlags[FEATURE_FLAGS.SURVEYS_MEMBERS_ONLY]
     const canConvertToHosted = hostedEditorEnabled && survey.type !== SurveyType.ExternalSurvey
 
     const convertToHostedSurvey = (): void => {
@@ -773,6 +776,14 @@ export default function SurveyEdit({ id }: { id: string }): JSX.Element {
                                                                         bordered
                                                                     />
                                                                 </Tooltip>
+                                                                {membersOnlyEnabled ? (
+                                                                    <SurveyMembersOnlySetting
+                                                                        value={survey.members_only}
+                                                                        onChange={(membersOnly) =>
+                                                                            setSurveyValue('members_only', membersOnly)
+                                                                        }
+                                                                    />
+                                                                ) : null}
                                                                 <div className="font-semibold">
                                                                     How hosted surveys work:
                                                                 </div>

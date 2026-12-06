@@ -17308,6 +17308,38 @@
             "readOnlyHint": false
         }
     },
+    "survey-member-respond": {
+        "description": "Stores the current user's response to a members-only survey, which is a hosted survey that only project members can answer. Read the questions and the members_only settings with survey-get first. Only call this when the user gave the answers themselves; never answer on their behalf from a guess. When the survey's anonymity is respondent_choice, ask the user whether to respond anonymously before calling, and leave anonymous unset or true unless they asked to be named. A response cannot be changed or withdrawn afterwards.",
+        "category": "Surveys",
+        "feature": "surveys",
+        "summary": "Respond to a members-only survey.",
+        "title": "Respond to a members-only survey.",
+        "required_scopes": ["survey:write"],
+        "api_operations": ["POST /api/projects/{project_id}/survey_member_responses/{id}/respond/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "surveys-members-only"
+    },
+    "survey-member-results": {
+        "description": "Returns the aggregated answers for each question of a members-only survey. When hidden_reason is set the results are hidden: the user has not responded yet, the owner keeps them private, or too few people have responded to show totals without revealing who answered.",
+        "category": "Surveys",
+        "feature": "surveys",
+        "summary": "Get the results of a members-only survey.",
+        "title": "Get the results of a members-only survey.",
+        "required_scopes": ["survey:read"],
+        "api_operations": ["GET /api/projects/{project_id}/survey_member_responses/{id}/results/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "surveys-members-only"
+    },
     "survey-stats": {
         "description": "Get response statistics for a specific survey. Includes detailed event counts (shown, dismissed, sent), unique respondents, conversion rates, and timing data. Supports optional date filtering.",
         "category": "Surveys",

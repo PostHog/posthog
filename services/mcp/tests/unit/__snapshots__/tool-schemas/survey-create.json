@@ -324,6 +324,35 @@
             ],
             "description": "Feature flag ID linked to this survey. Use only when the user explicitly wants the survey linked to a feature flag. Resolve the flag ID first, preferably with SQL in v2."
         },
+        "members_only": {
+            "anyOf": [
+                {
+                    "properties": {
+                        "allow_multiple_responses": {
+                            "default": false,
+                            "description": "Whether one person can respond more than once.",
+                            "type": "boolean"
+                        },
+                        "anonymity": {
+                            "default": "respondent_choice",
+                            "description": "Who a response is attributed to. `named` stores the respondent, `anonymous` never does, and `respondent_choice` lets each respondent decide.\n\n* `named` - Named\n* `anonymous` - Anonymous\n* `respondent_choice` - Respondent's choice",
+                            "enum": ["named", "anonymous", "respondent_choice"],
+                            "type": "string"
+                        },
+                        "show_results_to_respondents": {
+                            "default": true,
+                            "description": "Whether a person who has responded can see the aggregated results.",
+                            "type": "boolean"
+                        }
+                    },
+                    "type": "object"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Limits a hosted survey to project members. They sign in to PostHog to respond, and each person responds once. Null means anyone with the link can respond. Only for surveys of type `external_survey` with open, rating, single_choice or multiple_choice questions."
+        },
         "name": {
             "description": "Survey name. Anyone can read it. In-app surveys send it to every visitor's browser alongside the questions and appearance text, and a hosted survey shows it on its public page. Keep customer names and other private details out of it.",
             "maxLength": 400,

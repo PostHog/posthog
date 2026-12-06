@@ -141,6 +141,7 @@ async function loadSnapshotTools(): Promise<Tool<ZodObjectAny>[]> {
         'workflows-email-activity': true,
         'data-warehouse-rename-saved-view': true,
         'inbox-slack-channel-scouts': true,
+        'surveys-members-only': true,
     }
     return [...(await getToolsFromContext(createMockContext(), { featureFlags }))].sort((a, b) =>
         a.name.localeCompare(b.name)

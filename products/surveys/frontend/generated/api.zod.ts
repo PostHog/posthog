@@ -71,6 +71,47 @@ export const DesktopFeedbackCreateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
+ * Stores the current user's response. An anonymous response is stored without the user, and the record that the user responded holds no answer and no time.
+ * @summary Respond to a members-only survey
+ */
+export const surveyMemberResponsesRespondCreateBodyAnswersItemQuestionIdMax = 100
+
+export const surveyMemberResponsesRespondCreateBodyAnswersItemValueMax = 4000
+
+export const surveyMemberResponsesRespondCreateBodyAnswersItemValuesItemMax = 4000
+
+export const surveyMemberResponsesRespondCreateBodyAnswersItemValuesMax = 50
+
+export const SurveyMemberResponsesRespondCreateBody = /* @__PURE__ */ zod.object({
+    answers: zod
+        .array(
+            zod.object({
+                question_id: zod
+                    .string()
+                    .max(surveyMemberResponsesRespondCreateBodyAnswersItemQuestionIdMax)
+                    .describe('Identifier of the question this answers.'),
+                value: zod
+                    .string()
+                    .max(surveyMemberResponsesRespondCreateBodyAnswersItemValueMax)
+                    .optional()
+                    .describe('Answer to an open, rating or single_choice question. Send a rating as a whole number.'),
+                values: zod
+                    .array(zod.string().max(surveyMemberResponsesRespondCreateBodyAnswersItemValuesItemMax))
+                    .max(surveyMemberResponsesRespondCreateBodyAnswersItemValuesMax)
+                    .optional()
+                    .describe('Selected choices of a multiple_choice question.'),
+            })
+        )
+        .describe('One entry for each answered question.'),
+    anonymous: zod
+        .boolean()
+        .nullish()
+        .describe(
+            "Whether to respond anonymously. Only read when the survey's anonymity is `respondent_choice`, where an omitted value means anonymous."
+        ),
+})
+
+/**
  * Mixin for ViewSets to handle approval-gate exceptions raised from decorated serializers.
  *
  * Intercepts ApprovalRequired (409) and PolicyConflict (400) raised by the @approval_gate
@@ -132,6 +173,10 @@ export const surveysDuplicateToProjectsCreateBodyResponseSamplingLimitMin = 0
 export const surveysDuplicateToProjectsCreateBodyResponseSamplingLimitMax = 2147483647
 
 export const surveysDuplicateToProjectsCreateBodyBaseLanguageMax = 20
+
+export const surveysDuplicateToProjectsCreateBodyMembersOnlyOneAnonymityDefault = `respondent_choice`
+export const surveysDuplicateToProjectsCreateBodyMembersOnlyOneAllowMultipleResponsesDefault = false
+export const surveysDuplicateToProjectsCreateBodyMembersOnlyOneShowResultsToRespondentsDefault = true
 
 export const SurveysDuplicateToProjectsCreateBody = /* @__PURE__ */ zod.object({
     name: zod.string().max(surveysDuplicateToProjectsCreateBodyNameMax),
@@ -217,6 +262,33 @@ export const SurveysDuplicateToProjectsCreateBody = /* @__PURE__ */ zod.object({
     translations: zod.unknown().optional(),
     _create_in_folder: zod.string().optional(),
     form_content: zod.unknown().optional(),
+    members_only: zod
+        .union([
+            zod.object({
+                anonymity: zod
+                    .enum(['named', 'anonymous', 'respondent_choice'])
+                    .describe(
+                        "\* `named` - Named\n\* `anonymous` - Anonymous\n\* `respondent_choice` - Respondent's choice"
+                    )
+                    .default(surveysDuplicateToProjectsCreateBodyMembersOnlyOneAnonymityDefault)
+                    .describe(
+                        "Who a response is attributed to. `named` stores the respondent, `anonymous` never does, and `respondent_choice` lets each respondent decide.\n\n\* `named` - Named\n\* `anonymous` - Anonymous\n\* `respondent_choice` - Respondent's choice"
+                    ),
+                allow_multiple_responses: zod
+                    .boolean()
+                    .default(surveysDuplicateToProjectsCreateBodyMembersOnlyOneAllowMultipleResponsesDefault)
+                    .describe('Whether one person can respond more than once.'),
+                show_results_to_respondents: zod
+                    .boolean()
+                    .default(surveysDuplicateToProjectsCreateBodyMembersOnlyOneShowResultsToRespondentsDefault)
+                    .describe('Whether a person who has responded can see the aggregated results.'),
+            }),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'Limits a hosted survey to project members. They sign in to PostHog to respond, and each person responds once. Null means anyone with the link can respond. Only for surveys of type `external_survey` with open, rating, single_choice or multiple_choice questions.'
+        ),
 })
 
 /**
@@ -270,6 +342,10 @@ export const surveysResponsesArchiveCreateBodyResponseSamplingLimitMin = 0
 export const surveysResponsesArchiveCreateBodyResponseSamplingLimitMax = 2147483647
 
 export const surveysResponsesArchiveCreateBodyBaseLanguageMax = 20
+
+export const surveysResponsesArchiveCreateBodyMembersOnlyOneAnonymityDefault = `respondent_choice`
+export const surveysResponsesArchiveCreateBodyMembersOnlyOneAllowMultipleResponsesDefault = false
+export const surveysResponsesArchiveCreateBodyMembersOnlyOneShowResultsToRespondentsDefault = true
 
 export const SurveysResponsesArchiveCreateBody = /* @__PURE__ */ zod.object({
     name: zod.string().max(surveysResponsesArchiveCreateBodyNameMax),
@@ -355,6 +431,33 @@ export const SurveysResponsesArchiveCreateBody = /* @__PURE__ */ zod.object({
     translations: zod.unknown().optional(),
     _create_in_folder: zod.string().optional(),
     form_content: zod.unknown().optional(),
+    members_only: zod
+        .union([
+            zod.object({
+                anonymity: zod
+                    .enum(['named', 'anonymous', 'respondent_choice'])
+                    .describe(
+                        "\* `named` - Named\n\* `anonymous` - Anonymous\n\* `respondent_choice` - Respondent's choice"
+                    )
+                    .default(surveysResponsesArchiveCreateBodyMembersOnlyOneAnonymityDefault)
+                    .describe(
+                        "Who a response is attributed to. `named` stores the respondent, `anonymous` never does, and `respondent_choice` lets each respondent decide.\n\n\* `named` - Named\n\* `anonymous` - Anonymous\n\* `respondent_choice` - Respondent's choice"
+                    ),
+                allow_multiple_responses: zod
+                    .boolean()
+                    .default(surveysResponsesArchiveCreateBodyMembersOnlyOneAllowMultipleResponsesDefault)
+                    .describe('Whether one person can respond more than once.'),
+                show_results_to_respondents: zod
+                    .boolean()
+                    .default(surveysResponsesArchiveCreateBodyMembersOnlyOneShowResultsToRespondentsDefault)
+                    .describe('Whether a person who has responded can see the aggregated results.'),
+            }),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'Limits a hosted survey to project members. They sign in to PostHog to respond, and each person responds once. Null means anyone with the link can respond. Only for surveys of type `external_survey` with open, rating, single_choice or multiple_choice questions.'
+        ),
 })
 
 /**
@@ -381,6 +484,10 @@ export const surveysResponsesUnarchiveCreateBodyResponseSamplingLimitMin = 0
 export const surveysResponsesUnarchiveCreateBodyResponseSamplingLimitMax = 2147483647
 
 export const surveysResponsesUnarchiveCreateBodyBaseLanguageMax = 20
+
+export const surveysResponsesUnarchiveCreateBodyMembersOnlyOneAnonymityDefault = `respondent_choice`
+export const surveysResponsesUnarchiveCreateBodyMembersOnlyOneAllowMultipleResponsesDefault = false
+export const surveysResponsesUnarchiveCreateBodyMembersOnlyOneShowResultsToRespondentsDefault = true
 
 export const SurveysResponsesUnarchiveCreateBody = /* @__PURE__ */ zod.object({
     name: zod.string().max(surveysResponsesUnarchiveCreateBodyNameMax),
@@ -466,6 +573,33 @@ export const SurveysResponsesUnarchiveCreateBody = /* @__PURE__ */ zod.object({
     translations: zod.unknown().optional(),
     _create_in_folder: zod.string().optional(),
     form_content: zod.unknown().optional(),
+    members_only: zod
+        .union([
+            zod.object({
+                anonymity: zod
+                    .enum(['named', 'anonymous', 'respondent_choice'])
+                    .describe(
+                        "\* `named` - Named\n\* `anonymous` - Anonymous\n\* `respondent_choice` - Respondent's choice"
+                    )
+                    .default(surveysResponsesUnarchiveCreateBodyMembersOnlyOneAnonymityDefault)
+                    .describe(
+                        "Who a response is attributed to. `named` stores the respondent, `anonymous` never does, and `respondent_choice` lets each respondent decide.\n\n\* `named` - Named\n\* `anonymous` - Anonymous\n\* `respondent_choice` - Respondent's choice"
+                    ),
+                allow_multiple_responses: zod
+                    .boolean()
+                    .default(surveysResponsesUnarchiveCreateBodyMembersOnlyOneAllowMultipleResponsesDefault)
+                    .describe('Whether one person can respond more than once.'),
+                show_results_to_respondents: zod
+                    .boolean()
+                    .default(surveysResponsesUnarchiveCreateBodyMembersOnlyOneShowResultsToRespondentsDefault)
+                    .describe('Whether a person who has responded can see the aggregated results.'),
+            }),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'Limits a hosted survey to project members. They sign in to PostHog to respond, and each person responds once. Null means anyone with the link can respond. Only for surveys of type `external_survey` with open, rating, single_choice or multiple_choice questions.'
+        ),
 })
 
 /**
@@ -508,6 +642,10 @@ export const surveysSummaryHeadlineCreateBodyResponseSamplingLimitMin = 0
 export const surveysSummaryHeadlineCreateBodyResponseSamplingLimitMax = 2147483647
 
 export const surveysSummaryHeadlineCreateBodyBaseLanguageMax = 20
+
+export const surveysSummaryHeadlineCreateBodyMembersOnlyOneAnonymityDefault = `respondent_choice`
+export const surveysSummaryHeadlineCreateBodyMembersOnlyOneAllowMultipleResponsesDefault = false
+export const surveysSummaryHeadlineCreateBodyMembersOnlyOneShowResultsToRespondentsDefault = true
 
 export const SurveysSummaryHeadlineCreateBody = /* @__PURE__ */ zod.object({
     name: zod.string().max(surveysSummaryHeadlineCreateBodyNameMax),
@@ -593,4 +731,31 @@ export const SurveysSummaryHeadlineCreateBody = /* @__PURE__ */ zod.object({
     translations: zod.unknown().optional(),
     _create_in_folder: zod.string().optional(),
     form_content: zod.unknown().optional(),
+    members_only: zod
+        .union([
+            zod.object({
+                anonymity: zod
+                    .enum(['named', 'anonymous', 'respondent_choice'])
+                    .describe(
+                        "\* `named` - Named\n\* `anonymous` - Anonymous\n\* `respondent_choice` - Respondent's choice"
+                    )
+                    .default(surveysSummaryHeadlineCreateBodyMembersOnlyOneAnonymityDefault)
+                    .describe(
+                        "Who a response is attributed to. `named` stores the respondent, `anonymous` never does, and `respondent_choice` lets each respondent decide.\n\n\* `named` - Named\n\* `anonymous` - Anonymous\n\* `respondent_choice` - Respondent's choice"
+                    ),
+                allow_multiple_responses: zod
+                    .boolean()
+                    .default(surveysSummaryHeadlineCreateBodyMembersOnlyOneAllowMultipleResponsesDefault)
+                    .describe('Whether one person can respond more than once.'),
+                show_results_to_respondents: zod
+                    .boolean()
+                    .default(surveysSummaryHeadlineCreateBodyMembersOnlyOneShowResultsToRespondentsDefault)
+                    .describe('Whether a person who has responded can see the aggregated results.'),
+            }),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'Limits a hosted survey to project members. They sign in to PostHog to respond, and each person responds once. Null means anyone with the link can respond. Only for surveys of type `external_survey` with open, rating, single_choice or multiple_choice questions.'
+        ),
 })

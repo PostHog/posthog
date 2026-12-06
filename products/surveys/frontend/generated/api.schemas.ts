@@ -106,6 +106,141 @@ export interface DesktopFeedbackErrorApi {
 }
 
 /**
+ * * `named` - Named
+ * * `anonymous` - Anonymous
+ * * `respondent_choice` - Respondent's choice
+ */
+export type AnonymityEnumApi = (typeof AnonymityEnumApi)[keyof typeof AnonymityEnumApi]
+
+export const AnonymityEnumApi = {
+    Named: 'named',
+    Anonymous: 'anonymous',
+    RespondentChoice: 'respondent_choice',
+} as const
+
+export interface MemberSurveyStateApi {
+    /** Survey identifier. */
+    survey_id: string
+    /** Who a response is attributed to. `named` stores the respondent, `anonymous` never does, and `respondent_choice` lets each respondent decide.
+     *
+     * * `named` - Named
+     * * `anonymous` - Anonymous
+     * * `respondent_choice` - Respondent's choice */
+    anonymity: AnonymityEnumApi
+    /** Whether one person can respond more than once. */
+    allow_multiple_responses: boolean
+    /** Whether a person who has responded can see the aggregated results. */
+    show_results_to_respondents: boolean
+    /** Whether the survey takes responses now. */
+    is_running: boolean
+    /** Whether the current user has responded. */
+    has_responded: boolean
+    /** Whether the current user can edit or stop the survey. */
+    can_manage: boolean
+    /** Number of people who have responded. */
+    respondent_count: number
+}
+
+export interface MemberResponseErrorApi {
+    /** Error category. */
+    type: string
+    /** Machine-readable error code. */
+    code: string
+    /** Human-readable error detail. */
+    detail: string
+    /**
+     * Request field associated with the error, if any.
+     * @nullable
+     */
+    attr: string | null
+}
+
+export interface MemberResponseAnswerApi {
+    /**
+     * Identifier of the question this answers.
+     * @maxLength 100
+     */
+    question_id: string
+    /**
+     * Answer to an open, rating or single_choice question. Send a rating as a whole number.
+     * @maxLength 4000
+     */
+    value?: string
+    /**
+     * Selected choices of a multiple_choice question.
+     * @maxItems 50
+     * @items.maxLength 4000
+     */
+    values?: string[]
+}
+
+export interface MemberResponseRequestApi {
+    /** One entry for each answered question. */
+    answers: MemberResponseAnswerApi[]
+    /**
+     * Whether to respond anonymously. Only read when the survey's anonymity is `respondent_choice`, where an omitted value means anonymous.
+     * @nullable
+     */
+    anonymous?: boolean | null
+}
+
+export interface MemberResponseResultApi {
+    /** Whether the response was stored. */
+    accepted: boolean
+    /** Whether the response was stored without its author. */
+    anonymous: boolean
+}
+
+/**
+ * * `respond_first` - Respond first
+ * * `hidden_by_owner` - Hidden by owner
+ * * `too_few_respondents` - Too few respondents
+ */
+export type ResultsRefusalEnumApi = (typeof ResultsRefusalEnumApi)[keyof typeof ResultsRefusalEnumApi]
+
+export const ResultsRefusalEnumApi = {
+    RespondFirst: 'respond_first',
+    HiddenByOwner: 'hidden_by_owner',
+    TooFewRespondents: 'too_few_respondents',
+} as const
+
+/**
+ * Number of responses for each rating or choice. Empty for open questions.
+ */
+export type MemberSurveyQuestionResultApiDistribution = { [key: string]: number }
+
+export interface MemberSurveyQuestionResultApi {
+    /** Identifier of the question. */
+    question_id: string
+    /** Question text. */
+    question_text: string
+    /** Question type. */
+    question_type: string
+    /** Number of responses that answered this question. */
+    response_count: number
+    /** Number of responses for each rating or choice. Empty for open questions. */
+    distribution: MemberSurveyQuestionResultApiDistribution
+    /**
+     * Mean rating, for rating questions.
+     * @nullable
+     */
+    average: number | null
+}
+
+export interface MemberSurveyResultsApi {
+    /** Number of people who have responded. */
+    respondent_count: number
+    /** Why the results are hidden from the current user, or null when they are shown.
+     *
+     * * `respond_first` - Respond first
+     * * `hidden_by_owner` - Hidden by owner
+     * * `too_few_respondents` - Too few respondents */
+    hidden_reason: ResultsRefusalEnumApi | null
+    /** Aggregated results for each question. Empty when the results are hidden. */
+    questions: MemberSurveyQuestionResultApi[]
+}
+
+/**
  * * `popover` - popover
  * * `widget` - widget
  * * `external_survey` - external survey
@@ -263,6 +398,19 @@ export const SurveySamplingIntervalTypeEnumApi = {
     Week: 'week',
     Month: 'month',
 } as const
+
+export interface SurveyMembersOnlyApi {
+    /** Who a response is attributed to. `named` stores the respondent, `anonymous` never does, and `respondent_choice` lets each respondent decide.
+     *
+     * * `named` - Named
+     * * `anonymous` - Anonymous
+     * * `respondent_choice` - Respondent's choice */
+    anonymity?: AnonymityEnumApi
+    /** Whether one person can respond more than once. */
+    allow_multiple_responses?: boolean
+    /** Whether a person who has responded can see the aggregated results. */
+    show_results_to_respondents?: boolean
+}
 
 export type SearchMatchTypeEnumApi = (typeof SearchMatchTypeEnumApi)[keyof typeof SearchMatchTypeEnumApi]
 
@@ -485,6 +633,8 @@ export interface SurveyApi {
      */
     readonly user_access_level: string | null
     form_content?: unknown
+    /** Limits a hosted survey to project members. They sign in to PostHog to respond, and each person responds once. Null means anyone with the link can respond. Only for surveys of type `external_survey` with open, rating, single_choice or multiple_choice questions. */
+    readonly members_only: SurveyMembersOnlyApi | null
     /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
     readonly search_match_type: SearchMatchTypeEnumApi | null
 }
@@ -1795,6 +1945,8 @@ export interface SurveySerializerCreateUpdateOnlySchemaApi {
     translations?: unknown
     _create_in_folder?: string
     form_content?: unknown
+    /** Limits a hosted survey to project members. They sign in to PostHog to respond, and each person responds once. Null means anyone with the link can respond. Only for surveys of type `external_survey` with open, rating, single_choice or multiple_choice questions. */
+    members_only?: SurveyMembersOnlyApi | null
 }
 
 export interface SurveySerializerCreateUpdateOnlyApi {
@@ -1999,6 +2151,8 @@ export interface SurveySerializerCreateUpdateOnlyApi {
     translations?: unknown
     _create_in_folder?: string
     form_content?: unknown
+    /** Limits a hosted survey to project members. They sign in to PostHog to respond, and each person responds once. Null means anyone with the link can respond. Only for surveys of type `external_survey` with open, rating, single_choice or multiple_choice questions. */
+    members_only?: SurveyMembersOnlyApi | null
 }
 
 export interface PatchedSurveySerializerCreateUpdateOnlySchemaApi {
@@ -2242,6 +2396,8 @@ export interface PatchedSurveySerializerCreateUpdateOnlySchemaApi {
     translations?: unknown
     _create_in_folder?: string
     form_content?: unknown
+    /** Limits a hosted survey to project members. They sign in to PostHog to respond, and each person responds once. Null means anyone with the link can respond. Only for surveys of type `external_survey` with open, rating, single_choice or multiple_choice questions. */
+    members_only?: SurveyMembersOnlyApi | null
 }
 
 export interface ChangeApi {

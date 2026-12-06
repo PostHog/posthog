@@ -255,6 +255,7 @@ export const FEATURE_FLAGS = {
     SURVEYS_AI_FIRST_EMPTY_STATE: 'surveys-ai-first-empty-state', // owner: #team-surveys, enables ai-first empty state
     SURVEYS_HOSTED_EDITOR: 'surveys-hosted-editor', // owner: #team-surveys, enables the dedicated hosted-survey editor UI
     SURVEYS_MATCH_MY_SITE: 'surveys-match-my-site', // owner: @lucasheriques #team-surveys, shows the Match my site theme in the survey appearance editors
+    SURVEYS_MEMBERS_ONLY: 'surveys-members-only', // owner: @andrewm4894, gates hosted surveys that only signed-in project members can answer (also checked server-side)
     SURVEYS_TRANSLATIONS: 'surveys-translations', // owner: #team-surveys
     TRACK_DETACHED_ELEMENTS: 'track-detached-elements', // owner: @pauldambra #team-replay
     TRACK_MEMORY_USAGE: 'track-memory-usage', // owner: @pauldambra #team-replay

@@ -155,6 +155,7 @@ describe('buildToolDomainsBlock', () => {
             'remove',
             'rename',
             'reset',
+            'respond',
             'restore',
             'resume',
             'revoke',

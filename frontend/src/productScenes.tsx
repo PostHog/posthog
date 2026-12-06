@@ -219,6 +219,7 @@ export const productScenes: Record<string, () => Promise<any>> = {
     StreamlitAppEdit: () => import('../../products/streamlit_apps/frontend/StreamlitAppEdit'),
     Subscriptions: () => import('../../products/subscriptions/frontend/scenes/SubscriptionsScene'),
     Subscription: () => import('../../products/subscriptions/frontend/scenes/SubscriptionScene'),
+    SurveyRespond: () => import('../../products/surveys/frontend/membersOnly/pages/SurveyRespond'),
     SlackTaskContext: () => import('../../products/tasks/frontend/SlackTaskContextScene'),
     TaskSpaces: () => import('../../products/today/frontend/spaces/SpacesScene'),
     TaskNewSession: () => import('../../products/today/frontend/spaces/NewSessionScene'),

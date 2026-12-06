@@ -11,7 +11,19 @@ export const manifest: ProductManifest = {
         [ActivityScope.SURVEY]: () =>
             import('scenes/surveys/surveyActivityDescriber').then((module) => module.surveyActivityDescriber),
     },
+    scenes: {
+        SurveyRespond: {
+            name: 'Respond to survey',
+            import: () => import('./frontend/membersOnly/pages/SurveyRespond'),
+            projectBased: true,
+            iconType: 'survey',
+        },
+    },
+    routes: {
+        '/surveys/:id/respond': ['SurveyRespond', 'surveyRespond'],
+    },
     urls: {
+        surveyRespond: (id: string): string => `/surveys/${id}/respond`,
         surveys: (tab?: `${SurveysTabs}`): string => `/surveys${tab ? `?tab=${tab}` : ''}`,
         /** @param id A UUID or 'new'. ':id' for routing. */
         survey: (id: string): string => `/surveys/${id}`,

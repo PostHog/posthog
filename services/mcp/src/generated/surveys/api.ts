@@ -3,10 +3,73 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 11 enabled ops
+ * PostHog API - MCP 13 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
+
+/**
+ * Stores the current user's response. An anonymous response is stored without the user, and the record that the user responded holds no answer and no time.
+ * @summary Respond to a members-only survey
+ */
+export const SurveyMemberResponsesRespondCreateParams = () => zod.object({
+    id: zod.string(),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const surveyMemberResponsesRespondCreateBodyAnswersItemQuestionIdMax = 100
+
+export const surveyMemberResponsesRespondCreateBodyAnswersItemValueMax = 4000
+
+export const surveyMemberResponsesRespondCreateBodyAnswersItemValuesItemMax = 4000
+
+export const surveyMemberResponsesRespondCreateBodyAnswersItemValuesMax = 50
+
+export const SurveyMemberResponsesRespondCreateBody = () => zod.object({
+    answers: zod
+        .array(
+            zod.object({
+                question_id: zod
+                    .string()
+                    .max(surveyMemberResponsesRespondCreateBodyAnswersItemQuestionIdMax)
+                    .describe('Identifier of the question this answers.'),
+                value: zod
+                    .string()
+                    .max(surveyMemberResponsesRespondCreateBodyAnswersItemValueMax)
+                    .optional()
+                    .describe('Answer to an open, rating or single_choice question. Send a rating as a whole number.'),
+                values: zod
+                    .array(zod.string().max(surveyMemberResponsesRespondCreateBodyAnswersItemValuesItemMax))
+                    .max(surveyMemberResponsesRespondCreateBodyAnswersItemValuesMax)
+                    .optional()
+                    .describe('Selected choices of a multiple_choice question.'),
+            })
+        )
+        .describe('One entry for each answered question.'),
+    anonymous: zod
+        .boolean()
+        .nullish()
+        .describe(
+            "Whether to respond anonymously. Only read when the survey's anonymity is `respondent_choice`, where an omitted value means anonymous."
+        ),
+})
+
+/**
+ * Returns aggregated answers for each question. The results are hidden, with a reason, until the current user is allowed to see them.
+ * @summary Get the results of a members-only survey
+ */
+export const SurveyMemberResponsesResultsRetrieveParams = () => zod.object({
+    id: zod.string(),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
 
 /**
  * Mixin for ViewSets to handle approval-gate exceptions raised from decorated serializers.
@@ -109,6 +172,10 @@ export const surveysCreateBodyResponseSamplingLimitMin = 0
 export const surveysCreateBodyResponseSamplingLimitMax = 2147483647
 
 export const surveysCreateBodyBaseLanguageMax = 20
+
+export const surveysCreateBodyMembersOnlyOneAnonymityDefault = `respondent_choice`
+export const surveysCreateBodyMembersOnlyOneAllowMultipleResponsesDefault = false
+export const surveysCreateBodyMembersOnlyOneShowResultsToRespondentsDefault = true
 
 export const SurveysCreateBody = () => zod.object({
     name: zod
@@ -1298,6 +1365,33 @@ export const SurveysCreateBody = () => zod.object({
     translations: zod.unknown().optional(),
     _create_in_folder: zod.string().optional(),
     form_content: zod.unknown().optional(),
+    members_only: zod
+        .union([
+            zod.object({
+                anonymity: zod
+                    .enum(['named', 'anonymous', 'respondent_choice'])
+                    .describe(
+                        "\* `named` - Named\n\* `anonymous` - Anonymous\n\* `respondent_choice` - Respondent's choice"
+                    )
+                    .default(surveysCreateBodyMembersOnlyOneAnonymityDefault)
+                    .describe(
+                        "Who a response is attributed to. `named` stores the respondent, `anonymous` never does, and `respondent_choice` lets each respondent decide.\n\n\* `named` - Named\n\* `anonymous` - Anonymous\n\* `respondent_choice` - Respondent's choice"
+                    ),
+                allow_multiple_responses: zod
+                    .boolean()
+                    .default(surveysCreateBodyMembersOnlyOneAllowMultipleResponsesDefault)
+                    .describe('Whether one person can respond more than once.'),
+                show_results_to_respondents: zod
+                    .boolean()
+                    .default(surveysCreateBodyMembersOnlyOneShowResultsToRespondentsDefault)
+                    .describe('Whether a person who has responded can see the aggregated results.'),
+            }),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'Limits a hosted survey to project members. They sign in to PostHog to respond, and each person responds once. Null means anyone with the link can respond. Only for surveys of type `external_survey` with open, rating, single_choice or multiple_choice questions.'
+        ),
 })
 
 /**
@@ -1373,6 +1467,10 @@ export const surveysPartialUpdateBodyResponseSamplingLimitMin = 0
 export const surveysPartialUpdateBodyResponseSamplingLimitMax = 2147483647
 
 export const surveysPartialUpdateBodyBaseLanguageMax = 20
+
+export const surveysPartialUpdateBodyMembersOnlyOneAnonymityDefault = `respondent_choice`
+export const surveysPartialUpdateBodyMembersOnlyOneAllowMultipleResponsesDefault = false
+export const surveysPartialUpdateBodyMembersOnlyOneShowResultsToRespondentsDefault = true
 
 export const SurveysPartialUpdateBody = () => zod.object({
     name: zod
@@ -2564,6 +2662,33 @@ export const SurveysPartialUpdateBody = () => zod.object({
     translations: zod.unknown().optional(),
     _create_in_folder: zod.string().optional(),
     form_content: zod.unknown().optional(),
+    members_only: zod
+        .union([
+            zod.object({
+                anonymity: zod
+                    .enum(['named', 'anonymous', 'respondent_choice'])
+                    .describe(
+                        "\* `named` - Named\n\* `anonymous` - Anonymous\n\* `respondent_choice` - Respondent's choice"
+                    )
+                    .default(surveysPartialUpdateBodyMembersOnlyOneAnonymityDefault)
+                    .describe(
+                        "Who a response is attributed to. `named` stores the respondent, `anonymous` never does, and `respondent_choice` lets each respondent decide.\n\n\* `named` - Named\n\* `anonymous` - Anonymous\n\* `respondent_choice` - Respondent's choice"
+                    ),
+                allow_multiple_responses: zod
+                    .boolean()
+                    .default(surveysPartialUpdateBodyMembersOnlyOneAllowMultipleResponsesDefault)
+                    .describe('Whether one person can respond more than once.'),
+                show_results_to_respondents: zod
+                    .boolean()
+                    .default(surveysPartialUpdateBodyMembersOnlyOneShowResultsToRespondentsDefault)
+                    .describe('Whether a person who has responded can see the aggregated results.'),
+            }),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'Limits a hosted survey to project members. They sign in to PostHog to respond, and each person responds once. Null means anyone with the link can respond. Only for surveys of type `external_survey` with open, rating, single_choice or multiple_choice questions.'
+        ),
 })
 
 /**

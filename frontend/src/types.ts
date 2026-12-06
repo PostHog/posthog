@@ -118,6 +118,7 @@ import type { IntegrationConfigApi } from 'products/integrations/frontend/genera
 import type { CommentSlackThreadRefApi } from 'products/platform_features/frontend/generated/api.schemas'
 import type { InsightFilterOverrideContextApi } from 'products/product_analytics/frontend/generated/api.schemas'
 import type { AIPromptConfigApi, DeliveryConfigApi } from 'products/subscriptions/frontend/generated/api.schemas'
+import type { SurveyMembersOnlyApi } from 'products/surveys/frontend/generated/api.schemas'
 import type { TaskRuntimeEnumApi } from 'products/tasks/frontend/generated/api.schemas'
 import type {
     ExternalDataSchemaApi,
@@ -3905,6 +3906,7 @@ export interface Survey extends WithAccessControl {
     response_sampling_daily_limits?: string[] | null
     enable_partial_responses?: boolean | null
     enable_iframe_embedding?: boolean | null
+    members_only?: SurveyMembersOnlyApi | null
     _create_in_folder?: string | null
     headline_summary?: string | null
     headline_response_count?: number | null
