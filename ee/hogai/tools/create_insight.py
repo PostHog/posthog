@@ -231,7 +231,7 @@ Available math aggregation types counting number of events completed per user (i
 Examples of using aggregation types:
 
 - `unique users` to find how many distinct users have logged the event per a day.
-- `average` by the `$session_diration` property to find out what was the average session duration of an event.
+- `average` by the `$session_duration` property to find out what was the average session duration of an event.
 - `99th percentile by users` to find out what was the 99th percentile of the event count by users.
   </aggregation>
 

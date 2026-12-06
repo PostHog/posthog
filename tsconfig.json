@@ -58,7 +58,7 @@
         "noEmit": true, // Do not emit output (meaning do not compile code, only perform type checking)
         "jsx": "react-jsx", // Support JSX in .tsx files
         "target": "es2021",
-        "sourceMap": true, // Generate corrresponding .map file
+        "sourceMap": true, // Generate corresponding .map file
         "declaration": true, // Generate corresponding .d.ts file
         "noUnusedLocals": true, // Report errors on unused locals
         "noUnusedParameters": true, // Report errors on unused parameters

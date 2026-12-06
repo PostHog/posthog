@@ -134,7 +134,7 @@ length(arg: any[] | object): integer
 empty(arg: any[] | object): boolean
 notEmpty(arg: any[] | object): boolean
 keys(arg: any[] | object): string[]
-vaues(arg: any[] | object): string[]
+values(arg: any[] | object): string[]
 indexOf(array: any[], elem: any): integer
 has(array: any[], element: any)
 arrayPushBack(arr: any[], value: any): any[]

@@ -7,7 +7,7 @@ import { yieldEventLoopIfNeeded } from '~/common/utils/event-loop-yield'
 import { createTrackedRE2 } from '~/common/utils/tracked-re2'
 
 import { deadlineError, deadlineRemainingMs } from './deadline'
-import { Semaphore } from './sempahore'
+import { Semaphore } from './semaphore'
 
 const semaphore = new Semaphore(1)
 

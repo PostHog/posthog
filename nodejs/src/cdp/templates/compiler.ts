@@ -8,7 +8,7 @@ import { parseJSON } from '~/common/utils/json-parse'
 import { UUIDT } from '~/common/utils/utils'
 
 import { HogBytecode } from '../types'
-import { Semaphore } from '../utils/sempahore'
+import { Semaphore } from '../utils/semaphore'
 
 const ROOT_DIR = path.join(__dirname, '..', '..', '..', '..')
 const CACHE_DIR = path.join(ROOT_DIR, 'nodejs', 'tests', 'fixtures', 'hog-bytecode')
