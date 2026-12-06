@@ -238,6 +238,11 @@ class MarketingAnalyticsBaseQueryRunner(
         self._latest_day_computed_at: Optional[datetime] = None
         self._latest_day_unknown: bool = False
 
+    def _sessions_reads_from(self) -> datetime | None:
+        # Attribution reads sessions from before the date range, back over the attribution window, so the date range
+        # does not bound the read. The sessions precompute is also built on the version the project defaults to.
+        return None
+
     def calculate(self) -> ResponseType:
         start = time.perf_counter()
         try:

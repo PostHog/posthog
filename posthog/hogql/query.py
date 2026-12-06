@@ -746,6 +746,10 @@ class HogQLQueryExecutor:
             # Not a real modifier. It marks the queries that ran with the setting, so the query log can tell them apart.
             # It goes here because `query_log_archive` keeps `modifiers` and drops unknown top-level tags.
             tag["teamFirstPrewhere"] = True
+        # The sessions tables the printed query reads, so the query log can compare v2 and v3 reads by error rate,
+        # duration and memory. The modifiers above hold what the caller asked for, which is often "auto".
+        if self.clickhouse_context is not None and self.clickhouse_context.sessions_tables_read:
+            tag["sessionsTablesRead"] = ",".join(sorted(self.clickhouse_context.sessions_tables_read))
         return tag
 
     def _column_formats(self) -> list[str | None] | None:

@@ -13,7 +13,7 @@ from posthog.test.base import (
 )
 from unittest import mock
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from parameterized import parameterized
 
@@ -27,6 +27,7 @@ from posthog.schema import (
     PersonPropertyFilter,
     PropertyOperator,
     SessionPropertyFilter,
+    SessionTableVersion,
     WebAnalyticsQueryModifiers,
     WebOverviewQuery,
     WebPageDirectoryQuery,
@@ -47,6 +48,7 @@ from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
 from products.feature_flags.backend.models.organization_feature_flags_config import OrganizationFeatureFlagsConfig
 from products.web_analytics.backend.hogql_queries.stats_table import WebStatsTableQueryRunner
 from products.web_analytics.backend.hogql_queries.web_analytics_query_runner import session_restriction_pays
+from products.web_analytics.backend.hogql_queries.web_dimensional_precompute import dimensional_insert_modifiers
 from products.web_analytics.backend.hogql_queries.web_dimensional_read import WEB_ANALYTICS_DIMENSIONAL_TOP_K_PATHS_FLAG
 from products.web_analytics.backend.hogql_queries.web_lazy_precompute_common import compute_shape_key
 from products.web_analytics.backend.hogql_queries.web_overview import WebOverviewQueryRunner
@@ -579,3 +581,40 @@ class TestSessionRestrictionPays(SimpleTestCase):
         self, _name: str, matching: Optional[int], in_range: Optional[int], cached: bool, expected: bool
     ) -> None:
         assert session_restriction_pays(matching, in_range, cached=cached) is expected
+
+
+@time_machine.travel("2026-12-05T12:00:00Z", tick=False)
+class TestWebAnalyticsSessionTableVersion(APIBaseTest):
+    @parameterized.expand(
+        [
+            ("previous_period_inside_coverage", "-7d", CompareFilter(compare=True), SessionTableVersion.V3),
+            ("previous_period_before_coverage", "-60d", CompareFilter(compare=True), SessionTableVersion.AUTO),
+            ("year_over_year", "-7d", CompareFilter(compare=True, compare_to="-1y"), SessionTableVersion.AUTO),
+        ]
+    )
+    def test_the_comparison_period_decides_the_sessions_table(
+        self, _name: str, date_from: str, compare_filter: CompareFilter, expected: SessionTableVersion
+    ) -> None:
+        self.team.created_at = datetime(2024, 1, 1, tzinfo=UTC)
+        self.team.save()
+
+        with (
+            mock.patch("posthog.hogql.modifiers.is_cloud", return_value=True),
+            mock.patch(
+                "posthog.ph_client.feature_enabled_or_false",
+                side_effect=lambda key, *args, **kwargs: key == "sessions-v3-rollout",
+            ),
+            override_settings(CLOUD_DEPLOYMENT="US"),
+        ):
+            runner = WebOverviewQueryRunner(
+                team=self.team,
+                query=WebOverviewQuery(
+                    dateRange=DateRange(date_from=date_from), compareFilter=compare_filter, properties=[]
+                ),
+            )
+            build_version = dimensional_insert_modifiers(self.team).sessionTableVersion
+
+        assert runner.modifiers.sessionTableVersion == expected
+        # The dimensional tables are built on v3, so a read inside the coverage matches them and a read before it
+        # falls back to the live query.
+        assert build_version == SessionTableVersion.V3

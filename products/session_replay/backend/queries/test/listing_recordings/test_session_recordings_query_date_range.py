@@ -239,3 +239,41 @@ class TestReplaySessionsTableVersion(APIBaseTest):
             read_version = query._resolved_sessions_table_version()
 
         assert read_version == expected_read_version
+
+    @parameterized.expand(
+        [
+            ("range_inside_coverage", {"date_from": "-30d"}, {}, SessionTableVersion.V3),
+            ("range_before_coverage", {"date_from": "-60d"}, {}, SessionTableVersion.V2),
+            (
+                "pinned_session_inside_coverage",
+                {"date_from": "-60d", "session_ids": [str(uuid7("2026-11-10"))]},
+                {"bypass_date_window_for_session_ids": True},
+                SessionTableVersion.V3,
+            ),
+        ]
+    )
+    def test_rollout_reads_v3_when_the_range_is_inside_the_coverage(
+        self, _name, query_kwargs, list_kwargs, expected_read_version
+    ) -> None:
+        self.team.created_at = datetime(2024, 1, 1, tzinfo=UTC)
+        self.team.save()
+
+        with (
+            patch("posthog.hogql.modifiers.is_cloud", return_value=True),
+            patch(
+                "products.session_replay.backend.queries.session_recording_list_from_query.is_cloud", return_value=True
+            ),
+            patch(
+                "products.session_replay.backend.queries.session_recording_list_from_query.feature_enabled_or_false",
+                return_value=False,
+            ),
+            patch(
+                "posthog.ph_client.feature_enabled_or_false",
+                side_effect=lambda key, *args, **kwargs: key == "sessions-v3-rollout",
+            ),
+            override_settings(CLOUD_DEPLOYMENT="US"),
+        ):
+            query = SessionRecordingListFromQuery(team=self.team, query=RecordingsQuery(**query_kwargs), **list_kwargs)
+            read_version = query._resolved_sessions_table_version()
+
+        assert read_version == expected_read_version

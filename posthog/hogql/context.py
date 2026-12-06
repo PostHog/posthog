@@ -202,6 +202,8 @@ class HogQLContext:
     flag_called_union_spans: set[tuple[int, int]] = field(default_factory=set)
     # The flag-call rewrites that this query applied. `read_tags` reports them to ClickHouse.
     flag_calls_read: set["FlagCallsRead"] = field(default_factory=set)
+    # The sessions tables the printed query reads ("v1", "v2", "v3"), for the query log tag that compares the versions.
+    sessions_tables_read: set[str] = field(default_factory=set)
     # Set when a swapped scan reads a `$feature/<key>` property with no `flag_key` predicate, so ClickHouse parses the
     # JSON of every flag call. The printer then caps `max_memory_usage` in the top-level settings instead of refusing
     # the query. A caller that sends settings outside the query must apply the cap itself.
@@ -333,6 +335,7 @@ class HogQLContext:
         self.referenced_warehouse_table_ids.clear()
         self.directly_read_ids.clear()
         self.flag_calls_read.clear()
+        self.sessions_tables_read.clear()
         self._flag_calls_now = None
 
     def read_tags(self) -> dict[str, list[str] | None]:

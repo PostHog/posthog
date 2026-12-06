@@ -23,7 +23,12 @@ from posthog.schema import (
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
 from posthog.hogql.database.schema.sessions_v3 import SESSIONS_V2_ONLY_FIELDS, SESSIONS_V3_COVERAGE_START_BY_REGION
-from posthog.hogql.modifiers import create_default_modifiers_for_team, sessions_v3_is_team_default
+from posthog.hogql.modifiers import (
+    create_default_modifiers_for_team,
+    resolve_session_table_version,
+    sessions_v3_is_team_default,
+    sessions_v3_needs_read_start,
+)
 from posthog.hogql.parser import parse_select
 from posthog.hogql.property import property_to_expr
 from posthog.hogql.query import execute_hogql_query
@@ -299,19 +304,36 @@ class SessionRecordingListFromQuery(SessionRecordingsListingBaseQuery):
             return (requested or HogQLQueryModifiers()).model_copy(
                 update={"sessionTableVersion": SessionTableVersion.V2}
             )
+        v3 = (requested or HogQLQueryModifiers()).model_copy(update={"sessionTableVersion": SessionTableVersion.V3})
+        # The same rule as every other query: the project's default, when the range is inside the v3 coverage.
+        if resolve_session_table_version(None, self._team) == SessionTableVersion.V3:
+            return v3
+        needs_read_start = sessions_v3_needs_read_start(self._team)
         coverage_start = _sessions_v3_coverage_start()
-        if coverage_start is None or not self._sessions_v3_flag_enabled():
+        replay_flag_on = coverage_start is not None and self._sessions_v3_flag_enabled()
+        if not needs_read_start and not replay_flag_on:
             return requested
-        earliest = max(coverage_start, self._current_time() - REPLAY_SESSIONS_V3_MAX_RANGE)
-        if self._bypass_date_window():
-            # Pinned session ids skip the date window, so their own start times decide.
-            if not self._pinned_sessions_start_after(earliest):
-                return requested
-        else:
-            date_from = self.query_date_range.date_from()
-            if date_from is None or date_from < earliest:
-                return requested
-        return (requested or HogQLQueryModifiers()).model_copy(update={"sessionTableVersion": SessionTableVersion.V3})
+        reads_from = self._sessions_reads_from()
+        if (
+            needs_read_start
+            and resolve_session_table_version(None, self._team, reads_from=reads_from) == SessionTableVersion.V3
+        ):
+            return v3
+        if not replay_flag_on or coverage_start is None or reads_from is None:
+            return requested
+        if reads_from < max(coverage_start, self._current_time() - REPLAY_SESSIONS_V3_MAX_RANGE):
+            return requested
+        return v3
+
+    def _sessions_reads_from(self) -> datetime | None:
+        if not self._bypass_date_window():
+            return self.query_date_range.date_from()
+        # Pinned session ids skip the date window, so their own start times decide. A UUIDv7 session id embeds its
+        # start time. An id without a usable one may be older, so the start is unknown.
+        starts = [uuidv7_session_lower_bound(str(session_id)) for session_id in self._query.session_ids or []]
+        if not starts or any(start is None for start in starts):
+            return None
+        return min(start for start in starts if start is not None)
 
     def _resolved_sessions_table_version(self) -> SessionTableVersion:
         # The table the query reads, so the query_log tag compares v2 and v3 reads. It mirrors the HogQL database:
@@ -337,14 +359,6 @@ class SessionRecordingListFromQuery(SessionRecordingsListingBaseQuery):
             only_evaluate_locally=True,
             send_feature_flag_events=False,
         )
-
-    def _pinned_sessions_start_after(self, earliest: datetime) -> bool:
-        # A UUIDv7 session id embeds its start time. An id without a usable one may be older, so it keeps v2.
-        for session_id in self._query.session_ids or []:
-            start = uuidv7_session_lower_bound(str(session_id))
-            if start is None or start < earliest:
-                return False
-        return True
 
     def _references_sessions_v2_only_field(self) -> bool:
         # A filter on a field that only the v2 sessions table has would fail to resolve on v3. A bare name match

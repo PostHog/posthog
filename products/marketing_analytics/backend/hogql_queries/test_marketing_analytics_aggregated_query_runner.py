@@ -1,9 +1,20 @@
+from datetime import UTC, datetime
 from typing import Optional
 
+import time_machine
 from posthog.test.base import BaseTest, ClickhouseTestMixin
 from unittest.mock import Mock, patch
 
-from posthog.schema import BaseMathType, CompareFilter, DateRange, MarketingAnalyticsAggregatedQuery, NodeKind
+from django.test import override_settings
+
+from posthog.schema import (
+    BaseMathType,
+    CompareFilter,
+    DateRange,
+    MarketingAnalyticsAggregatedQuery,
+    NodeKind,
+    SessionTableVersion,
+)
 
 from posthog.hogql.database.database import Database
 from posthog.hogql.parser import parse_select
@@ -180,3 +191,26 @@ class TestMarketingAnalyticsAggregatedQueryRunner(ClickhouseTestMixin, BaseTest)
         cost = response.results["Cost"]
         assert cost.value == 50.0
         assert cost.previous == 50.0, f"previous fell back to the empty cost source (user-less runner): {cost.previous}"
+
+
+@time_machine.travel("2026-12-05T12:00:00Z", tick=False)
+class TestMarketingAnalyticsSessionTableVersion(BaseTest):
+    def test_a_recent_range_keeps_the_default_sessions_table(self) -> None:
+        # Attribution reads sessions from before the date range, back over the attribution window.
+        self.team.created_at = datetime(2024, 1, 1, tzinfo=UTC)
+        self.team.save()
+
+        with (
+            patch("posthog.hogql.modifiers.is_cloud", return_value=True),
+            patch(
+                "posthog.ph_client.feature_enabled_or_false",
+                side_effect=lambda key, *args, **kwargs: key == "sessions-v3-rollout",
+            ),
+            override_settings(CLOUD_DEPLOYMENT="US"),
+        ):
+            runner = MarketingAnalyticsAggregatedQueryRunner(
+                query=MarketingAnalyticsAggregatedQuery(dateRange=DateRange(date_from="-7d"), properties=[]),
+                team=self.team,
+            )
+
+        assert runner.modifiers.sessionTableVersion == SessionTableVersion.AUTO

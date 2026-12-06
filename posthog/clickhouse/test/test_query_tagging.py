@@ -14,6 +14,8 @@ from django.utils import timezone
 from parameterized import parameterized
 from pydantic import ValidationError
 
+from posthog.schema import HogQLQueryModifiers, SessionTableVersion
+
 from posthog.hogql.cost.fingerprint import fingerprint_query
 from posthog.hogql.cost.read_signature import read_signature
 from posthog.hogql.parser import parse_select
@@ -489,6 +491,28 @@ class TestQueryTaggingSourceInQueryLog(BaseTest, ClickhouseTestMixin):
         assert response.clickhouse is not None
         assert ("move_primary_key_columns_to_end_of_prewhere=0" in response.clickhouse) is expected
         assert self._get_log_comment(marker)["modifiers"].get("teamFirstPrewhere") is (True if expected else None)
+
+    @parameterized.expand(
+        [
+            ("v3_join", "SELECT count() FROM events WHERE event = '{m}' AND session.$entry_pathname = ''", "v3", "v3"),
+            ("v2_join", "SELECT count() FROM events WHERE event = '{m}' AND session.$entry_pathname = ''", "v2", "v2"),
+            ("no_sessions", "SELECT count() FROM events WHERE event = '{m}'", "v3", None),
+        ]
+    )
+    def test_execute_hogql_query_tags_the_sessions_tables_it_reads(
+        self, _name: str, query: str, version: str, expected: str | None
+    ) -> None:
+        marker = str(uuid.uuid4())
+        reset_query_tags()
+        tag_queries(kind="request", id="test")
+        execute_hogql_query(
+            query.format(m=marker),
+            team=self.team,
+            query_type="HogQLQuery",
+            modifiers=HogQLQueryModifiers(sessionTableVersion=SessionTableVersion(version)),
+        )
+
+        assert self._get_log_comment(marker)["modifiers"].get("sessionsTablesRead") == expected
 
     @parameterized.expand([("approved", True), ("not_approved", False)])
     def test_sync_execute_preserves_ai_data_processing_approved_tag(self, _name, approved):

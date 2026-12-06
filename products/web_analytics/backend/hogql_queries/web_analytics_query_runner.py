@@ -716,6 +716,9 @@ SELECT
 
     @cached_property
     def _timezone_info(self) -> ZoneInfo:
+        return self._current_timezone_info()
+
+    def _current_timezone_info(self) -> ZoneInfo:
         # Respect the convertToProjectTimezone modifier for date range calculation
         # When convertToProjectTimezone=False, use UTC for both date boundaries AND column conversion
         if self.modifiers and not self.modifiers.convertToProjectTimezone:
@@ -724,24 +727,32 @@ SELECT
 
     @cached_property
     def query_date_range(self):
-        return QueryDateRange(
-            date_range=self.query.dateRange,
-            team=self.team,
-            timezone_info=self._timezone_info,
-            interval=self.query.interval,
-            now=datetime.now(self._timezone_info),
-        )
+        return self._build_query_date_range()
 
     @cached_property
     def query_compare_to_date_range(self):
+        return self._build_compare_to_date_range()
+
+    def _build_query_date_range(self, timezone_info: ZoneInfo | None = None) -> QueryDateRange:
+        timezone_info = timezone_info or self._timezone_info
+        return QueryDateRange(
+            date_range=self.query.dateRange,
+            team=self.team,
+            timezone_info=timezone_info,
+            interval=self.query.interval,
+            now=datetime.now(timezone_info),
+        )
+
+    def _build_compare_to_date_range(self, timezone_info: ZoneInfo | None = None) -> QueryDateRange | None:
+        timezone_info = timezone_info or self._timezone_info
         if self.query.compareFilter is not None:
             if isinstance(self.query.compareFilter.compare_to, str):
                 return QueryCompareToDateRange(
                     date_range=self.query.dateRange,
                     team=self.team,
                     interval=self.query.interval,
-                    now=datetime.now(self._timezone_info),
-                    timezone_info=self._timezone_info,
+                    now=datetime.now(timezone_info),
+                    timezone_info=timezone_info,
                     compare_to=self.query.compareFilter.compare_to,
                 )
             elif self.query.compareFilter.compare:
@@ -749,11 +760,20 @@ SELECT
                     date_range=self.query.dateRange,
                     team=self.team,
                     interval=self.query.interval,
-                    now=datetime.now(self._timezone_info),
-                    timezone_info=self._timezone_info,
+                    now=datetime.now(timezone_info),
+                    timezone_info=timezone_info,
                 )
 
         return None
+
+    def _sessions_reads_from(self) -> datetime | None:
+        if self.query.dateRange is not None and self.query.dateRange.date_from == "all":
+            return None
+        # Built afresh rather than read from the cached ranges, because the base runner asks before dashboard filters
+        # are applied and again after, and a cached range would keep the first answer.
+        timezone_info = self._current_timezone_info()
+        periods = [self._build_query_date_range(timezone_info), self._build_compare_to_date_range(timezone_info)]
+        return min(period.date_from() for period in periods if period is not None)
 
     def _current_period_expression(self, field="start_timestamp"):
         return ast.Call(

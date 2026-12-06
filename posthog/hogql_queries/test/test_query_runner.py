@@ -27,6 +27,7 @@ from posthog.schema import (
     ActorsQueryResponse,
     BounceRatePageViewMode,
     CacheMissResponse,
+    CompareFilter,
     CurrencyCode,
     DashboardFilter,
     DataTableNode,
@@ -3257,3 +3258,52 @@ class TestQueryRunnerRetentionTtl(BaseTest):
         runner.run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS, insight_id=1)
 
         assert qc_storage.query_cache_raw_client().ttl(redis_key) > settings.CACHED_RESULTS_PROGRAMMATIC_TTL
+
+
+class _RangedTestQuery(TheTestQuery):
+    dateRange: DateRange | None = None
+    properties: list[Any] | None = None
+    compareFilter: CompareFilter | None = None
+
+
+@time_machine.travel("2026-12-05T12:00:00Z", tick=False)
+class TestSessionTableVersionForTheQueryRange(BaseTest):
+    @parameterized.expand(
+        [
+            ("recent_range", "-7d", None, None, SessionTableVersion.V3),
+            ("all_time", "all", None, None, SessionTableVersion.AUTO),
+            ("range_before_coverage", "2026-09-01", None, None, SessionTableVersion.AUTO),
+            ("comparison_period", "-7d", CompareFilter(compare=True), None, SessionTableVersion.AUTO),
+            ("dashboard_moves_the_range_before_coverage", "-7d", None, "2026-09-01", SessionTableVersion.AUTO),
+            ("dashboard_moves_the_range_inside_coverage", "2026-09-01", None, "-7d", SessionTableVersion.V3),
+        ]
+    )
+    def test_auto_reads_v3_only_when_the_range_is_inside_the_coverage(
+        self,
+        _name: str,
+        date_from: str,
+        compare_filter: CompareFilter | None,
+        dashboard_date_from: str | None,
+        expected: SessionTableVersion,
+    ) -> None:
+        self.team.created_at = datetime(2024, 1, 1, tzinfo=UTC)
+        self.team.save()
+
+        with (
+            mock.patch("posthog.hogql.modifiers.is_cloud", return_value=True),
+            mock.patch(
+                "posthog.ph_client.feature_enabled_or_false",
+                side_effect=lambda key, *args, **kwargs: key == "sessions-v3-rollout",
+            ),
+            override_settings(CLOUD_DEPLOYMENT="US"),
+        ):
+            runner = setup_test_query_runner_class()(
+                query=_RangedTestQuery(
+                    some_attr="value", dateRange=DateRange(date_from=date_from), compareFilter=compare_filter
+                ),
+                team=self.team,
+            )
+            if dashboard_date_from is not None:
+                runner.apply_dashboard_filters(DashboardFilter(date_from=dashboard_date_from))
+
+        assert runner.modifiers.sessionTableVersion == expected

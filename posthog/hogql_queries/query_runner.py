@@ -116,6 +116,7 @@ from posthog.schema import (
     SessionQuery,
     SessionsQuery,
     SessionsTimelineQuery,
+    SessionTableVersion,
     StickinessQuery,
     StickinessQueryResponse,
     SuggestedQuestionsQuery,
@@ -146,7 +147,11 @@ from posthog.hogql.database.database import (
     readable_product_resources,
 )
 from posthog.hogql.database.request_scope import building_alone
-from posthog.hogql.modifiers import create_default_modifiers_for_user
+from posthog.hogql.modifiers import (
+    create_default_modifiers_for_user,
+    resolve_session_table_version,
+    sessions_v3_needs_read_start,
+)
 from posthog.hogql.printer import prepare_and_print_ast, to_printed_hogql
 from posthog.hogql.query import create_default_modifiers_for_team
 from posthog.hogql.query_stats import (
@@ -2172,11 +2177,39 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         self.modifiers.webAnalyticsFirstPageviewFilters = resolve_first_pageview_filters_modifier(
             query, team, self.modifiers.webAnalyticsFirstPageviewFilters
         )
+        # The version before the date range was known. A dashboard filter can change the range, so the range check
+        # starts again from this version.
+        self._session_table_version_before_range = self.modifiers.sessionTableVersion
         self.__post_init__()
+        self._resolve_session_table_version_for_range()
 
     def __post_init__(self):
         """Called after init, can by overriden by subclasses. Should be idempotent. Also called after dashboard overrides are set."""
         pass
+
+    def _resolve_session_table_version_for_range(self) -> None:
+        before = getattr(self, "_session_table_version_before_range", None)
+        # Computing the read start can read state that a subclass caches, so it runs only when it can change the answer.
+        if before not in (None, SessionTableVersion.AUTO) or not sessions_v3_needs_read_start(self.team):
+            return
+        self.modifiers.sessionTableVersion = resolve_session_table_version(
+            before, self.team, reads_from=self._sessions_reads_from()
+        )
+
+    def _sessions_reads_from(self) -> datetime | None:
+        """The earliest time this query reads sessions from, or None when it is not known.
+
+        A runner that reads sessions before its date range, or that reads a comparison period, overrides this.
+        """
+        date_range = getattr(self.query, "dateRange", None)
+        if not isinstance(date_range, DateRange) or date_range.date_from == "all":
+            return None
+        compare_filter = getattr(self.query, "compareFilter", None)
+        if compare_filter is not None and (compare_filter.compare or compare_filter.compare_to):
+            return None
+        from posthog.hogql_queries.utils.query_date_range import QueryDateRange  # noqa: PLC0415
+
+        return QueryDateRange(date_range=date_range, team=self.team, interval=None, now=datetime.now(UTC)).date_from()
 
     def set_user(self, user: Optional[User]) -> None:
         """Run as another user from now on, together with every runner this one built."""
@@ -3954,6 +3987,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             self.query.compareFilter = self.query.compareFilter.model_copy(update={"compare": False})
 
         self.__post_init__()
+        self._resolve_session_table_version_for_range()
 
 
 # Type constraint for analytics query responses

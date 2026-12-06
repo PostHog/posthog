@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Optional, overload
 
 from django.conf import settings
@@ -25,6 +25,11 @@ if TYPE_CHECKING:
 
 
 SESSIONS_V3_NEW_ORGS_FLAG = "sessions-v3-new-orgs"
+SESSIONS_V3_ROLLOUT_FLAG = "sessions-v3-rollout"
+
+# A session can start up to a day before its events, so a read that starts within a day of the coverage start may
+# need a session that v3 does not hold.
+SESSIONS_V3_COVERAGE_MARGIN = timedelta(days=1)
 
 # A fixed date, not a rolling window, so that an organization never moves back to v2 as it ages.
 SESSIONS_V3_NEW_ORGS_CUTOFF = datetime(2026, 11, 3, tzinfo=UTC)
@@ -56,7 +61,10 @@ def create_default_modifiers_for_user(
 
 
 def create_default_modifiers_for_team(
-    team: "Team", modifiers: Optional["HogQLQueryModifiers"] = None
+    team: "Team",
+    modifiers: Optional["HogQLQueryModifiers"] = None,
+    *,
+    sessions_reads_from: datetime | None = None,
 ) -> "HogQLQueryModifiers":
     from pydantic import ValidationError  # noqa: PLC0415
 
@@ -152,12 +160,14 @@ def create_default_modifiers_for_team(
         team, modifiers.cookielessTrafficIsRegular
     )
 
-    set_default_modifier_values(modifiers, team)
+    set_default_modifier_values(modifiers, team, sessions_reads_from=sessions_reads_from)
 
     return modifiers
 
 
-def set_default_modifier_values(modifiers: "HogQLQueryModifiers", team: "Team") -> None:
+def set_default_modifier_values(
+    modifiers: "HogQLQueryModifiers", team: "Team", *, sessions_reads_from: datetime | None = None
+) -> None:
     if modifiers.personsOnEventsMode is None:
         modifiers.personsOnEventsMode = team.person_on_events_mode_flag_based_default
 
@@ -182,7 +192,9 @@ def set_default_modifier_values(modifiers: "HogQLQueryModifiers", team: "Team") 
     if modifiers.bounceRatePageViewMode is None:
         modifiers.bounceRatePageViewMode = BounceRatePageViewMode.COUNT_PAGEVIEWS
 
-    modifiers.sessionTableVersion = _default_session_table_version(modifiers.sessionTableVersion, team)
+    modifiers.sessionTableVersion = resolve_session_table_version(
+        modifiers.sessionTableVersion, team, reads_from=sessions_reads_from
+    )
 
     if modifiers.sessionsV2JoinMode is None:
         modifiers.sessionsV2JoinMode = SessionsV2JoinMode.UUID
@@ -206,39 +218,73 @@ def set_default_modifier_values(modifiers: "HogQLQueryModifiers", team: "Team") 
         modifiers.sessionPropertyPreAggregation = False
 
 
-def _default_session_table_version(version: SessionTableVersion | None, team: "Team") -> SessionTableVersion:
+def resolve_session_table_version(
+    version: SessionTableVersion | None, team: "Team", *, reads_from: datetime | None = None
+) -> SessionTableVersion:
+    """The sessions table a query reads when it leaves the version to the default.
+
+    ``reads_from`` is the earliest time the query reads, or None when the caller does not know it.
+    """
     if version not in (None, SessionTableVersion.AUTO):
         return version
-    return SessionTableVersion.V3 if _team_defaults_to_sessions_v3(team) else SessionTableVersion.AUTO
+    coverage_start = _sessions_v3_coverage_start()
+    if coverage_start is None or not _sessions_v3_enabled_for(team):
+        return SessionTableVersion.AUTO
+    # raw_sessions_v3 is complete only from the coverage start. A project created before it can have older
+    # sessions, so it reads v3 only when the query provably starts inside the coverage.
+    if team.created_at < coverage_start and (
+        reads_from is None or reads_from < coverage_start + SESSIONS_V3_COVERAGE_MARGIN
+    ):
+        return SessionTableVersion.AUTO
+    return SessionTableVersion.V3
+
+
+def sessions_v3_needs_read_start(team: "Team") -> bool:
+    """Whether resolve_session_table_version would read v3 for this team, given a read start inside the coverage."""
+    coverage_start = _sessions_v3_coverage_start()
+    return coverage_start is not None and team.created_at < coverage_start and _sessions_v3_enabled_for(team)
 
 
 def sessions_v3_is_team_default(team: "Team") -> bool:
     stored = team.modifiers.get("sessionTableVersion") if isinstance(team.modifiers, dict) else None
-    return stored in (None, SessionTableVersion.AUTO.value) and _team_defaults_to_sessions_v3(team)
+    return (
+        stored in (None, SessionTableVersion.AUTO.value)
+        and _sessions_v3_coverage_start() is not None
+        and _sessions_v3_enabled_for(team)
+    )
 
 
-def _team_defaults_to_sessions_v3(team: "Team") -> bool:
-    # raw_sessions_v3 is complete only from the region's coverage start, so only an organization created on or
-    # after that day is sure to find all of its sessions in v3. The check uses the organization's creation date,
-    # so that every project of an organization reads the same table. A project moved into a new organization
-    # keeps its older sessions, so the project's own creation date must also fall inside the coverage.
+def _sessions_v3_coverage_start() -> datetime | None:
     if not is_cloud():
-        return False
+        return None
 
     from posthog.hogql.database.schema.sessions_v3 import (  # noqa: PLC0415 -- the schema module imports this one
         SESSIONS_V3_COVERAGE_START_BY_REGION,
     )
 
-    coverage_start = SESSIONS_V3_COVERAGE_START_BY_REGION.get((settings.CLOUD_DEPLOYMENT or "").upper())
-    if coverage_start is None or team.created_at < coverage_start:
-        return False
+    return SESSIONS_V3_COVERAGE_START_BY_REGION.get((settings.CLOUD_DEPLOYMENT or "").upper())
 
+
+def _sessions_v3_enabled_for(team: "Team") -> bool:
+    # The new-organizations flag uses the organization's creation date, so that every project of an organization
+    # reads the same table. The rollout flag moves any organization.
+    coverage_start = _sessions_v3_coverage_start()
+    if coverage_start is None:
+        return False
+    if _organization_flag_enabled(SESSIONS_V3_ROLLOUT_FLAG, team):
+        return True
+    return team.organization.created_at >= max(
+        coverage_start, SESSIONS_V3_NEW_ORGS_CUTOFF
+    ) and _organization_flag_enabled(SESSIONS_V3_NEW_ORGS_FLAG, team)
+
+
+def _organization_flag_enabled(flag: str, team: "Team") -> bool:
     from posthog.ph_client import (
         feature_enabled_or_false,  # noqa: PLC0415 -- keeps the analytics client off django.setup's import path
     )
 
-    if not feature_enabled_or_false(
-        SESSIONS_V3_NEW_ORGS_FLAG,
+    return feature_enabled_or_false(
+        flag,
         str(team.uuid),
         groups={"organization": str(team.organization_id), "project": str(team.id)},
         group_properties={
@@ -247,10 +293,7 @@ def _team_defaults_to_sessions_v3(team: "Team") -> bool:
         },
         only_evaluate_locally=True,
         send_feature_flag_events=False,
-    ):
-        return False
-
-    return team.organization.created_at >= max(coverage_start, SESSIONS_V3_NEW_ORGS_CUTOFF)
+    )
 
 
 def set_default_in_cohort_via(modifiers: "HogQLQueryModifiers") -> "HogQLQueryModifiers":

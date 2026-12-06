@@ -169,6 +169,7 @@ class RawSessionsTableV1(Table):
     fields: dict[str, FieldOrTable] = RAW_SESSIONS_FIELDS
 
     def to_printed_clickhouse(self, context):
+        context.sessions_tables_read.add("v1")
         return "sessions"
 
     def to_printed_hogql(self):

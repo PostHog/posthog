@@ -110,9 +110,32 @@ class TestModifiers(BaseTest):
             ("flag_off", datetime(2026, 12, 1, tzinfo=UTC), False, "US", True, None, None, "auto"),
             ("region_without_coverage", datetime(2026, 12, 1, tzinfo=UTC), True, "EU", True, None, None, "auto"),
             ("self_hosted", datetime(2026, 12, 1, tzinfo=UTC), True, None, False, None, None, "auto"),
+            *[
+                (
+                    f"rollout_{name}",
+                    datetime(2024, 1, 1, tzinfo=UTC),
+                    False,
+                    region,
+                    True,
+                    team_version,
+                    None,
+                    expected,
+                    datetime(2024, 1, 1, tzinfo=UTC),
+                    True,
+                    reads_from,
+                )
+                for name, region, team_version, reads_from, expected in [
+                    ("range_unknown", "US", None, None, "auto"),
+                    ("range_inside_coverage", "US", None, datetime(2026, 11, 20, tzinfo=UTC), "v3"),
+                    ("range_from_the_coverage_start", "US", None, datetime(2026, 10, 1, tzinfo=UTC), "auto"),
+                    ("range_before_coverage", "US", None, datetime(2026, 9, 1, tzinfo=UTC), "auto"),
+                    ("team_pins_v2", "US", "v2", datetime(2026, 11, 20, tzinfo=UTC), "v2"),
+                    ("region_without_coverage", "EU", None, datetime(2026, 11, 20, tzinfo=UTC), "auto"),
+                ]
+            ],
         ]
     )
-    def test_auto_session_table_version_resolves_to_v3_for_new_orgs(
+    def test_auto_session_table_version_resolution(
         self,
         _name: str,
         org_created_at: datetime,
@@ -123,6 +146,8 @@ class TestModifiers(BaseTest):
         query_version: str | None,
         expected: str,
         team_created_at: datetime = datetime(2026, 12, 1, tzinfo=UTC),
+        rollout_on: bool = False,
+        reads_from: datetime | None = None,
     ) -> None:
         self.organization.created_at = org_created_at
         self.organization.save()
@@ -136,12 +161,15 @@ class TestModifiers(BaseTest):
             patch("posthog.hogql.modifiers.is_cloud", return_value=cloud),
             patch(
                 "posthog.ph_client.feature_enabled_or_false",
-                side_effect=lambda key, *args, **kwargs: key == "sessions-v3-new-orgs" and flag_on,
+                side_effect=lambda key, *args, **kwargs: {
+                    "sessions-v3-new-orgs": flag_on,
+                    "sessions-v3-rollout": rollout_on,
+                }.get(key, False),
             ),
             override_settings(CLOUD_DEPLOYMENT=region),
         ):
             modifiers = create_default_modifiers_for_team(
-                self.team, HogQLQueryModifiers(sessionTableVersion=query_version)
+                self.team, HogQLQueryModifiers(sessionTableVersion=query_version), sessions_reads_from=reads_from
             )
 
         assert modifiers.sessionTableVersion == expected

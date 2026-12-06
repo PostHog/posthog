@@ -423,8 +423,12 @@ def sessions_coverage_floor(modifiers: HogQLQueryModifiers) -> datetime | None:
 
 
 def dimensional_insert_modifiers(team: Team) -> HogQLQueryModifiers:
+    # The builder reads only recent days, and sessions_coverage_floor keeps a v3 build out of the days before
+    # the coverage start. So the builds resolve to the version a read of a recent range resolves to.
     return create_default_modifiers_for_team(
-        team, HogQLQueryModifiers(sessionTimestampBufferMinutes=DIMENSIONAL_SESSION_BUFFER_MINUTES)
+        team,
+        HogQLQueryModifiers(sessionTimestampBufferMinutes=DIMENSIONAL_SESSION_BUFFER_MINUTES),
+        sessions_reads_from=datetime.now(UTC),
     )
 
 
