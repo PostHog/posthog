@@ -356,12 +356,12 @@ export const ContentAutopilotRankings = (): JSX.Element => {
                                 },
                             },
                             {
-                                title: 'Positive sentiment',
+                                title: 'Sentiment',
                                 key: 'positive_share',
                                 align: 'right',
                                 className: FROM_XL,
                                 tooltip:
-                                    'How the answers naming the brand speak about it: positive in green, neutral in gray and negative in red. The number is the positive share. Blank until those answers are scored.',
+                                    'How answers that name the brand talk about it: positive in green, neutral in gray and negative in red. Neutral answers list the brand without praise or criticism. Blank until the answers are scored.',
                                 render: (_, brand) => <ContentAutopilotSentimentShareBar brand={brand} />,
                             },
                         ]}
