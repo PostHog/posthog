@@ -320,6 +320,39 @@ describe("SuspensionService", () => {
     );
   });
 
+  describe("suspendTask worktree removal", () => {
+    it.each([
+      {
+        label: "removes the managed <base>/<name> folder",
+        worktreePath: "/tmp/worktrees/wt-task-1/repo",
+        removed: ["/tmp/worktrees/wt-task-1"],
+      },
+      {
+        label: "keeps the parent folder of an adopted sibling worktree",
+        worktreePath: "/code/repo.feature",
+        removed: [],
+      },
+    ])("$label", async ({ worktreePath, removed }) => {
+      const ws = seedWorktreeWorkspace(mocks);
+      mocks.worktreeRepo.deleteByWorkspaceId(ws.id);
+      mocks.worktreeRepo.create({
+        workspaceId: ws.id,
+        name: "wt-task-1",
+        path: worktreePath,
+      });
+      const fsp = await import("node:fs/promises");
+
+      await service.suspendTask("task-1", "manual");
+
+      expect(mockWorktreeManagerProto.deleteWorktree).toHaveBeenCalledWith(
+        worktreePath,
+      );
+      expect(vi.mocked(fsp.rm).mock.calls.map(([target]) => target)).toEqual(
+        removed,
+      );
+    });
+  });
+
   describe("withRollback", () => {
     it("propagates the error and does not persist suspension", async () => {
       seedWorktreeWorkspace(mocks);
