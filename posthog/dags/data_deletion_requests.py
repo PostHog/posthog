@@ -44,7 +44,12 @@ from posthog.clickhouse.workload import Workload
 from posthog.dags.common import JobOwners
 from posthog.dags.common.s3_staging import S3StagingLocation
 from posthog.dags.deletes import deletes_job
-from posthog.data_deletion import QUERY_BACKED_MAX_EXECUTION_TIME, compile_event_uuid_query
+from posthog.data_deletion import (
+    QUERY_BACKED_MAX_EXECUTION_TIME,
+    compile_event_uuid_query,
+    pin_session_table_version,
+    stored_session_table_version,
+)
 from posthog.dataclasses import frozen
 from posthog.models.data_deletion_request import (
     AUTO_APPROVE_INTERVAL_MINUTES,
@@ -137,6 +142,8 @@ class HogQLEventRemovalContext:
     created_by_id: int
     query: str
     variables: dict[str, dict[str, object]]
+    # A context pickled before this field existed loads with None.
+    session_table_version: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -442,6 +449,8 @@ def _claim_hogql_event_removal(
     a creator is marked FAILED without counting an attempt, because its query runs with the creator's
     permissions.
     """
+    from posthog.models import Team
+
     claimable = Q(status=RequestStatus.APPROVED)
     if retry_of_run_id is not None:
         claimable |= Q(
@@ -460,6 +469,9 @@ def _claim_hogql_event_removal(
             request.save(update_fields=["status", "updated_at"])
         else:
             _record_execution_attempt(request, run_id)
+            team = Team.objects.filter(pk=request.team_id).first()
+            if team is not None:
+                pin_session_table_version(request, team)
 
     if request.created_by_id is None:
         raise dagster.Failure(f"Request {request_id} has no creator whose query permissions can be enforced.")
@@ -469,6 +481,7 @@ def _claim_hogql_event_removal(
         created_by_id=request.created_by_id,
         query=request.hogql_query,
         variables=request.hogql_variables,
+        session_table_version=request.hogql_session_table_version,
     )
 
 
@@ -493,6 +506,7 @@ class HogQLEventDeletionExecutor:
                 team=team,
                 user=user,
                 ch_user=ClickHouseUser.DELETION_EXECUTOR,
+                session_table_version=stored_session_table_version(request.session_table_version, team),
             )
         except DjangoValidationError as error:
             raise dagster.Failure(str(error)) from error

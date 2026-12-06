@@ -182,7 +182,10 @@ class TestSessionsRecordBatchModel:
             for expr in hogql_query.where.exprs
         )
 
-    async def test_as_query_with_context(self, ateam, data_interval_start, data_interval_end):
+    @pytest.mark.parametrize("team_modifiers", [None, {"sessionTableVersion": "v3"}])
+    async def test_as_query_with_context(self, ateam, data_interval_start, data_interval_end, team_modifiers):
+        ateam.modifiers = team_modifiers
+        await ateam.asave()
         model = SessionsRecordBatchModel(
             team_id=ateam.id,
         )
