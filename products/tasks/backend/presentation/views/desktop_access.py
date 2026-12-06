@@ -314,7 +314,7 @@ class DesktopAccessViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 detail="We couldn't load the model list. Try again.",
             )
         plan = posthog_code_plan(team)
-        allowed_models = plan_allowed_models(plan)
+        allowed_models = plan_allowed_models(plan, distinct_id)
         try:
             minted = mint_desktop_gateway_token(
                 team_id=team.id,
@@ -347,7 +347,7 @@ class DesktopAccessViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             "plan": plan,
             # Go echoes only the pin it stored; a gateway without the echo stored what was sent.
             "allowed_models": echoed_models if isinstance(echoed_models, list) else allowed_models,
-            "product_models": plan_allowed_models("paid"),
+            "product_models": plan_allowed_models("paid", distinct_id),
         }
         return Response(DesktopGatewayTokenSerializer(payload).data, status=status.HTTP_201_CREATED)
 
