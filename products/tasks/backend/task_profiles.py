@@ -112,7 +112,12 @@ MCP_ANALYTICS = replace(_PUBLIC, key="mcp_analytics", origin_product="mcp_analyt
 LOOP = replace(_BASE, key="loop", origin_product="loop", mcp_scopes="read_only")
 
 HOGDESK = replace(
-    _PUBLIC, key="hogdesk", origin_product="hogdesk", read_without_channel=Read.TEAM, drive=DrivePolicy.AUDIENCE
+    _PUBLIC,
+    key="hogdesk",
+    origin_product="hogdesk",
+    read_without_channel=Read.TEAM,
+    drive=DrivePolicy.AUDIENCE,
+    network=NetworkPolicy(levels=(NetworkAccess.FULL,)),
 )
 
 WIZARD = replace(
