@@ -66,7 +66,8 @@ export function RecipientsTab(): JSX.Element {
                         render: (_, recipient) => {
                             const body = (
                                 <>
-                                    <ProfilePicture name={recipient.name} size="md" />
+                                    {/* A name with an @ makes ProfilePicture ask Gravatar about the recipient's address. */}
+                                    <ProfilePicture name={recipient.name.split('@')[0]} size="md" />
                                     <span className="flex min-w-0 flex-col leading-tight">
                                         <span className="max-w-64 truncate font-medium">{recipient.name}</span>
                                         {recipient.email && recipient.email !== recipient.name && (
