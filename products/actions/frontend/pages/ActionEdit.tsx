@@ -8,6 +8,8 @@ import { LemonCollapse } from '@posthog/lemon-ui'
 
 import { AccessControlAction } from 'lib/components/AccessControlAction'
 import { NotFound } from 'lib/components/NotFound'
+import { RESOURCE_REFERENCE_CAP } from 'lib/components/ResourceReferences/resourceReferenceRows'
+import { ResourceReferencesTable } from 'lib/components/ResourceReferences/ResourceReferencesTable'
 import { SceneFile } from 'lib/components/Scenes/SceneFile'
 import { SceneMenuBarFileItems } from 'lib/components/Scenes/SceneMenuBarFileItems'
 import { SceneTags } from 'lib/components/Scenes/SceneTags'
@@ -18,11 +20,7 @@ import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { useFileSystemLogView } from 'lib/hooks/useFileSystemLogView'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { LemonField } from 'lib/lemon-ui/LemonField'
-import { LemonInput } from 'lib/lemon-ui/LemonInput'
 import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
-import { LemonTable, LemonTableColumns } from 'lib/lemon-ui/LemonTable'
-import { createdAtColumn, createdByColumn } from 'lib/lemon-ui/LemonTable/columnUtils'
-import { LemonTableLink } from 'lib/lemon-ui/LemonTable/LemonTableLink'
 import { Spinner } from 'lib/lemon-ui/Spinner/Spinner'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { useAttachedLogic } from 'lib/logic/scenes/useAttachedLogic'
@@ -60,13 +58,7 @@ import { QuillActionMatchGroups } from '../components/QuillActionMatchGroups'
 import { QuillActionReferences } from '../components/QuillActionReferences'
 import { QuillActionSection } from '../components/QuillActionSection'
 import { QuillDeleteReferencedActionDialog } from '../components/QuillDeleteReferencedActionDialog'
-import type { ResourceReferenceApi } from '../generated/api.schemas'
-import {
-    ActionEditLogicProps,
-    DEFAULT_ACTION_STEP,
-    REFERENCE_TYPE_LABELS,
-    actionEditLogic,
-} from '../logics/actionEditLogic'
+import { ActionEditLogicProps, DEFAULT_ACTION_STEP, actionEditLogic } from '../logics/actionEditLogic'
 import { actionLogic } from '../logics/actionLogic'
 import { withActionStepAt, withoutActionStep } from '../utils/actionStepEdits'
 
@@ -496,25 +488,6 @@ export function ActionEdit({ action: loadedAction, id, actionLoading, attachTo }
     )
 }
 
-const REFERENCES_COLUMNS: LemonTableColumns<ResourceReferenceApi> = [
-    {
-        title: 'Name',
-        dataIndex: 'name',
-        render: function RenderName(_, ref) {
-            return <LemonTableLink title={ref.name} to={ref.url} />
-        },
-    },
-    {
-        title: 'Type',
-        dataIndex: 'type',
-        render: function RenderType(_, ref) {
-            return REFERENCE_TYPE_LABELS[ref.type] ?? ref.type
-        },
-    },
-    createdByColumn() as LemonTableColumns<ResourceReferenceApi>[number],
-    createdAtColumn() as LemonTableColumns<ResourceReferenceApi>[number],
-]
-
 function MatchingEvents({
     id,
     isComplete,
@@ -589,18 +562,18 @@ function MatchingEvents({
 }
 
 function ReferencesList({ logicProps }: { logicProps: ActionEditLogicProps }): JSX.Element {
-    const { filteredReferences, referencesSearch, referencesLoading } = useValues(actionEditLogic(logicProps))
+    const { references, referenceRows, referencesSearch, referencesLoading } = useValues(actionEditLogic(logicProps))
     const { setReferencesSearch } = useActions(actionEditLogic(logicProps))
 
     return (
-        <div className="flex flex-col gap-4">
-            <LemonInput type="search" placeholder="Search..." value={referencesSearch} onChange={setReferencesSearch} />
-            <LemonTable
-                dataSource={filteredReferences}
-                columns={REFERENCES_COLUMNS}
-                pagination={{ pageSize: 10 }}
-                loading={referencesLoading}
-            />
-        </div>
+        <ResourceReferencesTable
+            references={referenceRows}
+            capped={references.length >= RESOURCE_REFERENCE_CAP}
+            loading={referencesLoading}
+            search={referencesSearch}
+            onSearchChange={setReferencesSearch}
+            source="action"
+            emptyState="No insights, experiments, or cohorts use this action yet."
+        />
     )
 }

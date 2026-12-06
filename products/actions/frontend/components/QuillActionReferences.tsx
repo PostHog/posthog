@@ -3,19 +3,20 @@ import { useMemo } from 'react'
 
 import { Button, DataTable, DataTableProps, Empty, EmptyHeader, EmptyTitle, SkeletonText, Text } from '@posthog/quill'
 
+import { RESOURCE_REFERENCE_TYPE_LABELS } from 'lib/components/ResourceReferences/resourceReferenceRows'
 import { TZLabel } from 'lib/components/TZLabel'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { AnalyticsOwner } from 'scenes/analytics/AnalyticsOwner'
 import { AnalyticsSearchInput } from 'scenes/analytics/AnalyticsSearchInput'
 
 import type { ResourceReferenceApi } from '../generated/api.schemas'
-import { ActionEditLogicProps, REFERENCE_TYPE_LABELS, actionEditLogic } from '../logics/actionEditLogic'
+import { ActionEditLogicProps, actionEditLogic } from '../logics/actionEditLogic'
 import { QuillActionSection } from './QuillActionSection'
 
 const PAGE_SIZE = 10
 
 export function QuillActionReferences({ logicProps }: { logicProps: ActionEditLogicProps }): JSX.Element {
-    const { filteredReferences, referencesSearch, referencesLoading } = useValues(actionEditLogic(logicProps))
+    const { referenceRows, referencesSearch, referencesLoading } = useValues(actionEditLogic(logicProps))
     const { setReferencesSearch } = useActions(actionEditLogic(logicProps))
 
     const columns = useMemo<DataTableProps<ResourceReferenceApi, unknown>['columns']>(
@@ -39,7 +40,7 @@ export function QuillActionReferences({ logicProps }: { logicProps: ActionEditLo
             },
             {
                 id: 'type',
-                accessorFn: (reference) => REFERENCE_TYPE_LABELS[reference.type] ?? reference.type,
+                accessorFn: (reference) => RESOURCE_REFERENCE_TYPE_LABELS[reference.type],
                 header: 'Type',
             },
             {
@@ -77,12 +78,12 @@ export function QuillActionReferences({ logicProps }: { logicProps: ActionEditLo
                 dataAttr="action-references-search"
                 className="w-72 max-w-full"
             />
-            {referencesLoading && !filteredReferences.length ? (
+            {referencesLoading && !referenceRows.length ? (
                 <SkeletonText lines={3} />
             ) : (
                 <DataTable
                     columns={columns}
-                    data={filteredReferences}
+                    data={referenceRows}
                     fullWidth
                     size="sm"
                     pageSize={PAGE_SIZE}
