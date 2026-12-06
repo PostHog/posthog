@@ -1,7 +1,6 @@
-from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 
 from parameterized import parameterized
 from rest_framework.exceptions import ValidationError
@@ -22,7 +21,11 @@ from posthog.schema import (
     TrendsQuery,
 )
 
+from posthog.hogql.database.database import Database
+from posthog.hogql.property_metadata import PropertyMetadata
+
 from posthog.hogql_queries.validation.validation import QueryValidationContext
+from posthog.models import Organization, Team
 
 from products.product_analytics.backend.hogql_queries.trends.trend_validation_rules import (
     DisallowDaysOfWeekWithSmoothing,
@@ -32,7 +35,29 @@ from products.product_analytics.backend.hogql_queries.trends.trend_validation_ru
 from products.product_analytics.backend.hogql_queries.trends.trends_query_runner import TrendsQueryRunner
 
 
-class TestValidateDataWarehouseBreakdown(BaseTest):
+@override_settings(PERSON_ON_EVENTS_OVERRIDE=False, PERSON_ON_EVENTS_V2_OVERRIDE=False)
+class TrendsValidationTestCase(SimpleTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.team = Team(id=1, project_id=1, organization=Organization(id=1))
+        self.enterContext(
+            patch(
+                "posthog.models.event.new_events_schema.get_instance_setting",
+                side_effect={
+                    "CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA": False,
+                    "CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS": "",
+                }.__getitem__,
+            )
+        )
+        self.enterContext(
+            patch(
+                "products.product_analytics.backend.hogql_queries.trends.trends_query_builder.get_instance_setting",
+                return_value="",
+            )
+        )
+
+
+class TestValidateDataWarehouseBreakdown(TrendsValidationTestCase):
     def _context(self, query: TrendsQuery) -> QueryValidationContext[TrendsQuery]:
         runner = MagicMock(query=query, team=self.team, user=None)
         return QueryValidationContext(query=query, team=self.team, user=None, runner=runner)
@@ -267,7 +292,7 @@ class TestValidateDataWarehouseBreakdown(BaseTest):
         )
 
 
-class TestDisallowUnsupportedPropertyMathForHistogramBreakdown(BaseTest):
+class TestDisallowUnsupportedPropertyMathForHistogramBreakdown(TrendsValidationTestCase):
     def _context(self, query: TrendsQuery) -> QueryValidationContext[TrendsQuery]:
         runner = MagicMock(query=query, team=self.team, user=None)
         return QueryValidationContext(query=query, team=self.team, user=None, runner=runner)
@@ -343,7 +368,7 @@ class TestDisallowUnsupportedPropertyMathForHistogramBreakdown(BaseTest):
         self.assertIn("Median is not supported", str(context.exception))
 
 
-class TestDisallowDaysOfWeekWithSmoothing(BaseTest):
+class TestDisallowDaysOfWeekWithSmoothing(TrendsValidationTestCase):
     def _context(self, query: TrendsQuery) -> QueryValidationContext[TrendsQuery]:
         runner = MagicMock(query=query, team=self.team, user=None)
         return QueryValidationContext(query=query, team=self.team, user=None, runner=runner)
@@ -378,7 +403,7 @@ class TestDisallowDaysOfWeekWithSmoothing(BaseTest):
         self.assertEqual(context.exception.get_codes(), ["days_of_week_unsupported_with_smoothing"])
 
 
-class TestRequirePropertyForPropertyMath(BaseTest):
+class TestRequirePropertyForPropertyMath(TrendsValidationTestCase):
     @parameterized.expand(
         [
             ("property_math_with_property", PropertyMathType.SUM, "price"),
@@ -401,7 +426,7 @@ class TestRequirePropertyForPropertyMath(BaseTest):
         self.assertEqual(context.exception.get_codes(), ["property_math_requires_property"])
 
 
-class TestTrendsQueryRunnerSeriesFanOut(BaseTest):
+class TestTrendsQueryRunnerSeriesFanOut(TrendsValidationTestCase):
     def test_runner_rejects_an_expansion_over_the_limit_before_it_expands_the_series(self) -> None:
         query = TrendsQuery(
             series=[EventsNode(event=f"event_{index}") for index in range(150)],
@@ -447,9 +472,14 @@ class TestTrendsQueryRunnerSeriesFanOut(BaseTest):
             series=[EventsNode(event="$pageview")],
             dateRange=DateRange(date_from="2024-01-01", date_to="2024-01-08"),
             breakdownFilter=BreakdownFilter(breakdown="$browser", breakdown_type=BreakdownType.EVENT),
-            modifiers=HogQLQueryModifiers(useNewEventsSchema=native),
+            modifiers=HogQLQueryModifiers(useNewEventsSchema=native, optimizeProjections=False),
         )
-        with patch("posthog.hogql.query.sync_execute", return_value=([], [])) as execute:
+        with (
+            patch("posthog.hogql.database.database.Database.create_for", return_value=Database()),
+            patch("posthog.hogql.transforms.property_types.load_property_metadata", return_value=PropertyMetadata()),
+            patch("products.event_definitions.backend.facade.api.get_property_type", return_value=None),
+            patch("posthog.hogql.query.sync_execute", return_value=([], [])) as execute,
+        ):
             result = TrendsQueryRunner(query=query, team=self.team).to_actors_query_options()
         assert result.breakdown == []
         execute.assert_called_once()
