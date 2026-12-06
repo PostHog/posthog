@@ -76,7 +76,7 @@ import { NativeDestinationExecutorService } from './services/native-destination-
 import { SegmentDestinationExecutorService } from './services/segment-destination-executor.service'
 import { CdpUsageReporterService } from './services/usage/cdp-usage-reporter.service'
 import { HOG_FUNCTION_TEMPLATES } from './templates'
-import { AsyncHandler, TransactionalEmailRouter } from './transactional-email.router'
+import { TransactionalEmailRouter } from './transactional-email.router'
 import { HogFunctionInvocationGlobals, HogFunctionType, MinimalLogEntry } from './types'
 import {
     convertToHogFunctionInvocationGlobals,
@@ -85,6 +85,7 @@ import {
     isSegmentPluginHogFunction,
     sanitizeLogMessage,
 } from './utils'
+import { asyncHandler } from './utils/async-handler'
 import { recordRequestOrigins } from './utils/cdp-fetch'
 import { dualRead, dualWrite } from './utils/dual-store'
 import { convertToHogFunctionFilterGlobal } from './utils/hog-function-filtering'
@@ -316,19 +317,10 @@ export class CdpApi {
             config.WORKFLOWS_STEP_RESUME_JWT_SECRET || ''
         )
         this.transactionalEmail = new TransactionalEmailRouter(config, deps, {
+            ...services,
             hogflowQueue: this.hogflowQueue,
             batchResolverProducer: this.batchResolverProducer,
-            hogFlowManager: this.hogFlowManager,
-            hogFlowFunctionsService: services.hogFlowFunctionsService,
             groupsManager: this.groupsManager,
-            personsManager: services.personsManager,
-            outputs: services.outputs,
-            emailStatusService: services.emailStatusService,
-            teamWorkflowsConfigService: services.teamWorkflowsConfigService,
-            emailSuppressionService: services.emailSuppressionService,
-            emailValidationService: services.emailValidationService,
-            invocationResultsService: this.invocationResultsService,
-            attachmentStore: services.attachmentStore,
         })
     }
 
@@ -379,8 +371,6 @@ export class CdpApi {
     router(): express.Router {
         const router = express.Router()
 
-        const asyncHandler: AsyncHandler = (fn) => (req, res, next) => fn(req, res).catch(next)
-
         // API routes (authentication handled globally by middleware)
         router.post('/api/projects/:team_id/hog_functions/:id/invocations', asyncHandler(this.postFunctionInvocation))
         router.post('/api/projects/:team_id/hog_flows/:id/invocations', asyncHandler(this.postHogflowInvocation))
@@ -420,7 +410,7 @@ export class CdpApi {
             asyncHandler(this.postHogFlowResumeBatchJob)
         )
         router.post('/api/projects/:team_id/workflow_steps/resume', asyncHandler(this.postWorkflowStepResume))
-        this.transactionalEmail.mount(router, asyncHandler)
+        this.transactionalEmail.mount(router)
         router.get('/api/projects/:team_id/hog_functions/:id/status', asyncHandler(this.getFunctionStatus()))
         router.patch('/api/projects/:team_id/hog_functions/:id/status', asyncHandler(this.patchFunctionStatus()))
         router.get('/api/hog_functions/states', asyncHandler(this.getFunctionStates()))

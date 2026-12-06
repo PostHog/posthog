@@ -64,6 +64,7 @@ import {
     refuseSandboxCodeSends,
     senderOfCodeSend,
 } from './services/messaging/sandbox/sandbox-code-send'
+import { asyncHandler } from './utils/async-handler'
 import { deadlineAfter } from './utils/deadline'
 import { EncryptedFields } from './utils/encryption-utils'
 import { PosthogJwtAudience } from './utils/jwt-utils'
@@ -158,10 +159,6 @@ export type TransactionalEmailRouterServices = Pick<
     groupsManager: GroupsManagerService
 }
 
-export type AsyncHandler = (
-    fn: (req: ModifiedRequest, res: express.Response) => Promise<void>
-) => (req: ModifiedRequest, res: express.Response, next: express.NextFunction) => Promise<void>
-
 export class TransactionalEmailRouter {
     private hogflowQueue: IdempotentJobQueue
     private batchResolverProducer: CyclotronV2JobProducer | null
@@ -225,7 +222,7 @@ export class TransactionalEmailRouter {
         this.callerEmailFieldsTeams = buildIntegerMatcher(config.CDP_EMAIL_CALLER_FIELDS_TEAMS, true)
     }
 
-    mount(router: express.Router, asyncHandler: AsyncHandler): void {
+    mount(router: express.Router): void {
         router.post(
             '/api/projects/:team_id/hog_flows/:id/transactional_email',
             asyncHandler(this.postTransactionalEmail(TransactionalEmailRequestSchema, TEMPLATE_SEND_TOKEN_CLAIMS))
