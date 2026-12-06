@@ -43,6 +43,7 @@ from products.data_warehouse.backend.facade.api import (
     get_managed_warehouse_data_status,
     get_managed_warehouse_landing_history,
     get_source_schema_statuses,
+    is_schema_stopped_by_user,
 )
 from products.data_warehouse.backend.facade.models import TeamDataWarehouseConfig
 from products.data_warehouse.backend.presentation.managed_warehouse_data_status import (
@@ -238,6 +239,14 @@ BILLING_LIMITED_SCHEMA_STATUSES = [
 ]
 
 FAILING_SCHEMA_STATUSES = [ExternalDataSchemaStatus.FAILED, *BILLING_LIMITED_SCHEMA_STATUSES]
+
+
+def _sync_health_status(schema: ExternalDataSchema) -> tuple[str, datetime | None]:
+    if schema.status in BILLING_LIMITED_SCHEMA_STATUSES:
+        return "billing_limit", schema.last_synced_at
+    if not schema.should_sync:
+        return "disabled", schema.auto_disabled_at
+    return "failed", schema.last_synced_at
 
 
 # Hoglake credentials: OAuth clients for the managed hoglake catalog (hogtower, /oauth/token).
@@ -1070,19 +1079,20 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 )
 
             # Get failed syncs from ExternalDataSchema
-            # Only show syncs that are actively enabled but failing
             readable_sources = self._readable_sources()
-            problem_syncs = list(
-                self._team_schemas().filter(should_sync=True).filter(status__in=FAILING_SCHEMA_STATUSES)
-            )
+            problem_syncs = [
+                schema
+                for schema in self._team_schemas().filter(status__in=FAILING_SCHEMA_STATUSES)
+                if not is_schema_stopped_by_user(
+                    should_sync=schema.should_sync, auto_disabled_at=schema.auto_disabled_at
+                )
+            ]
             visible_schema_ids = self._readable_schema_ids(problem_syncs)
 
             for schema in problem_syncs:
                 if schema.id not in visible_schema_ids:
                     continue
-                sync_status = "failed"
-                if schema.status in BILLING_LIMITED_SCHEMA_STATUSES:
-                    sync_status = "billing_limit"
+                sync_status, failed_at = _sync_health_status(schema)
 
                 results.append(
                     {
@@ -1096,7 +1106,7 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                         # A webhook table is pushed to, never pulled on a schedule, so a surface
                         # about scheduled imports can drop it rather than call it stopped.
                         "sync_type": schema.sync_type,
-                        "failed_at": schema.last_synced_at.isoformat() if schema.last_synced_at else None,
+                        "failed_at": failed_at.isoformat() if failed_at else None,
                         # The source scene keys on a prefixed id, so a bare UUID renders a
                         # broken page. Every ExternalDataSource uses the `managed-` prefix,
                         # direct-connect ones included.
