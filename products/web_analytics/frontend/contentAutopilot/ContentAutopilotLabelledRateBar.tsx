@@ -11,7 +11,9 @@ export const ContentAutopilotLabelledRateBar = ({
     tooltip?: string
 }): JSX.Element => (
     <div className="flex items-center gap-3">
-        <span className="w-36 shrink-0 text-xs text-muted-foreground">{label}</span>
+        <span className="w-36 shrink-0 truncate text-xs text-muted-foreground" title={label}>
+            {label}
+        </span>
         <div className="w-48 max-w-full">
             <ContentAutopilotRateBar rate={rate} tooltip={tooltip} />
         </div>
