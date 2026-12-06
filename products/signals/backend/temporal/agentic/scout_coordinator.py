@@ -802,8 +802,6 @@ def _collect_planned_runs(
         spend_limit_candidates.extend(lane_spend_limited)
         lane_dues.append((lane, lane_due))
 
-    # One spend read for every due config. Background runs leave before the lane budget admits
-    # them, so an over-limit scout does not take a slot from the lane.
     over_limit, spend_limited = _over_spend_limit(
         [*due, *(d.run for _, lane_due in lane_dues for d in lane_due)], spend_limit_candidates, now
     )
