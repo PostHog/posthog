@@ -16,6 +16,7 @@ from posthog.models import TaggedItem
 from posthog.models.scoping import with_team_scope
 from posthog.models.tag import tagify
 from posthog.models.team import Team
+from posthog.models.user import User
 from posthog.utils import absolute_uri
 
 from products.workflows.backend.facade.contracts import (
@@ -331,7 +332,7 @@ def create_transactional_email_workflow(
         if not transactional_test_sender_available(team, sensitive=content.sensitive):
             raise TransactionalEmailSenderUnavailable()
         # The test sender only sends for a project that has its sender row.
-        provision_sandbox_sender(team, None)
+        provision_sandbox_sender(team, User.objects.filter(id=user_id).first() if user_id else None)
         from_integration_id = None
     else:
         from_integration_id = resolve_transactional_email_sender(team_id, content.from_integration_id)
@@ -375,7 +376,7 @@ def update_transactional_email_workflow(
                 # organization or once it is sensitive.
                 if content.sensitive or organization_blocked(team):
                     raise TransactionalEmailSenderUnavailable()
-                provision_sandbox_sender(team, None)
+                provision_sandbox_sender(team, User.objects.filter(id=user_id).first() if user_id else None)
         else:
             from_integration_id = _current_sender(flow) or resolve_transactional_email_sender(team_id, None)
         update_workflow(

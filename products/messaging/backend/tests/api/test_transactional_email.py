@@ -2986,6 +2986,7 @@ class TestTransactionalEmail(APIBaseTest):
                 f"/api/projects/{self.team.id}/messaging_templates/{template.id}/make_transactional/", {}, format="json"
             )
             assert made.json()["sends_from_test_sender"] is True, made.json()
+        assert [sender.created_by_id for sender in self._sandbox_senders()] == [self.user.id]
         other_domain_flow = MessageTemplate.objects.get(id=templates["other_domain"].id).transactional_hog_flow_id
         assert other_domain_flow is not None
         other_domain_version = HogFlow.objects.get(id=other_domain_flow).version
