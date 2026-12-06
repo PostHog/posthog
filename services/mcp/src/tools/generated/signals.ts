@@ -2047,6 +2047,9 @@ const scoutConfigList = (): ToolBase<
                           'run_interval_minutes',
                           'run_cron_schedule',
                           'last_run_at',
+                          'spend_limit_usd',
+                          'spend_limit_window',
+                          'spend_limit_reached',
                           'tags',
                           'source_product',
                       ])
@@ -2069,6 +2072,9 @@ const scoutConfigList = (): ToolBase<
                               'run_interval_minutes',
                               'run_cron_schedule',
                               'last_run_at',
+                              'spend_limit_usd',
+                              'spend_limit_window',
+                              'spend_limit_reached',
                               'tags',
                               'source_product',
                           ])
