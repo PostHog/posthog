@@ -1,0 +1,252 @@
+import crypto from 'crypto'
+import { Counter } from 'prom-client'
+
+import { defaultConfig } from '~/common/config/config'
+import { logger } from '~/common/utils/logger'
+
+/**
+ * Checks that Hog bytecode was compiled by Django for the team that runs it.
+ *
+ * Django writes an HMAC beside every `bytecode` value it compiles, under `bytecode_sig`
+ * (posthog/hogql/compiler/bytecode_signing.py). The canonical form here has to match that module byte
+ * for byte; posthog/hogql/compiler/test/bytecode_signing_vectors.json pins both sides.
+ */
+
+export type HogBytecodeSignatureMode = 'off' | 'metric' | 'enforce'
+
+/** A team id, or the template scope for function templates, which belong to no team. */
+export type BytecodeScope = number | 'template'
+
+export type BytecodeSource =
+    | 'hog_function'
+    | 'hog_function_filters'
+    | 'hog_function_inputs'
+    | 'hog_function_masking'
+    | 'hog_flow_filters'
+    | 'hog_flow_conversion_goal'
+    | 'hog_flow_delay'
+    | 'hog_flow_masking'
+    | 'hog_function_template'
+    | 'log_transformation'
+    | 'log_transformation_inputs'
+    | 'hog_transformation'
+
+export type BytecodeCheckResult = 'valid' | 'missing' | 'invalid' | 'malformed' | 'no_key'
+
+export type SignedBytecode = {
+    scope: BytecodeScope
+    /** What runs. */
+    bytecode: unknown
+    /** The `bytecode_sig` stored beside the signed value. */
+    signature: unknown
+    /** The value the signature covers, when `bytecode` is one program inside it, as in an input's bytecode. */
+    signed?: unknown
+    source: BytecodeSource
+    /** The function or workflow id, for the log line. */
+    id?: string
+}
+
+export class HogBytecodeSignatureError extends Error {
+    constructor(public readonly result: Exclude<BytecodeCheckResult, 'valid'>) {
+        super(`Refused to run code without a valid signature (${result}). Saving it again recompiles it and signs it.`)
+        this.name = 'HogBytecodeSignatureError'
+    }
+}
+
+const SIGNATURE_VERSION = 'v1'
+const LOG_INTERVAL_MS = 60_000
+const MAX_LOG_KEYS = 10_000
+
+export const hogBytecodeSignatureChecks = new Counter({
+    name: 'hog_bytecode_signature_check_total',
+    help: 'Signature checks of Hog bytecode before it runs, by result and where the bytecode came from.',
+    labelNames: ['result', 'source', 'mode'],
+})
+
+type SignatureConfig = { mode: HogBytecodeSignatureMode; keys: string[] }
+
+let config: SignatureConfig | undefined
+
+function parseMode(value: string | undefined): HogBytecodeSignatureMode {
+    if (value === 'off' || value === 'enforce') {
+        return value
+    }
+    if (value && value !== 'metric') {
+        logger.error('🔏', `Unknown CDP_HOG_BYTECODE_SIGNATURE_MODE "${value}", counting failures without refusing`)
+    }
+    return 'metric'
+}
+
+function getConfig(): SignatureConfig {
+    if (!config) {
+        setHogBytecodeSignatureConfig({
+            mode: parseMode(defaultConfig.CDP_HOG_BYTECODE_SIGNATURE_MODE),
+            keys: defaultConfig.HOG_BYTECODE_SIGNING_KEYS,
+        })
+    }
+    return config!
+}
+
+export function setHogBytecodeSignatureConfig(next: { mode: HogBytecodeSignatureMode; keys: string | string[] }): void {
+    const keys = (Array.isArray(next.keys) ? next.keys : next.keys.split(',')).map((key) => key.trim()).filter(Boolean)
+    config = { mode: next.mode, keys }
+    verified = new WeakMap()
+    if (next.mode !== 'off' && keys.length === 0) {
+        logger.error('🔏', 'HOG_BYTECODE_SIGNING_KEYS is empty, so no Hog bytecode signature can be checked')
+    }
+}
+
+export function hogBytecodeSignatureMode(): HogBytecodeSignatureMode {
+    return getConfig().mode
+}
+
+/** JSON with sorted keys and no whitespace. Throws on a value JSON cannot hold. */
+export function canonicalJson(value: unknown): string {
+    if (value === null) {
+        return 'null'
+    }
+    switch (typeof value) {
+        case 'boolean':
+            return value ? 'true' : 'false'
+        case 'number':
+            if (!Number.isFinite(value)) {
+                throw new Error('Bytecode cannot contain NaN or Infinity')
+            }
+            return JSON.stringify(value)
+        case 'string':
+            return JSON.stringify(value)
+        case 'object':
+            // Undefined is written as JSON.stringify writes it, so the result matches the stored JSON.
+            if (Array.isArray(value)) {
+                return `[${value.map((item) => (item === undefined ? 'null' : canonicalJson(item))).join(',')}]`
+            }
+            return `{${Object.keys(value as object)
+                .filter((key) => (value as Record<string, unknown>)[key] !== undefined)
+                .sort()
+                .map((key) => `${JSON.stringify(key)}:${canonicalJson((value as Record<string, unknown>)[key])}`)
+                .join(',')}}`
+        default:
+            throw new Error(`Cannot sign a value of type ${typeof value}`)
+    }
+}
+
+function digest(key: string, scope: BytecodeScope, canonical: string): Buffer {
+    return crypto.createHmac('sha256', key).update(`${SIGNATURE_VERSION}:${scope}:${canonical}`, 'utf8').digest()
+}
+
+/** Signs as Django does. Django is the only signer in production; this exists for tests and fixtures. */
+export function signBytecode(scope: BytecodeScope, bytecode: unknown, key: string): string {
+    return `${SIGNATURE_VERSION}.${digest(key, scope, canonicalJson(bytecode)).toString('base64url')}`
+}
+
+function verifySignature(
+    scope: BytecodeScope,
+    value: unknown,
+    signature: unknown,
+    keys: string[]
+): BytecodeCheckResult {
+    if (signature === undefined || signature === null || signature === '') {
+        return 'missing'
+    }
+    if (keys.length === 0) {
+        return 'no_key'
+    }
+    if (typeof signature !== 'string' || !signature.startsWith(`${SIGNATURE_VERSION}.`)) {
+        return 'malformed'
+    }
+    let canonical: string
+    try {
+        canonical = canonicalJson(value)
+    } catch {
+        return 'malformed'
+    }
+    const given = Buffer.from(signature.slice(SIGNATURE_VERSION.length + 1), 'base64url')
+    for (const key of keys) {
+        const expected = digest(key, scope, canonical)
+        if (given.length === expected.length && crypto.timingSafeEqual(given, expected)) {
+            return 'valid'
+        }
+    }
+    return 'invalid'
+}
+
+// Functions and workflows stay cached in memory, so the same bytecode object is checked on every
+// event. Remembering the outcome per object keeps the HMAC off the hot path.
+let verified = new WeakMap<object, Map<string, BytecodeCheckResult>>()
+
+function cachedVerify(scope: BytecodeScope, value: unknown, signature: unknown, keys: string[]): BytecodeCheckResult {
+    if (typeof value !== 'object' || value === null || typeof signature !== 'string') {
+        return verifySignature(scope, value, signature, keys)
+    }
+    const cacheKey = `${scope}|${signature}`
+    let results = verified.get(value)
+    const cached = results?.get(cacheKey)
+    if (cached) {
+        return cached
+    }
+    const result = verifySignature(scope, value, signature, keys)
+    if (!results) {
+        results = new Map()
+        verified.set(value, results)
+    }
+    results.set(cacheKey, result)
+    return result
+}
+
+function contains(container: unknown, target: unknown): boolean {
+    if (container === target) {
+        return true
+    }
+    if (Array.isArray(container)) {
+        return container.some((item) => contains(item, target))
+    }
+    if (container && typeof container === 'object') {
+        return Object.values(container).some((item) => contains(item, target))
+    }
+    return false
+}
+
+const lastLogged = new Map<string, number>()
+
+function logFailure(input: SignedBytecode, result: BytecodeCheckResult, mode: HogBytecodeSignatureMode): void {
+    const key = `${input.source}|${input.scope}|${input.id ?? ''}|${result}`
+    const now = Date.now()
+    if ((lastLogged.get(key) ?? 0) > now - LOG_INTERVAL_MS) {
+        return
+    }
+    if (lastLogged.size >= MAX_LOG_KEYS) {
+        lastLogged.clear()
+    }
+    lastLogged.set(key, now)
+    logger.warn('🔏', 'Hog bytecode without a valid signature', {
+        team_id: input.scope === 'template' ? null : input.scope,
+        scope: input.scope,
+        source: input.source,
+        id: input.id,
+        result,
+        refused: mode === 'enforce',
+    })
+}
+
+/**
+ * Checks the signature of bytecode about to run. Counts every check, logs failures at warn (at most once a
+ * minute per function, source and result), and returns an error only in enforce mode.
+ */
+export function verifyBytecode(input: SignedBytecode): HogBytecodeSignatureError | undefined {
+    const { mode, keys } = getConfig()
+    if (mode === 'off') {
+        return undefined
+    }
+    let result: BytecodeCheckResult
+    if (input.signed !== undefined && !contains(input.signed, input.bytecode)) {
+        result = 'invalid'
+    } else {
+        result = cachedVerify(input.scope, input.signed ?? input.bytecode, input.signature, keys)
+    }
+    hogBytecodeSignatureChecks.inc({ result, source: input.source, mode })
+    if (result === 'valid') {
+        return undefined
+    }
+    logFailure(input, result, mode)
+    return mode === 'enforce' ? new HogBytecodeSignatureError(result) : undefined
+}

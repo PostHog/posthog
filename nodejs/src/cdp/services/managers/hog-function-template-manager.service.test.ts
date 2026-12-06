@@ -60,6 +60,7 @@ describe('HogFunctionTemplateManager', () => {
                 1,
                 35,
               ],
+              "bytecode_sig": null,
               "free": true,
               "id": "<REPLACED-UUID-0>",
               "inputs_schema": [

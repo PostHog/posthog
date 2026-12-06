@@ -143,10 +143,17 @@ export class HogMaskerService {
                 const globals = extractGlobals(item)
 
                 // TODO: Catch errors
-                const execHogResult = await execHog(maskingConfig.bytecode, {
-                    globals,
-                    timeout: 50,
-                })
+                // A refused or failed hash leaves the invocation unmasked, so it still runs.
+                const execHogResult = await execHog(
+                    {
+                        scope: item.teamId,
+                        bytecode: maskingConfig.bytecode,
+                        signature: maskingConfig.bytecode_sig,
+                        source: isHogFlowInvocation(item) ? 'hog_flow_masking' : 'hog_function_masking',
+                        id: getEntityId(item),
+                    },
+                    { globals, timeout: 50 }
+                )
 
                 if (!execHogResult.execResult?.result) {
                     continue

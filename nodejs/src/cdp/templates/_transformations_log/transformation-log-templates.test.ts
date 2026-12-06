@@ -1,3 +1,4 @@
+import { signedFunctionForTest } from '~/cdp/_tests/signed-bytecode'
 import { parseJSON } from '~/common/utils/json-parse'
 import type { LogRecord } from '~/logs/log-record-avro'
 import {
@@ -44,7 +45,9 @@ const run = async (
 ): Promise<{ outcome: LogTransformationOutcome; record: LogRecord }> => {
     const bytecode = await compileHog(code)
     const globals = buildLogRecordGlobals(record, PROJECT, inputs)
-    const outcome = executeLogTransformation(bytecode, record, globals, { timeoutMs: NON_BINDING_TIMEOUT_MS })
+    const outcome = executeLogTransformation(signedFunctionForTest(bytecode), record, globals, {
+        timeoutMs: NON_BINDING_TIMEOUT_MS,
+    })
     return { outcome, record }
 }
 

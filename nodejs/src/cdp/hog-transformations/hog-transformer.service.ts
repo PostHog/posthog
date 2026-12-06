@@ -30,6 +30,7 @@ import {
     createTransformationsMonitoringService,
 } from '../services/monitoring/hog-function-monitoring.service'
 import { EncryptedFields } from '../utils/encryption-utils'
+import { verifyBytecode } from '../utils/hog-bytecode-signature'
 import { HogConfigurationError } from '../utils/hog-error-classification'
 import { convertToHogFunctionFilterGlobal, filterFunctionInstrumented } from '../utils/hog-function-filtering'
 import { createInputsFailureResult, createInvocation } from '../utils/invocation-utils'
@@ -399,7 +400,16 @@ export class HogTransformerService implements HogTransformer {
             return await this.pluginExecutor.execute(invocation)
         }
 
-        if (this.rustVmExecutor) {
+        // The Rust VM takes bytecode straight from the function, so the signature is checked here. A refusal
+        // falls through to the Node VM, which refuses it again and records the failure on the invocation.
+        const refused = verifyBytecode({
+            scope: hogFunction.team_id,
+            bytecode: hogFunction.bytecode,
+            signature: hogFunction.bytecode_sig,
+            source: 'hog_transformation',
+            id: hogFunction.id,
+        })
+        if (this.rustVmExecutor && !refused) {
             const sensitiveValues = this.hogExecutor.getSensitiveValues(hogFunction, globalsWithInputs.inputs)
             const rustResult = this.config.hogRustVmBatchExecutionEnabled
                 ? await this.rustVmExecutor.executeBatched(invocation, sensitiveValues)
