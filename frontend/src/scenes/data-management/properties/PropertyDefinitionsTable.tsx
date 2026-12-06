@@ -131,15 +131,14 @@ export function PropertyDefinitionsTable(): JSX.Element {
                     type: sceneConfigurations[Scene.PropertyDefinition].iconType || 'default_icon_type',
                 }}
             />
-            {!showQueryUsage && (
+            {!showQueryUsage && filters.type === 'person' && (
                 <LemonBanner type="info">
-                    Looking for {filters.type === 'person' ? 'person ' : ''}property usage statistics?{' '}
+                    Looking for person property usage statistics?{' '}
                     <Link
                         to={urls.insightNewHogQL({
                             query:
                                 'SELECT arrayJoin(JSONExtractKeys(properties)) AS property_key, count()\n' +
-                                (filters.type === 'person' ? 'FROM persons\n' : 'FROM events\n') +
-                                (filters.type === 'person' ? '' : 'WHERE {filters}\n') +
+                                'FROM persons\n' +
                                 'GROUP BY property_key\n' +
                                 'ORDER BY count() DESC',
                             filters: { dateRange: { date_from: '-24h' } },
