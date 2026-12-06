@@ -277,7 +277,9 @@ def _served_scores(day: str, served_reports: int, challenger_reports: int) -> by
     return buffer.getvalue()
 
 
-@pytest.mark.parametrize("mode", ["switch", "not_listed", "skip_rate", "gate_unreadable", "gate_malformed"])
+@pytest.mark.parametrize(
+    "mode", ["switch", "skip_rate_at_limit", "not_listed", "skip_rate", "gate_unreadable", "gate_malformed"]
+)
 def test_the_daily_publish_switches_to_a_listed_recipe_that_passed_the_online_gate(monkeypatch, mode):
     served_key, partition_key, previous_day = f"{XGBOOST_MODEL_NAME}@{SERVED_VERSION}", "2026-10-19", "2026-10-18"
     client, store = _dataset(), _AppObjectStore()
@@ -305,7 +307,9 @@ def test_the_daily_publish_switches_to_a_listed_recipe_that_passed_the_online_ga
             {"served_model_name": XGBOOST_MODEL_NAME, "challengers": [CHALLENGER_MODEL_NAME]}
         ).encode()
     client.objects[partition_object_key(PREFIX, SERVED_SCORES_TABLE, previous_day)] = _served_scores(
-        previous_day, served_reports=100, challenger_reports=95 if mode == "skip_rate" else 100
+        previous_day,
+        served_reports=100,
+        challenger_reports={"skip_rate": 95, "skip_rate_at_limit": 98}.get(mode, 100),
     )
     capture = _patch_stores(monkeypatch, client, store)
     monkeypatch.setattr(
@@ -336,7 +340,7 @@ def test_the_daily_publish_switches_to_a_listed_recipe_that_passed_the_online_ga
     manifest = ServingManifest.model_validate_json(store.objects[serving_manifest_key(PREFIX)])
     [event] = [call["properties"] for call in capture.calls if call["event"] == MODEL_PROMOTED_EVENT]
     auto_promotion = cast(dict[str, Any], metadata["auto_promotion"].value)
-    if mode == "switch":
+    if mode in ("switch", "skip_rate_at_limit"):
         new_key = f"{CHALLENGER_MODEL_NAME}@{previous_day}"
         assert auto_promotion["recipe_switch"] == f"switched to {new_key}"
         assert pointer["recipe_since"] == pointer["promoted_at"]

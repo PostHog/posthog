@@ -337,7 +337,9 @@ def skip_rates(
         served_reports += len(served)
         for recipe in recipes:
             covered[recipe] += len(served & set(scores.loc[scores["model_name"] == recipe, "report_id"]))
-    return {recipe: 1 - covered[recipe] / served_reports if served_reports else None for recipe in recipes}
+    return {
+        recipe: (served_reports - covered[recipe]) / served_reports if served_reports else None for recipe in recipes
+    }
 
 
 def recipe_switch_order(
