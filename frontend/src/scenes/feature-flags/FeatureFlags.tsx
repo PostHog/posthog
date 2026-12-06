@@ -487,7 +487,7 @@ export function OverviewTab({
         hasActiveFilters,
         switchingDeletedView,
     } = useValues(flagLogic)
-    const { setFeatureFlagsFilters, resetFilters } = useActions(flagLogic)
+    const { setFeatureFlagsFilters, resetFilters, loadFeatureFlags } = useActions(flagLogic)
 
     const { currentProjectId } = useValues(projectLogic)
     const { currentOrganization } = useValues(organizationLogic)
@@ -822,6 +822,8 @@ export function OverviewTab({
                                     onSuccess={() => {
                                         ctx.clearSelection()
                                         setMatchingFlagIds(null)
+                                        // The edit bumps each changed flag's version, which a row toggle sends back.
+                                        loadFeatureFlags()
                                     }}
                                 />
                                 {/* Nothing to archive when the list is already filtered to archived flags */}

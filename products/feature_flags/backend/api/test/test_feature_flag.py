@@ -16,7 +16,7 @@ from posthog.test.base import (
 from unittest.mock import ANY, MagicMock, patch
 
 from django.core.cache import cache
-from django.db import IntegrityError, connection, transaction
+from django.db import DatabaseError, IntegrityError, OperationalError, connection, transaction
 from django.db.models import JSONField, Value
 from django.test import SimpleTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
@@ -28,6 +28,7 @@ import posthoganalytics
 from celery.exceptions import SoftTimeLimitExceeded
 from parameterized import parameterized
 from prometheus_client import REGISTRY
+from psycopg.errors import DeadlockDetected
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
@@ -2542,6 +2543,158 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
         self.assertEqual(set(response.json()["tags"]), {"alpha", "gamma"})
+
+    @parameterized.expand(
+        [
+            ("user_renamed", {"name": "User name", "tags": ["alpha"]}, 200, "User name"),
+            ("user_retagged", {"tags": ["alpha", "beta"]}, 409, "original name"),
+        ]
+    )
+    @patch("products.feature_flags.backend.api.feature_flag.report_user_action")
+    def test_stale_update_after_a_bulk_tag_edit_keeps_the_bulk_tags(
+        self, _name, user_change, expected_status, expected_name, mock_report_user_action
+    ):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {"name": "original name", "key": "bulk-then-stale", "tags": ["alpha"]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        flag_id = response.json()["id"]
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/bulk_update_tags/",
+            {"ids": [flag_id], "action": "add", "tags": ["gamma"]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag_id}",
+            {**user_change, "version": 1, "original_flag": {"name": "original name", "tags": ["alpha"]}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        flag = FeatureFlag.objects.get(id=flag_id)
+        self.assertEqual(flag.name, expected_name)
+        self.assertEqual(set(flag.tagged_items.values_list("tag__name", flat=True)), {"alpha", "gamma"})
+
+    @patch("products.feature_flags.backend.tasks.update_team_flags_cache.delay")
+    @patch("products.feature_flags.backend.flags_cache.enqueue_evaluation_cache_invalidation")
+    @patch("products.feature_flags.backend.api.feature_flag.report_user_action")
+    def test_bulk_tag_edit_bumps_the_version_of_each_flag_it_changes(
+        self, mock_report_user_action, mock_enqueue_invalidation, mock_update_flags_cache
+    ):
+        flag_ids = {}
+        for key, tags in [("changed", ["alpha"]), ("unchanged", ["alpha", "gamma"])]:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/feature_flags/",
+                {"name": f"{key} name", "key": key, "tags": tags},
+                format="json",
+            )
+            self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+            flag_ids[key] = response.json()["id"]
+
+        previous_editor = User.objects.create_and_join(self.organization, "previous_editor@posthog.com", None)
+        FeatureFlag.objects.filter(pk__in=flag_ids.values()).update(last_modified_by=previous_editor)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/feature_flags/bulk_update_tags/",
+                {"ids": list(flag_ids.values()), "action": "add", "tags": ["gamma"]},
+                format="json",
+            )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        changed = FeatureFlag.objects.get(id=flag_ids["changed"])
+        self.assertEqual(changed.version, 2)
+        self.assertEqual(changed.last_modified_by, self.user)
+        self.assertEqual(FeatureFlag.objects.get(id=flag_ids["unchanged"]).version, 1)
+        mock_enqueue_invalidation.assert_called_once_with(self.team.id)
+        mock_update_flags_cache.assert_called_once_with(self.team.id)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{changed.id}",
+            {"name": "later name", "version": 2},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        response = self.client.get(f"/api/projects/{self.team.id}/feature_flags/{changed.id}/versions/2/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        self.assertEqual(response.json()["name"], "changed name")
+
+    @override_settings(ACTIVITY_LOG_TRANSACTION_MANAGEMENT=True)
+    def test_bulk_tag_edit_rolls_back_when_the_version_history_write_fails(self):
+        flag = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="history-write", version=1)
+
+        def fail_activity_log_insert(execute, sql, params, many, context):
+            if sql.startswith('INSERT INTO "posthog_activitylog"'):
+                raise DatabaseError("activity log write failed")
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(fail_activity_log_insert):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/feature_flags/bulk_update_tags/",
+                {"ids": [flag.id], "action": "add", "tags": ["gamma"]},
+                format="json",
+            )
+        self.assertEqual(response.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        response = self.client.get(f"/api/projects/{self.team.id}/feature_flags/{flag.id}/")
+        self.assertEqual(response.json()["version"], 1)
+        self.assertEqual(response.json()["tags"], [])
+
+    def test_bulk_tag_edit_locks_the_flag_rows_before_the_tag_advisory_lock(self):
+        # A flag save takes the row lock and then the advisory lock. The reverse order deadlocks with it.
+        flag = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="lock-order")
+
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/feature_flags/bulk_update_tags/",
+                {"ids": [flag.id], "action": "add", "tags": ["gamma"]},
+                format="json",
+            )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        sql = [query["sql"] for query in queries.captured_queries]
+        row_lock = next(i for i, q in enumerate(sql) if "FOR UPDATE" in q and '"posthog_featureflag"' in q)
+        advisory_lock = next(i for i, q in enumerate(sql) if "pg_advisory_xact_lock" in q)
+        self.assertLess(row_lock, advisory_lock)
+
+    @parameterized.expand(
+        [
+            ("one_deadlock_is_retried", DeadlockDetected, 1, True),
+            ("a_second_deadlock_fails", DeadlockDetected, 2, False),
+            ("other_lock_errors_are_not_retried", None, 1, False),
+        ]
+    )
+    def test_bulk_tag_edit_retries_once_when_its_row_lock_deadlocks(self, _name, cause, failures, succeeds):
+        flag = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="deadlock", version=1)
+        attempts = 0
+
+        def deadlock_row_lock(execute, sql, params, many, context):
+            nonlocal attempts
+            if "FOR UPDATE" in sql and '"posthog_featureflag"' in sql:
+                attempts += 1
+                if attempts <= failures:
+                    raise OperationalError("deadlock detected") from (cause("deadlock detected") if cause else None)
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(deadlock_row_lock):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/feature_flags/bulk_update_tags/",
+                {"ids": [flag.id], "action": "add", "tags": ["gamma"]},
+                format="json",
+            )
+        self.assertEqual(
+            response.status_code, status.HTTP_200_OK if succeeds else status.HTTP_500_INTERNAL_SERVER_ERROR
+        )
+
+        response = self.client.get(f"/api/projects/{self.team.id}/feature_flags/{flag.id}/")
+        self.assertEqual(response.json()["version"], 2 if succeeds else 1)
+        self.assertEqual(response.json()["tags"], ["gamma"] if succeeds else [])
 
     @parameterized.expand(
         [
