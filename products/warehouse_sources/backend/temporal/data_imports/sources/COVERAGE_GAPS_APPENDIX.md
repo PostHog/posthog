@@ -12886,8 +12886,8 @@ Diffed against: <https://developer.sage.com/intacct/llms.txt>
 - [x] `AP payments (GET /objects/accounts-payable/payment)` — Vendor payments, to track cash paid against bills (high)
 - [x] `Locations (GET /objects/company-config/location)` — Lookup for location dimension IDs on invoices, bills and journal lines (high)
 - [x] `Departments (GET /objects/company-config/department)` — Lookup for department dimension IDs on transactions (high)
-- [ ] `Employees (GET /objects/company-config/employee)` — Employee records for expense and timesheet attribution (medium)
-- [ ] `Projects (GET /objects/projects/project)` — Project dimension used on transactions and time (medium)
+- [x] `Employees (GET /objects/company-config/employee)` — Employee records for expense and timesheet attribution (medium)
+- [x] `Projects (GET /objects/projects/project)` — Project dimension used on transactions and time (medium)
 - [x] `GL budgets (GET /objects/general-ledger/budget)` — Budget against actuals for variance reporting (medium)
 
 Note: Parsed llms.txt from developer.sage.com (the OpenAPI JSON URL is behind a Cloudflare challenge) and read the route from each of the 540 List pages. Routes sit under https://api.intacct.com/ia/api/v1 and match the style our source uses. Many modules are unsynced (cash management, contracts, expenses, fixed assets, inventory, order entry, purchasing, tax, time, construction); only the core finance gaps are listed. List endpoints return only object references, so an implementer must use the query service for full rows. Modules need the matching Intacct subscription.
