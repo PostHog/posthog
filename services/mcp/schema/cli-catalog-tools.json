@@ -14079,7 +14079,7 @@
         "kind": "http",
         "requires": ["hook:featureFlags/createFeatureFlagHooks"],
         "hooks": "featureFlags/createFeatureFlagHooks",
-        "uiApp": null,
+        "uiApp": "feature-flag",
         "request": {
             "method": "POST",
             "path": "/api/projects/{project_id}/feature_flags/",
@@ -25376,7 +25376,7 @@
         "kind": "http",
         "requires": ["hook:featureFlags/conditionIdHooks"],
         "hooks": "featureFlags/conditionIdHooks",
-        "uiApp": null,
+        "uiApp": "feature-flag",
         "request": {
             "method": "GET",
             "path": "/api/projects/{project_id}/feature_flags/{id}/",

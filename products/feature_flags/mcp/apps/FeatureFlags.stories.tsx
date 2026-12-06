@@ -110,11 +110,166 @@ export const InactiveFlag: Story = {
     name: 'Inactive flag',
 }
 
+const sampleNewFlag: FeatureFlagData = {
+    id: 4,
+    key: 'new-checkout',
+    name: 'New checkout flow',
+    active: false,
+    evaluation_runtime: 'all',
+    filters: {
+        groups: [
+            {
+                properties: [{ key: 'email', value: '@example.com', operator: 'icontains', type: 'person' }],
+                rollout_percentage: 10,
+            },
+        ],
+    },
+    updated_at: '2026-12-01T05:00:00Z',
+}
+
+const sampleNullRolloutFlag: FeatureFlagData = {
+    id: 5,
+    key: 'beta-search',
+    name: 'Beta search',
+    active: true,
+    filters: { groups: [{ properties: [], rollout_percentage: null }] },
+    updated_at: '2026-12-01T05:00:00Z',
+}
+
+const sampleConditionWithoutPropertiesFlag: FeatureFlagData = {
+    id: 6,
+    key: 'pricing-page-v2',
+    name: 'Pricing page v2',
+    active: true,
+    filters: {
+        groups: [
+            {
+                properties: [{ key: 'country', value: 'GB', operator: 'exact', type: 'person' }],
+                rollout_percentage: 50,
+            },
+            { rollout_percentage: 20 },
+        ],
+    },
+    updated_at: '2026-12-01T05:00:00Z',
+}
+
+const sampleRulesFlag: FeatureFlagData = {
+    id: 7,
+    key: 'onboarding-tour',
+    name: 'Onboarding tour',
+    active: true,
+    filters: { version: 2 },
+    updated_at: '2026-12-01T05:00:00Z',
+}
+
+const sampleRemoteConfigFlag: FeatureFlagData = {
+    id: 8,
+    key: 'app-theme',
+    name: 'App theme colors',
+    active: true,
+    is_remote_configuration: true,
+    evaluation_runtime: 'client',
+    filters: {
+        groups: [{ properties: [], rollout_percentage: 100 }],
+        payloads: { true: '{"backgroundColor": "#1d4aff", "accentColor": "#f54e00"}' },
+    },
+    updated_at: '2026-12-01T05:00:00Z',
+}
+
+const sampleRemoteConfigOffFlag: FeatureFlagData = {
+    ...sampleRemoteConfigFlag,
+    id: 9,
+    key: 'checkout-banner',
+    name: 'Checkout banner text',
+    active: false,
+    filters: {
+        groups: [{ properties: [], rollout_percentage: 100 }],
+        payloads: { true: '{"bannerText": null}' },
+    },
+}
+
+const sampleEncryptedRemoteConfigFlag: FeatureFlagData = {
+    ...sampleRemoteConfigFlag,
+    id: 10,
+    key: 'model-settings',
+    name: 'Model settings for the assistant',
+    evaluation_runtime: 'server',
+    has_encrypted_payloads: true,
+    filters: {
+        groups: [{ properties: [], rollout_percentage: 100 }],
+        payloads: { true: 'encrypted' },
+    },
+}
+
+const sampleGroupFlag: FeatureFlagData = {
+    id: 11,
+    key: 'usage-based-billing',
+    name: 'Usage-based billing',
+    active: true,
+    evaluation_runtime: 'server',
+    filters: {
+        aggregation_group_type_index: 0,
+        groups: [
+            {
+                properties: [{ key: 'plan', value: 'enterprise', operator: 'exact', type: 'group' }],
+                rollout_percentage: 50,
+            },
+        ],
+    },
+    updated_at: '2026-12-01T05:00:00Z',
+}
+
+export const NewFlag: Story = {
+    render: () => <FeatureFlagView flag={sampleNewFlag} />,
+    name: 'New flag, as create returns it',
+}
+
+export const NullRollout: Story = {
+    render: () => <FeatureFlagView flag={sampleNullRolloutFlag} />,
+    name: 'Condition with no rollout set',
+}
+
+export const ConditionWithoutProperties: Story = {
+    render: () => <FeatureFlagView flag={sampleConditionWithoutPropertiesFlag} />,
+    name: 'Catch-all condition with no properties key',
+}
+
+export const RulesFlag: Story = {
+    render: () => <FeatureFlagView flag={sampleRulesFlag} />,
+    name: 'Flag that uses rules',
+}
+
+export const RemoteConfig: Story = {
+    render: () => <FeatureFlagView flag={sampleRemoteConfigFlag} />,
+    name: 'Remote config',
+}
+
+export const RemoteConfigOff: Story = {
+    render: () => <FeatureFlagView flag={sampleRemoteConfigOffFlag} />,
+    name: 'Remote config that is off',
+}
+
+export const EncryptedRemoteConfig: Story = {
+    render: () => <FeatureFlagView flag={sampleEncryptedRemoteConfigFlag} />,
+    name: 'Encrypted remote config',
+}
+
+export const GroupFlag: Story = {
+    render: () => <FeatureFlagView flag={sampleGroupFlag} />,
+    name: 'Flag that targets groups',
+}
+
 const sampleListData: FeatureFlagListData = {
-    count: 3,
+    count: 5,
     next: null,
     previous: null,
-    results: [sampleBooleanFlag, sampleMultivariateFlag, sampleInactiveFlag],
+    results: [
+        sampleBooleanFlag,
+        sampleMultivariateFlag,
+        sampleInactiveFlag,
+        sampleNullRolloutFlag,
+        sampleRemoteConfigFlag,
+    ],
     _posthogUrl: 'https://us.posthog.com/project/1/feature_flags',
 }
 

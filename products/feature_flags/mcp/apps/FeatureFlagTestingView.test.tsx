@@ -20,6 +20,8 @@ jest.mock(
         CardDescription: ({ children }: { children: ReactElement }) => <div>{children}</div>,
         CardContent: ({ children }: { children: ReactElement }) => <div>{children}</div>,
         Badge: ({ children }: { children: ReactElement }) => <span>{children}</span>,
+        Heading: ({ children }: { children: ReactElement }) => <h2>{children}</h2>,
+        Text: ({ children }: { children: ReactElement }) => <span>{children}</span>,
     }),
     { virtual: true }
 )

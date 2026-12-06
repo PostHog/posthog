@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react'
 
-import { Badge, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@posthog/quill'
+import { Badge, Text, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@posthog/quill'
 
 export interface PropertyFilter {
     key: string
@@ -46,7 +46,11 @@ function getOperatorDisplay(operator?: string): OperatorDisplay {
 
 export function PropertyFilterList({ filters }: PropertyFilterListProps): ReactElement {
     if (filters.length === 0) {
-        return <span className="text-sm text-muted-foreground">No property filters</span>
+        return (
+            <Text size="sm" variant="muted" className="m-0">
+                No property filters
+            </Text>
+        )
     }
 
     return (
@@ -55,16 +59,22 @@ export function PropertyFilterList({ filters }: PropertyFilterListProps): ReactE
                 {filters.map((filter, i) => {
                     const op = getOperatorDisplay(filter.operator)
                     return (
-                        <div key={i} className="flex items-center gap-1.5 text-sm flex-wrap">
+                        <div key={i} className="flex items-center gap-1.5 flex-wrap">
                             <Badge variant="info">{filter.key}</Badge>
                             <Tooltip>
                                 <TooltipTrigger
-                                    render={<span className="text-muted-foreground cursor-default">{op.short}</span>}
+                                    render={
+                                        <Text size="sm" variant="muted" render={<span />} className="cursor-default">
+                                            {op.short}
+                                        </Text>
+                                    }
                                 />
                                 <TooltipContent side="top">{op.full}</TooltipContent>
                             </Tooltip>
                             {filter.operator !== 'is_set' && filter.operator !== 'is_not_set' && (
-                                <span className="font-medium">{formatValue(filter.value)}</span>
+                                <Text size="sm" weight="medium" render={<span />}>
+                                    {formatValue(filter.value)}
+                                </Text>
                             )}
                         </div>
                     )

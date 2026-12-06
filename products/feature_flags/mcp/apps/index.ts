@@ -1,4 +1,10 @@
-export { FeatureFlagView, type FeatureFlagData, type FeatureFlagViewProps } from './FeatureFlagView'
+export {
+    FeatureFlagView,
+    conditionRollout,
+    type FeatureFlagData,
+    type FeatureFlagViewProps,
+    type ReleaseCondition,
+} from './FeatureFlagView'
 export { FeatureFlagListView, type FeatureFlagListData, type FeatureFlagListViewProps } from './FeatureFlagListView'
 export {
     FeatureFlagTestingView,

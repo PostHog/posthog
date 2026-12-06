@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react'
 
 import { DataTable, type DataTableColumn } from '@posthog/mcp-ui'
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@posthog/quill'
+import { Text, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@posthog/quill'
 
 import { RolloutBar } from './RolloutBar'
 
@@ -19,12 +19,20 @@ const columns: DataTableColumn<Variant>[] = [
     {
         key: 'key',
         header: 'Key',
-        render: (row) => <span className="font-mono text-xs">{row.key}</span>,
+        render: (row) => (
+            <Text size="xs" render={<span />} className="font-mono">
+                {row.key}
+            </Text>
+        ),
     },
     {
         key: 'name',
         header: 'Name',
-        render: (row) => <span className="text-muted-foreground">{row.name || '—'}</span>,
+        render: (row) => (
+            <Text size="sm" variant="muted" render={<span />}>
+                {row.name || '—'}
+            </Text>
+        ),
     },
     {
         key: 'rollout_percentage',

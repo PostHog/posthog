@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react'
 
-import { cn, Progress, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@posthog/quill'
+import { cn, Progress, Text, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@posthog/quill'
 
 export interface RolloutBarProps {
     percentage: number
@@ -14,7 +14,9 @@ export function RolloutBar({ percentage, tooltip, className }: RolloutBarProps):
     const bar = (
         <div className={cn('flex items-center gap-2', className)}>
             <Progress value={clamped} className="flex-1" />
-            <span className="text-xs font-medium text-muted-foreground tabular-nums shrink-0">{clamped}%</span>
+            <Text size="xs" variant="muted" weight="medium" render={<span />} className="tabular-nums shrink-0">
+                {clamped}%
+            </Text>
         </div>
     )
 

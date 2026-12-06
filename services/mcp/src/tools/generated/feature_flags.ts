@@ -45,53 +45,54 @@ const CreateFeatureFlagSchema = () => {
 const createFeatureFlag = (): ToolBase<
     ReturnType<typeof CreateFeatureFlagSchema>,
     WithPostHogUrl<Schemas.FeatureFlag>
-> => ({
-    name: 'create-feature-flag',
-    schema: CreateFeatureFlagSchema(),
-    handler: withToolHooks(
-        hooks_createFeatureFlag,
-        async (context: Context, params: z.infer<ReturnType<typeof CreateFeatureFlagSchema>>) => {
-            const projectId = await context.stateManager.getProjectId()
-            const body: Record<string, unknown> = {}
-            if (params.key !== undefined) {
-                body['key'] = params.key
+> =>
+    withUiApp('feature-flag', {
+        name: 'create-feature-flag',
+        schema: CreateFeatureFlagSchema(),
+        handler: withToolHooks(
+            hooks_createFeatureFlag,
+            async (context: Context, params: z.infer<ReturnType<typeof CreateFeatureFlagSchema>>) => {
+                const projectId = await context.stateManager.getProjectId()
+                const body: Record<string, unknown> = {}
+                if (params.key !== undefined) {
+                    body['key'] = params.key
+                }
+                if (params.name !== undefined) {
+                    body['name'] = params.name
+                }
+                if (params.filters !== undefined) {
+                    body['filters'] = params.filters
+                }
+                if (params.active !== undefined) {
+                    body['active'] = params.active
+                }
+                if (params.tags !== undefined) {
+                    body['tags'] = params.tags
+                }
+                if (params.evaluation_contexts !== undefined) {
+                    body['evaluation_contexts'] = params.evaluation_contexts
+                }
+                if (params.is_remote_configuration !== undefined) {
+                    body['is_remote_configuration'] = params.is_remote_configuration
+                }
+                if (params.ensure_experience_continuity !== undefined) {
+                    body['ensure_experience_continuity'] = params.ensure_experience_continuity
+                }
+                if (params.evaluation_runtime !== undefined) {
+                    body['evaluation_runtime'] = params.evaluation_runtime
+                }
+                if (params.bucketing_identifier !== undefined) {
+                    body['bucketing_identifier'] = params.bucketing_identifier
+                }
+                const result = await context.api.request<Schemas.FeatureFlag>({
+                    method: 'POST',
+                    path: `/api/projects/${encodeURIComponent(String(projectId))}/feature_flags/`,
+                    body: await transformRequestBody(hooks_createFeatureFlag, context, params, body),
+                })
+                return await withPostHogUrl(context, result, `/feature-flags/${result.id}`)
             }
-            if (params.name !== undefined) {
-                body['name'] = params.name
-            }
-            if (params.filters !== undefined) {
-                body['filters'] = params.filters
-            }
-            if (params.active !== undefined) {
-                body['active'] = params.active
-            }
-            if (params.tags !== undefined) {
-                body['tags'] = params.tags
-            }
-            if (params.evaluation_contexts !== undefined) {
-                body['evaluation_contexts'] = params.evaluation_contexts
-            }
-            if (params.is_remote_configuration !== undefined) {
-                body['is_remote_configuration'] = params.is_remote_configuration
-            }
-            if (params.ensure_experience_continuity !== undefined) {
-                body['ensure_experience_continuity'] = params.ensure_experience_continuity
-            }
-            if (params.evaluation_runtime !== undefined) {
-                body['evaluation_runtime'] = params.evaluation_runtime
-            }
-            if (params.bucketing_identifier !== undefined) {
-                body['bucketing_identifier'] = params.bucketing_identifier
-            }
-            const result = await context.api.request<Schemas.FeatureFlag>({
-                method: 'POST',
-                path: `/api/projects/${encodeURIComponent(String(projectId))}/feature_flags/`,
-                body: await transformRequestBody(hooks_createFeatureFlag, context, params, body),
-            })
-            return await withPostHogUrl(context, result, `/feature-flags/${result.id}`)
-        }
-    ),
-})
+        ),
+    })
 
 const DeleteFeatureFlagSchema = () => {
     const FeatureFlagsPartialUpdateBody = orvalSchemas.FeatureFlagsPartialUpdateBody()
@@ -372,21 +373,22 @@ const FeatureFlagGetDefinitionSchema = () => {
 const featureFlagGetDefinition = (): ToolBase<
     ReturnType<typeof FeatureFlagGetDefinitionSchema>,
     WithPostHogUrl<Schemas.FeatureFlag>
-> => ({
-    name: 'feature-flag-get-definition',
-    schema: FeatureFlagGetDefinitionSchema(),
-    handler: withToolHooks(
-        hooks_featureFlagGetDefinition,
-        async (context: Context, params: z.infer<ReturnType<typeof FeatureFlagGetDefinitionSchema>>) => {
-            const projectId = await context.stateManager.getProjectId()
-            const result = await context.api.request<Schemas.FeatureFlag>({
-                method: 'GET',
-                path: `/api/projects/${encodeURIComponent(String(projectId))}/feature_flags/${encodeURIComponent(String(params.id))}/`,
-            })
-            return await withPostHogUrl(context, result, `/feature-flags/${result.id}`)
-        }
-    ),
-})
+> =>
+    withUiApp('feature-flag', {
+        name: 'feature-flag-get-definition',
+        schema: FeatureFlagGetDefinitionSchema(),
+        handler: withToolHooks(
+            hooks_featureFlagGetDefinition,
+            async (context: Context, params: z.infer<ReturnType<typeof FeatureFlagGetDefinitionSchema>>) => {
+                const projectId = await context.stateManager.getProjectId()
+                const result = await context.api.request<Schemas.FeatureFlag>({
+                    method: 'GET',
+                    path: `/api/projects/${encodeURIComponent(String(projectId))}/feature_flags/${encodeURIComponent(String(params.id))}/`,
+                })
+                return await withPostHogUrl(context, result, `/feature-flags/${result.id}`)
+            }
+        ),
+    })
 
 const FeatureFlagGetVersionSchema = () => {
     const FeatureFlagsVersionsRetrieveParams = orvalSchemas.FeatureFlagsVersionsRetrieveParams()
@@ -1257,59 +1259,60 @@ const UpdateFeatureFlagSchema = () => {
 const updateFeatureFlag = (): ToolBase<
     ReturnType<typeof UpdateFeatureFlagSchema>,
     WithPostHogUrl<Schemas.FeatureFlag>
-> => ({
-    name: 'update-feature-flag',
-    schema: UpdateFeatureFlagSchema(),
-    handler: withToolHooks(
-        hooks_updateFeatureFlag,
-        async (context: Context, params: z.infer<ReturnType<typeof UpdateFeatureFlagSchema>>) => {
-            const projectId = await context.stateManager.getProjectId()
-            const body: Record<string, unknown> = {}
-            if (params.key !== undefined) {
-                body['key'] = params.key
+> =>
+    withUiApp('feature-flag', {
+        name: 'update-feature-flag',
+        schema: UpdateFeatureFlagSchema(),
+        handler: withToolHooks(
+            hooks_updateFeatureFlag,
+            async (context: Context, params: z.infer<ReturnType<typeof UpdateFeatureFlagSchema>>) => {
+                const projectId = await context.stateManager.getProjectId()
+                const body: Record<string, unknown> = {}
+                if (params.key !== undefined) {
+                    body['key'] = params.key
+                }
+                if (params.name !== undefined) {
+                    body['name'] = params.name
+                }
+                if (params.filters !== undefined) {
+                    body['filters'] = params.filters
+                }
+                if (params.active !== undefined) {
+                    body['active'] = params.active
+                }
+                if (params.archived !== undefined) {
+                    body['archived'] = params.archived
+                }
+                if (params.tags !== undefined) {
+                    body['tags'] = params.tags
+                }
+                if (params.evaluation_contexts !== undefined) {
+                    body['evaluation_contexts'] = params.evaluation_contexts
+                }
+                if (params.is_remote_configuration !== undefined) {
+                    body['is_remote_configuration'] = params.is_remote_configuration
+                }
+                if (params.ensure_experience_continuity !== undefined) {
+                    body['ensure_experience_continuity'] = params.ensure_experience_continuity
+                }
+                if (params.evaluation_runtime !== undefined) {
+                    body['evaluation_runtime'] = params.evaluation_runtime
+                }
+                if (params.bucketing_identifier !== undefined) {
+                    body['bucketing_identifier'] = params.bucketing_identifier
+                }
+                if (params.version !== undefined) {
+                    body['version'] = params.version
+                }
+                const result = await context.api.request<Schemas.FeatureFlag>({
+                    method: 'PATCH',
+                    path: `/api/projects/${encodeURIComponent(String(projectId))}/feature_flags/${encodeURIComponent(String(params.id))}/`,
+                    body: await transformRequestBody(hooks_updateFeatureFlag, context, params, body),
+                })
+                return await withPostHogUrl(context, result, `/feature-flags/${result.id}`)
             }
-            if (params.name !== undefined) {
-                body['name'] = params.name
-            }
-            if (params.filters !== undefined) {
-                body['filters'] = params.filters
-            }
-            if (params.active !== undefined) {
-                body['active'] = params.active
-            }
-            if (params.archived !== undefined) {
-                body['archived'] = params.archived
-            }
-            if (params.tags !== undefined) {
-                body['tags'] = params.tags
-            }
-            if (params.evaluation_contexts !== undefined) {
-                body['evaluation_contexts'] = params.evaluation_contexts
-            }
-            if (params.is_remote_configuration !== undefined) {
-                body['is_remote_configuration'] = params.is_remote_configuration
-            }
-            if (params.ensure_experience_continuity !== undefined) {
-                body['ensure_experience_continuity'] = params.ensure_experience_continuity
-            }
-            if (params.evaluation_runtime !== undefined) {
-                body['evaluation_runtime'] = params.evaluation_runtime
-            }
-            if (params.bucketing_identifier !== undefined) {
-                body['bucketing_identifier'] = params.bucketing_identifier
-            }
-            if (params.version !== undefined) {
-                body['version'] = params.version
-            }
-            const result = await context.api.request<Schemas.FeatureFlag>({
-                method: 'PATCH',
-                path: `/api/projects/${encodeURIComponent(String(projectId))}/feature_flags/${encodeURIComponent(String(params.id))}/`,
-                body: await transformRequestBody(hooks_updateFeatureFlag, context, params, body),
-            })
-            return await withPostHogUrl(context, result, `/feature-flags/${result.id}`)
-        }
-    ),
-})
+        ),
+    })
 
 export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'create-feature-flag': createFeatureFlag,
