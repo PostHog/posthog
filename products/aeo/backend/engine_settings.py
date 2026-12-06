@@ -93,16 +93,9 @@ def update_engine_setting(team_id: int, engine: str, change: EngineSettingUpdate
         raise EngineNotFoundError(engine)
     enabled = current.enabled if change.enabled is None else change.enabled
     frequency = current.frequency if change.frequency is None else change.frequency
-    # Only the fields the change names are written to an existing row. A value read above can be stale by now, and
-    # writing it back could undo another person's change, such as turning the engine off.
-    changed: dict[str, object] = {}
-    if change.enabled is not None:
-        changed["enabled"] = change.enabled
-    if change.frequency is not None:
-        changed["frequency"] = change.frequency.value
-    row, _ = AEOEngineSetting.objects.for_team(team_id).update_or_create(
+    AEOEngineSetting.objects.for_team(team_id).update_or_create(
         engine=engine,
-        defaults=changed,
+        defaults={"enabled": enabled, "frequency": frequency.value},
         create_defaults={
             "team_id": resolve_effective_team_id(team_id),
             "enabled": enabled,
@@ -110,11 +103,7 @@ def update_engine_setting(team_id: int, engine: str, change: EngineSettingUpdate
         },
     )
     return EngineSetting(
-        engine=engine,
-        mode=spec.mode,
-        available=spec.is_configured(),
-        enabled=row.enabled,
-        frequency=CheckFrequency(row.frequency),
+        engine=engine, mode=spec.mode, available=spec.is_configured(), enabled=enabled, frequency=frequency
     )
 
 

@@ -26,7 +26,7 @@ Environment (all default empty — the runner is a no-op until configured):
 | `AI_GATEWAY_URL` / `AI_GATEWAY_API_KEY`                         | Existing gateway settings; enable the Claude + OpenAI engines.                                                                     |
 | `AEO_SETUP_MODEL`                                               | Model for setup's site research and prompt writing (default `claude-haiku-5-5`, faster than the engines' model).                   |
 | `AEO_ANTHROPIC_MODEL` / `AEO_OPENAI_MODEL`                      | Engine model overrides. The OpenAI engine defaults to `gpt-6-luna`, the cheapest OpenAI model that supports the `web_search` tool. |
-| `DATAFORSEO_LOGIN` / `DATAFORSEO_PASSWORD`                      | PostHog's own DataForSEO account; enable the DataForSEO engines (closed alpha, see below).                                         |
+| `DATAFORSEO_LOGIN` / `DATAFORSEO_PASSWORD`                      | PostHog's own DataForSEO account; enable the DataForSEO engines (see below).                                                       |
 | `AEO_DATAFORSEO_LOCATION_CODE` / `AEO_DATAFORSEO_LANGUAGE_CODE` | The one market every DataForSEO engine asks from (default `2840`, the United States, and `en`).                                    |
 
 The scheduled tasks cover the teams with active prompts whose organization is active, not pending deletion, and approved AI data processing.
@@ -128,14 +128,14 @@ A project with no setting for an engine gets its default, so only the engines so
 - A daily engine checks every due prompt. A weekly engine checks a prompt on the run day whose UTC weekday equals a SHA-256 hash of its id modulo 7, so about a seventh of the set runs each day and a prompt keeps its day. An engine set to every 72 hours does the same over a 3-day period, so about a third of the set runs each day. A dispatch that resumes a killed run skips the weekly engines a prompt already has a check from that run day.
 - A no-search check stores `mode = 'no_search'`, the answer text, and empty citations, retrieved URLs and searches. It is never `cited`, so only the mention rate and sentiment apply.
 
-### DataForSEO engines (closed alpha)
+### DataForSEO engines
 
 Some engines get their answers from DataForSEO, a third-party data provider, on PostHog's own account.
 DataForSEO runs the prompt on the assistant's consumer surface, such as the ChatGPT app or Google's AI Mode, and returns the answer and the sources it cites.
-Legal cleared them on these conditions, and the code holds each one (`backend/dataforseo.py`):
+The code holds these engines to these rules (`backend/dataforseo.py`):
 
 - **Only the prompt goes out.** A request carries the prompt text, the market from `AEO_DATAFORSEO_LOCATION_CODE` and `AEO_DATAFORSEO_LANGUAGE_CODE`, and the engine's fixed switches. No project, organization or person identifier, no brand, and nothing in DataForSEO's `tag` field. `backend/test/test_dataforseo.py` pins the exact request.
-- **Opt-in, per project.** Each engine is off by default, and only projects in the `aeo-dataforseo-engines` flag (evaluated per organization and project) see it at all. Outside the flag the engine is not listed and cannot be turned on. A run builds only the engines the flag and the settings allow when it starts, and reads both again every 30 seconds: an engine they no longer allow makes no further call, so turning one off stops a run in progress within 30 seconds.
+- **Opt-in, per project.** Each engine is off by default, and only the projects its feature flag lets in (evaluated per organization and project) see it at all. For any other project the engine is not listed and cannot be turned on. A run builds only the engines the flag and the settings allow when it starts, and reads both again every 30 seconds: an engine they no longer allow makes no further call, so turning one off stops a run in progress within 30 seconds.
 
 The engines use DataForSEO's live endpoints through the `dataforseo` egress domain (`posthog/egress/dataforseo/`), which holds the account's shared rate budget.
 A run checks each prompt on a worker thread and records it once every engine has answered. A standard-queue task can take 45 minutes, so polling it would hold a worker that long per prompt, while a live call answers within two minutes.
@@ -143,12 +143,11 @@ The live price is higher: about \$4 per 1,000 answers, against \$1.20 on the sta
 Each check stores DataForSEO's reported price in `cost_usd`.
 Answers are stored the same way as every other engine's, parsed when the check runs, and no new export of DataForSEO's raw data exists, because its terms forbid redistributing it.
 A prompt longer than an engine accepts records a failed check without a call.
-Each project may make `AEO_DATAFORSEO_TEAM_DAILY_CALLS` DataForSEO checks a day (default 1,000), so a project that churns its prompts cannot take the account's budget from the others; a check past it fails without a call. The account itself has per-minute, hourly and daily windows in the `dataforseo` egress domain.
+Each project may send `DATAFORSEO_EGRESS_PROJECT_DAILY_BUDGET` requests a day (default 1,000), retries included, so a project that churns its prompts cannot take the account's budget from the others; a check past it fails without a call. That share and the account's per-minute, hourly and daily windows are one budget in the `dataforseo` egress domain.
 
 | Engine        | Surface                                          | DataForSEO endpoint                                                          | Live price |
 | ------------- | ------------------------------------------------ | ---------------------------------------------------------------------------- | ---------- |
 | `chatgpt-app` | The ChatGPT app with search (`force_web_search`) | `ai_optimization/chat_gpt/llm_scraper/live/advanced`, up to 2,000 characters | \$0.004    |
-| `gemini-app`  | The Gemini app                                   | `ai_optimization/gemini/llm_scraper/live/advanced`, up to 2,000 characters   | \$0.004    |
 
 ChatGPT cites nothing on some answers even with search forced, so such an answer is stored as an answer without citations, not as a failure.
 

@@ -376,8 +376,10 @@ def test_the_flag_is_read_for_the_project_and_its_organization(
     with _in_flag(True) as flag:
         list_engine_settings(caller.id)
 
-    assert flag.call_args.args == (FLAG, str(team.uuid))
-    assert flag.call_args.kwargs["groups"] == {"organization": str(team.organization_id), "project": str(team.id)}
+    # Other flagged engines read their own flags too, in no fixed order, so find this flag's read.
+    read = next(call for call in flag.call_args_list if call.args[0] == FLAG)
+    assert read.args == (FLAG, str(team.uuid))
+    assert read.kwargs["groups"] == {"organization": str(team.organization_id), "project": str(team.id)}
 
 
 @pytest.mark.parametrize(

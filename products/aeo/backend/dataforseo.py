@@ -1,13 +1,14 @@
 """Answer engines backed by DataForSEO, on PostHog's own account.
 
 DataForSEO runs the prompt on the consumer surface, such as the ChatGPT app or Google's AI Mode, and returns the
-answer with the sources it cites. Legal cleared these engines on conditions, and the code holds each one:
+answer with the sources it cites. The code holds these engines to these rules:
 
 - A request carries the prompt text, the fixed market from settings and the engine's fixed switches, and nothing
   else: no project, organization or person identifier, and no `tag`. `live_task` builds every request, and
   `test_dataforseo.py` pins its keys and values.
-- Each engine is off by default, and only the projects in `AEO_DATAFORSEO_ENGINES_FLAG` see it
-  (`engine_settings.py`). Without the flag, or with the engine off, nothing builds the engine, so no call is made.
+- Each engine is off by default, and only the projects its `EngineSpec.feature_flag` lets in see it
+  (`engine_settings.py`). For any other project, or with the engine off, nothing builds the engine, so no call is
+  made.
 
 The engines use DataForSEO's live endpoints. A run checks each prompt on a worker thread and records it when every
 engine has answered, and a standard-queue task can take up to 45 minutes, so polling the queue would hold a worker
@@ -21,6 +22,7 @@ import time
 import threading
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlparse
 
 from django.conf import settings
 
@@ -40,7 +42,6 @@ from posthog.security.llm_prompt_sanitization import sanitize_user_text
 
 from products.aeo.backend.engines import (
     CHATGPT_APP,
-    GEMINI_APP,
     MAX_ANSWER_TEXT_LENGTH,
     CitationCheck,
     ParsedAnswer,
@@ -64,7 +65,7 @@ RETRYABLE_HTTP_STATUS_CODES = frozenset({429})
 MAX_ATTEMPTS = 3
 RETRY_BASE_SECONDS = 10
 MAX_PACE_SECONDS = 60.0
-# The width of the check row's model column, because the model name is DataForSEO's, not ours.
+# The width of the check row's model column, because the model name comes from the provider, not from us.
 MAX_MODEL_LENGTH = 128
 
 DATAFORSEO_BACKOFF = _SharedBackoff()
@@ -98,11 +99,24 @@ def answer_markdown(markdown: object) -> str:
     return _BLANK_LINES.sub("\n\n", _MARKDOWN_IMAGE.sub("", markdown[: 2 * MAX_ANSWER_TEXT_LENGTH])).strip()
 
 
+def _web_link(url: str) -> bool:
+    """An http(s) link whose host is the one a browser opens. A backslash or user info in the authority can make the
+    parsed host differ from the browser's, which would credit the wrong site."""
+    if not url.lower().startswith(("https://", "http://")) or "\\" in url:
+        return False
+    try:
+        parsed = urlparse(url)
+        return bool(parsed.hostname) and parsed.username is None and parsed.password is None
+    except ValueError:
+        return False
+
+
 def source_urls(entries: object) -> list[str]:
-    """The `url` of each entry of a DataForSEO list, in order."""
+    """The `url` of each entry of a DataForSEO list, in order. Only web links count, because reports open them."""
     if not isinstance(entries, list):
         return []
-    return [str(entry["url"]) for entry in entries if isinstance(entry, dict) and entry.get("url")]
+    urls = (str(entry["url"]) for entry in entries if isinstance(entry, dict) and entry.get("url"))
+    return [url for url in urls if _web_link(url)]
 
 
 @frozen
@@ -217,7 +231,7 @@ def post_live(
             continue
         cost = _cost(body, status.task)
         if status.code != STATUS_OK:
-            # The code alone: DataForSEO's message can quote the request, which holds the project's prompt.
+            # The code alone: the provider's message can quote the request, which holds the project's prompt.
             return LiveResult(cost_usd=cost, error=f"dataforseo_{status.code}")
         results = status.task.get("result")
         first = results[0] if isinstance(results, list) and results and isinstance(results[0], dict) else None
@@ -250,6 +264,8 @@ class DataForSEOEngine:
         self._endpoint = endpoint
         self._sessions = _ThreadSessions(trust_env=True)
         self._revoked = threading.Event()
+        # Set once the project's daily share is spent, so the rest of the run stops drawing on the shared account.
+        self._project_spent = threading.Event()
 
     def revoke(self) -> None:
         """The project's flag or setting turned the engine off during a run: make no more calls."""
@@ -270,7 +286,11 @@ class DataForSEOEngine:
             )
         if self._revoked.is_set():
             return self._failed("engine_turned_off: the engine was turned off during the run")
+        if self._project_spent.is_set():
+            return self._failed(TEAM_BUDGET_SPENT)
         live = post_live(endpoint.path, task, self._sessions, team_id=team_id, turned_off=self._revoked.is_set)
+        if live.error == TEAM_BUDGET_SPENT:
+            self._project_spent.set()
         if live.error is not None:
             logger.warning("aeo_dataforseo_check_failed", engine=self.name, error=live.error)
             return self._failed(live.error, cost_usd=live.cost_usd)
@@ -295,8 +315,8 @@ class DataForSEOEngine:
 
 def parse_llm_scraper(result: dict[str, Any]) -> ParsedAnswer:
     """An LLM Scraper result: `sources` are what the answer cites, `search_results` what the assistant read, and
-    `fan_out_queries` the searches it ran. An answer can come back without any of them, even with web search forced,
-    and Gemini's results carry no search results or searches at all."""
+    `fan_out_queries` the searches it ran. An answer can come back without any of them, even with web search
+    forced."""
     queries = result.get("fan_out_queries")
     return ParsedAnswer(
         answer_text=answer_markdown(result.get("markdown")),
@@ -315,14 +335,6 @@ ENDPOINTS: dict[str, DataForSEOEndpoint] = {
             path="/v3/ai_optimization/chat_gpt/llm_scraper/live/advanced",
             # Without it ChatGPT may answer from training data, and that answer cites nothing.
             switches={"force_web_search": True},
-            max_keyword_chars=2000,
-            parse=parse_llm_scraper,
-        ),
-        DataForSEOEndpoint(
-            engine=GEMINI_APP,
-            model="gemini",
-            path="/v3/ai_optimization/gemini/llm_scraper/live/advanced",
-            switches={},
             max_keyword_chars=2000,
             parse=parse_llm_scraper,
         ),

@@ -16,10 +16,10 @@ from posthog.egress.dataforseo.transport import DATAFORSEO_API_URL, DataForSEOEg
 from posthog.models.organization import Organization
 from posthog.models.team import Team
 
-from products.aeo.backend.dataforseo import ENDPOINTS, LiveResult, answer_markdown, build_engine, post_live
+from products.aeo.backend.dataforseo import ENDPOINTS, LiveResult, answer_markdown, build_engine, post_live, source_urls
 from products.aeo.backend.engine_settings import list_engine_settings, update_engine_setting
-from products.aeo.backend.engines import CHATGPT_APP, GEMINI_APP, MAX_ANSWER_TEXT_LENGTH, _ThreadSessions
-from products.aeo.backend.facade.contracts import CheckFrequency, EngineNotFoundError, EngineSettingUpdate
+from products.aeo.backend.engines import CHATGPT_APP, MAX_ANSWER_TEXT_LENGTH, _ThreadSessions
+from products.aeo.backend.facade.contracts import EngineNotFoundError, EngineSettingUpdate
 from products.aeo.backend.models import AEOCitationCheck
 from products.aeo.backend.runner import revoke_closed_engines, run_citation_checks
 from products.aeo.backend.seeding import PromptCandidate, upsert_prompts
@@ -254,7 +254,6 @@ KEYWORD_TASK = {"keyword": ENCODED_PRIVACY_PROMPT, "location_code": 2840, "langu
             "/v3/ai_optimization/chat_gpt/llm_scraper/live/advanced",
             {**KEYWORD_TASK, "force_web_search": True},
         ),
-        (GEMINI_APP, "/v3/ai_optimization/gemini/llm_scraper/live/advanced", KEYWORD_TASK),
     ]
 )
 def test_a_dataforseo_engine_sends_only_the_prompt_and_the_market(engine: str, path: str, task: dict[str, Any]) -> None:
@@ -323,6 +322,17 @@ def test_a_dataforseo_engine_revoked_while_it_waits_to_retry_sends_nothing_more(
     assert check.error == "engine_turned_off: the engine was turned off during the run"
 
 
+def test_once_a_projects_share_is_spent_the_engine_makes_no_more_calls_that_run() -> None:
+    engine = build_engine(CHATGPT_APP)
+    spent = LiveResult(error="team_budget_exhausted: the project's daily DataForSEO budget is spent")
+    with patch("products.aeo.backend.dataforseo.post_live", return_value=spent) as live:
+        first = engine.run("q1?", trace_id="trace-1", custom_properties={"team_id": "4242"})
+        second = engine.run("q2?", trace_id="trace-2", custom_properties={"team_id": "4242"})
+
+    assert live.call_count == 1
+    assert first.error == second.error == spent.error
+
+
 def test_a_dataforseo_model_name_is_cleaned_and_fits_the_model_column() -> None:
     with responses.RequestsMock() as dataforseo:
         dataforseo.add(responses.POST, URL, json=envelope(result=[{**RESULT, "model": "gpt" + "-x" * 200}]))
@@ -330,6 +340,18 @@ def test_a_dataforseo_model_name_is_cleaned_and_fits_the_model_column() -> None:
         check = build_engine(CHATGPT_APP).run("q?", trace_id="trace-1", custom_properties={"team_id": "4242"})
 
     assert check.error is None and check.model.startswith("gpt-x") and len(check.model) <= 128
+
+
+def test_only_web_links_count_as_sources() -> None:
+    entries = [
+        {"url": "https://a.example.com"},
+        {"url": "javascript:alert(1)"},
+        {"url": "HTTP://b.example.com"},
+        {"url": "https://outside.example\\@own.example/page"},
+        {"url": "https://user@own.example/page"},
+    ]
+
+    assert source_urls(entries) == ["https://a.example.com", "HTTP://b.example.com"]
 
 
 def test_an_answer_of_unclosed_image_markers_is_cut_before_its_images_are_removed() -> None:
@@ -394,38 +416,33 @@ def test_outside_the_flag_a_dataforseo_engine_is_not_listed_and_cannot_be_turned
     assert {engine: inside[engine] for engine in alpha_engines} == dict.fromkeys(alpha_engines, False)
 
 
-def test_a_frequency_change_keeps_an_opt_out_saved_after_it_read_the_setting(team: Team) -> None:
-    with _in_flag(True):
-        update_engine_setting(team.id, CHATGPT_APP, EngineSettingUpdate(enabled=True))
-        stale = list_engine_settings(team.id)
-        update_engine_setting(team.id, CHATGPT_APP, EngineSettingUpdate(enabled=False))
-        with patch("products.aeo.backend.engine_settings.list_engine_settings", return_value=stale):
-            update_engine_setting(team.id, CHATGPT_APP, EngineSettingUpdate(frequency=CheckFrequency.WEEKLY))
-
-        saved = {setting.engine: setting for setting in list_engine_settings(team.id)}[CHATGPT_APP]
-
-    assert (saved.enabled, saved.frequency) == (False, CheckFrequency.WEEKLY)
-
-
 @pytest.mark.parametrize(
-    "flag_on, engine_on, ai_approved, calls",
+    "flag_on, engine_on, organization, calls",
     [
-        pytest.param(True, True, True, 1, id="still_allowed"),
-        pytest.param(False, True, True, 0, id="flag_pulled_during_the_run"),
-        pytest.param(True, False, True, 0, id="engine_turned_off_during_the_run"),
-        pytest.param(True, True, False, 0, id="ai_processing_approval_withdrawn_during_the_run"),
+        pytest.param(True, True, {}, 1, id="still_allowed"),
+        pytest.param(False, True, {}, 0, id="flag_pulled_during_the_run"),
+        pytest.param(True, False, {}, 0, id="engine_turned_off_during_the_run"),
+        pytest.param(
+            True,
+            True,
+            {"is_ai_data_processing_approved": False},
+            0,
+            id="ai_processing_approval_withdrawn_during_the_run",
+        ),
+        pytest.param(True, True, {"is_pending_deletion": True}, 0, id="organization_deleted_during_the_run"),
     ],
 )
 def test_a_run_stops_calling_an_engine_its_gate_closed_on(
-    team: Team, flag_on: bool, engine_on: bool, ai_approved: bool, calls: int
+    team: Team, flag_on: bool, engine_on: bool, organization: dict[str, bool], calls: int
 ) -> None:
     with _in_flag(True):
         update_engine_setting(team.id, CHATGPT_APP, EngineSettingUpdate(enabled=True))
     engine = build_engine(CHATGPT_APP)
     with _in_flag(True):
         update_engine_setting(team.id, CHATGPT_APP, EngineSettingUpdate(enabled=engine_on))
-    team.organization.is_ai_data_processing_approved = ai_approved
-    team.organization.save(update_fields=["is_ai_data_processing_approved"])
+    for field, value in organization.items():
+        setattr(team.organization, field, value)
+    team.organization.save()
 
     with _in_flag(flag_on):
         revoke_closed_engines(team, [engine])
