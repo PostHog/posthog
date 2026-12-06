@@ -86,6 +86,8 @@ class ProgressReporter:
         self._worktree_dirty = worktree_dirty
         self._skills_snapshot: SkillSnapshot | None = None
         self._ai_gateway_generations_path: Path | None = None
+        self._ai_gateway_generations_recorded: int | None = None
+        self._ai_gateway_generations_rejected: int | None = None
         self._total_suites = total_suites
         self._verbose = verbose
         self._lock = asyncio.Lock()
@@ -382,6 +384,16 @@ class ProgressReporter:
         self._ai_gateway_generations_path = path
         _emit(f"AI GATEWAY GENERATIONS  {path}")
 
+    def record_ai_gateway_generations(self, *, recorded: int, rejected: int) -> None:
+        self._ai_gateway_generations_recorded = recorded
+        self._ai_gateway_generations_rejected = rejected
+        _emit(f"AI GATEWAY GENERATIONS  recorded={recorded}  rejected={rejected}")
+        if rejected:
+            _emit(
+                f"AI GATEWAY GENERATIONS  WARNING  {rejected} gateway capture request(s) were rejected, so this run's "
+                "gateway usage (tokens, cost, service tier) is incomplete. Check the harness log for the cause."
+            )
+
     def set_skill_snapshot(self, snapshot: SkillSnapshot) -> None:
         self._skills_snapshot = snapshot
         _emit(f"SKILLS SNAPSHOT  sha256={snapshot.sha256}  manifest={snapshot.manifest_path}")
@@ -436,6 +448,8 @@ class ProgressReporter:
             ai_gateway_generations_path=str(self._ai_gateway_generations_path)
             if self._ai_gateway_generations_path is not None
             else None,
+            ai_gateway_generations_recorded=self._ai_gateway_generations_recorded,
+            ai_gateway_generations_rejected=self._ai_gateway_generations_rejected,
         )
         options.results_file.parent.mkdir(parents=True, exist_ok=True)
         temporary = options.results_file.with_suffix(".tmp")

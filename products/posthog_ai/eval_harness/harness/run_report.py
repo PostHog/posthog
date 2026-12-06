@@ -47,4 +47,6 @@ class RunReport(BaseModel):
     skills_source_sha256: str | None = None
     skills_archive_path: str | None = None
     ai_gateway_generations_path: str | None = None
+    ai_gateway_generations_recorded: int | None = None
+    ai_gateway_generations_rejected: int | None = None
     experiments: dict[str, ExperimentReport] = Field(default_factory=dict)

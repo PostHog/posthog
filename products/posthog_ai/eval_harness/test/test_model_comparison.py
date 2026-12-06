@@ -305,6 +305,8 @@ async def test_run_report_preserves_zero_skipped_scores_and_scorer_errors(
             archive_path=tmp_path / "skills.zip",
         )
     )
+    reporter.set_ai_gateway_generations(tmp_path / "run.generations.jsonl")
+    reporter.record_ai_gateway_generations(recorded=5, rejected=2)
     await reporter.experiment_started("example", 3, tmp_path, case_names=["selected"])
     for status in ("ok", "ok", "timeout"):
         await reporter.case_done("example", "selected", duration_seconds=1, status=status)
@@ -356,4 +358,6 @@ async def test_run_report_preserves_zero_skipped_scores_and_scorer_errors(
     assert report.skills_manifest_path == str(tmp_path / "manifest.json")
     assert report.skills_source_sha256 == "b" * 64
     assert report.skills_archive_path == str(tmp_path / "skills.zip")
+    assert report.ai_gateway_generations_path == str(tmp_path / "run.generations.jsonl")
+    assert (report.ai_gateway_generations_recorded, report.ai_gateway_generations_rejected) == (5, 2)
     assert not list(tmp_path.glob("*.tmp"))

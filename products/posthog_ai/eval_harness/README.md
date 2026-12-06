@@ -51,10 +51,11 @@ EXPORT_EVAL_RESULTS=1 hogli evals tasks/eval_repo_selection --trials 3 --max-san
 python -m products.tasks.evals.repo_selection.report <comparison-dir>
 ```
 
-The report joins each trial with the eval gateway's ledger and request log. It lists accuracy, abstention, errors, latency, tokens, gateway-accounted cost, and the tier that served each call, so a Flex request that fell back to Standard is counted as Standard.
+The report joins each trial with the eval gateway's `$ai_generation` records, described below. It lists accuracy, abstention, errors, latency, tokens, gateway-accounted cost, and the tier that served each call, so a Flex request that fell back to Standard is counted as Standard.
 The eval gateway declares a Baseten host when `AI_GATEWAY_BASETEN_API_KEY` is set, which open-weight arms such as DeepSeek need.
 
-The eval gateway posts every `$ai_generation` event to a local capture endpoint, and the run writes them to `logs/ai_gateway/<run>.generations.jsonl`, without prompt and completion bodies. The path prints as `AI GATEWAY GENERATIONS` and is saved in the run report. These events carry the requested and served service tier, Flex attempts, cache and reasoning tokens, and gateway cost, keyed by `task_run_id`.
+The eval gateway posts every `$ai_generation` event to a local capture v1 endpoint (`/i/v1/ai/events`), and the run writes them to `logs/ai_gateway/<run>.generations.jsonl`, without prompt and completion bodies. The path prints as `AI GATEWAY GENERATIONS` and is saved in the run report.
+At teardown the run prints how many requests the endpoint recorded and rejected, and saves both counts in the run report. A rejected request means that run's gateway usage is incomplete. An ai-gateway clone older than capture v1 posts to `/i/v0/ai`, which the endpoint rejects: pull the clone. These events carry the requested and served service tier, Flex attempts, cache and reasoning tokens, and gateway cost, keyed by `task_run_id`.
 
 Repository-selection runs attribute their model calls to their production products: `signals_repo_selection` for the selector suite and `slack_app` for the routing suite. The gateway applies each product's model restrictions, so a model reserved for other products fails at agent startup and the trial counts as an error. The `slack_app` model pin covers only models in `products/tasks/backend/model_catalog.py`, so run the routing suite on a catalog model such as `claude-sonnet-5-5`.
 
