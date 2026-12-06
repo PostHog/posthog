@@ -1,7 +1,6 @@
 import json
 import uuid
 import datetime as dt
-import contextlib
 from types import SimpleNamespace
 from typing import Any
 
@@ -18,7 +17,6 @@ from django.utils import timezone
 
 import requests
 from parameterized import parameterized
-from redis.exceptions import RedisError
 from rest_framework import status
 
 from posthog.models.personal_api_key import PersonalAPIKey, hash_key_value
@@ -31,19 +29,17 @@ from posthog.rate_limit import (
     AEOKeywordReportBurstRateThrottle,
     AEOLastRunBurstRateThrottle,
     AEOMoversBurstRateThrottle,
+    AEOPromptCoverageBurstRateThrottle,
     AEORankingsBurstRateThrottle,
     AEOSearchDetailBurstRateThrottle,
     AEOTopicBrandPromptsBurstRateThrottle,
     AEOTopicRelabelBurstRateThrottle,
     BurstRateThrottle,
 )
-from posthog.redis import TEST_clear_clients
-from posthog.token_bucket import BucketUnavailable, Budget, TEST_reset_scripts
 
 from products.aeo.backend import (
     brand,
     catalog,
-    coverage_budget,
     prompt_coverage,
     rankings as aeo_rankings,
     run_stats,
@@ -56,12 +52,11 @@ from products.aeo.backend.facade.api import (
     RECOMPUTE_DEBOUNCE_SECONDS,
     _window,
     _window_key,
-    admit_coverage_read,
     create_keywords,
     get_prompt_set_overview,
     refresh_stored_results,
 )
-from products.aeo.backend.facade.contracts import BrandedSegment, CoverageReadRefused
+from products.aeo.backend.facade.contracts import BrandedSegment
 from products.aeo.backend.models import (
     AEOBrand,
     AEOCheckBrand,
@@ -770,13 +765,6 @@ class TestAEOPromptAPI(APIBaseTest):
         # The own brand alone needs no competitors, so only a page that shows the brands resolves them.
         assert ranked_competitors.call_count == resolves
 
-    def _fresh_coverage_buckets(self) -> None:
-        TEST_clear_clients()
-        TEST_reset_scripts()
-        self.addCleanup(TEST_clear_clients)
-        self.addCleanup(TEST_reset_scripts)
-
-    # The general API throttles stay off in these tests, so they show the coverage budget applies without them.
     @parameterized.expand(
         [
             ("coverage", {"coverage": "competitors_only"}, True),
@@ -785,165 +773,18 @@ class TestAEOPromptAPI(APIBaseTest):
             ("plain_page", {}, False),
         ]
     )
-    def test_coverage_reads_spend_the_project_budget(self, _name: str, query: dict[str, str], throttled: bool) -> None:
-        self._fresh_coverage_buckets()
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    def test_coverage_reads_are_throttled_and_a_plain_page_is_not(
+        self, _name: str, query: dict[str, str], throttled: bool, _rate_limit_enabled: MagicMock
+    ) -> None:
+        cache.clear()
+        self.addCleanup(cache.clear)
 
-        with patch.object(coverage_budget, "PROJECT_BUDGET", Budget(burst=2, per_hour=1)):
+        with patch.object(AEOPromptCoverageBurstRateThrottle, "rate", "2/minute"):
             statuses = [self.client.get(self.url, query).status_code for _ in range(3)]
 
-        assert statuses[-1] == (status.HTTP_429_TOO_MANY_REQUESTS if throttled else status.HTTP_200_OK)
         assert statuses[:2] == [status.HTTP_200_OK, status.HTTP_200_OK]
-
-    def test_one_reader_over_their_coverage_limit_leaves_the_project_budget_to_others(self) -> None:
-        self._fresh_coverage_buckets()
-        query = {"include_brand_coverage": "true"}
-        colleague = self._create_user("colleague@example.com")
-
-        with (
-            patch.object(coverage_budget, "READER_BUDGET", Budget(burst=2, per_hour=1)),
-            patch.object(coverage_budget, "PROJECT_BUDGET", Budget(burst=3, per_hour=1)),
-        ):
-            own = [self.client.get(self.url, query).status_code for _ in range(4)]
-            self.client.force_login(colleague)
-            theirs = self.client.get(self.url, query).status_code
-
-        assert own == [
-            status.HTTP_200_OK,
-            status.HTTP_200_OK,
-            status.HTTP_429_TOO_MANY_REQUESTS,
-            status.HTTP_429_TOO_MANY_REQUESTS,
-        ]
-        assert theirs == status.HTTP_200_OK
-
-    def test_a_coverage_read_with_a_refused_range_spends_no_budget(self) -> None:
-        self._fresh_coverage_buckets()
-        query = {"include_brand_coverage": "true"}
-
-        with patch.object(coverage_budget, "PROJECT_BUDGET", Budget(burst=1, per_hour=1)):
-            refused = [self.client.get(self.url, {**query, "date_from": "-200d"}).status_code for _ in range(2)]
-            allowed = self.client.get(self.url, query).status_code
-
-        assert refused == [status.HTTP_400_BAD_REQUEST, status.HTTP_400_BAD_REQUEST]
-        assert allowed == status.HTTP_200_OK
-
-    def test_coverage_reads_share_one_budget_across_a_project_and_its_child_environment(self) -> None:
-        self._fresh_coverage_buckets()
-        child = Team.objects.create(organization=self.organization, name="child env", parent_team=self.team)
-        query = {"include_brand_coverage": "true"}
-
-        with patch.object(coverage_budget, "PROJECT_BUDGET", Budget(burst=2, per_hour=1)):
-            statuses = [self.client.get(self.url, query).status_code for _ in range(2)]
-            statuses.append(self.client.get(f"/api/projects/{child.id}/aeo_prompts/", query).status_code)
-
-        assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
-
-    def test_concurrent_coverage_reads_cannot_both_take_the_last_token(self) -> None:
-        self._fresh_coverage_buckets()
-        with (
-            patch.object(coverage_budget, "PROJECT_BUDGET", Budget(burst=1, per_hour=1)),
-            admit_coverage_read(self.team.pk, self.user.pk),
-            pytest.raises(CoverageReadRefused) as refused,
-        ):
-            with admit_coverage_read(self.team.pk, self._create_user("other@example.com").pk):
-                pass
-
-        assert refused.value.retry_after > 0 and not refused.value.unavailable
-
-    def test_coverage_reads_past_the_in_flight_limit_wait_without_spending_the_budget(self) -> None:
-        self._fresh_coverage_buckets()
-        query = {"include_brand_coverage": "true"}
-
-        with (
-            patch.object(coverage_budget, "MAX_IN_FLIGHT", 1),
-            patch.object(coverage_budget, "PROJECT_BUDGET", Budget(burst=3, per_hour=1)),
-        ):
-            with admit_coverage_read(self.team.pk, self._create_user("other@example.com").pk):
-                refused = self.client.get(self.url, query)
-            after = [self.client.get(self.url, query).status_code for _ in range(2)]
-
-        assert (refused.status_code, refused.headers["Retry-After"]) == (status.HTTP_429_TOO_MANY_REQUESTS, "2")
-        # The held read spent one token and the refused read gave its token back, so two are left for these.
-        assert after == [status.HTTP_200_OK, status.HTTP_200_OK]
-
-    @parameterized.expand(
-        [
-            ("reader_bucket", "consume", 0),
-            ("project_bucket", "consume", 1),
-            ("in_flight_slots", "eval", None),
-        ]
-    )
-    def test_coverage_reads_are_refused_with_a_retry_when_redis_cannot_answer(
-        self, _name: str, target: str, failing_call: int | None
-    ) -> None:
-        self._fresh_coverage_buckets()
-        query = {"include_brand_coverage": "true"}
-        if target == "consume":
-            calls = iter(range(2))
-            real_consume = coverage_budget.consume
-            failure = patch.object(
-                coverage_budget,
-                "consume",
-                side_effect=lambda key, budget, **kwargs: (
-                    BucketUnavailable(error="down")
-                    if next(calls) == failing_call
-                    else real_consume(key, budget, **kwargs)
-                ),
-            )
-        else:
-            client = coverage_budget.get_client(
-                socket_timeout=coverage_budget.ADMISSION_REDIS_TIMEOUT_SECONDS,
-                socket_connect_timeout=coverage_budget.ADMISSION_REDIS_TIMEOUT_SECONDS,
-            )
-            failure = patch.object(client, "eval", side_effect=RedisError)
-
-        with failure, patch.object(coverage_budget, "refund", wraps=coverage_budget.refund) as refund:
-            refused = self.client.get(self.url, query)
-            plain = self.client.get(self.url).status_code
-
-        assert (refused.status_code, refused.headers["Retry-After"]) == (status.HTTP_503_SERVICE_UNAVAILABLE, "5")
-        assert plain == status.HTTP_200_OK
-        assert refund.call_count == 0
-
-    def test_one_reader_cannot_hold_every_coverage_slot(self) -> None:
-        self._fresh_coverage_buckets()
-        query = {"include_brand_coverage": "true"}
-        colleague = self._create_user("colleague@example.com")
-
-        with contextlib.ExitStack() as held:
-            for _ in range(coverage_budget.READER_MAX_IN_FLIGHT):
-                held.enter_context(admit_coverage_read(self.team.pk, self.user.pk))
-            own = self.client.get(self.url, query).status_code
-            self.client.force_login(colleague)
-            theirs = self.client.get(self.url, query).status_code
-
-        assert (own, theirs) == (status.HTTP_429_TOO_MANY_REQUESTS, status.HTTP_200_OK)
-
-    def test_every_statement_of_a_coverage_read_runs_capped(self) -> None:
-        self._fresh_coverage_buckets()
-        self._record_coverage_set()
-        query = {"coverage": "competitors_only", "include_brand_coverage": "true"}
-
-        with CaptureQueriesContext(connection) as captured:
-            response = self.client.get(self.url, query)
-
-        assert response.status_code == status.HTTP_200_OK
-        statements = [query["sql"] for query in captured.captured_queries]
-        cap = next(i for i, sql in enumerate(statements) if sql.startswith("SET LOCAL statement_timeout"))
-        assert not [sql for sql in statements[:cap] if "posthog_aeo" in sql]
-
-    def test_a_coverage_read_past_its_deadline_stops_before_its_slot_can_expire(self) -> None:
-        self._fresh_coverage_buckets()
-        self._record_coverage_set()
-        query = {"coverage": "competitors_only", "include_brand_coverage": "true"}
-
-        with patch.object(coverage_budget, "READ_DEADLINE_SECONDS", 0):
-            late = self.client.get(self.url, query)
-            plain = self.client.get(self.url).status_code
-
-        assert (late.status_code, late.headers["Retry-After"]) == (status.HTTP_503_SERVICE_UNAVAILABLE, "5")
-        assert plain == status.HTTP_200_OK
-        statement_seconds = prompt_coverage.COVERAGE_STATEMENT_TIMEOUT_MS / 1000
-        assert coverage_budget.READ_DEADLINE_SECONDS + statement_seconds < coverage_budget.IN_FLIGHT_TTL_SECONDS
+        assert statuses[2] == (status.HTTP_429_TOO_MANY_REQUESTS if throttled else status.HTTP_200_OK)
 
     @parameterized.expand([("matching", "_MATCHING_PROMPTS_SQL"), ("totals", "_PROMPT_TOTALS_SQL")])
     def test_coverage_reads_each_brand_row_once(self, _name: str, statement: str) -> None:

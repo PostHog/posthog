@@ -53,7 +53,6 @@ from products.aeo.backend import (
     auto_setup,
     brand_details,
     catalog,
-    coverage_budget,
     dashboard,
     engine_settings,
     gaps,
@@ -576,18 +575,6 @@ def _window(
     return resolve_window(
         date_from, date_to, timezone_name=timezone_name, now=timezone.now(), default_date_from=default_date_from
     )
-
-
-def admit_coverage_read(team_id: int, user_id: int) -> contextlib.AbstractContextManager[None]:
-    """Holds one prompt coverage read's place in the reader's and the project's limits while the block runs.
-    Raises CoverageReadRefused when the read can't start."""
-    return coverage_budget.admit_coverage_read(team_id, user_id)
-
-
-def validate_date_range(timezone_name: str, date_from: str | None, date_to: str | None) -> None:
-    """Raises InvalidDateRangeError for a range the reads would refuse, so a caller can reject it before spending
-    a request budget on it."""
-    _window(timezone_name, date_from, date_to)
 
 
 MAX_OVERVIEW_DOMAINS = 20

@@ -1091,6 +1091,19 @@ class AEOMoversSustainedRateThrottle(_TeamBucketRateThrottle):
     rate = "600/hour"
 
 
+# An AEO prompt list with coverage, a brand filter or brand coverage aggregates the window's checks and brand rows
+# per filter set, while a plain page reads one page of prompts. A filter change on the Prompts tab is one request, so
+# the coverage reads get the rankings' rates in a bucket of their own.
+class AEOPromptCoverageBurstRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_prompt_coverage_burst"
+    rate = "60/minute"
+
+
+class AEOPromptCoverageSustainedRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_prompt_coverage_sustained"
+    rate = "600/hour"
+
+
 # An AEO topic brand drill-down aggregates the window's checks and brand rows of one topic, and each distinct
 # topic and brand is a new cache entry. Opening a matrix cell is a click per request, so it gets the search
 # detail's rates in a bucket of its own.
