@@ -276,6 +276,7 @@ describe('MessagingOverviewScene', () => {
     let failuresLeft: number
     let integrationsFail: boolean
     let needsAttention: number
+    let selectionResponse: Promise<void> | null
 
     function open(url: string, flags: string[] = [FEATURE_FLAGS.EMAIL_MESSAGING_HOME]): void {
         featureFlagLogic.actions.setFeatureFlags(flags, Object.fromEntries(flags.map((flag) => [flag, true])))
@@ -327,6 +328,7 @@ describe('MessagingOverviewScene', () => {
         failuresLeft = 0
         integrationsFail = false
         needsAttention = 0
+        selectionResponse = null
         const held = new Promise<void>((resolve) => {
             releaseHeld = resolve
         })
@@ -338,6 +340,9 @@ describe('MessagingOverviewScene', () => {
                     if (params.date_from === '24h') {
                         await held
                         return [500, { detail: 'Server error' }]
+                    }
+                    if (selectionResponse && params.workflow_ids) {
+                        await selectionResponse
                     }
                     if (failuresLeft > 0) {
                         failuresLeft -= 1
@@ -362,7 +367,7 @@ describe('MessagingOverviewScene', () => {
                         params.workflow_ids?.split(',') ?? [],
                         'all',
                         0,
-                        200,
+                        options.length,
                         flagged
                     ).messages.sort(
                         (a, b) =>
@@ -660,11 +665,15 @@ describe('MessagingOverviewScene', () => {
 
         expect([
             rowNames().includes('Message 30'),
-            card().querySelector('[data-attr="messaging-overview-spotlight-top-volume"]'),
-        ]).toEqual([false, null])
+            card().querySelectorAll('a, button, [role="button"]').length,
+        ]).toEqual([false, 0])
     })
 
-    it('keeps a spotlight message from opening while a picker click settles', async () => {
+    it('keeps a spotlight message from opening until a picker selection loads', async () => {
+        let releaseSelection = (): void => {}
+        selectionResponse = new Promise<void>((resolve) => {
+            releaseSelection = resolve
+        })
         open('/messaging')
         await sentTotal('42')
         const openTop = (): HTMLElement => element('messaging-overview-spotlight-top-volume')
@@ -679,8 +688,12 @@ describe('MessagingOverviewScene', () => {
             jest.advanceTimersByTime(300)
         })
         jest.useRealTimers()
+        await waitFor(() => expect(requests.at(-1)?.workflow_ids).toEqual(FLOW_1))
+        const whileLoading = openTop().getAttribute('aria-disabled')
+        releaseSelection()
 
-        expect([beforeClick, whilePending]).toEqual(['false', 'true'])
+        await waitFor(() => expect(openTop().getAttribute('aria-disabled')).toEqual('false'))
+        expect([beforeClick, whilePending, whileLoading]).toEqual(['false', 'true', 'true'])
     })
 
     it('says the channels could not load instead of showing none', async () => {
