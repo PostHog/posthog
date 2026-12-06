@@ -232,9 +232,7 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None, *, client_ip:
     if user_id is not None and not user_is_active:
         raise PermissionDenied("The user who started this run is deactivated.")
     if user_id is not None and access_refused(
-        SecuritySubject(email=user_email, user_uuid=str(user_uuid), ip=client_ip),
-        SecuritySurface.APP,
-        call_site="notebook_run",
+        SecuritySubject(email=user_email, user_uuid=str(user_uuid)), SecuritySurface.APP, call_site="notebook_run"
     ):
         raise PermissionDenied("The user who started this run is blocked.")
     if user_id is not None and not _user_may_run_queries(team_id, user_id, notebook_id, notebook_created_by_id):
@@ -245,10 +243,18 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None, *, client_ip:
         and _user_blocked_by_domain_enforcement(user_id, organization_id)
     ):
         raise PermissionDenied("The user who started this run is outside this organization's verified domains.")
+    if client_ip is not None and access_refused(
+        SecuritySubject(ip=client_ip), SecuritySurface.APP, call_site="notebook_run"
+    ):
+        raise RunCallerBlocked("This address is blocked.")
     denied = set(snapshot or ())
     if key_id is not None:
         denied |= credential_denied_read_scopes(key_scopes)
     return frozenset(denied)
+
+
+class RunCallerBlocked(PermissionDenied):
+    """The request asking on the run's behalf is blocked, not the run: its own authorization still holds."""
 
 
 def _user_may_run_queries(team_id: int, user_id: int, notebook_id: UUID, notebook_created_by_id: int | None) -> bool:

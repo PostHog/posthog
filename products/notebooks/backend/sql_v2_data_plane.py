@@ -57,6 +57,7 @@ from products.notebooks.backend.sql_v2 import (
 )
 from products.notebooks.backend.sql_v2_direct import apply_page_bounds
 from products.notebooks.backend.sql_v2_runs import (
+    RunCallerBlocked,
     record_kernel_read_scopes,
     run_credential_denied_scopes,
     touch_run_progress,
@@ -113,27 +114,33 @@ def record_sandbox_heartbeat(token: str, client_ip: str | None = None) -> bool:
     if claims.run_id:
         try:
             run_credential_denied_scopes(claims.team_id, claims.run_id, client_ip=client_ip)
+        except RunCallerBlocked:
+            # A blocked caller replaying the token: ignore it, and leave the run alone.
+            return True
         except PermissionDenied:
-            # Stop the cell rather than ignore the heartbeat: the watchdog would free the run's slots while the
-            # cell still executes. The slots go once the stopped cell's callback lands or its heartbeats end.
-            _interrupt_refused_run(claims)
+            # Stop the cell rather than ignore the heartbeat, or the watchdog frees the run's slots while the
+            # cell still executes. When the stop can't be delivered, the watchdog is the only stop left.
+            if not _interrupt_refused_run(claims.team_id, claims.run_id):
+                return True
         touch_run_progress(claims.team_id, claims.notebook_short_id, claims.run_id)
     return True
 
 
-def _interrupt_refused_run(claims: DataPlaneClaims) -> None:
+def _interrupt_refused_run(team_id: int, run_id: str) -> bool:
+    """Ask the kernel to stop a refused run; return whether the kernel took the interrupt."""
     run = (
-        NotebookNodeRun.objects.for_team(claims.team_id)
-        .filter(id=claims.run_id, status=NotebookNodeRun.Status.RUNNING)
+        NotebookNodeRun.objects.for_team(team_id)
+        .filter(id=run_id, status=NotebookNodeRun.Status.RUNNING)
         .select_related("notebook", "user")
         .first()
     )
     if run is None or run.node_type == NotebookNodeRun.NodeType.HOGQL:
-        return
+        return False
     try:
-        interrupt_sql_v2_run(run.notebook, run.user, run)
+        return interrupt_sql_v2_run(run.notebook, run.user, run)
     except SQLV2KernelNotRunning:
-        logger.warning("notebook_refused_run_interrupt_unreachable", run_id=claims.run_id, team_id=claims.team_id)
+        logger.warning("notebook_refused_run_interrupt_unreachable", run_id=run_id, team_id=team_id)
+        return False
 
 
 def _verify_request_token(request: HttpRequest) -> DataPlaneClaims | JsonResponse:

@@ -533,6 +533,8 @@ def interrupt_sql_v2_run(notebook: Notebook, user: User | None, run: NotebookNod
             json={"run_id": str(run.id)},
             headers=_sandbox_auth_headers(runtime.server_connect_token, command_token),
             timeout=_INTERRUPT_POST_TIMEOUT_SECONDS,
+            # The sandbox answers this, so a redirect would let it aim the backend at another host.
+            allow_redirects=False,
         )
     except requests.RequestException as exc:
         raise SQLV2KernelNotRunning() from exc
