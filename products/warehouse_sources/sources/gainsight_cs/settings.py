@@ -23,9 +23,18 @@ TASK_PAGE_SIZE = 1000
 GOAL_PAGE_SIZE = 100
 
 # The Fetch Goals API rejects the whole call when the select names a field it doesn't know, so only
-# fields its own docs select are named. It returns its standard fields (description, due date, goal
-# type) whatever the select holds.
-GOAL_SELECT = ("Gsid", "Name", "CompanyId", "RelationshipId", "OpportunityId", "StatusId")
+# fields that its docs select or return are named.
+GOAL_SELECT = (
+    "Gsid",
+    "Name",
+    "Description",
+    "DueDate",
+    "CompanyId",
+    "RelationshipId",
+    "OpportunityId",
+    "StatusId",
+    "GoalTypeId",
+)
 
 # CTA_TYPE is documented to return its dependent picklists as well, so a value can arrive twice and
 # rows are deduped on category and gsid.
@@ -132,6 +141,10 @@ DEDICATED_ROUTE_PRIMARY_KEYS: dict[str, list[str]] = {
 }
 
 ENDPOINTS = (*GAINSIGHT_CS_OBJECTS.keys(), *DEDICATED_ROUTE_PRIMARY_KEYS.keys())
+
+# Customer Goals is a separately licensed module, and discovery only probes the company object, so
+# the table starts unselected rather than failing for tenants without it.
+SHOULD_SYNC_DEFAULT: dict[str, bool] = {CUSTOMER_GOAL: False}
 
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     **{name: list(config.incremental_fields) for name, config in GAINSIGHT_CS_OBJECTS.items()},

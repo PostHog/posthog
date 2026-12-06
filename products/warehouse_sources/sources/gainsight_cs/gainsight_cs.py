@@ -302,15 +302,19 @@ def _goal_rows(records: list[Any]) -> list[dict[str, Any]]:
 
     The linked CTAs and Success Plans arrive beside ``dataList`` and are kept as JSON columns.
     """
-    return [
-        {
-            **record["dataList"],
-            "associatedCTAs": record.get("associatedCTAs"),
-            "associatedSPs": record.get("associatedSPs"),
-        }
-        for record in records
-        if isinstance(record, dict) and isinstance(record.get("dataList"), dict)
-    ]
+    rows = []
+    for record in records:
+        # A record that can't be read fails the page: skipping it would finish the refresh without it.
+        if not isinstance(record, dict) or not isinstance(record.get("dataList"), dict):
+            raise ValueError(f"Gainsight returned an unexpected record shape for '{CUSTOMER_GOAL}'.")
+        rows.append(
+            {
+                **record["dataList"],
+                "associated_ctas": record.get("associatedCTAs"),
+                "associated_success_plans": record.get("associatedSPs"),
+            }
+        )
+    return rows
 
 
 def _goal_fetch_body(page_number: int, page_size: int) -> dict[str, Any]:
@@ -573,19 +577,16 @@ def gainsight_cs_customer_goal_source(
         for _ in range(MAX_PAGES_PER_ATTEMPT):
             page_number = offset // GOAL_PAGE_SIZE + 1
             body = _goal_fetch_body(page_number, GOAL_PAGE_SIZE)
-            records = _goal_records(_post_json(session, url, access_key, body))
-            rows = _goal_rows(records)
-            if len(records) < GOAL_PAGE_SIZE:
-                if rows:
-                    yield rows
-                return
+            rows = _goal_rows(_goal_records(_post_json(session, url, access_key, body)))
 
-            offset += GOAL_PAGE_SIZE
+            # The next page is staged before every yield, the short last page too, so a retry after a
+            # failed final write asks for the empty page past the end instead of rereading this one.
+            offset = page_number * GOAL_PAGE_SIZE
             resumable_source_manager.save_state(GainsightCsResumeConfig(offset=offset))
             if rows:
                 yield rows
-            else:
-                resumable_source_manager.safe_point()
+            if len(rows) < GOAL_PAGE_SIZE:
+                return
 
         resumable_source_manager.safe_point()
         raise GainsightCsPageBudgetExhaustedError(

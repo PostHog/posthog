@@ -24,6 +24,7 @@ from products.warehouse_sources.sources.gainsight_cs.settings import (
     GAINSIGHT_CS_OBJECTS,
     GSID,
     INCREMENTAL_FIELDS,
+    SHOULD_SYNC_DEFAULT,
 )
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
@@ -90,7 +91,9 @@ class GainsightCsSource(ResumableSource[GainsightCsSourceConfig, GainsightCsResu
         api_version: str | None = None,
     ) -> list[SourceSchema]:
         custom_objects = parse_custom_objects(config.custom_objects)
-        return build_endpoint_schemas((*ENDPOINTS, *custom_objects), INCREMENTAL_FIELDS, names)
+        return build_endpoint_schemas(
+            (*ENDPOINTS, *custom_objects), INCREMENTAL_FIELDS, names, should_sync_default=SHOULD_SYNC_DEFAULT
+        )
 
     def validate_credentials(
         self,
