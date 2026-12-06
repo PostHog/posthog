@@ -28,6 +28,7 @@ from django.db.models import Exists, OuterRef, Q, QuerySet
 
 from posthoganalytics.client import Client
 
+from posthog.egress.limiter.policies import Priority
 from posthog.exceptions_capture import capture_exception
 from posthog.ph_client import get_client
 
@@ -93,7 +94,7 @@ class Command(BaseCommand):
             qs = qs.filter(id__gt=after_id)
         records = list(qs[:limit])
 
-        provider = HarmonicEnrichmentProvider()
+        provider = HarmonicEnrichmentProvider(priority=Priority.BATCH)
         # Never constructed in --dry-run: nothing is written, so nothing should touch the network.
         pha_client: Optional[Client] = None if dry_run else get_client()
 
