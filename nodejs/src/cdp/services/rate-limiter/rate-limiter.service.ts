@@ -312,7 +312,6 @@ export class RateLimiterService {
         return { granted: granted >= req.requested, retryAfterMs, reserved }
     }
 
-    /** Never waits: a shortfall stays as debt that later claims wait out. False when Valkey failed. */
     public async chargeWithDebt(req: ClaimRequest): Promise<boolean> {
         return (await this.evalClaim(req, 0, 'debt')).granted >= req.requested
     }

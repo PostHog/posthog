@@ -65,6 +65,7 @@ import { createTestTeamFixture } from '~/tests/helpers/sql'
 import { INVALID_TEAM_ID_KEYS } from '~/tests/helpers/team'
 
 import { Hub, Team } from '../../../types'
+import { SesBucket } from '../job-queue/job-queue-rate-limited-postgres-v2'
 import { RecipientsManagerService } from '../managers/recipients-manager.service'
 import { TeamWorkflowsConfigService } from '../managers/team-workflows-config.service'
 import { HogFunctionMonitoringService } from '../monitoring/hog-function-monitoring.service'
@@ -77,7 +78,6 @@ import { EmailSuppressionService, emailSuppressionConfigFromEnv } from './email-
 import {
     EmailService,
     EmailServiceConfig,
-    SesCopyBucket,
     formatMailbox,
     parseAddressList,
     parseTierCaps,
@@ -259,7 +259,7 @@ describe('EmailService', () => {
         limiters: {
             workflowEmailRateLimiter?: RateLimiterService
             teamEmailRateLimiter?: RateLimiterService
-            sesCopyBucket?: SesCopyBucket
+            sesCopyBucket?: SesBucket
         } = {},
         collaborators: {
             attachmentStore?: AttachmentStore
@@ -318,7 +318,7 @@ describe('EmailService', () => {
             ),
     })
     let limiterRedis: RedisV2 | undefined
-    const createRateLimiter = (name: string): RateLimiterService => {
+    const limiterValkey = (): RedisV2 => {
         limiterRedis ??= createRedisV2PoolFromConfig({
             connection: hub.CDP_REDIS_HOST
                 ? {
@@ -329,8 +329,10 @@ describe('EmailService', () => {
             poolMinSize: hub.REDIS_POOL_MIN_SIZE,
             poolMaxSize: hub.REDIS_POOL_MAX_SIZE,
         })
-        return new RateLimiterService(onTestClock(limiterRedis), { name })
+        return limiterRedis
     }
+    const createRateLimiter = (name: string): RateLimiterService =>
+        new RateLimiterService(onTestClock(limiterValkey()), { name })
     const unreachableValkey: RedisV2 = {
         useClient: () => Promise.reject(new Error('connect ECONNREFUSED')),
         usePipeline: () => Promise.reject(new Error('connect ECONNREFUSED')),
@@ -1759,11 +1761,11 @@ describe('EmailService', () => {
         })
 
         describe('global SES bucket', () => {
-            let bucket: SesCopyBucket
+            let bucket: SesBucket
 
             beforeEach(() => {
                 bucket = {
-                    limiter: createRateLimiter('ses-copies-test'),
+                    limiter: new RateLimiterService(limiterValkey(), { name: 'ses-copies-test' }),
                     key: `@posthog-test/ses/global/${randomUUID()}`,
                     capacity: 10,
                     refillPerSecond: 0,
@@ -1775,10 +1777,11 @@ describe('EmailService', () => {
 
             it.each([
                 {
-                    name: 'charges each cc and bcc copy past the first recipient',
+                    name: 'charges each cc and bcc copy',
                     cc: 'a@example.com, b@example.com',
                     bcc: 'c@example.com',
                     isTest: false,
+                    delivered: { cc: ['a@example.com', 'b@example.com'], bcc: ['c@example.com'] },
                     left: 7,
                 },
                 {
@@ -1786,6 +1789,7 @@ describe('EmailService', () => {
                     cc: undefined,
                     bcc: undefined,
                     isTest: false,
+                    delivered: { cc: undefined, bcc: undefined },
                     left: 10,
                 },
                 {
@@ -1793,6 +1797,7 @@ describe('EmailService', () => {
                     cc: 'bounced@example.com, a@example.com',
                     bcc: undefined,
                     isTest: false,
+                    delivered: { cc: ['a@example.com'], bcc: undefined },
                     left: 9,
                 },
                 {
@@ -1800,9 +1805,10 @@ describe('EmailService', () => {
                     cc: 'a@example.com',
                     bcc: 'b@example.com',
                     isTest: true,
+                    delivered: { cc: ['a@example.com'], bcc: ['b@example.com'] },
                     left: 10,
                 },
-            ])('$name', async ({ cc, bcc, isTest, left }) => {
+            ])('$name', async ({ cc, bcc, isTest, delivered, left }) => {
                 await new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv()).recordHardBounces(
                     team.id,
                     ['bounced@example.com']
@@ -1812,10 +1818,28 @@ describe('EmailService', () => {
                 const result = await createService({}, { sesCopyBucket: bucket }).executeSendEmail(invocation, isTest)
 
                 expect(result.error).toBeUndefined()
+                expect(ses.sent.map((message) => ({ cc: message.cc, bcc: message.bcc }))).toEqual([delivered])
                 expect(await tokensLeft()).toBe(left)
             })
 
-            it('sends at once when the bucket holds fewer tokens than the copies, and leaves it in debt', async () => {
+            it.each<[string, FakeSesFault, number]>([
+                ['SES refuses the send', { status: 400, type: 'MessageRejected', message: 'Rejected' }, 10],
+                ['SES throttles the send', { status: 429, type: 'ThrottlingException', message: 'Rate exceeded' }, 10],
+                ['the connection drops after SES accepted the send', 'accept-then-drop-connection', 8],
+            ])('charges the copies only when SES may have sent them: %s', async (_name, fault, left) => {
+                ses.failWith(fault)
+                invocation.queueParameters = createEmailParams({
+                    from: { integrationId: 1 },
+                    cc: 'a@example.com',
+                    bcc: 'b@example.com',
+                })
+
+                await createService({}, { sesCopyBucket: bucket }).executeSendEmail(invocation)
+
+                expect(await tokensLeft()).toBe(left)
+            })
+
+            it('sends at once from an empty bucket and leaves the copies as debt that a capacity raise only repays', async () => {
                 await tokensLeft()
                 invocation.queueParameters = createEmailParams({
                     from: { integrationId: 1 },
@@ -1827,8 +1851,6 @@ describe('EmailService', () => {
 
                 expect(result.finished).toBe(true)
                 expect(deliveredTo(ses, 'test@example.com')).toHaveLength(1)
-                // A claim under a higher capacity adds the raise to the pool, so two more tokens
-                // only pay the two copies back, where an empty bucket would grant both.
                 expect(await tokensLeft(12)).toBe(0)
             })
 
@@ -1841,14 +1863,20 @@ describe('EmailService', () => {
                 expect(await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'shadow' })).toBe(before + 1)
             })
 
-            it('sends without the charge when Valkey is down', async () => {
+            it('sends and counts an error when Valkey refuses connections', async () => {
+                const before = await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'error' })
+                const refusingValkey = createRedisV2PoolFromConfig({
+                    connection: { url: '127.0.0.1', options: { port: 1 }, exitOnRepeatedErrors: false },
+                    poolMinSize: 0,
+                    poolMaxSize: 1,
+                })
                 invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc: 'a@example.com' })
                 const sender = createService(
                     {},
                     {
                         sesCopyBucket: {
                             ...bucket,
-                            limiter: new RateLimiterService(unreachableValkey, { name: 'unreachable' }),
+                            limiter: new RateLimiterService(refusingValkey, { name: 'refusing', claimDeadlineMs: 200 }),
                         },
                     }
                 )
@@ -1857,6 +1885,7 @@ describe('EmailService', () => {
 
                 expect(result.error).toBeUndefined()
                 expect(deliveredTo(ses, 'test@example.com')).toHaveLength(1)
+                expect(await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'error' })).toBe(before + 1)
             })
         })
 

@@ -39,7 +39,7 @@ import { HogFlowFunctionsService } from './services/hogflows/hogflow-functions.s
 import { HogFlowInvocationRunner } from './services/hogflows/hogflow-invocation-runner.service'
 import { HogFlowManagerService } from './services/hogflows/hogflow-manager.service'
 import { InvocationResultsService } from './services/invocation-results.service'
-import { SES_GLOBAL_BUCKET_KEY } from './services/job-queue/job-queue-rate-limited-postgres-v2'
+import { sesGlobalBucket } from './services/job-queue/job-queue-rate-limited-postgres-v2'
 import { HogFunctionManagerService } from './services/managers/hog-function-manager.service'
 import { HogFunctionTemplateManagerService } from './services/managers/hog-function-template-manager.service'
 import { IntegrationManagerService } from './services/managers/integration-manager.service'
@@ -581,18 +581,15 @@ export function createCdpCoreServices(
     const teamEmailRateLimiter = deps.emailValidationValkey
         ? new RateLimiterService(deps.emailValidationValkey, { name: 'team-email' })
         : null
-    // The deadline keeps a stalled Valkey from holding an email that is about to go to SES.
     const sesCopyBucket =
         config.CDP_SES_RATE_LIMIT_CHARGE_COPIES && deps.emailValidationValkey
-            ? {
-                  limiter: new RateLimiterService(deps.emailValidationValkey, {
+            ? sesGlobalBucket(
+                  config,
+                  new RateLimiterService(deps.emailValidationValkey, {
                       name: 'ses-copies',
                       claimDeadlineMs: CLAIM_DEADLINE_MS,
-                  }),
-                  key: SES_GLOBAL_BUCKET_KEY,
-                  capacity: config.CDP_SES_RATE_LIMIT_CAPACITY,
-                  refillPerSecond: config.CDP_SES_RATE_LIMIT_REFILL_PER_SECOND,
-              }
+                  })
+              )
             : null
     const attachmentStore = buildAttachmentStore(config)
     const emailService = new EmailService(

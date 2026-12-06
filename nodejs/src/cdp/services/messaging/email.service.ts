@@ -21,7 +21,7 @@ import { logger } from '~/common/utils/logger'
 import type { ValueMatcher } from '~/types'
 
 import { TRANSACTIONAL_EMAIL_EVENT, isClickTrackingEnabled, isSensitiveMessage } from '../hogflows/hogflow-sensitivity'
-import type { RateLimitedQueueOptions } from '../job-queue/job-queue-rate-limited-postgres-v2'
+import type { SesBucket } from '../job-queue/job-queue-rate-limited-postgres-v2'
 import { IntegrationManagerService } from '../managers/integration-manager.service'
 import { RecipientManagerRecipient, RecipientsManagerService } from '../managers/recipients-manager.service'
 import { TeamWorkflowsConfigService } from '../managers/team-workflows-config.service'
@@ -387,14 +387,9 @@ const workflowEmailPausedTotal = new Counter({
 
 const sesCopyTokensTotal = new Counter({
     name: 'cdp_email_ses_copy_tokens_total',
-    help: 'Global SES bucket tokens owed by the cc and bcc copies of real sends, on top of the one token the dequeue took for each email. outcome is charged when the bucket took them as debt, shadow when charging is off, and error when Valkey failed and the send went out without the charge.',
+    help: 'Global SES bucket tokens owed by the cc and bcc copies of real sends that SES accepted or may have sent, on top of the one token the dequeue took for each email. outcome is charged when the bucket took them as debt, which slows the next dequeues, shadow when charging is off, and error when Valkey failed and the copies went uncharged.',
     labelNames: ['outcome'],
 })
-
-// SES rejects a send to more addresses than this, so charging more copies would never match a real send.
-const SES_MAX_RECIPIENTS_PER_SEND = 50
-
-export type SesCopyBucket = Pick<RateLimitedQueueOptions, 'limiter' | 'key' | 'capacity' | 'refillPerSecond'>
 
 function pickTokenBucketRetryDelayMs(refillPerSecond: number): number {
     // Wake around when the next token accrues. The 1x-2x jitter spreads a queued backlog's
@@ -802,7 +797,7 @@ export class EmailService {
         private workflowEmailRateLimiter: RateLimiterService | null = null,
         private teamEmailRateLimiter: RateLimiterService | null = null,
         private attachmentStore: AttachmentStore | null = null,
-        private sesCopyBucket: SesCopyBucket | null = null
+        private sesCopyBucket: SesBucket | null = null
     ) {
         this.sesTransport = this.sesConfig.sesRegion
             ? new SesTransport({
@@ -1056,23 +1051,17 @@ export class EmailService {
         return true
     }
 
-    // The dequeue took one global SES token per email, but SES counts every to, cc and bcc address
-    // against the account's send rate. The copies are charged as debt rather than claimed: while a
-    // backlog drains, the dequeue takes each token as it refills, so a claim for many copies at once
-    // could wait as long as the backlog lasts. The debt slows the next dequeues instead. A Valkey
-    // failure lets the send go out uncharged, as the email already passed the dequeue's gate.
     private async chargeSesCopies(copies: number): Promise<void> {
-        const charge = Math.min(copies, SES_MAX_RECIPIENTS_PER_SEND - 1)
-        if (charge <= 0) {
+        if (copies <= 0) {
             return
         }
         if (!this.sesCopyBucket) {
-            sesCopyTokensTotal.inc({ outcome: 'shadow' }, charge)
+            sesCopyTokensTotal.inc({ outcome: 'shadow' }, copies)
             return
         }
         const { limiter, key, capacity, refillPerSecond } = this.sesCopyBucket
-        const charged = await limiter.chargeWithDebt({ key, requested: charge, capacity, refillPerSecond })
-        sesCopyTokensTotal.inc({ outcome: charged ? 'charged' : 'error' }, charge)
+        const charged = await limiter.chargeWithDebt({ key, requested: copies, capacity, refillPerSecond })
+        sesCopyTokensTotal.inc({ outcome: charged ? 'charged' : 'error' }, copies)
     }
 
     private parkOnTeamSendingLimit(
@@ -1937,11 +1926,11 @@ export class EmailService {
                   email: sendEmailParams,
                   mode: this.sesOneAttemptTeams(result.invocation.teamId) ? 'one_attempt' : 'pooled',
               }
-        if (!isTest) {
-            const { ToAddresses = [], CcAddresses = [], BccAddresses = [] } = sendEmailParams.Destination ?? {}
-            await this.chargeSesCopies(ToAddresses.length + CcAddresses.length + BccAddresses.length - 1)
-        }
         const outcome = await this.sesTransport.send(send)
+        if (!isTest && (outcome.kind === 'accepted' || outcome.kind === 'unknown')) {
+            const { CcAddresses = [], BccAddresses = [] } = sendEmailParams.Destination ?? {}
+            await this.chargeSesCopies(CcAddresses.length + BccAddresses.length)
+        }
         const messageId = messageIdOrSendError(outcome, from.email)
         if (queueWait) {
             emailAcceptToSesMs
