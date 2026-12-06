@@ -7,26 +7,41 @@ every region. It shares no step with the usage scan.
 import asyncio
 import dataclasses
 from collections.abc import Callable, Iterable, Mapping
+from datetime import timedelta
 
+from django.conf import settings
 from django.db import connection, transaction
 
 import structlog
+import posthoganalytics
 from pydantic import TypeAdapter
+from temporalio.common import RetryPolicy
+from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from posthog.dataclasses import frozen
 from posthog.llm.gateway_client import build_async_anthropic_client, team_distinct_id
-from posthog.models import Team
+from posthog.models import Team, User
 from posthog.models.scoping.manager import resolve_effective_team_id
+from posthog.redis import get_client
 from posthog.sync import database_sync_to_async
+from posthog.temporal.common.client import sync_connect
 
-from ..facade.contracts import ProposedMetric, UncoveredGroup
+from ..facade.contracts import ListedSuggestion, ProposedMetric, UncoveredGroup
+from ..facade.enums import PROPOSED_METRICS_UI_FLAG_KEY
 from ..models import MetricSuggestion
 from .agent_query_log import fetch_agent_runs, scout_client_names
 from .metric_fingerprint import CatalogIndex
-from .proposed_metrics_gate import team_may_compute
+from .proposed_metrics_gate import project_is_eligible, team_may_compute
 from .query_format import readable_sql
 from .usage_proposed_metrics import environment_team_ids, proposal_rank
-from .usage_snapshots import UsageWindow
+from .usage_snapshots import (
+    STORED_SAMPLE_SQL_CHARS,
+    ShownCharts,
+    UsageReader,
+    UsageWindow,
+    shown_charts,
+    sql_reads_denied_table,
+)
 from .usage_uncovered import (
     DRAFT_MODEL,
     MeasureFolder,
@@ -40,7 +55,69 @@ from .usage_uncovered import (
 
 logger = structlog.get_logger(__name__)
 
+# The limit of one attempt of the team step. Sized to the page cap of human query shapes, which the step parses one
+# by one, plus the drafts. The project's run reservation lasts this long, so it outlives the attempt that holds it.
+TEAM_RUN_TIMEOUT = timedelta(hours=2)
+# Each run folds the project's query log and can spend model calls.
+MANUAL_RUN_COOLDOWN = timedelta(hours=1)
+
 _PROPOSAL_ADAPTER = TypeAdapter(ProposedMetric)
+
+# Takes the reservation, renews it for its own holder, or takes it over from an earlier attempt of the same step. A
+# retry after a heartbeat timeout can start while the earlier attempt still runs, so each attempt holds its own value,
+# and the earlier attempt can then neither renew nor release the reservation of the retry.
+_RESERVE_RUN_SCRIPT = """
+local current = redis.call("get", KEYS[1])
+if not current or current == ARGV[1] then
+    redis.call("set", KEYS[1], ARGV[1], "EX", ARGV[2])
+    return 1
+end
+local step, attempt = string.match(current, "^(.*)#(%d+)$")
+if step == ARGV[3] and tonumber(attempt) < tonumber(ARGV[4]) then
+    redis.call("set", KEYS[1], ARGV[1], "EX", ARGV[2])
+    return 1
+end
+return 0
+"""
+# Only the holder releases, so a run that outlived its reservation cannot free the reservation of a later run.
+_RELEASE_RUN_SCRIPT = """
+if redis.call("get", KEYS[1]) == ARGV[1] then
+    return redis.call("del", KEYS[1])
+end
+return 0
+"""
+
+
+class ProjectNotEligible(Exception):
+    """The project's organization is not on the compute list, or has not approved AI data processing."""
+
+
+class ProposedMetricsRunInFlight(Exception):
+    """A run for this project has not finished yet."""
+
+
+class ProposedMetricsCooldown(Exception):
+    """A manual run for this project started less than ``MANUAL_RUN_COOLDOWN`` ago."""
+
+
+@frozen
+class RunHolder:
+    """One attempt of one team step. A retry of the step keeps ``step`` and gets a higher ``attempt``."""
+
+    step: str
+    attempt: int
+
+    @property
+    def value(self) -> str:
+        return f"{self.step}#{self.attempt}"
+
+
+@frozen
+class MeasureSample:
+    """What a read checks of one measure of a proposal: an example query and the drafted definition."""
+
+    sample_sql: str
+    draft_definition: str
 
 
 class DraftsUnavailable(Exception):
@@ -80,12 +157,22 @@ def stored_drafts(team_id: int, digests: Iterable[str]) -> dict[str, ProposalDra
 
 
 def store_suggestions(
-    team_id: int, drafted: Mapping[str, ProposalDraft | None], proposals: list[ProposedMetric]
+    team_id: int,
+    drafted: Mapping[str, ProposalDraft | None],
+    proposals: list[ProposedMetric],
+    sample_sql: Mapping[str, str],
 ) -> None:
     """Store the new drafts and replace the team's list with ``proposals`` in one transaction.
 
     A reader sees the whole old list or the whole new list. A row from an earlier run keeps its draft for reuse.
+    ``sample_sql`` holds an example query of each measure. Each measure of a proposal stores it, because a read of
+    the list checks it against the reader's table access.
     """
+    samples = {
+        digest: sample_sql.get(digest, "")[:STORED_SAMPLE_SQL_CHARS]
+        for proposal in proposals
+        for digest in proposal.fingerprint_digests
+    }
     canonical_team_id = resolve_effective_team_id(team_id)
     rows = MetricSuggestion.objects.for_team(canonical_team_id, canonical=True)
     new_rows = [
@@ -118,18 +205,94 @@ def store_suggestions(
         rows.filter(proposal__isnull=False).update(proposal=None)
         # The first measure of a proposal ranks highest of its measures, so its row holds the proposal.
         leads = {proposal.fingerprint_digests[0]: proposal for proposal in proposals}
-        lead_rows = list(rows.filter(fingerprint_digest__in=list(leads)))
-        for row in lead_rows:
-            row.proposal = _PROPOSAL_ADAPTER.dump_python(leads[row.fingerprint_digest], mode="json")
-        rows.bulk_update(lead_rows, ["proposal"])
+        changed = list(rows.filter(fingerprint_digest__in=list(samples)))
+        for row in changed:
+            if lead := leads.get(row.fingerprint_digest):
+                row.proposal = _PROPOSAL_ADAPTER.dump_python(lead, mode="json")
+            row.sample_sql = samples[row.fingerprint_digest]
+        rows.bulk_update(changed, ["proposal", "sample_sql"])
 
 
-def suggested_metrics(team_id: int) -> list[ProposedMetric]:
+def suggested_metrics(team_id: int) -> list[ListedSuggestion]:
     """The team's suggestions from the latest run, in list order, before any filter for the reader's access."""
-    payloads = (
-        MetricSuggestion.objects.for_team(team_id).filter(proposal__isnull=False).values_list("proposal", flat=True)
+    rows = MetricSuggestion.objects.for_team(team_id).filter(proposal__isnull=False)
+    suggestions = [
+        ListedSuggestion(id=row_id, proposal=_PROPOSAL_ADAPTER.validate_python(payload))
+        for row_id, payload in rows.values_list("id", "proposal")
+    ]
+    return sorted(suggestions, key=lambda suggestion: proposal_rank(suggestion.proposal))
+
+
+def proposed_metrics_enabled(user: User, team: Team) -> bool:
+    """The UI gate: whether this person sees the list. The compute gate decides which projects get a run."""
+    return bool(
+        posthoganalytics.feature_enabled(
+            PROPOSED_METRICS_UI_FLAG_KEY,
+            str(user.distinct_id),
+            groups={"organization": str(team.organization_id), "project": str(team.uuid)},
+            send_feature_flag_events=False,
+        )
     )
-    return sorted((_PROPOSAL_ADAPTER.validate_python(payload) for payload in payloads), key=proposal_rank)
+
+
+def _measure_readable(measure: MeasureSample, denied_tables: frozenset[str]) -> bool:
+    # The run may have cut a sample query of this length, and the cut part can name any table.
+    if len(measure.sample_sql) >= STORED_SAMPLE_SQL_CHARS:
+        return False
+    if sql_reads_denied_table(measure.sample_sql, denied_tables):
+        return False
+    return not measure.draft_definition or not sql_reads_denied_table(measure.draft_definition, denied_tables)
+
+
+def _proposal_readable(
+    proposal: ProposedMetric, measures: Mapping[str, MeasureSample], denied_tables: frozenset[str]
+) -> bool:
+    """A drafted definition need not name the tables its measures read, so a hidden measure hides its proposal.
+
+    For a reader with denied tables the check fails closed: a proposal shows only when it lists measures, each
+    measure is stored, and the reader may see each of them.
+    """
+    if not denied_tables:
+        return True
+    digests = proposal.fingerprint_digests
+    return (
+        bool(digests)
+        and all(digest in measures and _measure_readable(measures[digest], denied_tables) for digest in digests)
+        and (not proposal.definition or not sql_reads_denied_table(proposal.definition, denied_tables))
+    )
+
+
+def metric_suggestions_for_reader(team_id: int, reader: Callable[[], UsageReader]) -> list[ListedSuggestion]:
+    """The team's suggestions without the proposals and the charts that the reader may not see.
+
+    ``reader`` builds the reader's access, which needs the team's HogQL database, so a team with no suggestions skips it.
+    """
+    suggestions = suggested_metrics(team_id)
+    if not suggestions:
+        return []
+    access = reader()
+    digests = {digest for suggestion in suggestions for digest in suggestion.proposal.fingerprint_digests}
+    measures = {
+        digest: MeasureSample(sample_sql=sql, draft_definition=definition)
+        for digest, sql, definition in MetricSuggestion.objects.for_team(team_id)
+        .filter(fingerprint_digest__in=digests)
+        .values_list("fingerprint_digest", "sample_sql", "definition")
+    }
+    kept = [
+        suggestion
+        for suggestion in suggestions
+        if _proposal_readable(suggestion.proposal, measures, access.denied_tables)
+    ]
+    charts = shown_charts(
+        [ShownCharts(charts=item.proposal.charts, other_charts=item.proposal.other_charts) for item in kept], access
+    )
+    return [
+        dataclasses.replace(
+            item,
+            proposal=dataclasses.replace(item.proposal, charts=shown.charts, other_charts=shown.other_charts),
+        )
+        for item, shown in zip(kept, charts, strict=True)
+    ]
 
 
 def _fold_query_log_agents(
@@ -156,7 +319,7 @@ def _readable(drafts: Mapping[str, ProposalDraft | None]) -> dict[str, ProposalD
     }
 
 
-async def suggest_metrics_for_team(
+async def _suggest_metrics_for_team(
     *, team_id: int, window: UsageWindow, heartbeat: Callable[[], None]
 ) -> SuggestionRun:
     """Fold the window's human and agent SQL into measures, draft the top uncovered measures that have no
@@ -222,7 +385,115 @@ async def suggest_metrics_for_team(
     if not await database_sync_to_async(team_may_compute, thread_sensitive=False)(team_id):
         logger.info("data_catalog_proposed_metrics_team_skipped_before_write", team_id=team_id)
         return SuggestionRun(skipped=True)
-    await database_sync_to_async(store_suggestions, thread_sensitive=False)(team_id, new_drafts, proposals)
+    await database_sync_to_async(store_suggestions, thread_sensitive=False)(
+        team_id, new_drafts, proposals, {group.fingerprint_digest: group.sample_sql for group in candidates}
+    )
     return SuggestionRun(
         skipped=False, drafted=len(new_drafts), proposals=len(proposals), draft_failures=drafted.failed
+    )
+
+
+def _manual_run_cooldown_key(canonical_team_id: int) -> str:
+    return f"data-catalog-proposed-metrics-manual-run:{canonical_team_id}"
+
+
+def _run_reservation_key(canonical_team_id: int) -> str:
+    return f"data-catalog-proposed-metrics-run:{canonical_team_id}"
+
+
+def _reserve_run(canonical_team_id: int, holder: RunHolder) -> bool:
+    return bool(
+        get_client().eval(
+            _RESERVE_RUN_SCRIPT,
+            1,
+            _run_reservation_key(canonical_team_id),
+            holder.value,
+            int(TEAM_RUN_TIMEOUT.total_seconds()),
+            holder.step,
+            holder.attempt,
+        )
+    )
+
+
+def _release_run(canonical_team_id: int, holder: RunHolder) -> None:
+    try:
+        get_client().eval(_RELEASE_RUN_SCRIPT, 1, _run_reservation_key(canonical_team_id), holder.value)
+    except Exception:
+        # The reservation expires on its own, so a failed release only delays the next run of the project.
+        logger.warning("data_catalog_proposed_metrics_release_failed", team_id=canonical_team_id, exc_info=True)
+
+
+async def suggest_metrics_for_team(
+    *, team_id: int, window: UsageWindow, heartbeat: Callable[[], None], holder: RunHolder
+) -> SuggestionRun:
+    """Run the team's step while it holds the project's run reservation. Skip the team when another run holds it.
+
+    The weekly run and a manual run both pass here, and two runs for one project would repeat the same model calls.
+    ``holder`` names the attempt. A later attempt of the same step takes the reservation over from an earlier one.
+    """
+    canonical_team_id = await database_sync_to_async(resolve_effective_team_id, thread_sensitive=False)(team_id)
+    if not await asyncio.to_thread(_reserve_run, canonical_team_id, holder):
+        logger.info("data_catalog_proposed_metrics_team_reserved", team_id=team_id)
+        return SuggestionRun(skipped=True)
+    try:
+        return await _suggest_metrics_for_team(team_id=team_id, window=window, heartbeat=heartbeat)
+    finally:
+        await asyncio.to_thread(_release_run, canonical_team_id, holder)
+
+
+def start_proposed_metrics_run(team_id: int, user_id: int) -> None:
+    """Start one run for the project of ``team_id``, outside the weekly schedule.
+
+    Raises ProjectNotEligible before it starts anything. The run checks the gate again, so a manual start cannot
+    reach a project that the weekly run would skip.
+    """
+    # The temporal package imports this module through its activities, so a module-level import is a cycle.
+    from ..temporal.proposed_metrics.types import ProposedMetricsInput  # noqa: PLC0415
+    from ..temporal.proposed_metrics.workflows import (  # noqa: PLC0415
+        PROPOSED_METRICS_EXECUTION_TIMEOUT,
+        PROPOSED_METRICS_WORKFLOW_NAME,
+    )
+
+    canonical_team_id = resolve_effective_team_id(team_id)
+    if not project_is_eligible(canonical_team_id):
+        raise ProjectNotEligible()
+    # One id per project, so a second start while a manual run is in flight fails instead of drafting twice.
+    workflow_id = f"{PROPOSED_METRICS_WORKFLOW_NAME}-team-{canonical_team_id}"
+    # Temporal accepts the workflow id again once the earlier run closes, so the id alone does not limit how often
+    # runs start. Session requests skip the default API throttles, so the cooldown is the only limit for them.
+    # The weekly run has its own workflow id, so the id check misses it. A start while it holds the project would run
+    # nothing and still use the cooldown.
+    if get_client().exists(_run_reservation_key(canonical_team_id)):
+        raise ProposedMetricsRunInFlight()
+    cooldown_key = _manual_run_cooldown_key(canonical_team_id)
+    if not get_client().set(cooldown_key, user_id, nx=True, ex=int(MANUAL_RUN_COOLDOWN.total_seconds())):
+        raise ProposedMetricsCooldown()
+    try:
+        asyncio.run(
+            sync_connect().start_workflow(
+                PROPOSED_METRICS_WORKFLOW_NAME,
+                ProposedMetricsInput(team_ids=[canonical_team_id]),
+                id=workflow_id,
+                task_queue=settings.WEEKLY_DIGEST_TASK_QUEUE,
+                retry_policy=RetryPolicy(maximum_attempts=1),
+                execution_timeout=PROPOSED_METRICS_EXECUTION_TIMEOUT,
+            )
+        )
+    except Exception as error:
+        # A start that failed spent no compute, so it does not hold back the next start.
+        try:
+            get_client().delete(cooldown_key)
+        except Exception:
+            # The start error is the cause to report. The cooldown expires on its own.
+            logger.warning(
+                "data_catalog_proposed_metrics_cooldown_release_failed", team_id=canonical_team_id, exc_info=True
+            )
+        if isinstance(error, WorkflowAlreadyStartedError):
+            raise ProposedMetricsRunInFlight() from error
+        raise
+    logger.info(
+        "data_catalog_proposed_metrics_manual_run_started",
+        team_id=canonical_team_id,
+        user_id=user_id,
+        workflow_id=workflow_id,
     )

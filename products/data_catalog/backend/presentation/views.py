@@ -32,6 +32,7 @@ from posthog.api.utils import action
 from posthog.event_usage import get_request_analytics_properties
 from posthog.helpers.full_text_search import build_search_vector
 from posthog.models import Team, User
+from posthog.permissions import request_subject
 from posthog.rate_limit import (
     ClickHouseBurstRateThrottle,
     ClickHouseSustainedRateThrottle,
@@ -41,6 +42,10 @@ from posthog.rate_limit import (
     MetricWriteBurstRateThrottle,
     MetricWriteSustainedRateThrottle,
 )
+
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 
 from ..facade import api
 from ..facade.enums import HOGQL_DEFINITION_KIND, INSIGHT_DEFINITION_KINDS, NODE_DEFINITION_KINDS
@@ -62,6 +67,7 @@ from .serializers import (
     MetricRunRequestSerializer,
     MetricRunResponseSerializer,
     MetricSerializer,
+    MetricSuggestionListSerializer,
     MetricUsageSerializer,
     PendingReviewCountsSerializer,
     RelationshipProposalSerializer,
@@ -722,6 +728,95 @@ class UsageSnapshotViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 status=status.HTTP_429_TOO_MANY_REQUESTS,
             )
         return Response(UsageSnapshotSummarySerializer(snapshot).data, status=status.HTTP_202_ACCEPTED)
+
+
+class MetricSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
+    """The project's proposed metrics from the weekly run. A person can also start a run now."""
+
+    scope_object = "data_catalog"
+    # A plain ViewSet maps no actions to scopes by default, so API-key requests would 403 without these.
+    scope_object_read_actions = ["list"]
+    scope_object_write_actions = ["refresh"]
+
+    def dangerously_get_required_scopes(self, request: Request, view: APIView) -> list[str] | None:
+        # Each suggestion holds text from the project's queries, so the catalog scope alone is not enough.
+        return ["data_catalog:read", "query:read"] if getattr(view, "action", None) == "list" else None
+
+    def _require_enabled(self, request: Request) -> None:
+        # A 404 rather than a 403, so the write endpoints stay invisible until the flag is on for the person.
+        if not api.proposed_metrics_enabled(cast(User, request.user), self.team):
+            raise NotFound()
+
+    def _may_query(self, request: Request) -> bool:
+        # Session users carry no scopes, and AccessControlPermission checks only the data_catalog resource, so
+        # check query RBAC here. Each suggestion comes from the project's queries and holds a query of its own.
+        return authorization.check(
+            resource=Resource(type=ResourceType.QUERY, project_id=self.team.pk),
+            action=Action.VIEW,
+            subject=request_subject(request),
+        )
+
+    @extend_schema(responses={200: MetricSuggestionListSerializer})
+    def list(self, request: Request, **kwargs) -> Response:
+        """The project's proposed metrics that you may see. enabled says whether proposed metrics are on for you."""
+        user = cast(User, request.user)
+        if not api.proposed_metrics_enabled(user, self.team):
+            return Response(MetricSuggestionListSerializer({"enabled": False, "results": []}).data)
+        # A person without query access sees no suggestions, so the list stays on and holds none.
+        if not self._may_query(request):
+            return Response(MetricSuggestionListSerializer({"enabled": True, "results": []}).data)
+        suggestions = api.metric_suggestions_for_reader(
+            self.team_id, lambda: api.usage_reader(self.team, user, self.user_access_control)
+        )
+        return Response(MetricSuggestionListSerializer({"enabled": True, "results": suggestions}).data)
+
+    @action(
+        detail=False,
+        methods=["POST"],
+        request=None,
+        responses={
+            202: OpenApiResponse(description="The run started. The list changes when the run finishes."),
+            403: OpenApiResponse(
+                description="The user has no query access, or the project can't get proposed metrics: its "
+                "organization is not in the rollout, or has not approved AI data processing."
+            ),
+            404: OpenApiResponse(description="Proposed metrics are not on for you."),
+            409: OpenApiResponse(description="A run is already in progress for this project."),
+            429: OpenApiResponse(description="A manual run started less than an hour ago."),
+            503: OpenApiResponse(description="The rollout list could not be read, so no run started."),
+        },
+        required_scopes=["data_catalog:write", "query:read"],
+    )
+    def refresh(self, request: Request, **kwargs) -> Response:
+        """Start a run of proposed metrics for this project now. The run passes the same checks as the weekly run."""
+        self._require_enabled(request)
+        if not self._may_query(request):
+            raise PermissionDenied("You need query access to refresh suggested metrics.")
+        try:
+            api.start_proposed_metrics_run(self.team_id, cast(User, request.user).id)
+        except api.ProjectNotEligible:
+            raise PermissionDenied(
+                "Suggested metrics can't refresh for this project. They need AI data processing approved for "
+                "your organization, and they aren't available to every organization yet."
+            )
+        except api.ProposedMetricsRunInFlight:
+            return Response(
+                {"detail": "Suggested metrics are already refreshing for this project."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        except api.ProposedMetricsCooldown:
+            return Response(
+                {
+                    "detail": "A refresh of suggested metrics started less than an hour ago for this project. Try again later."
+                },
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        except api.ComputeListUnavailable:
+            return Response(
+                {"detail": "Suggested metrics can't refresh right now. Try again in a few minutes."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return Response(status=status.HTTP_202_ACCEPTED)
 
 
 class CatalogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
