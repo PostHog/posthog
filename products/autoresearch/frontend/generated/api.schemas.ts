@@ -2200,6 +2200,7 @@ export interface AgentModelOptionsApi {
  * * `project` - Project
  * * `default` - Default
  * * `code` - Code
+ * * `project_setting` - Project Setting
  */
 export type LimitSourceEnumApi = (typeof LimitSourceEnumApi)[keyof typeof LimitSourceEnumApi]
 
@@ -2207,6 +2208,7 @@ export const LimitSourceEnumApi = {
     Project: 'project',
     Default: 'default',
     Code: 'code',
+    ProjectSetting: 'project_setting',
 } as const
 
 export interface ProjectLimitsApi {
@@ -2231,29 +2233,33 @@ export interface ProjectLimitsApi {
     training_spend_usd: number
     /** When training_spend_usd resets to 0: the start of the next UTC calendar month. */
     training_spend_resets_at: string
-    /** Where max_training_runs_per_day comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+    /** Where max_training_runs_per_day comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
      *
      * * `project` - Project
      * * `default` - Default
-     * * `code` - Code */
+     * * `code` - Code
+     * * `project_setting` - Project Setting */
     max_training_runs_per_day_source: LimitSourceEnumApi
-    /** Where max_iterations_per_run comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+    /** Where max_iterations_per_run comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
      *
      * * `project` - Project
      * * `default` - Default
-     * * `code` - Code */
+     * * `code` - Code
+     * * `project_setting` - Project Setting */
     max_iterations_per_run_source: LimitSourceEnumApi
-    /** Where max_live_pipelines comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+    /** Where max_live_pipelines comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
      *
      * * `project` - Project
      * * `default` - Default
-     * * `code` - Code */
+     * * `code` - Code
+     * * `project_setting` - Project Setting */
     max_live_pipelines_source: LimitSourceEnumApi
-    /** Where max_training_spend_usd_per_month comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+    /** Where max_training_spend_usd_per_month comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
      *
      * * `project` - Project
      * * `default` - Default
-     * * `code` - Code */
+     * * `code` - Code
+     * * `project_setting` - Project Setting */
     max_training_spend_usd_per_month_source: LimitSourceEnumApi
 }
 
