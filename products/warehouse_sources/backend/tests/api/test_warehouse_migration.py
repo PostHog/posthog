@@ -22,6 +22,7 @@ from products.warehouse_sources.backend.migration.fivetran.client import FIVETRA
 from products.warehouse_sources.backend.migration.types import ItemProposal, ProposedSchema, TablePair
 from products.warehouse_sources.backend.models import ExternalDataSchema, ExternalDataSource, PendingSourceCredential
 from products.warehouse_sources.backend.models.warehouse_migration import WarehouseMigration, WarehouseMigrationItem
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import SOURCE_TYPE_PAUSED_MESSAGE
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import WebhookCreationResult
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
 from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.constants import (
@@ -593,6 +594,7 @@ class TestApplyMigrationItem(APIBaseTest):
         assert not ExternalDataSource.objects.filter(team_id=self.team.pk).exists()
         self.item.refresh_from_db()
         assert self.item.status == WarehouseMigrationItem.Status.FAILED
+        assert self.item.error == SOURCE_TYPE_PAUSED_MESSAGE
 
     def test_flag_off_hides_the_action(self) -> None:
         with patch(_APPLY_FLAG, return_value=False):

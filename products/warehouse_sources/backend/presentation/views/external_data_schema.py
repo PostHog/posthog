@@ -3325,7 +3325,7 @@ class WarehouseTableAccessPermission(AccessControlPermission):
         return True
 
 
-_LOCAL_ONLY_SCHEMA_ACTIONS = frozenset({"cancel", "destroy", "delete_data", "delete_history_table"})
+_LOCAL_ONLY_SCHEMA_ACTIONS = frozenset({"cancel", "delete_history_table"})
 
 
 @extend_schema(extensions={"x-product": "warehouse_sources"})
@@ -3362,7 +3362,7 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
         # Every change to a schema of a paused source type is refused, so no action can reach its source.
-        # Cancelling a run and deleting stored data stay available because they do not connect to it.
+        # Cancelling a run and deleting the history table stay available because they do not connect to it.
         if request.method in SAFE_METHODS or "pk" not in kwargs or self.action in _LOCAL_ONLY_SCHEMA_ACTIONS:
             return
         # The normal lookup, so a missing or restricted schema still answers 404 or 403.
