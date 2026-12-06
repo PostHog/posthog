@@ -802,7 +802,6 @@ export class EmailService {
         private workflowEmailRateLimiter: RateLimiterService | null = null,
         private teamEmailRateLimiter: RateLimiterService | null = null,
         private attachmentStore: AttachmentStore | null = null,
-        // Null counts the copies without charging them.
         private sesCopyBucket: SesCopyBucket | null = null
     ) {
         this.sesTransport = this.sesConfig.sesRegion
@@ -943,14 +942,14 @@ export class EmailService {
             // Transactional sends bypass the delay too, and are counted instead.
             // Charged per recipient, not per send: SES counts every to/cc/bcc address against its
             // own quota, so a send with many copies must spend that many tokens.
-            const recipients = sendingCapRecipients(deliverableParams)
-            const teamBudget = await this.claimTeamSendingBudget(invocation, isTest, recipients)
+            const teamBudget = await this.claimTeamSendingBudget(
+                invocation,
+                isTest,
+                sendingCapRecipients(deliverableParams)
+            )
             teamBudgetCharged = teamBudget.charged
             if (teamBudget.delay) {
                 return this.parkOnTeamSendingLimit(result, invocation, params, teamBudget.delay, addLog)
-            }
-            if (provider === 'ses' && !isTest) {
-                await this.chargeSesCopies(recipients - 1)
             }
 
             const sendParams = await this.sendParamsFor(
@@ -1061,7 +1060,7 @@ export class EmailService {
     // against the account's send rate. The copies are charged as debt rather than claimed: while a
     // backlog drains, the dequeue takes each token as it refills, so a claim for many copies at once
     // could wait as long as the backlog lasts. The debt slows the next dequeues instead. A Valkey
-    // failure lets the send go out uncharged, as the global gate's own dequeue has already passed.
+    // failure lets the send go out uncharged, as the email already passed the dequeue's gate.
     private async chargeSesCopies(copies: number): Promise<void> {
         const charge = Math.min(copies, SES_MAX_RECIPIENTS_PER_SEND - 1)
         if (charge <= 0) {
@@ -1938,6 +1937,10 @@ export class EmailService {
                   email: sendEmailParams,
                   mode: this.sesOneAttemptTeams(result.invocation.teamId) ? 'one_attempt' : 'pooled',
               }
+        if (!isTest) {
+            const { ToAddresses = [], CcAddresses = [], BccAddresses = [] } = sendEmailParams.Destination ?? {}
+            await this.chargeSesCopies(ToAddresses.length + CcAddresses.length + BccAddresses.length - 1)
+        }
         const outcome = await this.sesTransport.send(send)
         const messageId = messageIdOrSendError(outcome, from.email)
         if (queueWait) {

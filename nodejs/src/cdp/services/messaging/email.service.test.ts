@@ -1770,30 +1770,46 @@ describe('EmailService', () => {
                 }
             })
 
-            const tokensLeft = (): Promise<number> => bucket.limiter.claimUpTo({ ...bucket, requested: 10 })
+            const tokensLeft = (capacity = 10): Promise<number> =>
+                bucket.limiter.claimUpTo({ ...bucket, capacity, requested: capacity })
 
             it.each([
                 {
                     name: 'charges each cc and bcc copy past the first recipient',
                     cc: 'a@example.com, b@example.com',
                     bcc: 'c@example.com',
+                    isTest: false,
                     left: 7,
                 },
-                { name: 'charges nothing for a send to one recipient', cc: undefined, bcc: undefined, left: 10 },
+                {
+                    name: 'charges nothing for a send to one recipient',
+                    cc: undefined,
+                    bcc: undefined,
+                    isTest: false,
+                    left: 10,
+                },
                 {
                     name: 'charges no copy that the suppression list removed',
                     cc: 'bounced@example.com, a@example.com',
                     bcc: undefined,
+                    isTest: false,
                     left: 9,
                 },
-            ])('$name', async ({ cc, bcc, left }) => {
-                const sender = createService({}, { sesCopyBucket: bucket })
-                jest.spyOn(sender['emailSuppressionService'], 'isSuppressed').mockImplementation((_teamId, email) =>
-                    Promise.resolve(email === 'bounced@example.com')
+                {
+                    name: 'charges nothing for a test send',
+                    cc: 'a@example.com',
+                    bcc: 'b@example.com',
+                    isTest: true,
+                    left: 10,
+                },
+            ])('$name', async ({ cc, bcc, isTest, left }) => {
+                await new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv()).recordHardBounces(
+                    team.id,
+                    ['bounced@example.com']
                 )
                 invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc, bcc })
 
-                const result = await sender.executeSendEmail(invocation)
+                const result = await createService({}, { sesCopyBucket: bucket }).executeSendEmail(invocation, isTest)
 
                 expect(result.error).toBeUndefined()
                 expect(await tokensLeft()).toBe(left)
@@ -1801,40 +1817,28 @@ describe('EmailService', () => {
 
             it('sends at once when the bucket holds fewer tokens than the copies, and leaves it in debt', async () => {
                 await tokensLeft()
-                bucket.refillPerSecond = 1
-                jest.useFakeTimers({
-                    now: Date.now(),
-                    doNotFake: [
-                        'nextTick',
-                        'queueMicrotask',
-                        'setImmediate',
-                        'clearImmediate',
-                        'setTimeout',
-                        'clearTimeout',
-                        'setInterval',
-                        'clearInterval',
-                        'hrtime',
-                        'performance',
-                    ],
+                invocation.queueParameters = createEmailParams({
+                    from: { integrationId: 1 },
+                    cc: 'a@example.com',
+                    bcc: 'b@example.com',
                 })
-                try {
-                    invocation.queueParameters = createEmailParams({
-                        from: { integrationId: 1 },
-                        cc: 'a@example.com',
-                        bcc: 'b@example.com',
-                    })
 
-                    const result = await createService({}, { sesCopyBucket: bucket }).executeSendEmail(invocation)
+                const result = await createService({}, { sesCopyBucket: bucket }).executeSendEmail(invocation)
 
-                    expect(result.finished).toBe(true)
-                    expect(deliveredTo(ses, 'test@example.com')).toHaveLength(1)
-                    jest.setSystemTime(Date.now() + 2_000)
-                    expect(await tokensLeft()).toBe(0)
-                    jest.setSystemTime(Date.now() + 1_000)
-                    expect(await tokensLeft()).toBe(1)
-                } finally {
-                    jest.useRealTimers()
-                }
+                expect(result.finished).toBe(true)
+                expect(deliveredTo(ses, 'test@example.com')).toHaveLength(1)
+                // A claim under a higher capacity adds the raise to the pool, so two more tokens
+                // only pay the two copies back, where an empty bucket would grant both.
+                expect(await tokensLeft(12)).toBe(0)
+            })
+
+            it('counts the copies without charging them when no bucket is configured', async () => {
+                const before = await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'shadow' })
+                invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc: 'a@example.com' })
+
+                await createService().executeSendEmail(invocation)
+
+                expect(await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'shadow' })).toBe(before + 1)
             })
 
             it('sends without the charge when Valkey is down', async () => {

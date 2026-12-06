@@ -39,7 +39,7 @@ import { HogFlowFunctionsService } from './services/hogflows/hogflow-functions.s
 import { HogFlowInvocationRunner } from './services/hogflows/hogflow-invocation-runner.service'
 import { HogFlowManagerService } from './services/hogflows/hogflow-manager.service'
 import { InvocationResultsService } from './services/invocation-results.service'
-import { sesRateLimitedQueueOptions } from './services/job-queue/job-queue-rate-limited-postgres-v2'
+import { SES_GLOBAL_BUCKET_KEY } from './services/job-queue/job-queue-rate-limited-postgres-v2'
 import { HogFunctionManagerService } from './services/managers/hog-function-manager.service'
 import { HogFunctionTemplateManagerService } from './services/managers/hog-function-template-manager.service'
 import { IntegrationManagerService } from './services/managers/integration-manager.service'
@@ -69,7 +69,7 @@ import { HogInvocationResultsService } from './services/monitoring/hog-invocatio
 import { HogWatcherService } from './services/monitoring/hog-watcher.service'
 import { WorkflowsActivationReporter } from './services/monitoring/workflows-activation-reporter'
 import { NativeDestinationExecutorService } from './services/native-destination-executor.service'
-import { RateLimiterService } from './services/rate-limiter/rate-limiter.service'
+import { CLAIM_DEADLINE_MS, RateLimiterService } from './services/rate-limiter/rate-limiter.service'
 import { SegmentDestinationExecutorService } from './services/segment-destination-executor.service'
 import { CdpUsageReporterService } from './services/usage/cdp-usage-reporter.service'
 import { WarehouseWebhooksService } from './services/warehouse/warehouse-webhooks.service'
@@ -225,7 +225,6 @@ export type CdpCoreServicesConfig = Pick<
         | 'CDP_SES_RATE_LIMIT_CHARGE_COPIES'
         | 'CDP_SES_RATE_LIMIT_CAPACITY'
         | 'CDP_SES_RATE_LIMIT_REFILL_PER_SECOND'
-        | 'CDP_SES_RATE_LIMIT_THROTTLED_POLL_DELAY_MS'
         | 'CDP_EMAIL_SOFT_BOUNCE_EVENT_TIME_TEAMS'
         | 'CDP_GOOGLE_ADWORDS_DEVELOPER_TOKEN'
         | 'CONVERSATIONS_TICKETS_JWT_SECRET'
@@ -582,10 +581,18 @@ export function createCdpCoreServices(
     const teamEmailRateLimiter = deps.emailValidationValkey
         ? new RateLimiterService(deps.emailValidationValkey, { name: 'team-email' })
         : null
-    // The bucket the rate-limited email dequeue claims from, on the same Valkey host.
+    // The deadline keeps a stalled Valkey from holding an email that is about to go to SES.
     const sesCopyBucket =
         config.CDP_SES_RATE_LIMIT_CHARGE_COPIES && deps.emailValidationValkey
-            ? sesRateLimitedQueueOptions(config, deps.emailValidationValkey)
+            ? {
+                  limiter: new RateLimiterService(deps.emailValidationValkey, {
+                      name: 'ses-copies',
+                      claimDeadlineMs: CLAIM_DEADLINE_MS,
+                  }),
+                  key: SES_GLOBAL_BUCKET_KEY,
+                  capacity: config.CDP_SES_RATE_LIMIT_CAPACITY,
+                  refillPerSecond: config.CDP_SES_RATE_LIMIT_REFILL_PER_SECOND,
+              }
             : null
     const attachmentStore = buildAttachmentStore(config)
     const emailService = new EmailService(
