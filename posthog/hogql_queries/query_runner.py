@@ -2,7 +2,7 @@ import hashlib
 import inspect
 import threading
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from contextlib import ExitStack, suppress
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -143,9 +143,15 @@ from posthog.hogql.database.database import (
     PRODUCT_RESOURCE_TABLES,
     SHARED_LINK_QUERY_STATUS_LABEL_PREFIX,
     Database,
+    access_controlled_posthog_tables,
+    current_credential_denied_scopes,
+    denied_posthog_table_scopes,
+    read_posthog_table_scopes,
     readable_product_resources,
+    record_read_scopes,
 )
 from posthog.hogql.database.request_scope import building_alone
+from posthog.hogql.errors import TableAccessDeniedError
 from posthog.hogql.modifiers import create_default_modifiers_for_user
 from posthog.hogql.printer import prepare_and_print_ast, to_printed_hogql
 from posthog.hogql.query import create_default_modifiers_for_team
@@ -201,7 +207,10 @@ from posthog.event_usage import AnalyticsProps, EventSource, groups, report_team
 from posthog.exceptions import APIQueriesBudgetExceeded, QueryRanConcurrently
 from posthog.exceptions_capture import capture_exception
 from posthog.git import get_git_commit_short
-from posthog.hogql_queries.access_controlled_resources import queried_access_controlled_resources
+from posthog.hogql_queries.access_controlled_resources import (
+    legacy_result_read_scopes,
+    queried_access_controlled_resources,
+)
 from posthog.hogql_queries.dashboard_v2_batch_scope import DASHBOARD_V2_BATCH_ONLY_KINDS, in_dashboard_v2_batch
 from posthog.hogql_queries.phase_times import compute_phase_times
 from posthog.hogql_queries.query_failure_handling import (
@@ -336,6 +345,8 @@ def _contains_user_hogql_label() -> str:
 
 EXTENDED_CACHE_AGE = timedelta(days=1)
 CACHE_ENTRY_FRESHNESS_KEY = "_freshness"
+# Resources gating the `posthog.*` tables a cached result read. Stored beside the result, never in its key.
+CACHE_ENTRY_READ_SCOPES_KEY = "_read_scopes"
 CACHE_ENTRY_COMPUTED_RUN_KEY = "_computed_run"
 
 FOLLOWER_RAN_ALONE_ACTIONS: dict[FlightOutcome, str] = {
@@ -2122,6 +2133,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
     raw_cached_results_bytes: Optional[bytes] = None
     # What the run that filled the cache reported about itself, read back with the entry for its cache-hit event.
     _cached_computed_run: Optional[dict[str, Any]] = None
+    _cached_read_denied_scopes: frozenset[str] = frozenset()
     # Set by plan_cache_key, so the next run reuses the key instead of building it again.
     planned_cache_key: Optional[str] = None
     cache_key_ignored_fields: ClassVar[tuple[CacheKeyIgnoredField, ...]] = ()
@@ -2448,6 +2460,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         cached_response_candidate: Optional[dict]
         self.raw_cached_results_bytes = None
         self._cached_computed_run = None
+        self._cached_read_denied_scopes = frozenset()
         raw_results: Optional[bytes] = None
         # The breaker record is only needed here to gate async dispatch; blocking execution is
         # gated once, inside _execute_and_cache_blocking.
@@ -2480,6 +2493,8 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         else:
             cached_response_candidate = entry.as_full_response() if entry else None
 
+        read_scopes: list[str] = []
+        legacy_entry = False
         if self.is_cached_response(cached_response_candidate):
             assert cached_response_candidate is not None
             if raw_results is not None:
@@ -2488,15 +2503,23 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             self._read_cache_entry_freshness(cached_response_candidate.pop(CACHE_ENTRY_FRESHNESS_KEY, None))
             computed_run = cached_response_candidate.pop(CACHE_ENTRY_COMPUTED_RUN_KEY, None)
             self._cached_computed_run = computed_run if isinstance(computed_run, dict) else None
-            # When rolling out schema changes, cached responses may not match the new schema.
-            # Trigger recomputation in this case.
-            try:
-                cached_response = CachedResponse.model_validate(cached_response_candidate, extra="ignore")
-                if raw_results is not None:
-                    self.raw_cached_results_bytes = raw_results
-            except Exception as e:
-                capture_exception(Exception(f"Error parsing cached response: {e}"))
+            stored_scopes = cached_response_candidate.pop(CACHE_ENTRY_READ_SCOPES_KEY, None)
+            legacy_entry = stored_scopes is None
+            read_scopes = self._legacy_cache_entry_read_scopes() if legacy_entry else stored_scopes
+            if read_scopes and self._denies_cached_read_scopes(read_scopes):
+                # Recomputing raises the access error a fresh run of this query gets.
+                self._cached_read_denied_scopes = self._denied_cached_read_scopes(read_scopes)
                 cached_response = CacheMissResponse(cache_key=cache_manager.cache_key)
+            else:
+                # When rolling out schema changes, cached responses may not match the new schema.
+                # Trigger recomputation in this case.
+                try:
+                    cached_response = CachedResponse.model_validate(cached_response_candidate, extra="ignore")
+                    if raw_results is not None:
+                        self.raw_cached_results_bytes = raw_results
+                except Exception as e:
+                    capture_exception(Exception(f"Error parsing cached response: {e}"))
+                    cached_response = CacheMissResponse(cache_key=cache_manager.cache_key)
         elif cached_response_candidate is None:
             cached_response = CacheMissResponse(cache_key=cache_manager.cache_key)
         else:
@@ -2508,15 +2531,21 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             )
 
         if isinstance(cached_response, CachedResponse):
+            # Whoever publishes this result, such as an async status or an outer runner's entry, labels it too.
+            record_read_scopes(read_scopes)
             self._fill_action_names(cached_response)
             # Apply current query's custom_name values to cached response
             # (custom_name is excluded from cache key, so cached values may be stale)
             cached_response, custom_names_modified = self.apply_series_custom_names(cached_response)
 
-            if custom_names_modified:
+            # An entry from before read scopes were stored is not re-stored, so it still expires on its own TTL.
+            if custom_names_modified and not legacy_entry:
                 # Update cache with patched response so subsequent requests get the updated names
                 cache_manager.store_result(
-                    response=self._cache_entry(cached_response.model_dump(), computed_run=self._cached_computed_run),
+                    response=self._cache_entry(
+                        self._with_read_scopes(cached_response.model_dump(), read_scopes),
+                        computed_run=self._cached_computed_run,
+                    ),
                     target_age=cached_response.cache_target_age,
                 )
 
@@ -3049,6 +3078,13 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             if error is not None:
                 QUERY_SINGLE_FLIGHT_COUNTER.labels(action="follower_failed_with_leader").inc()
                 raise error
+        if wait.outcome == "done" and self._cached_read_denied_scopes:
+            # The leader's entry exists but this follower may not read what it was computed from.
+            QUERY_SINGLE_FLIGHT_COUNTER.labels(action="follower_denied_cached_read").inc()
+            denied = self._cached_read_denied_scopes
+            raise TableAccessDeniedError(
+                min(name for name, scope in access_controlled_posthog_tables().items() if scope in denied)
+            )
         # The leader failed in a way that cannot be shared, died, held its lock past the limit, or its entry is gone.
         QUERY_SINGLE_FLIGHT_COUNTER.labels(action=f"follower_unresolved_{wait.outcome}").inc()
         raise QueryRanConcurrently()
@@ -3173,6 +3209,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         # ContextVar and contribute to it; the outermost scope is the one that attaches and resets.
         with (
             accumulator_scope() as warnings_accumulator,
+            read_posthog_table_scopes() as read_scopes,
             query_stats_scope(retain_ast=query_scan_flag is not None) as query_stats,
         ):
             if flight is not None:
@@ -3339,7 +3376,8 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
                 with self.timings.measure("cache_write"):
                     stored = cache_manager.store_result(
                         response=self._cache_entry(
-                            fresh_response_dict, computed_run=self._computed_run_record(query_duration_ms)
+                            self._with_read_scopes(fresh_response_dict, read_scopes),
+                            computed_run=self._computed_run_record(query_duration_ms),
                         ),
                         # This would be a possible place to decide to not ever keep this cache warm
                         # Example: Not for super quickly calculated insights
@@ -3801,6 +3839,27 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         """
         return response
 
+    @staticmethod
+    def _with_read_scopes(response: dict[str, Any], read_scopes: Collection[str]) -> dict[str, Any]:
+        return {**response, CACHE_ENTRY_READ_SCOPES_KEY: sorted(read_scopes)}
+
+    def _legacy_cache_entry_read_scopes(self) -> list[str]:
+        """What an entry stored before read scopes were recorded was computed from, judged from this query.
+
+        Labelling it as reading nothing would let whoever publishes it, such as a notebook run, stamp
+        it ungated for good. An unparseable query could read anything, so it is held to every gated resource.
+        """
+        return legacy_result_read_scopes(self.query, self.team)
+
+    def _denies_cached_read_scopes(self, read_scopes: Collection[str]) -> bool:
+        """True when this run's principal may not read a `posthog.*` table the cached result was computed from."""
+        return bool(self._denied_cached_read_scopes(read_scopes))
+
+    def _denied_cached_read_scopes(self, read_scopes: Collection[str]) -> frozenset[str]:
+        # `user` is typed Optional[User] but shared renders and service tokens pass other principals at runtime.
+        user = cast("Optional[User | SyntheticUser | SharedLinkUser]", self.user)
+        return frozenset(denied_posthog_table_scopes(self.team, user, self.user_access_control) & set(read_scopes))
+
     def _read_cache_entry_freshness(self, record: Any) -> None:
         """Restores the decision that `_cache_entry_with_freshness` stored, before the response is parsed."""
 
@@ -4018,6 +4077,14 @@ class AnalyticsQueryRunner(QueryRunner, Generic[AR]):
             self.query, self.team, bypassed_scopes=self._bypassed_access_scopes, modifiers=self.modifiers
         )
 
+        # A scoped key and a session of the same user share every RBAC input, so without this a key
+        # lacking `tracing:read` can hit an entry that a session filled with rows it would hide.
+        credential_denied = current_credential_denied_scopes()
+        if queried_resources is not None:
+            credential_denied = credential_denied & queried_resources
+        if credential_denied:
+            payload["credential_denied_resources"] = sorted(credential_denied)
+
         if isinstance(self.user, User) and not self.team.organization.is_feature_available(
             AvailableFeature.ACCESS_CONTROL
         ):
@@ -4093,9 +4160,13 @@ class AnalyticsQueryRunner(QueryRunner, Generic[AR]):
         # and SharedLinkUser (shared renders); broaden for isinstance.
         user = cast("Optional[User | SyntheticUser | SharedLinkUser]", self.user)
 
-        # Userless runs fail-closed - every access-controlled table is denied.
+        # Userless runs fail closed on every access-controlled table except the `posthog.*` product
+        # tables, which they read. Keying those scopes as restricted would hand a userless warm's rows to
+        # a denied member or shared link, whose key lists the same scopes.
         if user is None:
-            return ["*"] if queried_resources is None else sorted(queried_resources) or None
+            if queried_resources is None:
+                return ["*"]
+            return sorted(queried_resources - set(access_controlled_posthog_tables().values())) or None
 
         # Non-real principals (service tokens, shared-link viewers) are scope-gated on system tables;
         # partition on the readable scopes so a narrower token can't be served a broader principal's

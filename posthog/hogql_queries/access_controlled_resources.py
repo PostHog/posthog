@@ -27,6 +27,8 @@ from posthog.dataclasses import frozen
 from products.access_control.backend.facade.user_access_control import RESOURCE_FALLBACK_MAP
 
 if TYPE_CHECKING:
+    from posthog.hogql import ast
+
     from posthog.models import Team
 
 
@@ -298,9 +300,10 @@ def queried_access_controlled_resources(
     later path to it adds nothing, and views that reference each other end."""
 
     # Deferred to break the query_runner -> this module -> hogql import cycle.
+    from posthog.hogql.database.database import access_controlled_posthog_tables  # noqa: PLC0415
     from posthog.hogql.database.schema.system import access_controlled_system_tables  # noqa: PLC0415
     from posthog.hogql.errors import BaseHogQLError  # noqa: PLC0415
-    from posthog.hogql.metadata import get_table_names  # noqa: PLC0415
+    from posthog.hogql.metadata import TableCollector  # noqa: PLC0415
     from posthog.hogql.parser import parse_expr, parse_select  # noqa: PLC0415
     from posthog.hogql.visitor import GetFieldsTraverser  # noqa: PLC0415
 
@@ -346,8 +349,18 @@ def queried_access_controlled_resources(
         except BaseHogQLError:
             return None  # unparseable -> fail closed
 
-        table_names = set(get_table_names(select))
-        system_scopes = {f"system.{name}": scope for name, scope in access_controlled_system_tables().items()}
+        if _has_placeholder_table(select):
+            return None  # the table is unknown until the placeholder expands -> fail closed
+
+        collector = TableCollector()
+        collector.visit(select)
+        # CTE names are kept: a CTE is scoped to its own select, so a CTE named like a gated table or a view
+        # can sit beside a real read of it elsewhere in the query. An extra match only adds a scope.
+        table_names = collector.table_names
+        system_scopes = {
+            **{f"system.{name}": scope for name, scope in access_controlled_system_tables().items()},
+            **access_controlled_posthog_tables(),
+        }
         scopes: set[str] = {system_scopes[name] for name in table_names if name in system_scopes}
         scopes_from_system_tables = set(scopes)
 
@@ -373,6 +386,8 @@ def queried_access_controlled_resources(
             # AnalyticsQueryRunner._get_object_access_restrictions.
             scopes.add("warehouse_table")
             scopes.add("warehouse_view")
+            # Rows that reference a `posthog.*` product table are hidden from callers denied its resource.
+            scopes |= set(access_controlled_posthog_tables().values())
 
         # The data-quality information_schema tables are gated on warehouse read access, and their
         # rows are hidden per the caller's warehouse-object denials (the loaders drop a
@@ -384,6 +399,7 @@ def queried_access_controlled_resources(
             scopes.add("data_catalog")
             scopes.add("warehouse_table")
             scopes.add("warehouse_view")
+            scopes |= set(access_controlled_posthog_tables().values())
 
         # Connection-scoped queries read the external source's upstream data directly. Their tables
         # are virtual (named by ExternalDataSchema.name) or physical direct rows, which the
@@ -436,10 +452,16 @@ def queried_access_controlled_resources(
         return _with_fallback_parents(scopes, bypassed_scopes) - (bypassed_scopes - scopes_from_system_tables)
 
     # Structured queries can reference warehouse tables without a HogQLQuery in their tree.
-    return (
-        _with_fallback_parents({"warehouse_table", "warehouse_view"}, bypassed_scopes) - bypassed_scopes
-        if _references_data_warehouse(query)
-        else set()
+    if not _references_data_warehouse(query):
+        return set()
+    # Its scope is kept even when bypassed on warehouse objects, as for tables a HogQL query names.
+    table_scopes = {
+        scope
+        for table_name in _data_warehouse_table_names(query)
+        if (scope := access_controlled_posthog_tables().get(table_name)) is not None
+    }
+    return _with_fallback_parents({"warehouse_table", "warehouse_view"} | table_scopes, bypassed_scopes) - (
+        bypassed_scopes - table_scopes
     )
 
 
@@ -513,6 +535,23 @@ def _hogql_contains_insight_selection(value) -> bool:
     return True
 
 
+def legacy_result_read_scopes(query: BaseModel, team: "Team") -> list[str]:
+    """The gated product resources a result stored before read scopes were recorded may hold, judged from its query.
+
+    A saved view's definition can have changed since the result was computed, so a query that reads any saved
+    view is held to every gated resource, as is a query that can't be analysed. Only a principal denied one of
+    those resources pays for this, with a recompute.
+    """
+    # Deferred to break the query_runner -> this module -> hogql import cycle.
+    from posthog.hogql.database.database import access_controlled_posthog_tables  # noqa: PLC0415
+
+    gated = set(access_controlled_posthog_tables().values())
+    queried = queried_access_controlled_resources(query, team)
+    if queried is None or "warehouse_view" in queried:
+        return sorted(gated)
+    return sorted(queried & gated)
+
+
 def _with_fallback_parents(scopes: set[str], bypassed_scopes: frozenset[str]) -> set[str]:
     """Add the parent of every scope that resolves through one, since the parent's rules decide the
     child's access. A bypassed child's parent is not added: the principal never reaches its rules.
@@ -523,6 +562,44 @@ def _with_fallback_parents(scopes: set[str], bypassed_scopes: frozenset[str]) ->
     return scopes | {
         parent for child, parent in RESOURCE_FALLBACK_MAP.items() if child in scopes and child not in bypassed_scopes
     }
+
+
+def _has_placeholder_table(select: "ast.SelectQuery | ast.SelectSetQuery") -> bool:
+    # Deferred to break the query_runner -> this module -> hogql import cycle.
+    from posthog.hogql import ast  # noqa: PLC0415
+    from posthog.hogql.visitor import TraversingVisitor  # noqa: PLC0415
+
+    class _PlaceholderTableFinder(TraversingVisitor):
+        found = False
+
+        def visit_join_expr(self, node: ast.JoinExpr) -> None:
+            if isinstance(node.table, ast.Placeholder):
+                self.found = True
+            super().visit_join_expr(node)
+
+    finder = _PlaceholderTableFinder()
+    finder.visit(select)
+    return finder.found
+
+
+def _data_warehouse_table_names(value: object) -> Iterator[str]:
+    """Table names read by the warehouse nodes anywhere in a structured query's tree."""
+    if isinstance(value, (DataWarehouseNode, FunnelsDataWarehouseNode, LifecycleDataWarehouseNode)):
+        yield value.table_name
+    elif isinstance(value, RetentionEntity) and value.type == EntityType.DATA_WAREHOUSE:
+        if value.table_name:
+            yield value.table_name
+        elif isinstance(value.id, str):
+            yield value.id
+    elif isinstance(value, BaseModel):
+        for item in value.__dict__.values():
+            yield from _data_warehouse_table_names(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _data_warehouse_table_names(item)
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _data_warehouse_table_names(item)
 
 
 def _references_data_warehouse(value) -> bool:

@@ -54,6 +54,7 @@ from posthog.api.query import (
 )
 from posthog.api.services.query import process_query_dict, process_query_model
 from posthog.clickhouse.client import sync_execute
+from posthog.clickhouse.client.execute_async import QueryStatusManager, execute_process_query, get_query_status
 from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
 from posthog.clickhouse.query_tagging import Product, QueryTags
 from posthog.constants import AvailableFeature
@@ -2172,6 +2173,15 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save()
 
+    def _retrieve_a_userless_span_run(self, headers: dict[str, str] | None = None, params: str = ""):
+        # A plain HogQL read carries no tracing label when enqueued. The worker runs it userless, the way
+        # it runs a project secret key's query, so only what the run read can gate the result.
+        QueryStatusManager("q1", self.team.id).store_query_status(QueryStatus(id="q1", team_id=self.team.id))
+        query_json = {"kind": "HogQLQuery", "query": "select name from posthog.trace_spans"}
+        with patch("posthog.hogql.query.sync_execute", return_value=([], [("name", "String")])):
+            execute_process_query(self.team.id, None, "q1", query_json, LimitContext.QUERY_ASYNC)
+        return self.client.get(f"/api/projects/{self.team.id}/query/q1/{params}", headers=headers or {})
+
     def _retrieve(
         self,
         headers: dict[str, str] | None = None,
@@ -2193,12 +2203,84 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
         AccessControl.objects.create(resource="tracing", team=self.team, access_level="viewer")
         share = SharingConfiguration.objects.create(team=self.team, enabled=True)
         self.client.logout()
-        assert self._retrieve(params=f"?sharing_access_token={share.access_token}").status_code == 403
+        assert (
+            self._retrieve_a_userless_span_run(params=f"?sharing_access_token={share.access_token}").status_code == 403
+        )
 
     @parameterized.expand([("none", 403), ("viewer", 200)])
     def test_a_span_result_is_readable_only_with_tracing_access(self, access_level: str, expected: int):
         AccessControl.objects.create(resource="tracing", team=self.team, access_level=access_level)
-        assert self._retrieve().status_code == expected
+        assert self._retrieve_a_userless_span_run().status_code == expected
+
+    def test_a_scoped_key_needs_the_tracing_scope_to_read_spans_through_an_insight(self):
+        AccessControl.objects.create(resource="tracing", team=self.team, access_level="viewer")
+        insight = Insight.objects.create(
+            team=self.team,
+            query={
+                "kind": "DataVisualizationNode",
+                "source": {"kind": "HogQLQuery", "query": "select name from posthog.trace_spans"},
+            },
+        )
+
+        def read_insight(scopes: list[str], refresh: str):
+            value = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                label=",".join(scopes), user=self.user, secure_value=hash_key_value(value), scopes=scopes
+            )
+            with patch("posthog.hogql.query.sync_execute", return_value=([["GET /api"]], [("name", "String")])):
+                return self.client.get(
+                    f"/api/projects/{self.team.id}/insights/{insight.id}/?refresh={refresh}",
+                    headers={"Authorization": f"Bearer {value}"},
+                )
+
+        allowed = read_insight(["insight:read", "tracing:read"], "blocking")
+        assert "GET /api" in allowed.content.decode(), allowed.content
+        # The scoped key without `tracing:read` must not get the span rows, fresh or from the cache just warmed.
+        for refresh in ("false", "blocking"):
+            denied = read_insight(["insight:read"], refresh)
+            assert "GET /api" not in denied.content.decode(), (refresh, denied.content)
+
+    @parameterized.expand([(["query:read"], False), (["query:read", "tracing:read"], True)])
+    def test_a_span_query_needs_the_tracing_scope(self, scopes: list[str], allowed: bool):
+        AccessControl.objects.create(resource="tracing", team=self.team, access_level="viewer")
+        value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(label="spans", user=self.user, secure_value=hash_key_value(value), scopes=scopes)
+        with patch("posthog.hogql.query.sync_execute", return_value=([], [("name", "String")])):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/query/",
+                {"query": {"kind": "HogQLQuery", "query": "select name from posthog.trace_spans"}},
+                format="json",
+                headers={"Authorization": f"Bearer {value}"},
+            )
+        assert (response.status_code == 200) is allowed, response.content
+        if not allowed:
+            assert "posthog.trace_spans" in response.json()["detail"]
+
+    @parameterized.expand([(["query:read"], False), (["query:read", "tracing:read"], True)])
+    def test_an_async_span_query_runs_with_the_keys_tracing_scope(self, scopes: list[str], allowed: bool):
+        AccessControl.objects.create(resource="tracing", team=self.team, access_level="viewer")
+        value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(label="spans", user=self.user, secure_value=hash_key_value(value), scopes=scopes)
+        with (
+            patch("posthog.hogql.query.sync_execute", return_value=([], [("name", "String")])),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/query/",
+                {
+                    "query": {"kind": "HogQLQuery", "query": "select name from posthog.trace_spans"},
+                    "refresh": "force_async",
+                },
+                format="json",
+                headers={"Authorization": f"Bearer {value}"},
+            )
+        assert response.status_code == 202, response.content
+
+        query_status = get_query_status(self.team.id, response.json()["query_status"]["id"])
+
+        assert query_status.complete and query_status.error is not allowed
+        if not allowed:
+            assert "posthog.trace_spans" in (query_status.error_message or "")
 
     @parameterized.expand(
         [
@@ -2286,4 +2368,4 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
     def test_a_span_result_needs_the_tracing_scope(self, scopes: list[str], expected: int):
         value = generate_random_token_personal()
         PersonalAPIKey.objects.create(label="spans", user=self.user, secure_value=hash_key_value(value), scopes=scopes)
-        assert self._retrieve({"Authorization": f"Bearer {value}"}).status_code == expected
+        assert self._retrieve_a_userless_span_run({"Authorization": f"Bearer {value}"}).status_code == expected

@@ -9,7 +9,7 @@ from posthog.schema import HogQLQuery, HogQLQueryModifiers, PersonsOnEventsMode
 
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
-from posthog.hogql.database.database import Database
+from posthog.hogql.database.database import Database, system_table_denials
 from posthog.hogql.database.models import SavedQuery
 from posthog.hogql.database.schema.system import SystemTables
 from posthog.hogql.errors import QueryError, TableAccessDeniedError
@@ -584,6 +584,71 @@ class TestDeniedTableError(BaseTest):
         assert cm.exception.table_name == "system.dashboards"
         assert cm.exception.code_name == "table_access_denied"
         assert str(cm.exception) == "You don't have access to table `system.dashboards`."
+
+    @parameterized.expand(
+        [
+            ("member_with_none", "none", OrganizationMembership.Level.MEMBER, True),
+            ("member_with_viewer", "viewer", OrganizationMembership.Level.MEMBER, False),
+            ("admin_with_none", "none", OrganizationMembership.Level.ADMIN, False),
+            ("no_user", None, OrganizationMembership.Level.MEMBER, False),
+        ]
+    )
+    def test_trace_tables_follow_tracing_access(
+        self, _name: str, access_level: str | None, level: OrganizationMembership.Level, denied: bool
+    ) -> None:
+        from posthog.constants import AvailableFeature
+
+        from products.access_control.backend.models.access_control import AccessControl
+
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        membership = OrganizationMembership.objects.get(user=self.user, organization=self.organization)
+        membership.level = level
+        membership.save()
+        if access_level is not None:
+            AccessControl.objects.create(team=self.team, resource="tracing", access_level=access_level)
+
+        database = Database.create_for(team=self.team, user=self.user if access_level is not None else None)
+
+        if access_level is not None:
+            denials = system_table_denials(self.team, self.user)
+            assert ("posthog.trace_spans" in denials) is denied
+
+        for table_name in ("posthog.trace_spans", "posthog.trace_attributes"):
+            if denied:
+                with self.assertRaises(TableAccessDeniedError):
+                    database.get_table(table_name)
+                assert table_name.split(".")[1] not in database.tables.children["posthog"].children
+            else:
+                database.get_table(table_name)
+
+    @parameterized.expand(
+        [
+            ("key_with_tracing_scope", ["tracing:read"], False),
+            ("key_without_tracing_scope", ["insight:read"], True),
+            ("shared_link", None, True),
+        ]
+    )
+    def test_trace_tables_follow_principal_scopes(self, _name: str, scopes: list[str] | None, denied: bool) -> None:
+        from posthog.auth import ProjectSecretAPIKeyUser
+        from posthog.models.project_secret_api_key import ProjectSecretAPIKey
+        from posthog.models.sharing_configuration import SharingConfiguration
+        from posthog.shared_link_user import SharedLinkUser
+
+        principal: SharedLinkUser | ProjectSecretAPIKeyUser
+        if scopes is None:
+            principal = SharedLinkUser(SharingConfiguration(team=self.team, enabled=True))
+        else:
+            key = ProjectSecretAPIKey.objects.create(
+                team=self.team, label="trace-tables", secure_value="sha256$" + "e" * 64, scopes=scopes
+            )
+            principal = ProjectSecretAPIKeyUser(key)
+
+        database = Database.create_for(team=self.team, user=principal)
+
+        assert ("trace_spans" not in database.tables.children["posthog"].children) is denied
 
     def test_unknown_table_still_shows_unknown_error(self):
         """Tables that don't exist should still show 'unknown' error."""

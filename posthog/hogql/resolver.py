@@ -13,7 +13,7 @@ from posthog.hogql.base import _T_AST
 from posthog.hogql.compilation import MAX_VIEW_DEPTH, CompilationBudget, bounded_compilation, compilation_budget
 from posthog.hogql.constants import SQL_TARGET_DIALECTS, HogQLDialect
 from posthog.hogql.context import HogQLContext
-from posthog.hogql.database.database import Database
+from posthog.hogql.database.database import Database, record_posthog_table_read
 from posthog.hogql.database.direct_clickhouse_table import DirectClickHouseTable
 from posthog.hogql.database.models import (
     DateDatabaseField,
@@ -1578,7 +1578,7 @@ class Resolver(CloningVisitor):
         self._flag_call_view_bodies[key] = chosen_body
         return clone_expr(chosen_body)
 
-    def visit_join_expr(self, node: ast.JoinExpr):
+    def visit_join_expr(self, node: ast.JoinExpr) -> ast.JoinExpr:
         """Visit each FROM and JOIN table or subquery."""
 
         if len(self.scopes) == 0:
@@ -1677,6 +1677,7 @@ class Resolver(CloningVisitor):
                     database_table = opaque_table
 
             self._record_read(database_table, ".".join(table_name_chain))
+            record_posthog_table_read(database_table)
 
             if self.dialect == "trino":
                 database_table = lower_trino_table(database_table, self.context)

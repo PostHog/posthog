@@ -44,7 +44,7 @@ from products.exports.backend.asset_access import (
     denied_source,
     is_logs_query,
 )
-from products.exports.backend.facade.contracts import AssetRenderRequest
+from products.exports.backend.facade.contracts import CREDENTIAL_DENIED_SCOPES_KEY, AssetRenderRequest
 from products.exports.backend.facade.exporters import get_asset_renderer, get_export_content_path, is_product_export
 from products.exports.backend.models.exported_asset import (
     ExportedAsset,
@@ -188,7 +188,7 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
 
         export_context = data.get("export_context") or {}
         self._validate_image_size(export_context, data["export_format"])
-        for internal_key in ("limit_context", "execution_mode", "kind"):
+        for internal_key in ("limit_context", "execution_mode", "kind", CREDENTIAL_DENIED_SCOPES_KEY):
             if internal_key in export_context:
                 raise ValidationError({"export_context": [f"{internal_key} is not supported for exports."]})
         if export_context.get("path") and (
