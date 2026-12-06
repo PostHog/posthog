@@ -304,6 +304,10 @@ export class TaskQueue {
 
     constructor(private readonly limit: number) {}
 
+    get isFull(): boolean {
+        return this.running >= this.limit
+    }
+
     run<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
         return new Promise<T>((resolve, reject) => {
             if (signal?.aborted) {
