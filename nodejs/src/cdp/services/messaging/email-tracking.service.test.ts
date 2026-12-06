@@ -1214,51 +1214,65 @@ describe('EmailTrackingService', () => {
                 )?.value ?? 0
 
             it.each([
-                ['on the replica', false, false],
-                ['only on the primary, during replica lag', true, false],
-                ['on the replica, while the hog function lookup fails', false, true],
-                ['only on the primary, while the hog function lookup fails', true, true],
-            ])('writes a hog_flow log entry for a bounce that resolves to a flow %s', async (_, lagging, fail) => {
-                const hogFlow = await insertHogFlow(
-                    hub.postgres,
-                    new FixtureHogFlowBuilder().withTeamId(team.id).build()
-                )
-                if (lagging) {
-                    hideHogFlowsFromReplica(hub.postgres, [hogFlow.id])
-                }
-                if (fail) {
-                    jest.spyOn(
-                        consumer['emailTrackingService']['hogFunctionManager'],
-                        'getHogFunctions'
-                    ).mockRejectedValue(new Error('hog function lookup failed'))
-                }
+                ['on the replica', false, false, false],
+                ['only on the primary, during replica lag', true, false, false],
+                ['on the replica, while the hog function lookup fails', false, true, false],
+                ['only on the primary, while the hog function lookup fails', true, true, false],
+                ['of a deactivated organization', false, false, true],
+            ])(
+                'writes a hog_flow log entry for a bounce that resolves to a flow %s',
+                async (_, lagging, fail, deactivated) => {
+                    const hogFlow = await insertHogFlow(
+                        hub.postgres,
+                        new FixtureHogFlowBuilder().withTeamId(team.id).build()
+                    )
+                    if (deactivated) {
+                        await hub.postgres.query(
+                            PostgresUse.COMMON_WRITE,
+                            'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                            [team.organization_id],
+                            'deactivateOrganization'
+                        )
+                        hub.CDP_SKIP_DEACTIVATED_ORGANIZATIONS = true
+                        consumer = new CdpSesWebhooksConsumer(hub, createCdpConsumerDeps(hub))
+                    }
+                    if (lagging) {
+                        hideHogFlowsFromReplica(hub.postgres, [hogFlow.id])
+                    }
+                    if (fail) {
+                        jest.spyOn(
+                            consumer['emailTrackingService']['hogFunctionManager'],
+                            'getHogFunctions'
+                        ).mockRejectedValue(new Error('hog function lookup failed'))
+                    }
 
-                await recordBounce({ functionId: hogFlow.id })
+                    await recordBounce({ functionId: hogFlow.id })
 
-                await waitForExpect(() => {
-                    const logs = mockProducerObserver.getProducedKafkaMessagesForTopic(KAFKA_LOG_ENTRIES)
-                    expect(logs).toHaveLength(1)
-                    expect(logs[0].value).toMatchObject({
-                        team_id: team.id,
-                        log_source: 'hog_flow',
-                        log_source_id: hogFlow.id,
-                        instance_id: invocationId,
-                        level: 'error',
+                    await waitForExpect(() => {
+                        const logs = mockProducerObserver.getProducedKafkaMessagesForTopic(KAFKA_LOG_ENTRIES)
+                        expect(logs).toHaveLength(1)
+                        expect(logs[0].value).toMatchObject({
+                            team_id: team.id,
+                            log_source: 'hog_flow',
+                            log_source_id: hogFlow.id,
+                            instance_id: invocationId,
+                            level: 'error',
+                        })
+                        expect(logs[0].value.message).toContain('Permanent bounce to user@example.com')
                     })
-                    expect(logs[0].value.message).toContain('Permanent bounce to user@example.com')
-                })
 
-                const metrics = mockProducerObserver.getProducedKafkaMessagesForTopic(KAFKA_APP_METRICS_2)
-                // Permanent bounces emit the rollup plus the hard-only sub-metric
-                expect(metrics.map((m) => m.value.metric_name)).toEqual(['email_bounced', 'email_bounced_hard'])
-                expect(metrics[0].value).toMatchObject({
-                    team_id: team.id,
-                    app_source: 'hog_flow',
-                    app_source_id: hogFlow.id,
-                    metric_name: 'email_bounced',
-                    metric_kind: 'email',
-                })
-            })
+                    const metrics = mockProducerObserver.getProducedKafkaMessagesForTopic(KAFKA_APP_METRICS_2)
+                    // Permanent bounces emit the rollup plus the hard-only sub-metric
+                    expect(metrics.map((m) => m.value.metric_name)).toEqual(['email_bounced', 'email_bounced_hard'])
+                    expect(metrics[0].value).toMatchObject({
+                        team_id: team.id,
+                        app_source: 'hog_flow',
+                        app_source_id: hogFlow.id,
+                        metric_name: 'email_bounced',
+                        metric_kind: 'email',
+                    })
+                }
+            )
 
             it('counts a failed primary lookup as a lookup failure for a bounce on a flow only the primary has', async () => {
                 const hogFlow = await insertHogFlow(
