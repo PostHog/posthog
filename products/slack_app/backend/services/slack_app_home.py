@@ -305,11 +305,6 @@ def _models_for(runtime_adapter: str, keep: str | None = None, viewer: User | No
     return (*models, _picker_model(retained)) if retained else models
 
 
-def _runtime_adapter_options(viewer: User | None = None) -> tuple[tuple[str, str], ...]:
-    """Return `(value, label)` pairs for the modal's runtime dropdown."""
-    return tuple((a.value, a.label) for a in get_picker_choices(viewer))
-
-
 @dataclass(frozen=True)
 class ProjectChoice:
     """One PostHog project the user can route their @PostHog mentions to."""
@@ -1604,13 +1599,13 @@ def render_edit_modal(
     `block_actions` on runtime_adapter / model change to fill it in.
     """
 
-    runtime_pairs = _runtime_adapter_options(viewer)
+    adapters = get_picker_choices(viewer)
     runtime_options = [
         {
-            "text": {"type": "plain_text", "text": label, "emoji": True},
-            "value": value,
+            "text": {"type": "plain_text", "text": adapter.label, "emoji": True},
+            "value": adapter.value,
         }
-        for value, label in runtime_pairs
+        for adapter in adapters
     ]
     runtime_element: dict[str, Any] = {
         "type": "static_select",
@@ -1618,7 +1613,7 @@ def render_edit_modal(
         "placeholder": {"type": "plain_text", "text": "Pick a runtime"},
         "options": runtime_options,
     }
-    if current.runtime_adapter and any(v == current.runtime_adapter for v, _ in runtime_pairs):
+    if current.runtime_adapter and any(adapter.value == current.runtime_adapter for adapter in adapters):
         runtime_element["initial_option"] = next(o for o in runtime_options if o["value"] == current.runtime_adapter)
     runtime_block: dict[str, Any] = {
         "type": "input",
@@ -2119,7 +2114,7 @@ def _open_edit_modal(integration: WorkspaceIntegration, slack_user_id: str, *, t
     # with an empty dropdown crashes Slack's validation. Show an info modal
     # instead so the user gets a clear message and doesn't see a silent
     # no-op click.
-    if not _runtime_adapter_options(viewer):
+    if not get_picker_choices(viewer):
         view = _render_unavailable_modal()
     else:
         view = render_edit_modal(current=current, supported_efforts=supported, viewer=viewer)
