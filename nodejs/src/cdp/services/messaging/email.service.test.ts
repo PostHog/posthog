@@ -1923,9 +1923,8 @@ describe('EmailService', () => {
                 expect(deliveredTo(ses, 'test@example.com')).toHaveLength(1)
                 expect(await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'error' })).toBe(before)
                 failValkey(new Error('connection lost'))
-                await waitForExpect(async () =>
-                    expect(await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'error' })).toBe(before + 1)
-                )
+                await new Promise((resolve) => setImmediate(resolve))
+                expect(await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'error' })).toBe(before + 1)
             })
         })
 

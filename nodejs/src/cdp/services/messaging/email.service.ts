@@ -387,7 +387,7 @@ const workflowEmailPausedTotal = new Counter({
 
 const sesCopyTokensTotal = new Counter({
     name: 'cdp_email_ses_copy_tokens_total',
-    help: 'Global SES bucket tokens owed by the cc and bcc copies of real sends that SES accepted or may have sent, on top of the one token the dequeue took for each email. outcome is charged when the bucket took them as debt, which slows the next dequeues, shadow when charging is off, and error when Valkey failed and the copies went uncharged.',
+    help: 'Global SES bucket tokens owed by the cc and bcc copies of real sends that SES accepted or may have sent, on top of the one token the dequeue took for each email. outcome is charged when the bucket took them as debt, which slows the next dequeues, shadow when charging is off, and error when the charge failed or lost its Valkey reply, so the copies may or may not have been charged.',
     labelNames: ['outcome'],
 })
 
