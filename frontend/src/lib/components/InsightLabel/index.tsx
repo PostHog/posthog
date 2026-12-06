@@ -63,13 +63,21 @@ interface MathTagProps {
     math: string | undefined
     mathProperty: string | undefined | null
     mathHogQL: string | undefined | null
+    mathPercentile: number | undefined | null
     mathGroupTypeIndex: number | null | undefined
 }
 
-function MathTag({ math, mathProperty, mathHogQL, mathGroupTypeIndex }: MathTagProps): JSX.Element {
+function MathTag({ math, mathProperty, mathHogQL, mathPercentile, mathGroupTypeIndex }: MathTagProps): JSX.Element {
     const { mathDefinitions } = useValues(mathsLogic)
     const { aggregationLabel } = useValues(groupsModel)
-    const label = mathTagLabel({ math, mathHogQL, mathGroupTypeIndex, mathDefinitions, aggregationLabel })
+    const label = mathTagLabel({
+        math,
+        mathHogQL,
+        mathPercentile,
+        mathGroupTypeIndex,
+        mathDefinitions,
+        aggregationLabel,
+    })
 
     if (isPropertyMath(math)) {
         return (
@@ -184,6 +192,7 @@ export function InsightLabel({
                                     math={math?.math}
                                     mathProperty={math?.math_property}
                                     mathHogQL={math?.math_hogql}
+                                    mathPercentile={math?.math_percentile}
                                     mathGroupTypeIndex={math?.math_group_type_index}
                                 />
                             </div>

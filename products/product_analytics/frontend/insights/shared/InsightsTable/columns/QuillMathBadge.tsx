@@ -16,6 +16,7 @@ export function QuillMathBadge({ math }: { math: ResultSeries['math'] }): JSX.El
     const label = mathTagLabel({
         math: math?.math,
         mathHogQL: math?.math_hogql,
+        mathPercentile: math?.math_percentile,
         mathGroupTypeIndex: math?.math_group_type_index,
         mathDefinitions,
         aggregationLabel,

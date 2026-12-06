@@ -28,6 +28,7 @@ import { eventDefinitions, searchAndSelect, setupInsightMocks } from '~/test/ins
 import {
     AvailableFeature,
     BaseMathType,
+    CountPerActorMathType,
     HogQLMathType,
     InsightType,
     PropertyFilterType,
@@ -304,6 +305,69 @@ describe('ActionFilterRow', () => {
                 } else {
                     expect(screen.queryByTestId('math-selector-0')).not.toBeInTheDocument()
                 }
+            })
+
+            it.each([
+                ['property value', PropertyMathType.CustomPercentile, 'price'],
+                ['count per user', CountPerActorMathType.CustomPercentile, undefined],
+            ])('commits the percentile entered for a %s custom percentile', async (_name, math, mathProperty) => {
+                const node = {
+                    kind: NodeKind.EventsNode,
+                    event: '$pageview',
+                    name: '$pageview',
+                    math,
+                    math_property: mathProperty,
+                    math_percentile: 80,
+                } as SeriesNode
+                const { logic, onChange } = setup([node])
+                renderRow(logic, { node })
+
+                const input = screen.getByTestId('math-percentile-input-0')
+                expect(input).toHaveValue(80)
+
+                await userEvent.clear(input)
+                await userEvent.type(input, '99.9')
+                expect(onChange).not.toHaveBeenCalled()
+                await userEvent.tab()
+
+                await waitFor(() => {
+                    expect(onChange).toHaveBeenCalledWith([expect.objectContaining({ math, math_percentile: 99.9 })])
+                })
+            })
+
+            it('does not commit a percentile outside 0 to 100', async () => {
+                const node = {
+                    kind: NodeKind.EventsNode,
+                    event: '$pageview',
+                    name: '$pageview',
+                    math: PropertyMathType.CustomPercentile,
+                    math_property: 'price',
+                    math_percentile: 80,
+                } as SeriesNode
+                const { logic, onChange } = setup([node])
+                renderRow(logic, { node })
+
+                const input = screen.getByTestId('math-percentile-input-0')
+                await userEvent.clear(input)
+                await userEvent.type(input, '150')
+                await userEvent.tab()
+
+                expect(onChange).not.toHaveBeenCalled()
+                expect(input).toHaveValue(80)
+            })
+
+            it('does not show the percentile input for fixed percentiles', () => {
+                const node = {
+                    kind: NodeKind.EventsNode,
+                    event: '$pageview',
+                    name: '$pageview',
+                    math: PropertyMathType.P99,
+                    math_property: 'price',
+                } as SeriesNode
+                const { logic } = setup([node])
+                renderRow(logic, { node })
+
+                expect(screen.queryByTestId('math-percentile-input-0')).not.toBeInTheDocument()
             })
 
             it('renders property selector when MathAvailability.BoxPlotOnly', () => {
