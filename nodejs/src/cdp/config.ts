@@ -231,6 +231,10 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_INTAKE_WORKFLOW_WEBHOOK_TOPIC: string
     CDP_INTAKE_DLQ_TOPIC: string
     CDP_INTAKE_DLQ_DRAIN: boolean
+    // Clears `client.rack` on the live intake consumer only. With rack-aware replica selection, a rack-aware
+    // consumer reads from a follower in its own rack, which exposes a record only after the leader's next
+    // replication fetch. An empty env var can't clear it, because empty KAFKA_CONSUMER_* values are skipped.
+    CDP_INTAKE_PREFER_LEADER_READS: boolean
     // An intake consumer's dead letters, on the cluster it reads from.
     CDP_INTAKE_DLQ_PRODUCER: CdpProducerName
     // Per pod: batch email requests in flight. A batch over the cap gets 503 over_capacity.
@@ -558,6 +562,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_INTAKE_WORKFLOW_WEBHOOK_TOPIC: KAFKA_CDP_INTAKE_WORKFLOW_WEBHOOK,
         CDP_INTAKE_DLQ_TOPIC: KAFKA_CDP_INTAKE_DLQ,
         CDP_INTAKE_DLQ_DRAIN: false,
+        CDP_INTAKE_PREFER_LEADER_READS: false,
         CDP_INTAKE_DLQ_PRODUCER: MSK_CDP_INTAKE_PRODUCER,
         CDP_TRANSACTIONAL_EMAIL_BATCH_MAX_REQUESTS: 8,
         CDP_INTAKE_MSK_PRODUCER: MSK_CDP_INTAKE_PRODUCER,

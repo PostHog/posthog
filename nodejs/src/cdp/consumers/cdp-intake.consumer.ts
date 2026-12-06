@@ -75,6 +75,8 @@ export class CdpIntakeConsumer extends CdpConsumerBase {
         // every accepted run produced before its first assignment.
         this.kafkaConsumer = createKafkaConsumer({ groupId, topic: config[topicKey] }, {
             'auto.offset.reset': 'earliest',
+            // An empty rack makes the broker serve every fetch from the partition leader.
+            ...(config.CDP_INTAKE_PREFER_LEADER_READS ? { 'client.rack': '' } : {}),
         } as RdKafkaConsumerConfig)
         if (config.CDP_INTAKE_DLQ_DRAIN) {
             // A held drain stops polling while it retries, so its group must not evict it for being slow.
