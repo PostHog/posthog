@@ -47,7 +47,7 @@ _INVERTED_CHOICE_SCORES = {"yes": 0.0, "no": 1.0}
 _CODE_COMMAND_RE = re.compile(r"\b(?:rg|grep|cat|find|sed|head|ls)\b")
 _INVERTED_KEY_RE = re.compile(r"(?:^|[-_])(?:disable|disabled|hide|hidden)(?:[-_]|$)")
 _FLAG_NOT_FOUND = "flag_not_found"
-_CREATED_AT_RE = re.compile(r'"?created_at"?\s*:\s*"?([0-9][0-9T:.+\-]*Z?)"?')
+_CREATED_AT_RE = re.compile(r'created_at\\?"?\s*:\s*\\?"?([0-9][0-9T:.+\-]*Z?)')
 
 
 def _flag_path_id(url: str) -> int | None:

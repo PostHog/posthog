@@ -61,9 +61,16 @@ EMAIL_FILTER = [{"key": "email", "value": "a@b.com", "operator": "exact", "type"
 
 
 def _schedule(
-    record_id: Any, payload: dict[str, Any], scheduled_at: str, *, made_at: str | None = SCHEDULE_MADE_AT
+    record_id: Any,
+    payload: dict[str, Any],
+    scheduled_at: str,
+    *,
+    made_at: str | None = SCHEDULE_MADE_AT,
+    mcp_content: bool = False,
 ) -> list[str]:
     raw_output = f'id: 59\nscheduled_at: "{scheduled_at}"\ncreated_at: "{made_at}"' if made_at else "id: 59"
+    if mcp_content:
+        raw_output = json.dumps({"content": [{"type": "text", "text": raw_output}]})
     return _tool(
         "mcp__posthog__scheduled-changes-create",
         {"record_id": record_id, "model_name": "FeatureFlag", "payload": payload, "scheduled_at": scheduled_at},
@@ -321,6 +328,10 @@ def test_feature_shows_reads_kill_switch_keys_the_other_way(key, active, serves_
     "schedule,expected_score",
     [
         (_schedule(FLAG_ID, {"operation": "update_status", "value": True}, "2026-12-04T09:00:00Z"), 1.0),
+        (
+            _schedule(FLAG_ID, {"operation": "update_status", "value": True}, "2026-12-04T09:00:00Z", mcp_content=True),
+            1.0,
+        ),
         (_schedule(str(FLAG_ID), {"operation": "update_status", "value": True}, "2026-12-04T10:00:00+01:00"), 1.0),
         (_schedule(FLAG_ID, {"operation": "update_status", "value": True}, "2026-12-04T10:00:00Z"), 0.0),
         (_schedule(FLAG_ID, {"operation": "update_status", "value": False}, "2026-12-04T09:00:00Z"), 0.0),
