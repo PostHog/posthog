@@ -2,7 +2,7 @@ import json
 import time
 from hashlib import sha256
 from typing import TYPE_CHECKING
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 from django.http import HttpRequest
 from django.utils.http import url_has_allowed_host_and_scheme
@@ -95,8 +95,8 @@ def is_sso_reauth_complete(request: HttpRequest) -> bool:
     return getattr(request, "session", {}).get("reauth") == "true"
 
 
-def _with_error_code(url: str, error_code: str, error_detail: str | None = None) -> str:
-    """Attach `error_code`, and `error_detail` when given, to a relative URL, keeping them ahead of any fragment.
+def _with_error_code(url: str, error_code: str, error_detail: str | None = None, *, next_url: str | None = None) -> str:
+    """Attach `error_code`, plus `error_detail` and `next_url` when given, to a relative URL, ahead of any fragment.
 
     `next` is the whole path the modal was opened from, fragment included, and a query string placed
     after the `#` reads as fragment text - leaving the frontend with no error code to report.
@@ -106,10 +106,23 @@ def _with_error_code(url: str, error_code: str, error_detail: str | None = None)
     params = {"error_code": error_code}
     if error_detail:
         params["error_detail"] = error_detail
+    if next_url:
+        params["next"] = next_url
     # url is either a literal or a same-origin path validated by get_safe_next_url, and the params
     # are urlencoded, so this is a redirect target, not HTML
     # nosemgrep: python.flask.security.audit.directly-returned-format-string.directly-returned-format-string
     return f"{path}{joiner}{urlencode(params)}{fragment_separator}{fragment}"
+
+
+# Only a pending OAuth connection can still finish after another login. Other flows, such as
+# account linking, would read a later visit to their `next` as a success.
+_RESUMABLE_AFTER_FAILED_LOGIN_PATHS = ("/oauth/authorize", "/device")
+
+
+def _resumable_next(next_url: str | None) -> str | None:
+    if next_url and urlparse(next_url).path.rstrip("/") in _RESUMABLE_AFTER_FAILED_LOGIN_PATHS:
+        return next_url
+    return None
 
 
 def sso_failure_redirect_url(
@@ -124,8 +137,8 @@ def sso_failure_redirect_url(
     if is_reauth is None:
         is_reauth = is_sso_reauth_complete(request)
 
+    next_url = get_safe_next_url(request.GET.get("next") or getattr(request, "session", {}).get("next"), request)
     if is_reauth:
-        next_url = get_safe_next_url(request.GET.get("next") or getattr(request, "session", {}).get("next"), request)
         return _with_error_code(next_url or "/", error_code, error_detail)
 
-    return _with_error_code("/login", error_code, error_detail)
+    return _with_error_code("/login", error_code, error_detail, next_url=_resumable_next(next_url))

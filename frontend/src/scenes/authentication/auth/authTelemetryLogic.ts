@@ -1,4 +1,5 @@
-import { MakeLogicType, connect, kea, listeners, path } from 'kea'
+import { MakeLogicType, afterMount, connect, kea, listeners, path } from 'kea'
+import { router } from 'kea-router'
 import { subscriptions } from 'kea-subscriptions'
 import posthog from 'posthog-js'
 
@@ -57,4 +58,12 @@ export const authTelemetryLogic = kea<authTelemetryLogicType>([
     subscriptions(({ values }) => ({
         step: (step) => captureAuthStepViewed(step, values.entry),
     })),
+    afterMount(({ values }) => {
+        const connection = pendingOAuthConnectionProperties()
+        // Only `next` leads back to the consent screen, so without it the person lands in the app instead
+        if (connection.oauth_client_id && !router.values.searchParams.next) {
+            // pinned: analytics event name and property names
+            posthog.capture('auth pending connection lost', { entry: values.entry, step: values.step, ...connection })
+        }
+    }),
 ])

@@ -1,3 +1,8 @@
+import {
+    PENDING_OAUTH_CONNECTION_FIXTURE,
+    setPendingOAuthConnectionCookie,
+} from 'scenes/authentication/shared/pendingOAuthConnection.mock'
+
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
@@ -74,6 +79,7 @@ describe('loginTelemetryLogic', () => {
         logic.unmount()
         login.unmount()
         Object.defineProperty(window.navigator, 'vendor', { value: originalVendor, configurable: true })
+        setPendingOAuthConnectionCookie(null)
         jest.clearAllMocks()
     })
 
@@ -188,6 +194,16 @@ describe('loginTelemetryLogic', () => {
         login.actions.setGeneralError('passkey_error', 'Passkey login failed')
 
         expect(capturedProperties('login failed')).toMatchObject({ step: 'passkey' })
+    })
+
+    it('names the app of a pending OAuth connection on a failure', () => {
+        setPendingOAuthConnectionCookie(PENDING_OAUTH_CONNECTION_FIXTURE)
+        login.actions.setGeneralError('oauth_cancelled', '')
+
+        expect(capturedProperties('login failed')).toMatchObject({
+            oauth_client_name: PENDING_OAUTH_CONNECTION_FIXTURE.client_name,
+            oauth_client_id: PENDING_OAUTH_CONNECTION_FIXTURE.client_id,
+        })
     })
 
     // An error raised while the auth scenes are gone — a failed passkey re-authentication inside the

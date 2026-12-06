@@ -24,6 +24,10 @@ const COMPLETED: PrecheckResponseType = { status: 'completed', saml_available: f
 const PREFLIGHT = { can_create_org: true, demo: false } as PreflightStatus
 
 describe('authLogic', () => {
+    afterEach(() => {
+        setPendingOAuthConnectionCookie(null)
+    })
+
     it.each<[string, PrecheckResponseType, PreflightStatus, AuthAccountPath]>([
         ['an existing account', { ...COMPLETED, account_exists: true }, PREFLIGHT, 'login'],
         ['a new email', { ...COMPLETED, account_exists: false }, PREFLIGHT, 'signup'],
@@ -266,6 +270,33 @@ describe('authLogic', () => {
                     ['auth step viewed', expect.objectContaining({ step, entry: 'signup' })],
                 ])
             )
+        })
+
+        it.each<[string, string, [string, Record<string, any>][]]>([
+            [
+                'without next as lost, once',
+                '/login',
+                [
+                    [
+                        'auth pending connection lost',
+                        {
+                            entry: 'login',
+                            step: 'email',
+                            oauth_client_name: PENDING_OAUTH_CONNECTION_FIXTURE.client_name,
+                            oauth_client_id: PENDING_OAUTH_CONNECTION_FIXTURE.client_id,
+                        },
+                    ],
+                ],
+            ],
+            ['with next as nothing', '/login?next=%2Foauth%2Fauthorize%3Fclient_id%3Dx', []],
+        ])('reports a pending OAuth connection on a page %s', (_name, url, expected) => {
+            authTelemetryLogic.unmount()
+            setPendingOAuthConnectionCookie(PENDING_OAUTH_CONNECTION_FIXTURE)
+            router.actions.push(url)
+            authTelemetryLogic.mount()
+            authLogic.actions.chooseAccountPath('login', true)
+
+            expect(capturedEvents().filter(([name]) => name === 'auth pending connection lost')).toEqual(expected)
         })
 
         it('ignores a precheck answer for an email the person has since changed', async () => {

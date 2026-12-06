@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, Mock, patch
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
 from django.contrib.contenttypes.models import ContentType
+from django.contrib.sessions.backends.signed_cookies import SessionStore
 from django.core.cache import cache
 from django.db import connection, transaction
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
@@ -3108,6 +3109,94 @@ class TestSocialAuthExceptionMiddleware(SimpleTestCase):
         self.assertIsNotNone(response)
         assert isinstance(response, HttpResponseRedirect)
         self.assertEqual(response.status_code, status.HTTP_302_FOUND)
+        self.assertEqual(response.url, expected_url)
+
+    @parameterized.expand(
+        [
+            (
+                "oauth_cancelled",
+                "/complete/google-oauth2/",
+                AuthCanceled(_social_auth_backend(), "User cancelled"),
+                "/oauth/authorize?client_id=x",
+                "/login?error_code=oauth_cancelled&next=%2Foauth%2Fauthorize%3Fclient_id%3Dx",
+            ),
+            (
+                "sso_enforced",
+                "/login/google-oauth2/?next=%2Foauth%2Fauthorize%3Fclient_id%3Dx",
+                AuthFailed(_social_auth_backend(), "google_sso_enforced"),
+                None,
+                "/login?error_code=google_sso_enforced&next=%2Foauth%2Fauthorize%3Fclient_id%3Dx",
+            ),
+            (
+                "oauth_state_invalid",
+                "/complete/github/",
+                AuthStateForbidden(_social_auth_backend()),
+                "/oauth/authorize?client_id=x",
+                "/login?error_code=oauth_state_invalid&next=%2Foauth%2Fauthorize%3Fclient_id%3Dx",
+            ),
+            (
+                "social_login_failure_with_detail",
+                "/complete/saml/",
+                AuthFailed(_social_auth_backend(), "SAML not configured for this user."),
+                "/oauth/authorize?client_id=x",
+                "/login?error_code=social_login_failure&error_detail=SAML+not+configured+for+this+user."
+                "&next=%2Foauth%2Fauthorize%3Fclient_id%3Dx",
+            ),
+            (
+                "expired_invite",
+                "/complete/google-oauth2/",
+                InviteExpiredException(),
+                "/oauth/authorize?client_id=x",
+                "/login?error_code=invalid_invite&next=%2Foauth%2Fauthorize%3Fclient_id%3Dx",
+            ),
+            (
+                "provider_read_timeout",
+                "/login/github/?next=%2Foauth%2Fauthorize%3Fclient_id%3Dx",
+                requests.exceptions.ReadTimeout("Read timed out."),
+                None,
+                "/login?error_code=social_login_failure&next=%2Foauth%2Fauthorize%3Fclient_id%3Dx",
+            ),
+            (
+                "device_flow_next",
+                "/complete/github/",
+                AuthCanceled(_social_auth_backend(), "User cancelled"),
+                "/device?user_code=ABCD-EFGH",
+                "/login?error_code=oauth_cancelled&next=%2Fdevice%3Fuser_code%3DABCD-EFGH",
+            ),
+            (
+                "account_linking_next_is_not_resumed",
+                "/complete/github/",
+                AuthCanceled(_social_auth_backend(), "User cancelled"),
+                "/account-connected/github-login?provider=github&connect_from=posthog_code",
+                "/login?error_code=oauth_cancelled",
+            ),
+            (
+                "next_on_another_host",
+                "/complete/google-oauth2/",
+                AuthCanceled(_social_auth_backend(), "User cancelled"),
+                "https://evil.example.com/x",
+                "/login?error_code=oauth_cancelled",
+            ),
+            (
+                "protocol_relative_next",
+                "/login/google-oauth2/?next=%2F%2Fevil.example.com",
+                AuthCanceled(_social_auth_backend(), "User cancelled"),
+                None,
+                "/login?error_code=oauth_cancelled",
+            ),
+        ]
+    )
+    def test_login_redirect_keeps_only_a_safe_next(
+        self, _name: str, path: str, exception: Exception, session_next: str | None, expected_url: str
+    ) -> None:
+        request = self.factory.get(path)
+        request.session = SessionStore()
+        if session_next is not None:
+            request.session["next"] = session_next
+
+        response = self.middleware.process_exception(request, exception)
+
+        assert isinstance(response, HttpResponseRedirect)
         self.assertEqual(response.url, expected_url)
 
     @parameterized.expand(

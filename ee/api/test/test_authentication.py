@@ -1377,6 +1377,7 @@ class TestOIDCAuthentication(APILicensedTest):
             self._complete_oidc_login("signup@example.com", sub="signup-user")
             response = self.client.post("/api/social_signup/", {"organization_name": "Example", "first_name": "Member"})
         self.assertEqual(response.status_code, 400)
+        self.assertNotEqual(response.json()["code"], "social_session_expired")
         self.assertFalse(User.objects.filter(email="signup@example.com").exists())
         self.assertNotIn("_auth_user_id", self.client.session)
 
