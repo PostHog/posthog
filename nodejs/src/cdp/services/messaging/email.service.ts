@@ -686,15 +686,16 @@ type EmailSendDecision =
     | EmailSendSkip
     | { kind: 'error'; error: unknown; from?: EmailSender }
 
-type EmailSendProgress = {
+type EmailSendFailure = { reason: EmailStatusReason; senderNotVerified: boolean }
+
+type EmailSendOutcome = {
+    success: boolean
+    failure: EmailSendFailure
     trackingEnabled: boolean
     sendingDomain: string
-    teamBudgetCharged: boolean
     messageId: string | undefined
     assetRow: MessageAssetRow | null
 }
-
-type EmailSendFailure = { reason: EmailStatusReason; senderNotVerified: boolean }
 
 type MessageTag = NonNullable<SesEmail['EmailTags']>[number]
 
@@ -895,13 +896,11 @@ export class EmailService {
         const integrationId = selectEmailSenderIntegrationId(invocation.id, params.from)
         const storedIntegration = await this.integrationManager.get(integrationId)
 
-        const progress: EmailSendProgress = {
-            trackingEnabled: true,
-            sendingDomain: '',
-            teamBudgetCharged: false,
-            messageId: undefined,
-            assetRow: null,
-        }
+        let trackingEnabled = true
+        let sendingDomain = ''
+        let teamBudgetCharged = false
+        let messageId: string | undefined
+        let assetRow: MessageAssetRow | null = null
         let success: boolean = false
         let failure: EmailSendFailure = { reason: 'provider_error', senderNotVerified: false }
 
@@ -911,13 +910,13 @@ export class EmailService {
                 return this.applySkip(result, invocation, isTest, addLog, decision)
             }
             if (decision.from) {
-                progress.sendingDomain = decision.from.email.split('@').pop()?.toLowerCase() ?? ''
+                sendingDomain = decision.from.email.split('@').pop()?.toLowerCase() ?? ''
             }
             if (decision.kind === 'error') {
                 throw decision.error
             }
             const { integration, from, params: deliverableParams } = decision
-            progress.trackingEnabled = decision.trackingEnabled
+            trackingEnabled = decision.trackingEnabled
 
             const provider = sendingProviderOf(integration)
 
@@ -935,7 +934,7 @@ export class EmailService {
                 isTest,
                 sendingCapRecipients(deliverableParams)
             )
-            progress.teamBudgetCharged = teamBudget.charged
+            teamBudgetCharged = teamBudget.charged
             if (teamBudget.delay) {
                 return this.parkOnTeamSendingLimit(result, invocation, params, teamBudget.delay, addLog)
             }
@@ -945,21 +944,12 @@ export class EmailService {
                 deliverableParams,
                 integration,
                 from,
-                progress.trackingEnabled,
+                trackingEnabled,
                 isTest,
                 addLog
             )
-            progress.messageId = await this.deliver(
-                result,
-                provider,
-                sendParams,
-                from,
-                progress.trackingEnabled,
-                isTest,
-                queueWait,
-                params.attachments
-            )
-            progress.assetRow = this.logAcceptedSend(result, invocation, sendParams, from, isTest, addLog)
+            messageId = await this.deliver(result, provider, sendParams, from, trackingEnabled, isTest, queueWait)
+            assetRow = this.logAcceptedSend(invocation, sendParams, from, isTest, addLog)
             success = true
             result.emailSendResult = { status: 'accepted' }
             if (isRealWorkflowSend(invocation, isTest)) {
@@ -970,7 +960,7 @@ export class EmailService {
                 )
             }
         } catch (error) {
-            if (this.rescheduleAfterSendError(error, result, invocation, params, isTest, progress, addLog)) {
+            if (this.rescheduleAfterSendError(error, result, invocation, params, isTest, teamBudgetCharged, addLog)) {
                 // On throttle, skip both the VM-state push and the business-metric
                 // emit. The eventual successful retry will produce `email_sent` and
                 // push the success bit to the VM stack — pushing them now would
@@ -987,11 +977,12 @@ export class EmailService {
 
         // Test sends (from the editor's "Run test") must not record metrics — keep them out of the
         // workflow's Metrics tab, mirroring the isTest skip the SES webhook applies to delivery/open/click.
+        const outcome: EmailSendOutcome = { success, failure, trackingEnabled, sendingDomain, messageId, assetRow }
         if (!isTest) {
-            this.recordSendOutcome(result, invocation, success, progress, failure)
+            this.recordSendOutcome(result, invocation, outcome)
         }
 
-        await this.captureSendEvent(result, invocation, params, isTest, success, progress, addLog)
+        await this.captureSendEvent(result, invocation, params, isTest, outcome, addLog)
 
         return result
     }
@@ -1117,12 +1108,13 @@ export class EmailService {
         from: EmailSender,
         trackingEnabled: boolean,
         isTest: boolean,
-        queueWait: EmailQueueWait | undefined,
-        attachments: EmailAttachmentMetadata[] | undefined
+        queueWait: EmailQueueWait | undefined
     ): Promise<string | undefined> {
         const sendDeadlineMs = this.sesConfig.attachmentSendDeadlineMs ?? ATTACHMENT_SEND_DEADLINE_MS
-        const deadline = attachments?.length ? AbortSignal.timeout(sendDeadlineMs) : undefined
-        const files = deadline ? await this.loadAttachments(result.invocation.teamId, attachments!, deadline) : []
+        const deadline = sendParams.attachments?.length ? AbortSignal.timeout(sendDeadlineMs) : undefined
+        const files = deadline
+            ? await this.loadAttachments(result.invocation.teamId, sendParams.attachments!, deadline)
+            : []
         if (provider === 'maildev') {
             await this.sendEmailWithMaildev(result, sendParams, from, trackingEnabled, isTest, files)
             return undefined
@@ -1131,7 +1123,6 @@ export class EmailService {
     }
 
     private logAcceptedSend(
-        result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>,
         invocation: CyclotronJobInvocationHogFunction,
         sendParams: CyclotronInvocationQueueParametersEmailType,
         from: EmailSender,
@@ -1157,10 +1148,9 @@ export class EmailService {
         invocation: CyclotronJobInvocationHogFunction,
         params: CyclotronInvocationQueueParametersEmailType,
         isTest: boolean,
-        progress: EmailSendProgress,
+        teamBudgetCharged: boolean,
         addLog: ReturnType<typeof createAddLogFunction>
     ): boolean {
-        // A test send runs in process and cannot wait for a retry, so it fails in recordSendFailure.
         if (isTest) {
             return false
         }
@@ -1185,7 +1175,7 @@ export class EmailService {
                 ? {
                       ...invocation.queueMetadata,
                       attachmentLoadRetries: retries,
-                      ...(progress.teamBudgetCharged ? { teamBudgetClaimed: true } : {}),
+                      ...(teamBudgetCharged ? { teamBudgetClaimed: true } : {}),
                   }
                 : { ...withoutSendClaims(invocation.queueMetadata), attachmentLoadRetries: retries }
             result.invocation.queueScheduledAt = DateTime.utc().plus({ milliseconds: retryDelayMs })
@@ -1243,9 +1233,7 @@ export class EmailService {
     private recordSendOutcome(
         result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>,
         invocation: CyclotronJobInvocationHogFunction,
-        success: boolean,
-        progress: EmailSendProgress,
-        failure: EmailSendFailure
+        { success, failure, trackingEnabled, sendingDomain, messageId, assetRow }: EmailSendOutcome
     ): void {
         result.metrics.push({
             ...emailMetric(invocation, success ? 'email_sent' : 'email_failed'),
@@ -1254,7 +1242,7 @@ export class EmailService {
 
         // Untracked sends can never produce opens/clicks, so record them separately: open/click
         // rates are computed against (delivered - untracked) to avoid deflation.
-        if (success && !progress.trackingEnabled) {
+        if (success && !trackingEnabled) {
             result.metrics.push(emailMetric(invocation, 'email_untracked'))
         }
 
@@ -1262,20 +1250,20 @@ export class EmailService {
             result.metrics.push(emailMetric(invocation, 'email_sending_limit_delayed_over_1h'))
         }
 
-        if (success && progress.assetRow) {
-            result.messageAssets.push(progress.assetRow)
+        if (success && assetRow) {
+            result.messageAssets.push(assetRow)
         }
 
-        // A failure here is final: SES throttling returned above to reschedule, and nothing
+        // A failure here is final: rescheduleAfterSendError already took SES throttling, and nothing
         // retries a failed send.
         if (this.emailStatusService && isTransactionalEmailSend(invocation)) {
             this.emailStatusService.queue({
                 teamId: invocation.teamId,
                 messageId: messageIdOf(invocation),
                 status: success ? 'sent' : 'failed',
-                reason: success ? sentStatusReason(invocation, progress.trackingEnabled) : failure.reason,
-                sendingDomain: progress.sendingDomain,
-                providerMessageId: progress.messageId,
+                reason: success ? sentStatusReason(invocation, trackingEnabled) : failure.reason,
+                sendingDomain,
+                providerMessageId: messageId,
                 messageCreatedAt: messageCreatedAtOf(invocation.state.globals.event),
             })
         }
@@ -1286,8 +1274,7 @@ export class EmailService {
         invocation: CyclotronJobInvocationHogFunction,
         params: CyclotronInvocationQueueParametersEmailType,
         isTest: boolean,
-        success: boolean,
-        progress: EmailSendProgress,
+        { success, messageId, trackingEnabled }: Pick<EmailSendOutcome, 'success' | 'messageId' | 'trackingEnabled'>,
         addLog: ReturnType<typeof createAddLogFunction>
     ): Promise<void> {
         const distinctId = resolveEmailTrackingDistinctId(invocation)
@@ -1295,7 +1282,6 @@ export class EmailService {
         if (!distinctId || isTest || !(await this.readEngagementCaptureOrWarn(invocation, addLog))) {
             return
         }
-        const { messageId, trackingEnabled } = progress
         result.capturedPostHogEvents.push({
             team_id: invocation.teamId,
             timestamp: new Date().toISOString(),
