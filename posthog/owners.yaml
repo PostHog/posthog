@@ -140,6 +140,7 @@ rules:
           - '/test/test_persons_sqlx_migrations.py'
           - '/test/test_temporal_test_servers.py'
           - '/test/test_vendor_credential_gate.py'
+          - '/test/test_vite_app.py'
       owners: team-devex
     - match: '/test/repo_invariants/test_legacy_alert_configuration_reads.py'
       owners: team-apm
