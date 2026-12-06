@@ -18,6 +18,7 @@ import { MetricSparkline } from './pipeline/MetricSparkline'
 import { eventName, pipelineSubtitle, pipelineTitle } from './pipelineQuestion'
 import { PipelineStatusTag } from './PipelineStatusTag'
 import { formatProbability } from './predictionSegments'
+import { ResearchModeTag } from './ResearchModeTag'
 
 const TEST_DATA_COLOR = 'var(--color-text-secondary)'
 const REAL_OUTCOME_COLOR = 'var(--success)'
@@ -253,7 +254,10 @@ export function AutoresearchModelCard({ pipeline }: { pipeline: AutoresearchPipe
     return (
         <LemonCard hoverEffect={false} className="flex flex-col gap-3 p-4 min-w-0">
             <div className="flex items-center justify-between gap-2">
-                <PipelineStatusTag status={pipeline.status} />
+                <div className="flex items-center gap-1">
+                    <PipelineStatusTag status={pipeline.status} />
+                    {pipeline.research_mode === 'needs_attention' && <ResearchModeTag pipeline={pipeline} />}
+                </div>
                 <div className="flex items-center gap-1">
                     {pipeline.cadence_days != null && (
                         <span className="text-xs text-secondary">
