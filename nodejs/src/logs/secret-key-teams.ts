@@ -1,0 +1,46 @@
+import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
+import { LazyLoader } from '~/common/utils/lazy-loader'
+import type { TeamManager } from '~/common/utils/team-manager'
+import type { Team } from '~/types'
+
+export const AUTH_TYPE_HEADER = 'auth-type'
+export const AUTH_TYPE_SECRET_KEY = 'secret_key'
+const SECRET_KEY_SCOPE = 'logs:write'
+
+// capture-logs replaces a secret key with this digest, which has the form of `secure_value`.
+const SECRET_KEY_DIGEST_PREFIX = 'sha256$'
+
+export function isSecretKeyDigest(token: string): boolean {
+    return token.startsWith(SECRET_KEY_DIGEST_PREFIX)
+}
+
+export class SecretKeyTeams {
+    private readonly teamIds: LazyLoader<number>
+
+    constructor(
+        private readonly postgres: PostgresRouter,
+        private readonly teamManager: Pick<TeamManager, 'getTeam'>
+    ) {
+        this.teamIds = new LazyLoader({
+            name: 'SecretKeyTeams',
+            refreshAgeMs: 2 * 60 * 1000,
+            refreshJitterMs: 30 * 1000,
+            loader: (digests) => this.fetchTeamIds(digests),
+        })
+    }
+
+    public async getTeam(digest: string): Promise<Team | null> {
+        const teamId = await this.teamIds.get(digest)
+        return teamId === null ? null : this.teamManager.getTeam(teamId)
+    }
+
+    private async fetchTeamIds(digests: string[]): Promise<Record<string, number>> {
+        const result = await this.postgres.query<{ secure_value: string; team_id: number }>(
+            PostgresUse.COMMON_READ,
+            `SELECT secure_value, team_id FROM posthog_projectsecretapikey WHERE secure_value = ANY($1) AND $2 = ANY(scopes)`,
+            [digests, SECRET_KEY_SCOPE],
+            'fetch-secret-key-teams'
+        )
+        return Object.fromEntries(result.rows.map((row) => [row.secure_value, row.team_id]))
+    }
+}
