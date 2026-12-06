@@ -96,6 +96,7 @@ import { BATCH_PUBLISH_DEADLINE_MS } from './services/hogflows/transactional-ema
 import {
     TRANSACTIONAL_PUSH_TEAM_REQUESTS_PER_MINUTE,
     TransactionalPushRequest,
+    transactionalPushBodyMacs,
     transactionalPushFingerprints,
 } from './services/hogflows/transactional-push'
 import { FINGERPRINT_PURPOSE } from './services/hogflows/transactional-sends'
@@ -7218,6 +7219,8 @@ describe('CDP API', () => {
         const body = { distinct_id: 'distinct_A_1', variables: { order_id: '42' } }
 
         const sha256 = (value: string): string => createHash('sha256').update(value).digest('hex')
+        const bodyMac = (payload: Record<string, unknown>): string =>
+            transactionalPushBodyMacs('local-dev-workflows-transactional-push-jwt', JSON.stringify(payload))[0]
         const mintToken = (
             hogFlowId: string,
             claims: Record<string, string | undefined> = {},
@@ -7232,7 +7235,7 @@ describe('CDP API', () => {
                     team_id: team.id,
                     hog_flow_id: hogFlowId,
                     distinct_id_sha256: sha256(body.distinct_id),
-                    body_sha256: sha256(JSON.stringify(body)),
+                    body_mac: bodyMac(body),
                     jti: randomUUID(),
                     ...claims,
                 },
@@ -7282,7 +7285,7 @@ describe('CDP API', () => {
             payload: Record<string, unknown> = body,
             token = mintToken(flowId, {
                 distinct_id_sha256: sha256(payload.distinct_id as string),
-                body_sha256: sha256(JSON.stringify(payload)),
+                body_mac: bodyMac(payload),
             })
         ) =>
             supertest(app)
@@ -7373,10 +7376,14 @@ describe('CDP API', () => {
             [
                 'a token signed for another message',
                 'transactional_push',
-                (id) =>
-                    mintToken(id, { body_sha256: sha256(JSON.stringify({ ...body, variables: { order_id: '1' } })) }),
+                (id) => mintToken(id, { body_mac: bodyMac({ ...body, variables: { order_id: '1' } }) }),
             ],
-            ['a token without a message hash', 'transactional_push', (id) => mintToken(id, { body_sha256: undefined })],
+            ['a token without a message hash', 'transactional_push', (id) => mintToken(id, { body_mac: undefined })],
+            [
+                'a token carrying a plain hash of the message',
+                'transactional_push',
+                (id) => mintToken(id, { body_mac: sha256(JSON.stringify(body)) }),
+            ],
             [
                 'a token that outlives the record of its use',
                 'transactional_push',

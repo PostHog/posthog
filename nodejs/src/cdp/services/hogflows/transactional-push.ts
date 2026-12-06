@@ -1,4 +1,4 @@
-import { createHash } from 'crypto'
+import { createHash, createHmac, timingSafeEqual } from 'crypto'
 import { Counter } from 'prom-client'
 import { z } from 'zod'
 
@@ -6,6 +6,7 @@ import { HogFlow } from '~/cdp/schema/hogflow'
 import { RedisV2 } from '~/common/redis/redis-v2'
 
 import { EncryptedFields } from '../../utils/encryption-utils'
+import { parseJwtKeys } from '../../utils/jwt-utils'
 import { CLOCK_TOLERANCE_SECONDS } from '../../utils/scoped-service-jwt'
 import { requestFingerprint } from './idempotency-keys'
 
@@ -29,10 +30,32 @@ export const expiresBeforeItsUseRecord = (claims: Record<string, unknown>, nowMs
 export const isTokenForPerson = (claims: Record<string, unknown>, distinctId: string): boolean =>
     claims.distinct_id_sha256 === createHash('sha256').update(distinctId).digest('hex')
 
-// Django signs the hash of the exact body it sends, so someone holding a token can't change the message before Django
+// Mirrors TRANSACTIONAL_PUSH_BODY_MAC_PURPOSE in posthog/plugins/plugin_server_api.py.
+const BODY_MAC_PURPOSE = 'posthog:workflows:send_transactional_push:body'
+
+// Keyed, because anyone holding a token reads its claims and could guess a short login code in the body from a plain
+// hash. The key is derived from each push signing key, so it signs nothing else and rotates with them.
+export const transactionalPushBodyMacs = (commaSeparatedKeys: string, rawBody: string): string[] =>
+    parseJwtKeys(commaSeparatedKeys).map((key) => {
+        const bodyKey = createHmac('sha256', key).update(BODY_MAC_PURPOSE).digest()
+        return createHmac('sha256', bodyKey).update(rawBody).digest('hex')
+    })
+
+// Django signs a MAC of the exact body it sends, so someone holding a token can't change the message before Django
 // uses it.
-export const isTokenForBody = (claims: Record<string, unknown>, rawBody: string | undefined): boolean =>
-    typeof rawBody === 'string' && claims.body_sha256 === createHash('sha256').update(rawBody).digest('hex')
+export const isTokenForBody = (
+    claims: Record<string, unknown>,
+    rawBody: string | undefined,
+    commaSeparatedKeys: string
+): boolean => {
+    const claimed = claims.body_mac
+    if (typeof rawBody !== 'string' || typeof claimed !== 'string') {
+        return false
+    }
+    return transactionalPushBodyMacs(commaSeparatedKeys, rawBody).some(
+        (mac) => mac.length === claimed.length && timingSafeEqual(Buffer.from(mac), Buffer.from(claimed))
+    )
+}
 
 // Django mints a new token for every request, a retry included, so a token used twice was copied.
 export const useTransactionalPushToken = async (redis: RedisV2, jti: string): Promise<'first_use' | 'used'> => {
