@@ -149,7 +149,7 @@ SELECT
     {session_start_timestamp} as start_timestamp
 FROM events
 WHERE and(
-    {events_session_id} IS NOT NULL,
+    {events_session_id_present},
     event = '$pageview' OR event = '$screen' OR {action_where},
     {periods_expression},
     {event_properties},
@@ -164,6 +164,7 @@ GROUP BY {events_session_id}
                     "session_properties": self.session_properties(),
                     "action_where": ast.Or(exprs=action_exprs),
                     "events_session_id": self.events_session_property,
+                    "events_session_id_present": self.events_session_id_present,
                 },
             )
             assert isinstance(inner_select, ast.SelectQuery)

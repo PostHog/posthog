@@ -69,7 +69,9 @@ DENOMINATOR_ACTION_ID = -1
 # A session with only $ai_* or $mcp_* events has no session row (see
 # posthog/models/raw_sessions/excluded_events.py). The LEFT JOIN then reads the type defaults: an empty
 # session_id and a 1970 $start_timestamp, which no period filter accepts. Such a session anchors on the time
-# of its own first event, so that a goal it converts still counts. Use this inside a GROUP BY session id.
+# of its own first event, so that a goal it converts still counts. Use this inside a GROUP BY session id, and
+# keep events with a missing or malformed $session_id out first: they group under one empty id, which also has no
+# session row.
 GOAL_SESSION_START_TIMESTAMP_SQL = (
     "if(empty(any(session.session_id)), min(events.timestamp), min(session.$start_timestamp))"
 )
@@ -273,7 +275,7 @@ FROM (
             {count_aliases}
         FROM events
         WHERE and(
-            {{events_session_id}} IS NOT NULL,
+            {{events_session_id_present}},
             or(events.event = '$pageview', events.event = '$screen', {{action_or_expr}}),
             timestamp >= {{time_window_min}},
             timestamp < ({{time_window_max}} + toIntervalMinute({{pad_minutes}})),
@@ -294,6 +296,7 @@ GROUP BY time_window_start, action_id
 def _insert_placeholders(runner: "WebGoalsQueryRunner", actions: Sequence) -> dict[str, ast.Expr]:
     placeholders: dict[str, ast.Expr] = {
         "events_session_id": _events_session_id_expr(runner),
+        "events_session_id_present": runner.events_session_id_present,
         "action_or_expr": _action_or_expr(actions, runner.team),
         "user_filter": host_filter_expr(runner.query.properties or [], team=runner.team),
         "test_account_filter": test_account_filter_expr(

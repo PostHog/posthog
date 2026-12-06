@@ -7,6 +7,8 @@ from unittest.mock import patch
 
 from django.test import override_settings
 
+from parameterized import parameterized
+
 from posthog.schema import (
     CompareFilter,
     DateRange,
@@ -270,8 +272,9 @@ class TestWebGoalsLazyPrecompute(ClickhouseTestMixin, APIBaseTest):
         assert delay.call_count == 1
         assert delay.call_args.kwargs["kwargs"]["team_id"] == self.team.pk
 
+    @parameterized.expand([("with_session_id", True, 1), ("without_session_id", False, None)])
     @time_machine.travel("2024-01-15T12:00:00Z", tick=False)
-    def test_insert_counts_a_goal_in_a_session_with_no_session_row(self):
+    def test_insert_counts_a_goal_in_a_session_with_no_session_row(self, _name, with_session_id, expected_count):
         # The INSERT's SELECT runs directly, because the read-after-write round trip above is skipped.
         action = self._create_action("Generated with AI", event="$ai_generation")
         _create_person(team_id=self.team.pk, distinct_ids=["p1"], properties={"name": "p1"})
@@ -280,7 +283,10 @@ class TestWebGoalsLazyPrecompute(ClickhouseTestMixin, APIBaseTest):
             event="$ai_generation",
             distinct_id="p1",
             timestamp="2024-01-02T10:00:00Z",
-            properties={"$session_id": str(uuid7("2024-01-02")), "$host": "example.com"},
+            properties={
+                "$host": "example.com",
+                **({"$session_id": str(uuid7("2024-01-02"))} if with_session_id else {}),
+            },
         )
         runner = self._runner(self._build_query())
         insert_select = parse_select(
@@ -301,4 +307,4 @@ class TestWebGoalsLazyPrecompute(ClickhouseTestMixin, APIBaseTest):
             modifiers=runner.modifiers,
         ).results
 
-        assert dict(counts).get(action.id) == 1
+        assert dict(counts).get(action.id) == expected_count
