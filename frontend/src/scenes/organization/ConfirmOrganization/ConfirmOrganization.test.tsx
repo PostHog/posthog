@@ -21,7 +21,7 @@ describe('ConfirmOrganization', () => {
         window.POSTHOG_APP_CONTEXT = { current_user: null } as any
         initKeaTests()
         // The social signup redirect fills in everything except the organization name
-        router.actions.push('/organization/confirm-creation', { email: 'spike@spike.com', first_name: 'Spike' })
+        router.actions.push('/organization/confirm-creation', { email: 'spike@example.com', first_name: 'Spike' })
         render(
             <Provider>
                 <ConfirmOrganization />
@@ -31,6 +31,23 @@ describe('ConfirmOrganization', () => {
 
     afterEach(() => {
         cleanup()
+    })
+
+    it('shows the signup email as private text outside the editable fields', () => {
+        const email = screen.getByText(/spike@example\.com/)
+
+        expect(email).toBeVisible()
+        expect(email.closest('.ph-no-capture')).not.toBeNull()
+        expect(email.closest('.ph-replay-block')).not.toBeNull()
+        expect(screen.queryByDisplayValue('spike@example.com')).not.toBeInTheDocument()
+    })
+
+    it('keeps the organization name example outside the empty field', () => {
+        const input = screen.getByLabelText('Organization name')
+
+        expect(input).toHaveValue('')
+        expect(input).not.toHaveAttribute('placeholder')
+        expect(input).toHaveAccessibleDescription(/Hogflix Movies/)
     })
 
     it('points a failed submit at the organization name input', async () => {

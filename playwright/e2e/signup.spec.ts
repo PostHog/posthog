@@ -131,7 +131,7 @@ test.describe('Signup', () => {
         await expect(page).toHaveURL(/.*\/login/)
         await page.goto('/organization/confirm-creation?organization_name=&first_name=Test&email=test%40posthog.com')
 
-        await expect(page.locator('[name=email]')).toHaveValue('test@posthog.com')
+        await expect(page.getByText('test@posthog.com', { exact: true })).toBeVisible()
         await expect(page.locator('[name=first_name]')).toHaveValue('Test')
         await page.locator('[name=organization_name]').fill('Hogflix SpinOff')
         await expect(page.locator('[name=organization_name]')).toHaveValue('Hogflix SpinOff')
