@@ -3166,8 +3166,8 @@ describe('CDP API', () => {
 
         const useRealQueue = async (): Promise<void> => {
             await cyclotron.query(`DELETE FROM cyclotron_jobs WHERE queue_name = 'email'`)
-            api['hogflowQueue'] = queue
-            api['batchResolverProducer'] = manager
+            api['transactionalEmail']['hogflowQueue'] = queue
+            api['transactionalEmail']['batchResolverProducer'] = manager
         }
 
         const storedJob = async (id: string) =>
@@ -3280,7 +3280,9 @@ describe('CDP API', () => {
                 return produced
             })
             mockQueueInvocations = jest.fn().mockResolvedValue(undefined)
-            api['hogflowQueue'] = Object.assign(createMockJobQueue(), { queueInvocations: mockQueueInvocations })
+            api['transactionalEmail']['hogflowQueue'] = Object.assign(createMockJobQueue(), {
+                queueInvocations: mockQueueInvocations,
+            })
             hogFlow = await insertHogFlow(transactionalFlow('api', 'active'))
         })
 
@@ -3354,7 +3356,9 @@ describe('CDP API', () => {
             })
 
             it('produces a keyed send when its claim lookup does not answer in time', async () => {
-                jest.spyOn(api['hogflowQueue'], 'findIdempotencyKeys').mockReturnValue(new Promise(() => {}))
+                jest.spyOn(api['transactionalEmail']['hogflowQueue'], 'findIdempotencyKeys').mockReturnValue(
+                    new Promise(() => {})
+                )
 
                 const res = await send(hogFlow.id, authorized(), {
                     ...body,
@@ -3489,7 +3493,7 @@ describe('CDP API', () => {
                     const queue = new CyclotronJobQueuePostgresV2(hub.CONSUMER_BATCH_SIZE, hub)
                     const cyclotron = new Pool({ connectionString: hub.CYCLOTRON_NODE_DATABASE_URL })
                     await queue.startAsProducer()
-                    api['hogflowQueue'] = queue
+                    api['transactionalEmail']['hogflowQueue'] = queue
                     try {
                         const sent = await sendKeyedOn(route, first)
                         const replayed = await sendKeyedOn(route, retry)
@@ -3639,7 +3643,7 @@ describe('CDP API', () => {
                 })
 
                 afterEach(async () => {
-                    api['batchResolverProducer'] = null
+                    api['transactionalEmail']['batchResolverProducer'] = null
                     await cyclotron.query('DELETE FROM cyclotron_jobs WHERE function_id = $1', [hogFlow.id])
                 })
 
@@ -3672,13 +3676,13 @@ describe('CDP API', () => {
                     [
                         'a keyed signature under a key that has since rotated',
                         () => {
-                            api['fingerprintSigner'] = new EncryptedFields(
+                            api['transactionalEmail']['fingerprintSigner'] = new EncryptedFields(
                                 `11beef0011beef0011beef0011beef11,${hub.ENCRYPTION_SALT_KEYS}`
                             )
                         },
                     ],
                 ])('replays a retry whose claim holds %s', async (_, rotateKeys) => {
-                    const fingerprintSigner = api['fingerprintSigner']
+                    const fingerprintSigner = api['transactionalEmail']['fingerprintSigner']
                     try {
                         const sent = await sendKeyed()
                         await cyclotron.query('UPDATE cyclotron_idempotency_keys SET fingerprint = $2 WHERE id = $1', [
@@ -3696,7 +3700,7 @@ describe('CDP API', () => {
                         expect(retry.body).toEqual({ ...sent.body, replayed: true })
                         expect(await jobsOfFlow()).toEqual([sent.body.invocation_id])
                     } finally {
-                        api['fingerprintSigner'] = fingerprintSigner
+                        api['transactionalEmail']['fingerprintSigner'] = fingerprintSigner
                     }
                 })
 
@@ -3971,8 +3975,8 @@ describe('CDP API', () => {
                 ['tags', 'off the caller fields allowlist', '', 400, []],
                 ['tags', 'on the caller fields allowlist', '*', 202, [{ plan: 'pro' }]],
             ])('answers a code send with %s from a team %s', async (field, _desc, teams, status, queued) => {
-                const allowlist = api['callerEmailFieldsTeams']
-                api['callerEmailFieldsTeams'] = buildIntegerMatcher(teams, true)
+                const allowlist = api['transactionalEmail']['callerEmailFieldsTeams']
+                api['transactionalEmail']['callerEmailFieldsTeams'] = buildIntegerMatcher(teams, true)
                 try {
                     const value = field === 'headers' ? { 'X-Entity-Ref-ID': 'order-1' } : { plan: 'pro' }
                     const send = { ...codeSend, [field]: value }
@@ -3988,7 +3992,7 @@ describe('CDP API', () => {
                     const sends = (await queuedSends(hogFlow.id)) as Record<string, unknown>[]
                     expect(sends.map((queuedSend) => queuedSend[field])).toEqual(queued)
                 } finally {
-                    api['callerEmailFieldsTeams'] = allowlist
+                    api['transactionalEmail']['callerEmailFieldsTeams'] = allowlist
                 }
             })
         })
@@ -5735,7 +5739,7 @@ describe('CDP API', () => {
 
             afterEach(() => {
                 releaseStalledReads()
-                api['refusalDeadline'] = undefined
+                api['transactionalEmail']['refusalDeadline'] = undefined
                 // The team outlives each test, so its cached workflows config would carry a suspension into the next one.
                 api['teamWorkflowsConfigService']['lazyLoader'].markForRefresh(String(team.id))
             })
@@ -5822,7 +5826,7 @@ describe('CDP API', () => {
                     return reason
                 })
                 // The time runs out once the suppression read hangs and the mail server verdict answered.
-                api['refusalDeadline'] = () =>
+                api['transactionalEmail']['refusalDeadline'] = () =>
                     Promise.all([read.reached, verdict]).then(() => new Promise<void>((done) => setImmediate(done)))
 
                 const res = await sendBatch(TEMPLATE, {
@@ -6035,7 +6039,7 @@ describe('CDP API', () => {
             it('refuses a whole batch of a marketing email when the team is over its email quota, without waiting on its recipients', async () => {
                 await setTeamQuotaLimited(hub, team, 'workflow_emails', true)
                 const read = stallSuppressionReads()
-                api['refusalDeadline'] = () => new Promise<void>(() => {})
+                api['transactionalEmail']['refusalDeadline'] = () => new Promise<void>(() => {})
                 // An address no other test sends to, so no cached verdict answers before the held read.
                 const fresh = recipient(`ada-${new UUIDT().toString()}@example.com`)
                 try {
@@ -6129,7 +6133,11 @@ describe('CDP API', () => {
             it.each([
                 [
                     'its claim lookup',
-                    () => api['hogflowQueue'] as unknown as Record<string, (...args: unknown[]) => unknown>,
+                    () =>
+                        api['transactionalEmail']['hogflowQueue'] as unknown as Record<
+                            string,
+                            (...args: unknown[]) => unknown
+                        >,
                     'findIdempotencyKeys',
                     1,
                 ],
@@ -6273,7 +6281,7 @@ describe('CDP API', () => {
                     const pod = served[served.length - 1].cdpApi
                     const read = stallSuppressionReads()
                     let expire!: () => void
-                    pod['refusalDeadline'] = () => new Promise<void>((done) => (expire = done))
+                    pod['transactionalEmail']['refusalDeadline'] = () => new Promise<void>((done) => (expire = done))
                     const holder = recipient(`ada-${new UUIDT().toString()}@example.com`)
 
                     const switchedOff = await sendBatchTo(off, TEMPLATE, batchOf(recipient('bo@example.com')))
@@ -6304,9 +6312,9 @@ describe('CDP API', () => {
                     const { app: two } = await servedWith({
                         CDP_TRANSACTIONAL_EMAIL_BATCH_MAX_REQUESTS: 2,
                     })
-                    const releaseTeamSlot = served[served.length - 1].cdpApi['transactionalEmailBatchCapacity'].admit(
-                        team.id
-                    )!
+                    const releaseTeamSlot = served[served.length - 1].cdpApi['transactionalEmail'][
+                        'transactionalEmailBatchCapacity'
+                    ].admit(team.id)!
 
                     const sameTeam = await sendBatchTo(two, TEMPLATE, batchOf(recipient('bo@example.com')))
                     const otherTeam = await supertest(two)
@@ -6399,7 +6407,7 @@ describe('CDP API', () => {
             })
 
             afterEach(() => {
-                api['batchResolverProducer'] = null
+                api['transactionalEmail']['batchResolverProducer'] = null
             })
 
             it('moves and cancels a keyed scheduled send by its id, and dates every status row of it alike', async () => {
@@ -6694,8 +6702,8 @@ describe('CDP API', () => {
                 it('fails closed when the transactional email JWT key is not provisioned', async () => {
                     const messageId = await scheduleSend()
                     const before = await storedJob(messageId)
-                    const savedJwt = api['manageTransactionalEmailJwt']
-                    api['manageTransactionalEmailJwt'] = new ScopedServiceJwt(
+                    const savedJwt = api['transactionalEmail']['manageTransactionalEmailJwt']
+                    api['transactionalEmail']['manageTransactionalEmailJwt'] = new ScopedServiceJwt(
                         PosthogJwtAudience.WORKFLOWS_MANAGE_TRANSACTIONAL_EMAIL,
                         ''
                     )
@@ -6705,7 +6713,7 @@ describe('CDP API', () => {
                         expect(res.status).toEqual(503)
                         expect(await storedJob(messageId)).toEqual(before)
                     } finally {
-                        api['manageTransactionalEmailJwt'] = savedJwt
+                        api['transactionalEmail']['manageTransactionalEmailJwt'] = savedJwt
                     }
                 })
             })
@@ -7228,7 +7236,7 @@ describe('CDP API', () => {
         beforeEach(async () => {
             teamId = await createTeam(hub.postgres, team.organization_id)
             otherTeamId = await createTeam(hub.postgres, team.organization_id)
-            api['attachmentUploads'] = uploadsFor(`${teamId},${otherTeamId}`)
+            api['transactionalEmail']['attachmentUploads'] = uploadsFor(`${teamId},${otherTeamId}`)
         })
 
         afterAll(() => {
@@ -7396,7 +7404,9 @@ describe('CDP API', () => {
         })
 
         it('refuses a team past its daily upload bytes, not another team, and counts neither present files nor refused requests', async () => {
-            api['attachmentUploads'] = uploadsFor(`${teamId},${otherTeamId}`, { maxBytesPerTeamDay: 100 })
+            api['transactionalEmail']['attachmentUploads'] = uploadsFor(`${teamId},${otherTeamId}`, {
+                maxBytesPerTeamDay: 100,
+            })
             const stored = pdf()
             const [slot] = (await requestUploads(teamId, asked(stored))).body.files
             expect(await putBytesWithoutSignedContentLength(slot, stored.bytes)).toBe(200)
@@ -7440,7 +7450,7 @@ describe('CDP API', () => {
                     }),
             ],
         ])('answers 503 delivery_unavailable when %s', async (_name, uploads) => {
-            api['attachmentUploads'] = uploads()
+            api['transactionalEmail']['attachmentUploads'] = uploads()
 
             const res = await requestUploads(teamId, asked(pdf()))
 
