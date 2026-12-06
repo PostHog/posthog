@@ -63,9 +63,16 @@ from posthog.models.async_deletion import AsyncDeletion, DeletionType
 from posthog.models.person.bulk_delete import (
     DeletionRun,
     delete_persons_profile,
+    queue_event_deletion_by_uuid,
     queue_person_event_deletion,
     queue_person_recording_deletion,
+    queue_recording_deletion_by_distinct_id,
     resolve_persons_for_deletion,
+)
+from posthog.models.person.deletion import (
+    find_orphaned_ch_persons,
+    plan_orphan_data_erasure,
+    tombstone_orphaned_ch_persons,
 )
 from posthog.models.person.missing_person import MissingPerson
 from posthog.models.person.util import (
@@ -806,9 +813,12 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 )
 
         with personhog_caller_tag(f"persons/{self.action.replace('_', '-')}"):
-            return get_person_by_pk_or_uuid(
+            person = get_person_by_pk_or_uuid(
                 self.team_id, str(person_id), distinct_id_limit=_GET_OBJECT_DISTINCT_ID_LIMITS.get(self.action)
             )
+        if person is None:
+            raise NotFound(detail="Person not found.")
+        return person
 
     @extend_schema(
         parameters=[
@@ -1129,17 +1139,28 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         """
         Use this endpoint to delete individual persons. For bulk deletion, use the bulk_delete endpoint instead.
         """
+        delete_events = "delete_events" in request.GET
+        delete_recordings = "delete_recordings" in request.GET
+        keep_person = "keep_person" in request.GET
         try:
             person = self.get_object()
+        except NotFound:
+            if keep_person or not self._delete_clickhouse_only_person(
+                request, delete_events=delete_events, delete_recordings=delete_recordings
+            ):
+                raise
+            return response.Response(status=202)
+
+        try:
             # Convert query params to request data format expected by bulk_delete. This path stays
             # synchronous under the queued-deletion flag: the app deletes one person here and reloads
             # the list at once, so the person has to be gone when the response returns.
             summary = self._bulk_delete_persons(
                 request=request,
                 ids=[str(person.uuid)],
-                delete_events="delete_events" in request.GET,
-                delete_recordings="delete_recordings" in request.GET,
-                keep_person="keep_person" in request.GET,
+                delete_events=delete_events,
+                delete_recordings=delete_recordings,
+                keep_person=keep_person,
                 allow_queued=False,
             )
             if _no_person_deleted(summary):
@@ -1152,6 +1173,42 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
         except Person.DoesNotExist:
             raise NotFound(detail="Person not found.")
+
+    def _delete_clickhouse_only_person(
+        self, request: request.Request, *, delete_events: bool, delete_recordings: bool
+    ) -> bool:
+        """Delete a person that ClickHouse still lists but the persons DB no longer holds as live.
+
+        The persons list reads ClickHouse, so a person whose ClickHouse tombstone never landed stays visible
+        while every persons-DB lookup misses. This writes the missing tombstone, the same repair as the
+        fix_orphaned_ch_persons command, and returns False when ClickHouse has no live row for the id either.
+        """
+        try:
+            person_uuid = str(uuid.UUID(str(self.kwargs[self.lookup_field])))
+        except ValueError:
+            return False
+        orphans = find_orphaned_ch_persons(self.team_id, [person_uuid])
+        if not orphans:
+            return False
+
+        result = tombstone_orphaned_ch_persons(self.team_id, orphans, dry_run=False)
+        if result.skipped_live_persons:
+            # A lagging replica missed a live person. The primary still holds it, so a retry deletes it normally.
+            raise PersonDeletionFailed()
+        logger.info("person_delete.clickhouse_only_person_tombstoned", team_id=self.team_id)
+
+        actor = None if is_authenticated_via_project_secret_api_key(request) else cast(User, request.user)
+        if delete_events:
+            queue_event_deletion_by_uuid(self.team_id, [person_uuid], actor=actor)
+        if delete_recordings:
+            erasure = plan_orphan_data_erasure(self.team_id, [person_uuid])
+            queue_recording_deletion_by_distinct_id(
+                self.team_id,
+                erasure.recording_distinct_ids,
+                deleted_by=getattr(actor, "email", None) or "system",
+                reason="person deletion",
+            )
+        return True
 
     @extend_schema(
         request=PersonBulkDeleteRequestSerializer,
