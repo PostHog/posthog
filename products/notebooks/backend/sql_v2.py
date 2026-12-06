@@ -538,7 +538,10 @@ def interrupt_sql_v2_run(notebook: Notebook, user: User | None, run: NotebookNod
         response = requests.post(
             f"{runtime.server_url.rstrip('/')}/interrupt",
             json={"run_id": str(run.id)},
-            headers=_sandbox_auth_headers(runtime.server_connect_token, command_token),
+            headers={
+                **_sandbox_auth_headers(runtime.server_connect_token, command_token),
+                "Accept-Encoding": "identity",
+            },
             timeout=_INTERRUPT_POST_TIMEOUT_SECONDS,
             allow_redirects=False,
             # The acknowledgement is a few bytes, and the sandbox runs user code, so read no more than that.
@@ -550,7 +553,8 @@ def interrupt_sql_v2_run(notebook: Notebook, user: User | None, run: NotebookNod
         if response.status_code != 200:
             raise SQLV2KernelNotRunning()
         try:
-            raw = response.raw.read(_INTERRUPT_ACK_MAX_BYTES + 1, decode_content=True)
+            # Undecoded, so a compressed body can't expand past the cap; one the sandbox compresses anyway fails to parse.
+            raw = response.raw.read(_INTERRUPT_ACK_MAX_BYTES + 1, decode_content=False)
         except Exception as exc:
             raise SQLV2KernelNotRunning() from exc
     finally:
