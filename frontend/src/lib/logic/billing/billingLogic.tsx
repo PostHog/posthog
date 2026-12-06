@@ -88,6 +88,8 @@ const NO_CREDIT_OVERVIEW: BillingCreditsOverviewResponseApi = {
 // in sync with GRANDFATHERED_EVENTS_RETENTION_PLAN in billing
 export const GRANDFATHERED_EVENTS_RETENTION_PLAN_KEY = 'paid-20240404'
 
+const SELF_SERVE_PAID_PLANS: BillingPlan[] = [BillingPlan.Paid, BillingPlan.Teams, BillingPlan.Boost, BillingPlan.Scale]
+
 export const ALLOCATION_THRESHOLD_ALERT = 0.8 // Threshold to show warning of event usage near limit (aligned with the 80% billing warning email)
 export const ALLOCATION_THRESHOLD_BLOCK = 1.2 // Threshold to block usage
 
@@ -338,6 +340,7 @@ export interface billingLogicValues {
     billingPeriodUTC: BillingPeriod
     billingPlan: BillingPlan | null
     canAccessBilling: boolean
+    canDowngradeToFree: boolean
     canOnlyViewUsageAndSpend: boolean
     canViewUsageAndSpend: boolean
     computedDiscount: number | null
@@ -811,6 +814,7 @@ export interface billingLogicMeta {
         billingManagedByPartnerDisabledReason: (billing: BillingType | null) => string | null
         billingManagedByPartnerNotice: (billingManagedByPartnerDisabledReason: string | null) => string | null
         isBillingManagedByVercel: (billing: BillingType | null) => boolean
+        canDowngradeToFree: (billing: BillingType | null) => boolean
         billingManagedByVercelDisabledReason: (
             billing: BillingType | null,
             isBillingManagedByVercel: boolean
@@ -1527,6 +1531,15 @@ export const billingLogic = kea<billingLogicType>([
         isBillingManagedByVercel: [
             (s) => [s.billing],
             (billing: BillingType | null): boolean => billing?.billing_provider === BillingProvider.Vercel,
+        ],
+        canDowngradeToFree: [
+            (s) => [s.billing],
+            (billing: BillingType | null): boolean =>
+                billing?.subscription_level === 'paid' ||
+                // The billing service reports "custom" when a self-serve paid org still holds a free plan for one product.
+                (billing?.subscription_level === 'custom' &&
+                    !!billing.billing_plan &&
+                    SELF_SERVE_PAID_PLANS.includes(billing.billing_plan)),
         ],
         billingManagedByVercelDisabledReason: [
             (s) => [s.billing, s.isBillingManagedByVercel],
