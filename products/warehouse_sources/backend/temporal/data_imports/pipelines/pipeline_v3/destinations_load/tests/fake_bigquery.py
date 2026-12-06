@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from typing import Any
+from typing import IO, Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -105,7 +105,17 @@ class FakeTable:
 
 
 class _Job:
-    def result(self) -> None:
+    def __init__(self, job_id: str, output_rows: int | None = None) -> None:
+        self.job_id = job_id
+        self.output_rows = output_rows
+
+    def done(self, *, retry: object) -> bool:
+        return True
+
+    def exception(self) -> None:
+        return None
+
+    def result(self, *, max_results: int, job_retry: object) -> None:
         return None
 
 
@@ -122,21 +132,33 @@ class FakeBigQueryClient:
     def create_dataset(self, name: str, exists_ok: bool = False) -> None:
         self.datasets.add(name)
 
-    def get_table(self, ref: str | bigquery.Table) -> FakeTable:
+    def close(self) -> None:
+        pass
+
+    def _get_stored_table(self, ref: str | bigquery.Table) -> FakeTable:
         name = _ref_of(ref)
         if name not in self.tables:
             raise NotFound(f"Not found: Table {name}")
         return self.tables[name]
 
-    def create_table(self, table: bigquery.Table, exists_ok: bool = False) -> FakeTable:
+    def get_table(self, ref: str | bigquery.Table) -> bigquery.Table:
+        stored = self._get_stored_table(ref)
+        table = bigquery.Table(_ref_of(ref), schema=stored.schema)
+        table.labels = dict(stored.labels)
+        return bigquery.Table.from_api_repr({**table.to_api_repr(), "location": "europe-west1"})
+
+    def create_table(self, table: bigquery.Table, exists_ok: bool = False) -> bigquery.Table:
         name = _ref_of(table)
         if name in self.tables and not exists_ok:
             raise ValueError(f"Already Exists: Table {name}")
         created = FakeTable({field.name: field.field_type for field in table.schema})
+        created.labels = dict(table.labels)
         self.tables.setdefault(name, created)
-        return self.tables[name]
+        return self.get_table(name)
 
-    def update_table(self, table: FakeTable, fields: list[str]) -> FakeTable:
+    def update_table(self, table: bigquery.Table, fields: list[str]) -> bigquery.Table:
+        if "labels" in fields:
+            self._get_stored_table(table).labels = dict(table.labels)
         return table
 
     def delete_table(self, ref: str, not_found_ok: bool = False) -> None:
@@ -145,9 +167,23 @@ class FakeBigQueryClient:
             raise NotFound(f"Not found: Table {name}")
         self.tables.pop(name, None)
 
-    def load_table_from_file(self, buffer, ref: str, job_config: bigquery.LoadJobConfig) -> _Job:
-        self.uploaded_bytes.append(len(buffer.getvalue()))
-        data = pq.read_table(buffer)
+    def load_table_from_file(
+        self,
+        buffer: IO[bytes],
+        ref: str | bigquery.Table,
+        job_config: bigquery.LoadJobConfig,
+        *,
+        rewind: bool = False,
+        job_id: str = "load",
+        location: str | None = None,
+    ) -> _Job:
+        if job_config.create_disposition == bigquery.CreateDisposition.CREATE_NEVER:
+            self._get_stored_table(ref)
+        if rewind:
+            buffer.seek(0)
+        payload = buffer.read()
+        self.uploaded_bytes.append(len(payload))
+        data = pq.read_table(pa.BufferReader(payload))
         rows = data.to_pylist()
         decimal_target_types = job_config.decimal_target_types or frozenset({"NUMERIC"})
         types = {field.name: _autodetected_type(field.type, decimal_target_types) for field in data.schema}
@@ -168,10 +204,19 @@ class FakeBigQueryClient:
         table = self.tables[name]
         for row in rows:
             table.rows.append({column: row.get(column) for column in table.columns})
-        return _Job()
+        return _Job(job_id, output_rows=len(rows))
 
-    def copy_table(self, source: str, destination: str, job_config: bigquery.CopyJobConfig) -> _Job:
-        origin = self.get_table(source)
+    def copy_table(
+        self,
+        source: str,
+        destination: str,
+        job_config: bigquery.CopyJobConfig,
+        *,
+        job_id: str,
+        retry: object,
+        location: str | None = None,
+    ) -> _Job:
+        origin = self._get_stored_table(source)
         name = _ref_of(destination)
         # WRITE_TRUNCATE replaces the destination's data and schema but leaves its own labels
         # alone, which is what lets the writer read its marker back after publishing.
@@ -180,12 +225,25 @@ class FakeBigQueryClient:
         copied.rows = [dict(row) for row in origin.rows]
         copied.labels = dict(labels)
         self.tables[name] = copied
-        return _Job()
+        return _Job(job_id)
 
-    def query(self, statement: str) -> _Job:
+    def query(
+        self,
+        statement: str,
+        *,
+        job_config: bigquery.QueryJobConfig | None = None,
+        job_id: str = "query",
+        location: str | None = None,
+        retry: object = None,
+        job_retry: object = None,
+    ) -> _Job:
+        if statement.startswith("DELETE FROM ") and job_config is not None:
+            (parameter,) = job_config.query_parameters
+            statement = statement.replace(f"@{parameter.name}", str(int(parameter.value)))
+
         for handler in (self._delete, self._drop_column, self._add_column, self._alter_column_type, self._merge):
             if handler(statement):
-                return _Job()
+                return _Job(job_id)
         raise AssertionError(f"FakeBigQueryClient cannot run: {statement}")
 
     # --- statement handling ---------------------------------------------------------------
@@ -195,7 +253,9 @@ class FakeBigQueryClient:
         if not match:
             return False
         table, column, value = match.group(1), match.group(2), int(match.group(3))
-        target = self.get_table(table)
+        target = self._get_stored_table(table)
+        if column not in target.columns:
+            raise BadRequest(f"Unrecognized name: {column}")
         target.rows = [row for row in target.rows if row.get(column) != value]
         return True
 
@@ -204,7 +264,7 @@ class FakeBigQueryClient:
         if not match:
             return False
         table, column = match.group(1), match.group(2)
-        target = self.get_table(table)
+        target = self._get_stored_table(table)
         if column in target.columns:
             del target.types[column]
             for row in target.rows:
@@ -215,7 +275,7 @@ class FakeBigQueryClient:
         match = _ADD_COLUMN.search(statement)
         if not match:
             return False
-        table = self.get_table(match.group(1))
+        table = self._get_stored_table(match.group(1))
         additions: dict[str, str] = {}
         for name, field_type in _ADD_COLUMN_CLAUSE.findall(match.group(2)):
             if field_type in _DDL_TYPES_WITHOUT_ALIAS:
@@ -228,7 +288,7 @@ class FakeBigQueryClient:
         match = _ALTER_COLUMN_TYPE.search(statement)
         if not match:
             return False
-        table = self.get_table(match.group(1))
+        table = self._get_stored_table(match.group(1))
         column, field_type = match.group(2), match.group(3)
         table.types[column] = _REPORTED_TYPE.get(field_type, field_type)
         return True
@@ -238,8 +298,8 @@ class FakeBigQueryClient:
         if not tables:
             return False
 
-        target = self.get_table(tables.group(1))
-        source = self.get_table(tables.group(2))
+        target = self._get_stored_table(tables.group(1))
+        source = self._get_stored_table(tables.group(2))
         keys = [target_key for target_key, _ in _MERGE_KEYS.findall(tables.group(3))]
         # Real BigQuery does not evolve the target's schema for a MERGE: a source column the
         # target lacks fails the query outright, which is what `_evolve_table` exists to avoid.
