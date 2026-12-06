@@ -149,6 +149,7 @@ class TestRequestShaping:
             ),
             ("group_memberships", {}, "/groups/v2/memberships", "2026-11-10", None, None, None),
             ("check_in_events", {}, "/check-ins/v2/events", "2025-05-28", None, "created_at", None),
+            ("check_in_labels", {}, "/check-ins/v2/labels", "2025-05-28", None, None, None),
             ("signups", {}, "/registrations/v2/signups", "2025-05-01", None, "created_at", None),
             ("attendees", {}, "/registrations/v2/attendees", "2025-05-01", None, "created_at", None),
             ("marital_statuses", {}, "/people/v2/marital_statuses", "2026-10-05", None, "sequence", None),
@@ -257,6 +258,9 @@ class TestSingleHopFanOut:
                 "updated_at",
             ),
             ("form_fields", "/people/v2/forms", "fields", "form_id", {}, None, "sequence"),
+            ("attendance_types", "/check-ins/v2/events", "attendance_types", "event_id", {}, None, None),
+            ("arrangements", "/services/v2/songs", "arrangements", "song_id", {}, None, None),
+            ("team_positions", "/services/v2/service_types", "team_positions", "service_type_id", {}, None, None),
         ],
     )
     def test_fetches_children_per_parent_with_the_parent_id_on_each_row(
@@ -267,7 +271,7 @@ class TestSingleHopFanOut:
         parent_key: str,
         inputs: dict[str, Any],
         expected_filter: str | None,
-        expected_order: str,
+        expected_order: str | None,
     ) -> None:
         result = _driver().run(
             schema,

@@ -28,11 +28,7 @@ from posthog.temporal.common.heartbeat_sync import HeartbeaterSync
 from posthog.temporal.common.logger import get_logger
 from posthog.temporal.common.metrics import Attributes, ExecutionTimeRecorder
 
-from products.managed_warehouse.backend.backfill_trino import (
-    data_imports_gigahog_flag,
-    data_imports_register_in_hoglake,
-    data_imports_through_trino,
-)
+from products.managed_warehouse.backend.backfill_trino import data_imports_through_trino, trino_backend_for
 from products.managed_warehouse.backend.common import (
     _get_org_id_for_team,
     attach_catalog,
@@ -44,6 +40,7 @@ from products.managed_warehouse.backend.common import (
     is_dev_mode,
 )
 from products.managed_warehouse.backend.facade.contracts import (
+    CPUnavailableError,
     ManagedWarehouseSourceJobStatus,
     ManagedWarehouseSourceJobUpdate,
     ManagedWarehouseSourceJobWorkflow,
@@ -304,30 +301,19 @@ class DuckLakeCopyDataImportsVerificationResult:
     error: str | None = None
 
 
-def _registers_in_gigahog(organization_id: str) -> bool:
-    """Whether the organization's data imports go to Gigahog, as the registration workflow decides it.
-
-    Where Gigahog is deployed, a flag lookup without an answer is retried rather than read as off, because off would
-    run a duckgres copy that a Gigahog organization without duckgres fails on every sync.
-    """
-    flag = data_imports_gigahog_flag(organization_id)
-    if flag is None and settings.GIGAHOG_URL:
-        raise ApplicationError(
-            f"The Gigahog data imports flag gave no answer for organization {organization_id}", non_retryable=False
-        )
-    return flag is True
-
-
 def _registers_without_duckgres(organization_id: str) -> bool:
-    return (
-        _registers_in_gigahog(organization_id)
-        or data_imports_through_trino(organization_id)
-        or data_imports_register_in_hoglake(organization_id)
-    )
+    # A hoglake-backed warehouse never has duckgres, whatever the Gigahog flag says. The lookup raises
+    # CPUnavailableError when the control plane gives no answer.
+    try:
+        if trino_backend_for(organization_id, use_cache=True) == "hoglake":
+            return True
+    except CPUnavailableError as error:
+        raise ApplicationError(str(error), non_retryable=False) from error
+    return data_imports_through_trino(organization_id)
 
 
 async def _organization_registers_without_duckgres(organization_id: object) -> bool:
-    # This workflow runs DuckDB statements on duckgres, which a Gigahog, Trino or hoglake organization does not have.
+    # This workflow runs DuckDB statements on duckgres, which a Trino or hoglake-backed organization does not have.
     return await asyncio.to_thread(_registers_without_duckgres, str(organization_id))
 
 
@@ -1229,7 +1215,11 @@ class DuckLakeCopyDataImportsWorkflow(PostHogWorkflow):
             ducklake_copy_data_imports_gate_activity,
             DuckLakeCopyWorkflowGateInputs(team_id=inputs.team_id, internal_bootstrap=inputs.internal_bootstrap),
             start_to_close_timeout=dt.timedelta(seconds=30),
-            retry_policy=RetryPolicy(maximum_attempts=1),
+            # The gate asks the control plane for the warehouse backend, and raises a retryable error when it gets
+            # no answer.
+            retry_policy=RetryPolicy(
+                maximum_attempts=3, initial_interval=dt.timedelta(seconds=10), backoff_coefficient=2.0
+            ),
         )
 
         if not should_copy:

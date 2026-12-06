@@ -373,7 +373,7 @@ export const playerSettingsLogic = kea<playerSettingsLogicType>([
             { persist: true },
             { setWatchPanelLayout: (_, { layout }) => layout },
         ],
-        watchPanelCollapsed: [false, { persist: true }, { setWatchPanelCollapsed: (_, { collapsed }) => collapsed }],
+        watchPanelCollapsed: [true, { persist: true }, { setWatchPanelCollapsed: (_, { collapsed }) => collapsed }],
     })),
 
     selectors({
@@ -461,11 +461,6 @@ export const playerSettingsLogic = kea<playerSettingsLogicType>([
         },
         setAmbientBackground: ({ ambientBackground }) => {
             posthog.capture('recording player ambient background toggled', { ambient_background: ambientBackground })
-        },
-        setPreferClassicReplayLayout: ({ preferClassicReplayLayout }) => {
-            posthog.capture('session recording layout changed', {
-                layout: preferClassicReplayLayout ? 'classic' : 'watch',
-            })
         },
         setDebugMode: ({ open }) => {
             if (open && values.watchDebugDock === 'bottom' && !isFeedReplayLayout(values.replayLayout)) {

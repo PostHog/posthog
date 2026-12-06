@@ -1364,11 +1364,14 @@ inbox_ranking_training_job = dagster.define_asset_job(
         SERVING_MANIFEST_ASSET,
         SERVED_SCORES_TABLE,
         "inbox_ranking_unseen_graded",
+        # Last, and nothing depends on it, so a failed gate never holds back the manifest publish.
+        "inbox_ranking_online_gate",
     ],
     tags={
         **owner_tags,
-        # The job fits nothing: it copies models, reads one day of scoring events and grades the
-        # scores objects back to the longest head horizon against one labels snapshot.
+        # The job fits nothing: it copies models, reads one day of scoring events, grades the
+        # scores objects back to the longest head horizon against one labels snapshot, and reads
+        # the online gate's window of scores and born-report snapshots.
         "dagster/max_runtime": str(60 * 60),
         "dagster-k8s/config": {
             "container_config": {

@@ -17,6 +17,7 @@ class FiscalDataEndpoint:
     date_fields: tuple[str, ...] = ("record_date",)
     integer_fields: tuple[str, ...] = ("src_line_nbr",)
     partition_key: str = "record_date"
+    numeric_null_values: tuple[str, ...] = ()
 
 
 ENDPOINTS: dict[str, FiscalDataEndpoint] = {
@@ -50,6 +51,45 @@ ENDPOINTS: dict[str, FiscalDataEndpoint] = {
         primary_keys=("record_date", "src_line_nbr"),
         incremental_field="record_date",
         numeric_fields=("current_month_gross_rcpt_amt", "current_month_gross_outly_amt", "current_month_dfct_sur_amt"),
+    ),
+    "mspd_table_3": FiscalDataEndpoint(
+        path="v1/debt/mspd/mspd_table_3",
+        primary_keys=("record_date", "src_line_nbr"),
+        incremental_field="record_date",
+        numeric_fields=(
+            "interest_rate_pct",
+            "yield_pct",
+            "issued_amt",
+            "inflation_adj_amt",
+            "redeemed_amt",
+            "outstanding_amt",
+            "prior_month_outstanding_amt",
+            "current_month_issued_amt",
+            "current_month_redeemed_amt",
+            "current_month_outstanding_amt",
+        ),
+        date_fields=("record_date", "issue_date", "maturity_date"),
+        # The statement prints "*" for an amount too small to show in millions.
+        numeric_null_values=("*",),
+    ),
+    "deposits_withdrawals_operating_cash": FiscalDataEndpoint(
+        path="v1/accounting/dts/deposits_withdrawals_operating_cash",
+        primary_keys=("record_date", "src_line_nbr"),
+        incremental_field="record_date",
+        numeric_fields=("transaction_today_amt", "transaction_mtd_amt", "transaction_fytd_amt"),
+    ),
+    "debt_subject_to_limit": FiscalDataEndpoint(
+        path="v1/accounting/dts/debt_subject_to_limit",
+        primary_keys=("record_date", "src_line_nbr"),
+        incremental_field="record_date",
+        numeric_fields=("close_today_bal", "open_today_bal", "open_month_bal", "open_fiscal_year_bal"),
+    ),
+    "revenue_collections": FiscalDataEndpoint(
+        path="v2/revenue/rcm",
+        primary_keys=("record_date", "src_line_nbr"),
+        incremental_field="record_date",
+        numeric_fields=("net_collections_amt",),
+        integer_fields=("src_line_nbr", "electronic_category_id", "channel_type_id", "tax_category_id"),
     ),
     # Each release moves the latest years of estimates to its own record_date and drops them
     # from older releases, so record_date is not stable per row and the table is full refresh only.

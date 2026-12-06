@@ -299,7 +299,10 @@ describe('runner', () => {
             await pairing.down()
         }
 
-        expect(routings).toEqual([{ cyclotronThroughEdge: true }, { cyclotronThroughEdge: true }])
+        expect(routings).toEqual([
+            { cyclotronThroughEdge: true, readerThroughEdge: false },
+            { cyclotronThroughEdge: true, readerThroughEdge: false },
+        ])
     })
 
     it('runs one card under the run id of its run manifest', async () => {
@@ -1021,7 +1024,6 @@ async function startDeliveringRoles(
         endpoint: worker.SES_ENDPOINT,
         region: worker.SES_REGION,
         credentials: { accessKeyId: worker.AWS_ACCESS_KEY_ID!, secretAccessKey: worker.AWS_SECRET_ACCESS_KEY! },
-        maxAttempts: 1,
     })
     cdp.email.emailService.sesTransport = ses
     let jobsToLeaveRunning = leaveOneJobRunning ? 1 : 0
@@ -1360,12 +1362,12 @@ describe('runner through seed, drive and judge', () => {
     afterEach(async () => {
         jest.restoreAllMocks()
         jest.useRealTimers()
+        const stopping = roles
+        roles = undefined
         try {
-            await cleanUp()
-        } finally {
-            const stopping = roles
-            roles = undefined
             await stopping?.stop()
+        } finally {
+            await cleanUp()
         }
     })
 
@@ -1641,6 +1643,22 @@ describe('runner through seed, drive and judge', () => {
             offeredAfter: true,
             baseline: { from: saved.warmUp.to, to: new Date(drive.endedAt).toISOString() },
         })
+    }, 30_000)
+
+    it('reads the read count before the drive starts, though the edge answers slower than the intake opens', async () => {
+        let bytes = 0
+        const result = await createRunner(
+            {
+                ...environmentOf('none'),
+                readBytes: () =>
+                    new Promise((resolve) => setTimeout(() => resolve({ at: Date.now(), bytes: (bytes += 100) }), 500)),
+            },
+            env
+        ).run(shortSmoke([], 'transactional_email'), NEVER_ABORTED)
+        results.push(result)
+
+        const { drive, reads } = evidenceOf(result, 'probes.json') as { drive: DriveWindow; reads: { at: number }[] }
+        expect(reads[0].at).toBeLessThanOrEqual(drive.startedAt)
     }, 30_000)
 
     it('ends a run invalid when Postgres refuses two checks in a row, and keeps the refusal in its evidence', async () => {

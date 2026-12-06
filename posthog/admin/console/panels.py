@@ -87,7 +87,7 @@ def _unresolved_owner_gate(request: "HttpRequest") -> bool:
 class Gate:
     """Who may run an operation, on top of the staff check that every console page has.
 
-    Use `Gate.owner()`, or a Django group or a reviewed rule for the rare case across teams. Not a Django model
+    Use `Gate.owner()`, or a Django group or a reviewed rule for the rare case across projects. Not a Django model
     permission: `User.is_superuser` mirrors `is_staff` in PostHog, so every staff member has every permission and
     such a gate would let everyone in.
     """
@@ -100,10 +100,12 @@ class Gate:
     from_owner: bool = False
 
     @staticmethod
-    def group(name: str) -> "Gate":
+    def group(name: str, *other_names: str) -> "Gate":
+        names = (name, *other_names)
+        name = " or ".join(names)
         return Gate(
             label=f"members of the {name} group",
-            check=lambda request: request.user.groups.filter(name=name).exists(),
+            check=lambda request: request.user.groups.filter(name__in=names).exists(),
         )
 
     @staticmethod
@@ -211,11 +213,18 @@ class Operation:
     # and submit it, so only an operation whose reason names the ticket anyway opts in.
     reason_from_ticket: bool = False
     handoff: Handoff | None = None
+    # The most used action on a record. The shell shows it once, as a button in the record header, not in its panel.
+    header: bool = False
 
     def __post_init__(self) -> None:
         check_danger(self.key, self.danger, self.form_class, self.undo_hint)
         if self.handoff is not None and (self.form_class is not None or self.danger):
             raise ValueError(f"Operation {self.key!r} hands off a file, so it takes no form and cannot be a danger")
+        if self.header and (self.gate is not None or self.danger or self.form_class is None):
+            raise ValueError(
+                f"Operation {self.key!r} sits in the header, a link to its form page. It needs a form, and the link "
+                "shows neither who may run it nor that it is risky"
+            )
         if self.preview is not None and self.form_class is None:
             raise ValueError(f"Operation {self.key!r} has a preview, so it needs a form for the preview to read")
         if self.reason_from_ticket and (self.form_class is None or "reason" not in self.form_class.base_fields):

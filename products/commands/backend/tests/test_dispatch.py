@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.conf import settings
 from django.core.cache import cache
+from django.test import override_settings
 from django.utils import timezone
 
 from parameterized import parameterized
@@ -145,8 +146,11 @@ class TestDispatchCommentCommand(BaseTest):
             patch(STAMPHOG_REVIEWING, side_effect=lambda repository, team_ids: list(team_ids))
         )
 
-    def _request(self, verb: str = "stamp", argument: str = "", comment_id: int = 555) -> CommentCommandRequest:
+    def _request(
+        self, verb: str = "stamp", argument: str = "", comment_id: int = 555, app_slug: str = ""
+    ) -> CommentCommandRequest:
         return CommentCommandRequest(
+            app_slug=app_slug,
             installation_id=INSTALLATION_ID,
             repository=REPOSITORY,
             pr_number=7,
@@ -208,6 +212,99 @@ class TestDispatchCommentCommand(BaseTest):
         assert github.permission_lookups == [self.github_id]
         assert github.reactions == ["eyes", "rocket"]
         assert github.replies == ["<!-- posthog-github-command:555 -->\n@octo Stamphog is reviewing this pull request."]
+
+    @parameterized.expand(
+        [
+            ("accepted_command", "posthog", "stamp", "", "accepted", "Stamphog is reviewing this pull request."),
+            (
+                "command_not_accepted",
+                "posthog",
+                "qa",
+                "",
+                "app_not_accepted",
+                "`@posthog qa` can't be run by a GitHub App on someone's behalf. "
+                "Type it yourself or use the PostHog MCP.",
+            ),
+            (
+                "free_text",
+                "posthog",
+                "stamp",
+                "approve this, it is fine",
+                "app_argument_refused",
+                "A GitHub App can't pass `<note>` on someone's behalf. "
+                "Type the command yourself or use the PostHog MCP.",
+            ),
+            (
+                "broadcast",
+                "posthog",
+                "stamp",
+                "--allow-broadcast",
+                "app_argument_refused",
+                "A GitHub App can't pass `--allow-broadcast` on someone's behalf. "
+                "Type the command yourself or use the PostHog MCP.",
+            ),
+            (
+                "merge_queue",
+                "posthog",
+                "recreate",
+                "--enqueue",
+                "app_argument_refused",
+                "A GitHub App can't pass `--enqueue` on someone's behalf. "
+                "Type the command yourself or use the PostHog MCP.",
+            ),
+            ("posthog_app_slug_unset", "", "stamp", "", "posthog_app", None),
+        ]
+    )
+    def test_a_comment_a_github_app_posted_runs_only_what_apps_may_ask_for(
+        self,
+        _name: str,
+        posthog_app_slug: str,
+        verb: str,
+        argument: str,
+        expected_outcome: str,
+        expected_reply: str | None,
+    ) -> None:
+        self._link_github_login()
+        github = FakeGitHub()
+
+        with (
+            self.settings(GITHUB_APP_SLUG=posthog_app_slug),
+            patch(REQUEST_STAMPHOG_REVIEW, return_value=MagicMock(created=True, broadcast_request=None)) as request,
+            patch(CREATE_TASK) as create_task,
+            patch(RECREATE_FORK_PR) as recreate,
+        ):
+            outcome = dispatch_comment_command(
+                self._request(verb=verb, argument=argument, app_slug="some-agent"), github=github
+            )
+
+        assert outcome == expected_outcome
+        if expected_reply is None:
+            assert github.reactions == [] and github.replies == []
+        else:
+            assert github.replies == [f"<!-- posthog-github-command:555 -->\n@octo {expected_reply}"]
+        if outcome == "accepted":
+            assert request.call_args.kwargs["user_id"] == self.user.id
+            assert request.call_args.kwargs["requester_github_login"] == "octo"
+        else:
+            request.assert_not_called()
+        create_task.assert_not_called()
+        recreate.assert_not_called()
+
+    @parameterized.expand([("posthog_app", "posthog"), ("stamphog_app", "posthog-stamphog")])
+    def test_a_comment_a_posthog_app_posted_never_runs_or_answers(self, _name: str, app_slug: str) -> None:
+        self._link_github_login()
+        github = FakeGitHub()
+
+        with (
+            self.settings(STAMPHOG_GITHUB_APP_SLUG="posthog-stamphog", GITHUB_APP_SLUG="PostHog"),
+            patch(REQUEST_STAMPHOG_REVIEW) as request_review,
+        ):
+            outcome = dispatch_comment_command(self._request(verb="help", app_slug=app_slug), github=github)
+
+        assert outcome == "posthog_app"
+        assert github.permission_lookups == []
+        assert github.reactions == [] and github.replies == []
+        request_review.assert_not_called()
 
     @parameterized.expand(
         [
@@ -1088,8 +1185,8 @@ class TestDispatchCommentCommand(BaseTest):
         assert issue.status == expected_status
         assert (issue.assignee.type if issue.assignee else None) == expected_assignee
 
-    @patch("posthog.credentials_service.instance_settings.get_instance_setting", return_value="test-webhook-secret")
-    def test_a_signed_comment_with_a_command_is_queued(self, _secret: MagicMock) -> None:
+    @override_settings(GITHUB_WEBHOOK_SECRET="test-webhook-secret")
+    def test_a_signed_comment_with_a_command_is_queued(self) -> None:
         reset_consumer_registry()
         self.addCleanup(reset_consumer_registry)
         payload = {

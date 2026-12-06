@@ -13,6 +13,36 @@ import { EvaluationItemAttributes } from './traceSummaryLoader'
 import { Cluster, ClusterMetrics, ClusteringLevel, ClusteringRun } from './types'
 
 describe('cluster level navigation', () => {
+    it('opens historical evaluation links and returns to traces on the clusters landing page', async () => {
+        initKeaTests()
+        const evaluationRunId = '1_evaluation_20260107_120000'
+        const traceRunId = '1_trace_20260107_120000'
+        const query = jest.spyOn(api, 'queryHogQL').mockImplementation(async (sql) => {
+            const level = String(sql).includes('$ai_evaluation_clusters') ? 'evaluation' : 'trace'
+            const runId = level === 'evaluation' ? evaluationRunId : traceRunId
+            return {
+                results: String(sql).includes('$ai_clusters')
+                    ? [[runId, '2026-01-01', '2026-01-07', 0, '[]', '2026-01-07T12:00:00Z', null, level]]
+                    : [[runId, '2026-01-07', '2026-01-07T12:00:00Z']],
+            }
+        })
+        const logic = clustersLogic()
+        logic.mount()
+        try {
+            router.actions.push(urls.aiObservabilityClusters(evaluationRunId))
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values.currentRun?.runId).toBe(evaluationRunId)
+
+            router.actions.push(urls.aiObservabilityClusters())
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values.clusteringLevel).toBe('trace')
+            expect(logic.values.currentRun?.runId).toBe(traceRunId)
+        } finally {
+            logic.unmount()
+            query.mockRestore()
+        }
+    })
+
     it('closes the open trace when changing the clustering level', async () => {
         initKeaTests()
         router.actions.push(urls.aiObservabilityClusters(), { order: '-size' })
@@ -598,7 +628,7 @@ describe('clustersLogic', () => {
             }
 
             const setEvalLevelAndAttrs = (): void => {
-                logic.actions.setClusteringLevel('evaluation')
+                logic.actions.syncClusteringLevelFromRun('evaluation')
                 logic.actions.setEvaluationItemAttributes(sampleAttrs)
             }
 
@@ -661,7 +691,7 @@ describe('clustersLogic', () => {
 
                 it('returns true while attributes have not loaded yet (avoid empty flash)', () => {
                     // Eval level + active filter, but attrs map is empty — attrs are in-flight
-                    logic.actions.setClusteringLevel('evaluation')
+                    logic.actions.syncClusteringLevelFromRun('evaluation')
                     logic.actions.setEvalEvaluatorNamesFilter(['Accuracy'])
 
                     // Any id — including ids that would later not match — is accepted in the loading state

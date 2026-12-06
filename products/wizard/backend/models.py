@@ -139,6 +139,8 @@ class WizardRun(UUIDModel, TeamScopedRootMixin, CreatedMetaFields, UpdatedMetaFi
     # we might want to have a log of task list changes,
     # so this fields holds what we consider to be the
     # latest and most correct snapshot of the task list
+    # The app a cloud run works in and the options its creator picks from. Null when the run asks nothing.
+    app_selection = models.JSONField(null=True, blank=True)
     tasks_snapshot = models.JSONField(null=True, blank=True)
     tasks_snapshot_updated_at = models.DateTimeField(null=True, blank=True)
 
@@ -242,6 +244,8 @@ class WizardScan(UUIDModel, TeamScopedRootMixin):
     wizard_version = models.CharField(max_length=32)
     scanned_at = models.DateTimeField()
     detected_count = models.PositiveSmallIntegerField()
+    # The apps, their traits and the selected app, when the wizard reported them.
+    discovery = models.JSONField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta(TeamScopedRootMixin.Meta):
@@ -264,6 +268,8 @@ class WizardDetectedTool(UUIDModel, TeamScopedRootMixin):
     alternative_to = models.JSONField(default=list)
 
     signals = models.JSONField(default=list)
+    # Paths of the apps that use the tool, from the workspace root. Null reads as none.
+    apps = models.JSONField(null=True, blank=True)
 
     first_seen_scan = models.ForeignKey(WizardScan, on_delete=models.SET_NULL, null=True, related_name="+")
     first_seen_at = models.DateTimeField()

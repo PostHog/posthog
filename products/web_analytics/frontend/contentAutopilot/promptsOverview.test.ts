@@ -1,6 +1,6 @@
 import type { AEOPromptSetOverviewApi } from '../generated/api.schemas'
 import { EXAMPLE_PROMPT_SET_OVERVIEW } from './contentAutopilotStoryFixtures'
-import { engineTopicGrid, overviewTiles, promptsOverviewHasChecks } from './promptsOverview'
+import { engineTopicGrid, overviewScreen, overviewTiles, promptsOverviewHasChecks } from './promptsOverview'
 
 const overview = (
     current: Partial<AEOPromptSetOverviewApi['current']>,
@@ -13,14 +13,45 @@ const overview = (
 
 describe('promptsOverview', () => {
     it.each([
-        ['shares of the answered checks', {}, { prompts: '42', visibility: '60%', cited: '40%', position: '#2.3' }],
+        ['failed', 'website', 'wizard'],
+        ['failed', null, 'error'],
+        ['forbidden', 'website', 'disabled'],
+        [null, 'review', 'wizard'],
+        [null, null, 'report'],
+    ] as const)('with overview error %s and wizard step %s, the overview tab shows the %s', (error, step, expected) => {
+        expect(overviewScreen(error, step)).toBe(expected)
+    })
+
+    it.each([
+        [
+            'shares of the answered checks',
+            {},
+            1.8,
+            3,
+            { prompts: '42', visibility: '60%', cited: '40%', position: '#2.3', mentionPlace: '#1.8' },
+        ],
         [
             'no answered checks',
             { checks: 5, failed: 5, avg_position: null },
-            { prompts: '42', visibility: '-', cited: '-', position: 'Not cited' },
+            null,
+            3,
+            { prompts: '42', visibility: '-', cited: '-', position: 'Not cited', mentionPlace: 'Not named' },
         ],
-    ])('gives each headline tile only its value, from %s', (_name, current, tiles) => {
-        expect(overviewTiles(overview(current))).toEqual(tiles)
+        [
+            'a catalog without competitors',
+            {},
+            1,
+            0,
+            { prompts: '42', visibility: '60%', cited: '40%', position: '#2.3', mentionPlace: '-' },
+        ],
+    ])('gives each headline tile only its value, from %s', (_name, current, avgMentionPlace, competitors, tiles) => {
+        expect(
+            overviewTiles({
+                ...overview(current),
+                avg_mention_place: avgMentionPlace,
+                tracked_competitors: competitors,
+            })
+        ).toEqual(tiles)
     })
 
     it('has checks only when a window has one', () => {

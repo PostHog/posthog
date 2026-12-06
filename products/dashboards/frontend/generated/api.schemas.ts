@@ -124,6 +124,17 @@ export interface DashboardCustomizationApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -167,6 +178,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -324,7 +340,7 @@ export const BoardManagedByEnumApi = {
     Iac: 'iac',
 } as const
 
-export interface BoardSummaryApi {
+export interface BoardListItemApi {
     /** The board's row id. Object access rules on the `dashboard` resource use it. */
     id: string
     /** Identifier of the board in URLs. Unique among the project's live boards. */
@@ -367,15 +383,22 @@ export interface BoardSummaryApi {
      * @nullable
      */
     last_modified_by_id: number | null
+    /** The user who created the board, or null. */
+    readonly created_by: UserBasicApi | null
+    /**
+     * When the requesting user last opened the board, or null if never.
+     * @nullable
+     */
+    readonly last_viewed_at: string | null
 }
 
-export interface PaginatedBoardSummaryListApi {
+export interface PaginatedBoardListItemListApi {
     count: number
     /** @nullable */
     next?: string | null
     /** @nullable */
     previous?: string | null
-    results: BoardSummaryApi[]
+    results: BoardListItemApi[]
 }
 
 /**
@@ -586,7 +609,46 @@ export interface QueryBatchTimeApi {
 }
 
 /**
- * SQL variable values by variable ID, as `/query` takes in `variables_override`.
+ * * `event` - Event
+ * * `person` - Person
+ * * `cohort` - Cohort
+ */
+export type QueryBatchPropertyTypeEnumApi =
+    (typeof QueryBatchPropertyTypeEnumApi)[keyof typeof QueryBatchPropertyTypeEnumApi]
+
+export const QueryBatchPropertyTypeEnumApi = {
+    Event: 'event',
+    Person: 'person',
+    Cohort: 'cohort',
+} as const
+
+export interface QueryBatchPropertyApi {
+    /**
+     * The property's name, such as `$browser`. For a cohort, the cohort's ID.
+     * @maxLength 400
+     */
+    key: string
+    /** Whether `key` is an event property, a person property, or a cohort the person is in.
+     *
+     * * `event` - Event
+     * * `person` - Person
+     * * `cohort` - Cohort */
+    type: QueryBatchPropertyTypeEnumApi
+    /**
+     * A PostHog property operator, such as `exact`, `is_not` or `icontains`.
+     * @maxLength 40
+     */
+    operator: string
+    /**
+     * The values the operator compares against. Left out for `is_set` and `is_not_set`.
+     * @maxItems 100
+     * @items.maxLength 1000
+     */
+    value?: string[]
+}
+
+/**
+ * Dashboard variables by name, as `{name: {values: [...], all?: true}}`. PromQL fills in `$name`, SQL reads `{variables.name}` as a value, and a query node sets each SQL variable it declares with that `code_name`. Entries keyed by SQL variable ID, as `/query` takes in `variables_override`, pass through as they are.
  * @nullable
  */
 export type QueryBatchQueryApiVariables = { [key: string]: unknown } | null
@@ -594,10 +656,10 @@ export type QueryBatchQueryApiVariables = { [key: string]: unknown } | null
 export interface QueryBatchQueryApi {
     /** What to run. */
     target: QueryBatchTargetApi
-    /** The panel's time range. Relative expressions keep the cache key the same across reloads. */
-    time: QueryBatchTimeApi
+    /** The panel's time range. Relative expressions keep the cache key the same across reloads. Left out, a query node runs over its own saved range, SQL has no date filter, and PromQL or LogQL covers the last hour. */
+    time?: QueryBatchTimeApi | null
     /**
-     * SQL variable values by variable ID, as `/query` takes in `variables_override`.
+     * Dashboard variables by name, as `{name: {values: [...], all?: true}}`. PromQL fills in `$name`, SQL reads `{variables.name}` as a value, and a query node sets each SQL variable it declares with that `code_name`. Entries keyed by SQL variable ID, as `/query` takes in `variables_override`, pass through as they are.
      * @nullable
      */
     variables?: QueryBatchQueryApiVariables
@@ -621,6 +683,11 @@ export interface QueryBatchQueryApi {
      * @maxLength 64
      */
     tile?: string
+    /**
+     * Property filters around the panel, such as a dashboard's. They apply to query targets as dashboard filters do, and to hogql targets through `{filters}`. Ignored by promql and logql targets.
+     * @maxItems 50
+     */
+    properties?: QueryBatchPropertyApi[]
 }
 
 /**
@@ -3430,6 +3497,14 @@ export const AnnotationScopeApi = {
     Organization: 'organization',
 } as const
 
+export type AnnotationsStyleApi = (typeof AnnotationsStyleApi)[keyof typeof AnnotationsStyleApi]
+
+export const AnnotationsStyleApi = {
+    Markers: 'markers',
+    Lines: 'lines',
+    Hover: 'hover',
+} as const
+
 export type CurveApi = (typeof CurveApi)[keyof typeof CurveApi]
 
 export const CurveApi = {
@@ -3628,6 +3703,8 @@ export interface TrendsFilterApi {
     aggregationAxisPrefix?: string | null
     /** Render only annotations with this scope. Unset renders every scope. */
     annotationsScope?: AnnotationScopeApi | null
+    /** How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot, or a line only for the badge being hovered. */
+    annotationsStyle?: AnnotationsStyleApi | null
     breakdown_histogram_bin_count?: number | null
     /** Chart rendering style overrides (line shape). */
     chartStyle?: ChartStyleApi | null
@@ -5265,6 +5342,8 @@ export interface WebAnalyticsSamplingApi {
 export interface WebAnalyticsQueryModifiersApi {
     /** Serve web overview and stats table queries from the dimensional precompute tables when they hold ready data for the whole date range. Falls back to the normal path otherwise. */
     useDimensionalTables?: boolean | null
+    /** Serve the Page, Entry page and Exit page breakdowns from the dimensional tables by first picking the paths with the most views, then computing the metrics for those paths only. Unset, a per-project flag decides. */
+    useDimensionalTopKPaths?: boolean | null
 }
 
 export interface WebStatsTableQueryApi {
@@ -6099,6 +6178,7 @@ export const IntegrationKindApi = {
     GooglePubsub: 'google-pubsub',
     GoogleCloudServiceAccount: 'google-cloud-service-account',
     GoogleCloudStorage: 'google-cloud-storage',
+    GoogleAdmob: 'google-admob',
     GoogleAds: 'google-ads',
     GoogleAnalytics: 'google-analytics',
     GoogleCalendar: 'google-calendar',
@@ -6140,6 +6220,7 @@ export const IntegrationKindApi = {
     S3Compatible: 's3-compatible',
     Snowflake: 'snowflake',
     Motherduck: 'motherduck',
+    Notion: 'notion',
     YoutubeAnalytics: 'youtube-analytics',
     TwitterAds: 'twitter-ads',
 } as const
@@ -12137,6 +12218,10 @@ export type DashboardsListParams = {
      * Optional. Match against dashboard `name`, `description`, and tag names. Returns exact (case-insensitive substring) matches only; if no exact match exists, returns similar (fuzzy trigram — typos, transpositions, prefix-as-you-type) matches instead. Results are then ordered by relevance, then pinned status, then name; each result's `search_match_type` is `exact` or `similar`. When omitted, dashboards are ordered by pinned status then alphabetical name. Capped at 200 characters; longer queries return a 400 error.
      */
     search?: string
+    /**
+     * Optional. Return only dashboards with at least one of these tags, as a JSON array, e.g. `["a","b"]`.
+     */
+    tags?: string
 }
 
 export type DashboardsListFormat = (typeof DashboardsListFormat)[keyof typeof DashboardsListFormat]

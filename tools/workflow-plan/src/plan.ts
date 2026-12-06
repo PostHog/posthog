@@ -239,6 +239,14 @@ function planSteps(
     return { steps: plans, stepContexts, failed }
 }
 
+const isObject = (value: JsonValue | undefined): value is { [key: string]: JsonValue } =>
+    typeof value === 'object' && value !== null && !Array.isArray(value)
+
+function dispatchInputs(github: Context): { [key: string]: JsonValue } {
+    const event = github.event
+    return isObject(event) && isObject(event.inputs) ? event.inputs : {}
+}
+
 export function planWorkflow(workflow: Workflow, scenario: Scenario): WorkflowPlan {
     const errors: PlanError[] = []
     const jobs: Record<string, JobPlan> = {}
@@ -246,7 +254,7 @@ export function planWorkflow(workflow: Workflow, scenario: Scenario): WorkflowPl
     const baseContext: Context = {
         github: scenario.github,
         vars: scenario.vars ?? {},
-        inputs: {},
+        inputs: dispatchInputs(scenario.github),
         secrets: { GITHUB_TOKEN: 'stub-token' },
         matrix: {},
         runner: { os: 'Linux', arch: 'X64', name: 'workflow-plan' },

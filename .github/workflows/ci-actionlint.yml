@@ -23,7 +23,7 @@ jobs:
         timeout-minutes: 5
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
               with:
                   sparse-checkout: .github
                   sparse-checkout-cone-mode: false

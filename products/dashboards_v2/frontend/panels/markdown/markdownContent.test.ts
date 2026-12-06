@@ -1,6 +1,6 @@
 import { Editor } from '@tiptap/core'
 
-import { MARKDOWN_EXTENSIONS, markdownContent, serializeMarkdown } from './markdownContent'
+import { isOpenableHref, MARKDOWN_EXTENSIONS, markdownContent, serializeMarkdown } from './markdownContent'
 
 function load(text: string): Editor {
     return new Editor({ extensions: MARKDOWN_EXTENSIONS, ...markdownContent(text) })
@@ -40,5 +40,25 @@ describe('markdownContent', () => {
         expect(serializeMarkdown(editor)).toEqual(text)
         expect(editor.getHTML()).toContain('<a href="https://example.com/chart.png"')
         expect(editor.getHTML()).not.toContain('<img')
+    })
+
+    it('renders a script link without its destination, also after a save and load', () => {
+        const reloaded = load(serializeMarkdown(load('[x](javascript:alert(1))')))
+
+        expect(reloaded.getHTML()).toContain('href=""')
+        expect(reloaded.getHTML()).not.toContain('javascript:')
+    })
+
+    it.each([
+        ['javascript:alert(1)', false],
+        ['//evil.example', false],
+        ['/\\evil', false],
+        ['/\t/evil.example', false],
+        ['/ok', true],
+        ['#a', true],
+        ['mailto:a@example.com', true],
+        ['HTTPS://example.com', true],
+    ])('opens %s from a click: %s', (href, opens) => {
+        expect(isOpenableHref(href)).toEqual(opens)
     })
 })

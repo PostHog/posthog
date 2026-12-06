@@ -196,6 +196,39 @@ def test_posthog_alternative_events_belong_to_the_scanned_projects_organization(
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
+    "scans, expected",
+    [
+        ([("s1", 0, ["Stripe"])], []),
+        ([("s1", 0, ["SendGrid", "Resend", "Amplitude"])], [["Postmark", "Resend", "SendGrid"]]),
+        ([("s1", 0, ["Resend"]), ("s2", 1, ["Mailgun"])], [["Postmark", "Resend"], ["Mailgun", "Postmark", "Resend"]]),
+    ],
+    ids=["no_email_provider", "two_providers", "later_scan_merges"],
+)
+def test_sets_the_email_providers_found_in_the_organization(
+    team: Team, django_capture_on_commit_callbacks, scans: list[tuple[str, int, list[str]]], expected: list[list[str]]
+) -> None:
+    # Saved before the provider was tagged, so the row carries no `alternative_to`.
+    other_project = Team.objects.create_with_data(initiating_user=None, organization=team.organization)
+    _scan(other_project, "older", 0, ["Postmark"])
+    WizardDetectedTool.objects.for_team(other_project.id).update(alternative_to=[])
+    other_organization_team = Team.objects.create_with_data(
+        initiating_user=None, organization=Organization.objects.create(name="Other organization")
+    )
+    _scan(other_organization_team, "elsewhere", 0, ["Loops"])
+
+    with patch("posthoganalytics.capture"), patch("posthoganalytics.group_identify") as group_identify:
+        for session_id, hours, kinds in scans:
+            with django_capture_on_commit_callbacks(execute=True):
+                _scan(team, session_id, hours, kinds)
+
+    assert [call.args for call in group_identify.call_args_list] == [
+        ("organization", str(team.organization_id)) for _ in expected
+    ]
+    assert [call.kwargs["properties"]["email_providers"] for call in group_identify.call_args_list] == expected
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
     "scans, same_organization, expected",
     [
         ([("s1", 0, ["Stripe", "OpenAI"])], True, True),
@@ -231,3 +264,17 @@ def test_lists_detected_warehouse_sources(team: Team) -> None:
     assert sorted(s.warehouse_source_type for s in all_sources) == ["Postgres", "Stripe"]
     assert len(recent_sources) == 2
     assert {s.warehouse_source_type: s.last_seen_at for s in recent_sources}["Stripe"] == START + timedelta(hours=2)
+
+
+@pytest.mark.django_db
+def test_detected_warehouse_sources_skip_a_source_another_in_the_same_workspace_supersedes(team: Team) -> None:
+    _scan(team, "s1", 0, ["Supabase", "Postgres"])
+
+    assert [s.warehouse_source_type for s in wizard_facade.list_detected_warehouse_sources(team.id)] == ["Supabase"]
+
+    _scan(team, "s2", 1, ["Postgres"], workspace=OTHER_WORKSPACE)
+
+    assert sorted(s.warehouse_source_type for s in wizard_facade.list_detected_warehouse_sources(team.id)) == [
+        "Postgres",
+        "Supabase",
+    ]

@@ -11,7 +11,6 @@ from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, f
 from unittest.mock import MagicMock, patch
 
 from django.core.cache import caches
-from django.test import override_settings
 from django.utils import timezone
 
 import requests
@@ -437,7 +436,9 @@ class TestAEOSetupAPI(ClickhouseTestMixin, APIBaseTest):
 
         with patch("products.aeo.backend.facade.api.set_up_aeo_task.apply_async") as queued:
             first = self.client.post(self.url, {"domain": "example.com"}, format="json")
-            second = self.client.post(self.url, {"domain": "example.com", "engines": ["exa-answer"]}, format="json")
+            second = self.client.post(
+                self.url, {"domain": "example.com", "engines": ["openai-web-search"]}, format="json"
+            )
 
         assert first.status_code == status.HTTP_202_ACCEPTED
         assert second.status_code == status.HTTP_409_CONFLICT
@@ -479,18 +480,17 @@ class TestAEOSetupAPI(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("tracks_only_the_chosen_engines", ["exa-answer"], status.HTTP_202_ACCEPTED, {"exa-answer"}),
+            ("tracks_only_the_chosen_engines", ["openai-web-search"], status.HTTP_202_ACCEPTED, {"openai-web-search"}),
             (
                 "keeps_a_chosen_engine_that_is_not_available_yet",
-                ["exa-answer", "claude-web-search"],
+                ["openai-web-search", "claude-web-search"],
                 status.HTTP_202_ACCEPTED,
-                {"exa-answer", "claude-web-search"},
+                {"openai-web-search", "claude-web-search"},
             ),
-            ("unknown_engine", ["exa-answer", "not-an-engine"], status.HTTP_400_BAD_REQUEST, None),
+            ("unknown_engine", ["openai-web-search", "not-an-engine"], status.HTTP_400_BAD_REQUEST, None),
             ("no_engine", [], status.HTTP_400_BAD_REQUEST, None),
         ]
     )
-    @override_settings(EXA_API_KEY="test-key")
     def test_setup_writes_the_chosen_engines_before_the_job(
         self, _name: str, engines: list[str], expected: int, enabled: set[str] | None
     ) -> None:
@@ -511,7 +511,7 @@ class TestAEOSetupAPI(ClickhouseTestMixin, APIBaseTest):
         )
         with patch("products.aeo.backend.engines.resolve_ai_gateway_config", return_value=None):
             schedule = engine_schedule(self.team.id)
-        assert {e.name for e in [*schedule.daily, *schedule.weekly]} <= {"exa-answer"}
+        assert [*schedule.daily, *schedule.weekly] == []
 
     @parameterized.expand([("before the setup", False), ("during the setup", True)])
     def test_a_stop_skips_setups_run_only_when_asked_for_after_setup_started(self, _name: str, during: bool) -> None:
@@ -545,8 +545,15 @@ class TestAEOSetupAPI(ClickhouseTestMixin, APIBaseTest):
         # The first run's task is mocked, so nothing clears the queued marker the way the finished run would.
         run_stop.clear_run_queued(self.team.id)
 
-        assert self.client.post(f"{self.url}reset/").status_code == status.HTTP_204_NO_CONTENT
+        with (
+            patch("posthog.ph_client.posthoganalytics.get_feature_flag", return_value="shadow"),
+            patch("products.aeo.backend.shadow.capture_internal") as reviewed,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            assert self.client.post(f"{self.url}reset/").status_code == status.HTTP_204_NO_CONTENT
 
+        # The reset relabels setup's brands, which is no person's verdict on them.
+        assert not reviewed.called
         kept = [(row.prompt, row.archived_at is not None) for row in AEOPrompt.objects.for_team(self.team.id)]
         assert kept == [("is earlier cited?", True)]
         assert not AEOKeyword.objects.for_team(self.team.id).exists()

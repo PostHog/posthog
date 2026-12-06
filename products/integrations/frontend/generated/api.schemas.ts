@@ -27,6 +27,17 @@ export const OrganizationIntegrationKindEnumApi = {
 } as const
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -70,6 +81,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -234,6 +250,7 @@ export interface PaginatedIntegrationConfigListApi {
  * * `firebase` - Firebase
  * * `github` - Github
  * * `gitlab` - Gitlab
+ * * `google-admob` - Google Admob
  * * `google-ads` - Google Ads
  * * `google-analytics` - Google Analytics
  * * `google-calendar` - Google Calendar
@@ -251,6 +268,7 @@ export interface PaginatedIntegrationConfigListApi {
  * * `linkedin-ads` - Linkedin Ads
  * * `meta-ads` - Meta Ads
  * * `motherduck` - Motherduck
+ * * `notion` - Notion
  * * `pardot` - Pardot
  * * `pinterest-ads` - Pinterest Ads
  * * `postgresql` - Postgresql
@@ -291,6 +309,7 @@ export const IntegrationKindEnumApi = {
     Firebase: 'firebase',
     Github: 'github',
     Gitlab: 'gitlab',
+    GoogleAdmob: 'google-admob',
     GoogleAds: 'google-ads',
     GoogleAnalytics: 'google-analytics',
     GoogleCalendar: 'google-calendar',
@@ -308,6 +327,7 @@ export const IntegrationKindEnumApi = {
     LinkedinAds: 'linkedin-ads',
     MetaAds: 'meta-ads',
     Motherduck: 'motherduck',
+    Notion: 'notion',
     Pardot: 'pardot',
     PinterestAds: 'pinterest-ads',
     Postgresql: 'postgresql',
@@ -353,6 +373,7 @@ export interface IntegrationConfigCreateApi {
      * * `firebase` - Firebase
      * * `github` - Github
      * * `gitlab` - Gitlab
+     * * `google-admob` - Google Admob
      * * `google-ads` - Google Ads
      * * `google-analytics` - Google Analytics
      * * `google-calendar` - Google Calendar
@@ -370,6 +391,7 @@ export interface IntegrationConfigCreateApi {
      * * `linkedin-ads` - Linkedin Ads
      * * `meta-ads` - Meta Ads
      * * `motherduck` - Motherduck
+     * * `notion` - Notion
      * * `pardot` - Pardot
      * * `pinterest-ads` - Pinterest Ads
      * * `postgresql` - Postgresql
@@ -1212,6 +1234,7 @@ export interface IntegrationAccessRequestApi {
      * * `firebase` - Firebase
      * * `github` - Github
      * * `gitlab` - Gitlab
+     * * `google-admob` - Google Admob
      * * `google-ads` - Google Ads
      * * `google-analytics` - Google Analytics
      * * `google-calendar` - Google Calendar
@@ -1229,6 +1252,7 @@ export interface IntegrationAccessRequestApi {
      * * `linkedin-ads` - Linkedin Ads
      * * `meta-ads` - Meta Ads
      * * `motherduck` - Motherduck
+     * * `notion` - Notion
      * * `pardot` - Pardot
      * * `pinterest-ads` - Pinterest Ads
      * * `postgresql` - Postgresql
@@ -1383,6 +1407,7 @@ export type IntegrationsListParams = {
      * * `firebase` - Firebase
      * * `github` - Github
      * * `gitlab` - Gitlab
+     * * `google-admob` - Google Admob
      * * `google-ads` - Google Ads
      * * `google-analytics` - Google Analytics
      * * `google-calendar` - Google Calendar
@@ -1400,6 +1425,7 @@ export type IntegrationsListParams = {
      * * `linkedin-ads` - Linkedin Ads
      * * `meta-ads` - Meta Ads
      * * `motherduck` - Motherduck
+     * * `notion` - Notion
      * * `pardot` - Pardot
      * * `pinterest-ads` - Pinterest Ads
      * * `postgresql` - Postgresql
@@ -1451,6 +1477,7 @@ export const IntegrationsListKind = {
     Firebase: 'firebase',
     Github: 'github',
     Gitlab: 'gitlab',
+    GoogleAdmob: 'google-admob',
     GoogleAds: 'google-ads',
     GoogleAnalytics: 'google-analytics',
     GoogleCalendar: 'google-calendar',
@@ -1468,6 +1495,7 @@ export const IntegrationsListKind = {
     LinkedinAds: 'linkedin-ads',
     MetaAds: 'meta-ads',
     Motherduck: 'motherduck',
+    Notion: 'notion',
     Pardot: 'pardot',
     PinterestAds: 'pinterest-ads',
     Postgresql: 'postgresql',

@@ -44,7 +44,7 @@ def logodev_request(
     url: str,
     *,
     source: str,
-    priority: Priority = Priority.CRITICAL,
+    priority: Priority = Priority.NORMAL,
     endpoint: str | None = None,
     timeout: float | tuple[float, float] | None = None,
     **kwargs: Any,

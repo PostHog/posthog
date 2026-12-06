@@ -19,15 +19,15 @@ Knowing where money is spent tells you which control can reduce it.
 
 There are two kinds of control:
 
-- **Volume controls** cut how much work happens: turning a source or scout off, running a scout less often, skipping its empty runs with a pre-check, starting it from a workflow instead of the clock, narrowing a source to some of its parts, and the limits. Their savings can be estimated from past spend, except for source steering, which you must measure after two weeks. For a pre-check, past spend gives only an upper limit.
+- **Volume controls** cut how much work happens: turning a source or scout off, running a scout less often, skipping its empty runs with a pre-check, starting it from a workflow instead of the clock, narrowing a source to some of its parts or with a source filter, and the limits. Their savings can be estimated from past spend, except for source steering, which you must measure after two weeks. For a pre-check, past spend gives only an upper limit. For a source filter, the preview gives a rough estimate.
 - **Focus controls** change what the agents spend effort on: project steering instructions. Their savings cannot be estimated in advance. Check them again after two weeks.
 
 ## Limits
 
-| Control            | How it works                                                                                                                                                                                                                              | How to change it                                                             | What the user loses                                                                       |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| Spend limit        | A monthly cap on Self-driving spend, on the `inbox` row. When spend reaches it, new signals are dropped, scout runs are skipped, and research pauses until the next billing period. It caps the bill but does not make spend more useful. | Read with `posthog:billing-limits-get`. Set it on the billing page. No tool. | Signals that arrive after the limit are lost for good. They do not come back next period. |
-| Daily report limit | Caps how many new reports become visible each day, in the project timezone. When the cap is reached, new signals are dropped, scout runs are skipped, and research pauses until midnight. It only saves money on days with spikes.        | "Daily report limit" setting. No tool.                                       | Signals that arrive after the cap are lost for good. They are not held for the next day.  |
+| Control            | How it works                                                                                                                                                                                                                              | How to change it                                                                                                                                          | What the user loses                                                                       |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Spend limit        | A monthly cap on Self-driving spend, on the `inbox` row. When spend reaches it, new signals are dropped, scout runs are skipped, and research pauses until the next billing period. It caps the bill but does not make spend more useful. | Read with `posthog:billing-limits-get`. Set it on the billing page. No tool.                                                                              | Signals that arrive after the limit are lost for good. They do not come back next period. |
+| Daily report limit | Caps how many new reports become visible each day, in the project timezone. When the cap is reached, new signals are dropped, scout runs are skipped, and research pauses until midnight. It only saves money on days with spikes.        | `max_reports_per_day`. Read it with `posthog:inbox-project-settings-get` and change it with `posthog:inbox-project-settings-update`. Null means no limit. | Signals that arrive after the cap are lost for good. They are not held for the next day.  |
 
 Both limits drop signals rather than queue them. When you recommend one, say that issues found after it is reached never reach the inbox.
 
@@ -45,10 +45,11 @@ The trial state shows in the Inbox. No tool reads it.
 
 ## Sources
 
-| Control           | How it works                                                                                                                                                              | How to change it                                                                                                                                                     | What the user loses                                          |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| Turn off a source | Stops new signals from that source. Reports that already exist stay in the inbox. Each signal type has its own config to turn off.                                        | `posthog:inbox-source-configs-partial-update` with `enabled: false`                                                                                                  | Everything that source would find                            |
-| Source steering   | Plain-language rules on what to skip in one source. A model checks each record against them and drops matches before they become signals. It applies to new records only. | `posthog:inbox-source-configs-partial-update` with `config_set.steering`, up to 2,000 characters. Read the current text with `posthog:inbox-source-configs-retrieve` | Records the rules exclude. A broad rule can hide real issues |
+| Control           | How it works                                                                                                                                                                                           | How to change it                                                                                                                                                     | What the user loses                                                             |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| Turn off a source | Stops new signals from that source. Reports that already exist stay in the inbox. Each signal type has its own config to turn off.                                                                     | `posthog:inbox-source-configs-partial-update` with `enabled: false`                                                                                                  | Everything that source would find                                               |
+| Source steering   | Plain-language rules on what to skip in one source. A model checks each record against them and drops matches before they become signals. It applies to new records only.                              | `posthog:inbox-source-configs-partial-update` with `config_set.steering`, up to 2,000 characters. Read the current text with `posthog:inbox-source-configs-retrieve` | Records the rules exclude. A broad rule can hide real issues                    |
+| Source filter     | An exact rule over a record's fields, such as `project_name = 'Core' AND NOT has(label_names, 'internal')`. Records that fail it are dropped before any AI processing. It applies to new records only. | See [Source filters](#source-filters)                                                                                                                                | Records the rule excludes. The rule does not judge, so it can drop a real issue |
 
 Prefer `config_set` and `config_remove` to `config` on every source update, because `config` replaces the whole object.
 
@@ -70,8 +71,31 @@ Before you turn off a whole source, check whether one of its parts drives the sp
 The `alert_firing` signal type has no config row of its own. The `anomaly_investigation` row controls it: its `enabled` flag, `alert_scope`, and patterns all apply.
 The `signals_check` source comes from report monitoring and has no config row.
 
-Other sources, such as support tickets and pganalyze, have no setting that selects a fixed part of the source, so use source steering to describe the records to skip.
-Search Console has neither, so the choice is to keep it or turn it off.
+A source can also take a source filter (see [Source filters](#source-filters)).
+When a source has no narrowing setting here and takes no filter, use source steering to describe the records to skip.
+When it reads no steering either, the choice is to keep it or turn it off.
+
+### Source filters
+
+A source filter is a boolean expression over fields of the source's records, for example a Linear issue's project, team, state, labels, or assignee, or a GitHub issue's labels, author, or milestone.
+The record is dropped before processing, so a filtered-out record costs nothing. Source steering still runs a model on every record.
+Prefer a filter to steering when a field can select the records to skip. Keep steering for judgments that no field can express.
+
+`posthog:inbox-source-filter-catalogs-list` is the source of truth for which sources take a filter. It lists each source's fields, their types, and example expressions.
+Do not assume that a source takes a filter, or that it does not, because the list grows.
+When the tool is not available, or the list is empty, this project cannot use source filters. Use source steering instead.
+
+1. Read the current filter: `config.hogql_filter` from `posthog:inbox-source-configs-retrieve`. It reads back as an object with the `expression` and the `catalog_version` it is pinned to.
+2. Write an expression with the fields from the catalog, and run `posthog:inbox-source-filter-preview` on it.
+   Saving replaces the whole filter, and the preview ignores the saved one. So write the full expression, including any saved conditions you keep.
+   The preview reads recent records and returns how many pass and how many it excludes, with the newest of each. Excluded records list the conditions they fail. It saves nothing, so you can run it before you ask the user.
+   When the catalog entry has `preview_supported` false, the preview cannot read that source. Say so, and ask the user to check the expression against records they know.
+3. Show the user the excluded count and some excluded records, so they can see what they would lose.
+4. Save it with `posthog:inbox-source-configs-partial-update` and `config_set: {"hogql_filter": "<expression>"}`. Remove it with `config_remove: ["hogql_filter"]`.
+5. Read it back. After the next sync, `filter_status` on the source config shows whether the filter ran. `failing` means records wait unread until the filter works again; they are not lost.
+
+A record with a value the filter cannot read is excluded. The preview counts these as unreadable.
+Narrowing settings, such as Linear teams, apply first, and the filter narrows further.
 
 ## Scouts
 
@@ -202,14 +226,15 @@ To stop records from one source before they become signals, use source steering 
 Where a source does not read `steering`, name it in the research instructions, for example "Skip scanner findings about the settings page."
 
 Read the current text with `posthog:inbox-steering-instructions-get`, then send the full new text with `posthog:inbox-steering-instructions-update`.
+`posthog:inbox-project-settings-get` and `posthog:inbox-project-settings-update` read and change the same three fields, together with the other project settings.
 
 ## Automatic pull requests
 
-| Control                     | How it works                                                                                                                                | How to change it                                                                                                                 | What the user loses                      |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
-| PR generation               | Whether actionable reports open a pull request automatically                                                                                | "PR generation" setting. No tool.                                                                                                | Fewer fixes arrive ready to review       |
-| Priority threshold          | The lowest report priority that opens a pull request automatically (P0 is highest), for the whole project                                   | "Priority threshold" setting. No tool.                                                                                           | Lower-priority fixes need a manual start |
-| Personal priority threshold | `autostart_priority` replaces the project threshold for the reports that suggest one person as reviewer. Null follows the project threshold | `posthog:inbox-my-settings-get`, then `posthog:inbox-my-settings-update`. Both act on the person who calls them, and nobody else | That person's lower-priority fixes       |
+| Control                     | How it works                                                                                                                                | How to change it                                                                                                                            | What the user loses                      |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| PR generation               | Whether actionable reports open a pull request automatically                                                                                | `autostart_enabled`. Read it with `posthog:inbox-project-settings-get` and change it with `posthog:inbox-project-settings-update`.          | Fewer fixes arrive ready to review       |
+| Priority threshold          | The lowest report priority that opens a pull request automatically (P0 is highest), for the whole project                                   | `default_autostart_priority`. Read it with `posthog:inbox-project-settings-get` and change it with `posthog:inbox-project-settings-update`. | Lower-priority fixes need a manual start |
+| Personal priority threshold | `autostart_priority` replaces the project threshold for the reports that suggest one person as reviewer. Null follows the project threshold | `posthog:inbox-my-settings-get`, then `posthog:inbox-my-settings-update`. Both act on the person who calls them, and nobody else            | That person's lower-priority fixes       |
 
 Automatic pull requests have two receipt kinds: `scout_triggered_implementation` for a report that a scout wrote, and `reviewer_triggered_implementation` for the rest. The same settings govern both.
 A personal threshold changes only the caller's own reports. To lower spend for the whole project, change the project threshold, or ask each reviewer to set their own.
