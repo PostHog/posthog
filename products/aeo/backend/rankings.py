@@ -281,7 +281,11 @@ def get_rankings(
         scope=scope,
     )
     competitors_total = sum(1 for _, _, is_target in brands if not is_target)
-    brands = _most_visible(brands, brand_days)
+    most_visible = sorted(
+        (brand for brand in brands if not brand[2]),
+        key=lambda brand: (-(_share(*brand_days.current[brand[0]]) or 0), brand[0]),
+    )[:MAX_RANKED_COMPETITORS]
+    brands = [brand for brand in brands if brand[2] or brand in most_visible]
     kept = {domain for domain, _, _ in brands}
     brand_days = dataclasses.replace(brand_days, daily=tuple(row for row in brand_days.daily if row.domain in kept))
     own_sentiment = _own_sentiment(answered) if target_domain else _NO_SENTIMENT
@@ -569,19 +573,6 @@ def _catalog_competitors(team_id: int, status: BrandStatus) -> dict[str, str]:
         .values_list("domain", "name")
     )
     return dict(rows)
-
-
-def _most_visible(
-    brands: list[tuple[str, tuple[uuid.UUID, ...], bool]], brand_days: _BrandDays
-) -> list[tuple[str, tuple[uuid.UUID, ...], bool]]:
-    """The target and the `MAX_RANKED_COMPETITORS` competitors most visible in the current window. Ties go to
-    the domain that sorts first."""
-    competitors = sorted(
-        (brand for brand in brands if not brand[2]),
-        key=lambda brand: (-(_share(*brand_days.current[brand[0]]) or 0), brand[0]),
-    )[:MAX_RANKED_COMPETITORS]
-    kept = {domain for domain, _, _ in competitors}
-    return [brand for brand in brands if brand[2] or brand[0] in kept]
 
 
 def _catalog_brand_ids(team_id: int) -> dict[str, uuid.UUID]:
