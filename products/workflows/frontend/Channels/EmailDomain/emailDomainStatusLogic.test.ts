@@ -161,6 +161,35 @@ describe('emailDomainStatusLogic', () => {
         expect(logic.values.status?.verified).toBe(true)
     })
 
+    it('records the verification once the project may check again after its checks ran out', async () => {
+        backend.verifyAtProviderOnly(DOMAIN)
+        backend.fail('email_verify', {
+            status: 429,
+            body: { detail: 'This project checked its sending domains too many times. Try again in 60 seconds.' },
+        })
+
+        await mountAndLoad()
+        await jest.advanceTimersByTimeAsync(MINUTE)
+        expect(backend.requestsTo('email_verify').length).toBeGreaterThan(3)
+
+        backend.recover('email_verify')
+        await jest.advanceTimersByTimeAsync(MINUTE)
+        expect(logic.values.status?.verified).toBe(true)
+    })
+
+    it('stops checking after 30 minutes when the project stays out of checks', async () => {
+        backend.verifyAtProviderOnly(DOMAIN)
+        backend.fail('email_verify', { status: 429, body: { detail: 'Try again in 60 seconds.' } })
+
+        await mountAndLoad()
+        await jest.advanceTimersByTimeAsync(31 * MINUTE)
+        expect(logic.values.pollingStopped).toBe(true)
+
+        const checks = statusChecks()
+        await jest.advanceTimersByTimeAsync(10 * MINUTE)
+        expect(statusChecks()).toBe(checks)
+    })
+
     it('stops polling once the domain is verified and refreshes the channel list and the default sender', async () => {
         backend.verifyDomain(DOMAIN)
         await mountAndLoad()
