@@ -1400,7 +1400,7 @@ export const EvaluationsCreateBody = /* @__PURE__ */ zod
             )
             .optional()
             .describe(
-                'Trigger conditions that filter which events are evaluated. OR between condition sets, AND within each. Each set is {id, rollout_percentage, properties[]} — `rollout_percentage` (0-100, defaults to 100) is the sampling field the dispatcher reads.'
+                'Trigger conditions that filter which events are evaluated. OR between condition sets, AND within each. Each set is {id, rollout_percentage, properties[]} — `rollout_percentage` (0-100, defaults to 100) is the sampling field the dispatcher reads. When creating, omit this field to match all eligible traffic. Send an empty list to schedule no automatic runs.'
             ),
         target: zod
             .enum(['generation', 'trace', 'session'])
@@ -1802,7 +1802,7 @@ export const EvaluationsUpdateBody = /* @__PURE__ */ zod
             )
             .optional()
             .describe(
-                'Trigger conditions that filter which events are evaluated. OR between condition sets, AND within each. Each set is {id, rollout_percentage, properties[]} — `rollout_percentage` (0-100, defaults to 100) is the sampling field the dispatcher reads.'
+                'Trigger conditions that filter which events are evaluated. OR between condition sets, AND within each. Each set is {id, rollout_percentage, properties[]} — `rollout_percentage` (0-100, defaults to 100) is the sampling field the dispatcher reads. When creating, omit this field to match all eligible traffic. Send an empty list to schedule no automatic runs.'
             ),
         target: zod
             .enum(['generation', 'trace', 'session'])
@@ -2108,7 +2108,7 @@ export const EvaluationsPartialUpdateBody = /* @__PURE__ */ zod
             )
             .optional()
             .describe(
-                'Trigger conditions that filter which events are evaluated. OR between condition sets, AND within each. Each set is {id, rollout_percentage, properties[]} — `rollout_percentage` (0-100, defaults to 100) is the sampling field the dispatcher reads.'
+                'Trigger conditions that filter which events are evaluated. OR between condition sets, AND within each. Each set is {id, rollout_percentage, properties[]} — `rollout_percentage` (0-100, defaults to 100) is the sampling field the dispatcher reads. When creating, omit this field to match all eligible traffic. Send an empty list to schedule no automatic runs.'
             ),
         target: zod
             .enum(['generation', 'trace', 'session'])
