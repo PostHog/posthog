@@ -30,7 +30,9 @@ from .coder import (
 REFERENCES_FILE = Path.home() / ".config" / "posthog" / "devbox-secrets.env"
 BOX_SCRIPT = Path(__file__).with_name("devbox-secrets.sh")
 REMOTE_SCRIPT = ".local/bin/devbox-secrets"
-LENT_RUNNER = (str(PurePosixPath(REMOTE_REPO_PATH).parent / REMOTE_SCRIPT), "run", "--")
+REMOTE_SCRIPT_PATH = str(PurePosixPath(REMOTE_REPO_PATH).parent / REMOTE_SCRIPT)
+LENT_RUNNER = (REMOTE_SCRIPT_PATH, "run", "--")
+OPTIONAL_LENT_RUNNER = (REMOTE_SCRIPT_PATH, "run", "--optional", "--")
 _SSH_TIMEOUT = 60
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -118,7 +120,7 @@ def _refuse_shared_box(name: str) -> None:
         )
 
 
-def _install_box_script(name: str) -> None:
+def install_box_script(name: str) -> None:
     result = _ssh(
         name,
         f"mkdir -p ~/.local/bin && cat > ~/{REMOTE_SCRIPT}.new && chmod 755 ~/{REMOTE_SCRIPT}.new "
@@ -176,7 +178,7 @@ def lend(
 
 
 def _store(name: str, values: str, hours: int) -> None:
-    _install_box_script(name)
+    install_box_script(name)
     # The 1Password unlock can take a while, so check again right before the values reach the box.
     _refuse_shared_box(name)
     expires = int(time.time()) + hours * 3600
@@ -190,7 +192,7 @@ def _store(name: str, values: str, hours: int) -> None:
 def devbox_secrets_status(workspace: str | None) -> None:
     name = _box(workspace)
     # A missing script must not read as "nothing lent" while the store is still in /dev/shm.
-    _install_box_script(name)
+    install_box_script(name)
     result = _run_box_script(name, "status")
     if result.returncode != 0:
         _fail(f"Couldn't check the secrets on '{name}': {result.stderr.strip()}")
@@ -201,7 +203,7 @@ def devbox_secrets_status(workspace: str | None) -> None:
 @workspace_argument
 def devbox_secrets_clear(workspace: str | None) -> None:
     name = _box(workspace)
-    _install_box_script(name)
+    install_box_script(name)
     result = _run_box_script(name, "clear")
     if result.returncode != 0:
         _fail(f"Couldn't clear the secrets on '{name}': {result.stderr.strip()}")

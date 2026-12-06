@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 import yaml
+import requests
 from click.testing import CliRunner, Result
 from hogli.manifest import REPO_ROOT
 from hogli_commands.tasks import _shared, funnel
@@ -60,6 +61,7 @@ class System:
         default_factory=lambda: subprocess.CompletedProcess([], 0, _REMOTE_OK, "")
     )
     funnel_status_fails: bool = False
+    proxy_closed: bool = False
     minted: int = 0
     lent: list[str] = field(default_factory=list)
     shares: list[str] = field(default_factory=list)
@@ -125,7 +127,7 @@ def system(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> System:
         fake.spawned.append(list(argv))
         return SimpleNamespace(pid=_FORWARD_PID, poll=lambda: None, wait=lambda timeout: 0)
 
-    def token_status(_host: str, _token: str) -> dict[str, Any]:
+    def token_status(_host: str, _token: str, *, timeout_seconds: float) -> dict[str, Any]:
         return {"status": "live", "expires_at": (datetime.now(UTC) + timedelta(days=5)).isoformat()}
 
     def mint_token(_host: str, **_kwargs: Any) -> dict[str, Any]:
@@ -133,6 +135,8 @@ def system(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> System:
         return {"token": _MINTED}
 
     def request(_method: str, url: str, *, headers: dict[str, str], **_kwargs: Any) -> SimpleNamespace:
+        if fake.proxy_closed and url.startswith(funnel.LOCAL_PROBE_PREFIX):
+            raise requests.ConnectionError(url)
         path = "/" + url.split("://", 1)[1].split("/", 1)[1]
         return SimpleNamespace(status_code=fake.responses.get((path, "Authorization" in headers), 404))
 
@@ -144,7 +148,7 @@ def system(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> System:
     monkeypatch.setattr(funnel.subprocess, "run", fake.fake_run)
     monkeypatch.setattr(funnel.subprocess, "Popen", popen)
     monkeypatch.setattr(funnel.os, "kill", fake.kill)
-    monkeypatch.setattr(funnel, "_local_port_is_available", lambda _port: not fake.spawned)
+    monkeypatch.setattr(_shared, "port_open", lambda _port: bool(fake.spawned))
     monkeypatch.setattr(funnel, "_wait_until_public", lambda _dns, _ports: True)
     monkeypatch.setattr(funnel, "_skip_startup_wait", lambda: None)
     monkeypatch.setattr("requests.request", request)
@@ -155,7 +159,7 @@ def system(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> System:
     monkeypatch.setattr(funnel.secrets_lend, "REFERENCES_FILE", tmp_path / "no-references.env")
     monkeypatch.setattr(funnel.secrets_lend, "get_workspace_shares", lambda _name: fake.shares)
     monkeypatch.setattr(funnel.coder, "_coder_bin", lambda: "/bin/coder")
-    monkeypatch.setattr(funnel, "resolve_workspace_name", lambda target: (target, None))
+    monkeypatch.setattr(_shared, "resolve_devbox", lambda target: target)
     monkeypatch.setattr(_shared.gateway, "token_status", token_status)
     monkeypatch.setattr(_shared.gateway, "mint_token", mint_token)
     return fake
@@ -394,12 +398,12 @@ def test_interrupted_forward_startup_stops_the_forward(
 ) -> None:
     (system.root / ".env").write_text(_DEVBOX_ENV)
 
-    def port_free(_port: int) -> bool:
+    def port_open(_port: int) -> bool:
         if system.spawned:
             raise interrupt()
-        return True
+        return False
 
-    monkeypatch.setattr(funnel, "_local_port_is_available", port_free)
+    monkeypatch.setattr(_shared, "port_open", port_open)
 
     system.run("up", "--devbox", _BOX)
 
@@ -412,19 +416,31 @@ def test_interrupted_forward_startup_stops_the_forward(
     [
         {("/login", False): 502, ("/api/users/@me/", True): 401},
         {("/login", False): 200, ("/api/users/@me/", True): 200},
-        {},
         {("/api/users/@me/", True): 401, ("/mcp", False): 401},
     ],
 )
-def test_up_publishes_nothing_until_both_gates_answer(system: System, responses: dict[tuple[str, bool], int]) -> None:
+def test_up_publishes_nothing_while_the_ports_do_not_filter(
+    system: System, responses: dict[tuple[str, bool], int]
+) -> None:
     (system.root / ".env").write_text(_LAPTOP_ENV)
     system.responses = responses
 
     result = system.run("up")
 
-    assert result.exit_code == 1
-    assert funnel.GATE_STEP in " ".join(result.stdout.split())
-    assert system.serve == {}
+    assert (result.exit_code, funnel.UNSAFE_STEP in " ".join(result.stdout.split()), system.serve) == (1, True, {})
+
+
+@pytest.mark.parametrize("proxy_closed,responses", [(True, {}), (False, {("/api/users/@me/", True): 502})])
+def test_up_publishes_while_the_stack_is_down(
+    system: System, proxy_closed: bool, responses: dict[tuple[str, bool], int]
+) -> None:
+    (system.root / ".env").write_text(_LAPTOP_ENV)
+    system.proxy_closed = proxy_closed
+    system.responses = responses
+
+    result = system.run("up")
+
+    assert (funnel.STACK_STEP in " ".join(result.stdout.split()), system.serve == _SERVED) == (True, True)
 
 
 @pytest.mark.parametrize("content", ["{not json", '{"funnels": {"80": "http://127.0.0.1:1"}}', "[]"])
@@ -486,6 +502,39 @@ def test_status_checks_the_gate_locally_and_through_the_public_url(
 
     assert json.loads(result.stdout)["healthy"] is healthy
     assert result.exit_code == (0 if healthy else 1)
+
+
+@pytest.mark.parametrize(
+    "proxy_closed,serve,rows",
+    [
+        (False, _SERVED, ["✓ stack 5 checks pass", "✓ funnel :443 -> 8011, :10000 -> 8012", "✓ public 5 checks pass"]),
+        (True, _SERVED, ["✗ stack not running", funnel.STACK_STEP]),
+        (False, {}, ["✗ funnel off", "- public skipped, funnel off", "Funnel off: hogli tasks:funnel up"]),
+    ],
+)
+def test_status_prints_one_row_per_layer_with_its_fix(
+    system: System, proxy_closed: bool, serve: dict[str, Any], rows: list[str]
+) -> None:
+    system.proxy_closed = proxy_closed
+    system.serve = copy.deepcopy(serve)
+
+    output = " ".join(system.run("status").stdout.split())
+
+    assert [row for row in rows if row not in output] == []
+
+
+def test_status_without_tailscale_prints_only_the_tailscale_row(
+    system: System, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(funnel.coder, "tailscale_self_dns", lambda: None)
+
+    output = " ".join(system.run("status").stdout.split())
+
+    assert ("✗ tailscale not connected" in output, _shared.TAILSCALE_STEP in output, "proxy" in output) == (
+        True,
+        True,
+        False,
+    )
 
 
 def test_refuses_to_run_on_a_devbox(system: System, monkeypatch: pytest.MonkeyPatch) -> None:
