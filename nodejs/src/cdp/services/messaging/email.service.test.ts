@@ -1833,23 +1833,28 @@ describe('EmailService', () => {
                 Array.from({ length: count }, (_, copy) => `copy-${copy}@example.com`).join(', ')
 
             it.each<[string, FakeSesFault, string, number]>([
-                ['SES refuses the send', { status: 400, type: 'MessageRejected', message: 'Rejected' }, copies(2), 10],
+                ['SES refuses the send', { status: 400, type: 'MessageRejected', message: 'Rejected' }, copies(2), 60],
                 [
                     'SES throttles the send',
                     { status: 429, type: 'ThrottlingException', message: 'Rate exceeded' },
                     copies(2),
-                    10,
+                    60,
                 ],
-                ['the connection drops after SES accepted the send', 'accept-then-drop-connection', copies(2), 8],
-                ['the connection drops on a send to as many recipients as SES takes', 'drop-connection', copies(49), 0],
-                ['the connection drops on a send to more recipients than SES takes', 'drop-connection', copies(50), 10],
-            ])('charges the copies only when SES may have sent them: %s', async (_name, fault, cc, left) => {
+                ['the connection drops after SES accepted the send', 'accept-then-drop-connection', copies(2), 58],
+                [
+                    'the connection drops on a send to as many recipients as SES takes',
+                    'drop-connection',
+                    copies(49),
+                    11,
+                ],
+                ['the connection drops on a send to more recipients than SES takes', 'drop-connection', copies(50), 60],
+            ])('charges the copies only when SES may have sent them: %s', async (_name, fault, cc, leftOfSixty) => {
                 ses.failWith(fault)
                 invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc })
 
                 await createService({}, { sesCopyBucket: bucket }).executeSendEmail(invocation)
 
-                expect(await tokensLeft()).toBe(left)
+                expect(await tokensLeft(60)).toBe(leftOfSixty)
             })
 
             it('sends at once from an empty bucket and leaves the copies as debt that a capacity raise only repays', async () => {
