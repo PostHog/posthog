@@ -63,6 +63,11 @@ export async function renderSandboxEmail(
             'The rendered email from the PostHog test sender is missing a recipient, subject, or content'
         )
     }
+    // A code send that names a template's key runs the template's workflow but sends its own content.
+    const content = invocation.state.send?.content
+    if (content) {
+        return { to: parsed.data.to, subject: content.subject, html: content.html, text: content.text }
+    }
     return parsed.data
 }
 

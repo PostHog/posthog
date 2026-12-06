@@ -249,6 +249,23 @@ describe('SandboxEmailSendStep', () => {
         expect(finished.invocation.state.variables?.email_result).toEqual({ status: 'accepted', message_id: 'ses-1' })
     })
 
+    it("sends a code send's own content when it names a template on the test sender", async () => {
+        const executor = buildExecutor()
+        const codeSend = runFor(member().toLowerCase())
+        codeSend.state.send = { content: { subject: 'Your order shipped', html: '<p>On its way</p>' } }
+
+        const routed = await executor.execute(codeSend)
+        await runSandboxQueue(executor, routed.invocation)
+
+        expect(world.ses.delivered).toEqual([
+            expect.objectContaining({
+                to: [{ name: '', address: member() }],
+                subject: 'Your order shipped',
+                html: expect.stringContaining('<p>On its way</p>'),
+            }),
+        ])
+    })
+
     const spendTodaysAllowance = async (): Promise<void> => {
         await claimSandboxCaps(world.limiter('sandbox-email-caps'), caps, {
             organizationId: world.organizationId,
