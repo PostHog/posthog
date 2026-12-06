@@ -12705,18 +12705,18 @@ Re-audited 2026-11-19 against <https://docs.rokt.com/developer-reference/apis/re
 
 ## Rollbar — gaps
 
-Today (6): `activated_item_counts`, `deploys`, `environments`, `items`, `occurrence_counts`, `occurrences`
+Today (7): `activated_item_counts`, `deploys`, `environments`, `items`, `occurrence_counts`, `occurrences`, `top_active_items`
 
 Diffed against: <https://docs.rollbar.com/reference>
 
-- [ ] `projects (list-all-projects)` — lookup table resolving the project IDs carried on items and deploys we already sync (high)
+- [ ] `projects (list-all-projects)` — lookup table resolving the project IDs carried on items and deploys we already sync (high) Skipped: needs a Rollbar account access token; the source connects with one project access token.
 - [x] `item occurrence counts (get-occurrence-counts)` — the per-item error-volume time series, Rollbar's headline metric (high)
 - [x] `activated item counts (get-activated-item-counts)` — new-error-rate trend over time, the standard regression signal (high)
-- [ ] `users (list-all-users)` — lookup resolving assignee and resolver IDs on items (medium)
-- [ ] `teams (list-all-teams)` — lookup for ownership attribution of items and projects (medium)
-- [ ] `top active items (get-top-active-items)` — ranked noisiest errors per period without recomputing from occurrences (medium)
-- [ ] `teams/{id}/users (list-a-teams-users)` — membership table joining users to teams for ownership rollups (medium)
-- [ ] `teams/{id}/projects (list-a-teams-projects)` — membership table mapping team ownership onto projects (low)
+- [ ] `users (list-all-users)` — lookup resolving assignee and resolver IDs on items (medium) Skipped: needs a Rollbar account access token; the source connects with one project access token.
+- [ ] `teams (list-all-teams)` — lookup for ownership attribution of items and projects (medium) Skipped: needs a Rollbar account access token; the source connects with one project access token.
+- [x] `top active items (get-top-active-items)` — ranked noisiest errors per period without recomputing from occurrences (medium) → `top_active_items` (full refresh, last 24 hours)
+- [ ] `teams/{id}/users (list-a-teams-users)` — membership table joining users to teams for ownership rollups (medium) Skipped: needs a Rollbar account access token; the source connects with one project access token.
+- [ ] `teams/{id}/projects (list-a-teams-projects)` — membership table mapping team ownership onto projects (low) Skipped: needs a Rollbar account access token; the source connects with one project access token.
 
 Note: The connector authenticates with a Rollbar project access token, while projects/users/teams/counts live on the account-level API and need an account access token — implementing these likely requires an extra credential field, not just a new endpoint.
 
