@@ -126,6 +126,7 @@ import {
     SANDBOX_CODE_SEND_REFUSAL_STATUS,
     refuseSandboxCodeSends,
     senderOfCodeSend,
+    senderOfTemplateSend,
 } from './services/messaging/sandbox/sandbox-code-send'
 import { SandboxFeedbackService } from './services/messaging/sandbox/sandbox-feedback.service'
 import {
@@ -1688,7 +1689,9 @@ export class CdpApi {
                 if (hogFlow.trigger?.type !== 'api') {
                     return reply('not_sendable', 400, { error: 'not_sendable' })
                 }
-                const sender = send ? senderOfCodeSend(team.id, send, await senderLookup) : undefined
+                const sender = send
+                    ? senderOfCodeSend(team.id, send, await senderLookup)
+                    : senderOfTemplateSend(hogFlow)
                 const filesShape = references.length > 0 ? filesWorkflowShape(hogFlow) : null
 
                 return answer(
@@ -1792,7 +1795,7 @@ export class CdpApi {
                 })
                 const sender = batch.send
                     ? senderOfCodeSend(team.id, batch.send, integration)
-                    : { kind: 'own' as const }
+                    : senderOfTemplateSend(hogFlow)
                 const accepted = await this.transactionalSendsForRequest().acceptBatch(
                     team,
                     hogFlow,

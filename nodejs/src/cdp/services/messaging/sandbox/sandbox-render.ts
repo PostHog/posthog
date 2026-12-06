@@ -42,6 +42,10 @@ export async function renderSandboxEmail(
     siteUrl: string,
     deliveredAddress: DeliveredAddressReader
 ): Promise<SandboxRenderedEmail> {
+    // A code send that names a template's key runs the template's workflow but sends its own content to its own recipient.
+    if (invocation.state.send?.content) {
+        return acceptedSandboxEmail(invocation)
+    }
     const { hogFlow } = invocation
     const globals = await hogInputsService.buildInputsWithGlobals(
         sandboxEmailFunction(invocation, action),

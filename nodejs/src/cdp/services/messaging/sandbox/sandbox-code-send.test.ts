@@ -235,7 +235,11 @@ describe('a transactional email sent from code on the sandbox sender', () => {
         },
     }
 
-    const insertFlow = (email: FlowEmail = codeSendEmail): Promise<HogFlow> =>
+    const insertFlow = (
+        email: FlowEmail = codeSendEmail,
+        emailActionId = 'email',
+        trigger: HogFlow['trigger'] = { type: 'api' }
+    ): Promise<HogFlow> =>
         insertHogFlow(
             world.postgres,
             new FixtureHogFlowBuilder()
@@ -244,13 +248,13 @@ describe('a transactional email sent from code on the sandbox sender', () => {
                 .withExitCondition('exit_only_at_end')
                 .withWorkflow({
                     actions: {
-                        trigger: { type: 'trigger', config: { type: 'api' } },
-                        email,
+                        trigger: { type: 'trigger', config: trigger },
+                        [emailActionId]: email,
                         exit: { type: 'exit', config: {} },
                     },
                     edges: [
-                        { from: 'trigger', to: 'email', type: 'continue' },
-                        { from: 'email', to: 'exit', type: 'continue' },
+                        { from: 'trigger', to: emailActionId, type: 'continue' },
+                        { from: emailActionId, to: 'exit', type: 'continue' },
                     ],
                 })
                 .build()
@@ -829,6 +833,123 @@ describe('a transactional email sent from code on the sandbox sender', () => {
             { status: 'failed', reason: 'sandbox_recipient_not_member' },
             { status: 'queued', reason: '' },
         ])
+    })
+
+    describe('from a template on the sandbox sender', () => {
+        const templateEmail: FlowEmail = {
+            type: 'email_sandbox',
+            config: {
+                message_category_type: 'transactional',
+                inputs: {
+                    email: {
+                        templating: 'liquid',
+                        value: { to: { email: '{{ event.properties.to | raw }}' }, ...content },
+                    },
+                },
+            },
+        }
+
+        const sendTemplate = async (to: string) => {
+            hogFlow = await insertFlow(templateEmail, 'transactional_email')
+            const res = await supertest(app)
+                .post(`/api/projects/${world.team.id}/hog_flows/${hogFlow.id}/transactional_email`)
+                .set({
+                    Authorization: `Bearer ${jwt.sign(
+                        { team_id: world.team.id, hog_flow_id: hogFlow.id },
+                        hub.WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET,
+                        { audience: 'posthog:workflows:send_transactional_email', expiresIn: '2m' }
+                    )}`,
+                })
+                .send({ to, distinct_id: to, variables: {} })
+            await consumeIntake()
+            return res
+        }
+
+        it('delivers to a member from the sandbox address', async () => {
+            const res = await sendTemplate(member)
+
+            expect(res.status).toEqual(202)
+            expect(res.body).toMatchObject({ status: 'queued', sender_kind: 'email_sandbox' })
+            const results = await deliver()
+            expect(results.at(-1)).toMatchObject({ finished: true })
+            expect(world.ses.delivered).toEqual([
+                expect.objectContaining({
+                    from: { address: SANDBOX_FROM_ADDRESS, name: `${world.organizationName} via PostHog` },
+                    to: [{ name: '', address: member }],
+                    subject: content.subject,
+                }),
+            ])
+            expect(deliveryStatuses(res.body.invocation_id)).toEqual([{ status: 'sent', reason: 'untracked' }])
+        })
+
+        it('does not send from the sandbox address once the step moved to the own sender before delivery', async () => {
+            const res = await sendTemplate(member)
+            expect(res.status).toEqual(202)
+            await world.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                `UPDATE posthog_hogflow SET actions = jsonb_set(actions, '{1}', $2::jsonb) WHERE id = $1`,
+                [hogFlow.id, JSON.stringify({ ...hogFlow.actions[1], ...codeSendEmail })],
+                'test:move-template-step-to-own-sender'
+            )
+
+            const results = await deliver()
+
+            expect(world.ses.delivered).toEqual([])
+            expect(metricNames(results).filter((name) => name.startsWith('email_sandbox'))).toEqual([])
+        })
+
+        it('records no transactional status for an event-triggered run whose captured event has the transactional name', async () => {
+            hogFlow = await insertFlow(
+                {
+                    type: 'email_sandbox',
+                    config: {
+                        inputs: {
+                            email: { templating: 'liquid', value: { to: { email: member }, ...content } },
+                        },
+                    },
+                },
+                'transactional_email',
+                { type: 'event', filters: {} }
+            )
+            const job: CyclotronJobInvocation = {
+                id: new UUIDT().toString(),
+                teamId: world.team.id,
+                functionId: hogFlow.id,
+                queue: 'hogflow',
+                queuePriority: 1,
+                state: createHogFlowInvocationContext({
+                    event: {
+                        event: '$transactional_email',
+                        distinct_id: member,
+                        properties: {},
+                    } as HogFlowInvocationContext['event'],
+                }),
+            }
+            await cyclotron.queue.queueInvocations([job])
+
+            await deliver()
+
+            expect(world.ses.delivered).toHaveLength(1)
+            expect(deliveryStatuses(job.id)).toEqual([])
+        })
+
+        it('refuses a recipient outside the organization and records why', async () => {
+            const recipient = `other-${new UUIDT().toString()}@example.com`
+
+            const res = await sendTemplate(recipient)
+
+            expect(res.status).toEqual(422)
+            expect(res.body).toEqual({ error: 'sandbox_recipient_not_member' })
+            expect(queued).toEqual([])
+            expect(
+                recordsAtKafka<{ recipient: string; status: string; reason: string }>(KAFKA_EMAIL_STATUS)
+                    .filter((row) => row.recipient === recipient)
+                    .map(({ status, reason }) => ({ status, reason }))
+            ).toEqual([
+                { status: 'failed', reason: 'sandbox_recipient_not_member' },
+                { status: 'queued', reason: '' },
+            ])
+        })
     })
 
     it.each<[string, (senderId: number) => Record<string, unknown>]>([
