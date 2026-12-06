@@ -95,6 +95,7 @@ import {
 } from './services/hogflows/transactional-email-batch'
 import {
     TRANSACTIONAL_PUSH_EVENT,
+    TRANSACTIONAL_PUSH_MAX_BODY_BYTES,
     TRANSACTIONAL_PUSH_RUN_SCOPE,
     TransactionalPushOutcome,
     TransactionalPushRequestSchema,
@@ -2002,6 +2003,10 @@ export class CdpApi {
                 transactionalPushRequestsTotal.inc({ outcome: 'unauthorized' })
                 return
             }
+            // Refused before the body is hashed or sealed. Django refuses message data this large before sending.
+            if ((req.rawBody?.length ?? 0) > TRANSACTIONAL_PUSH_MAX_BODY_BYTES) {
+                return reply('message_too_large', 413, { error: 'message_too_large' })
+            }
             const parsed = TransactionalPushRequestSchema.safeParse(req.body)
             if (!parsed.success) {
                 logger.warn('⚠️', 'Transactional push request failed validation', {
@@ -2064,8 +2069,11 @@ export class CdpApi {
                 return reply('not_sealing', 503, { error: 'not_sealing' })
             }
 
-            // The first one is stored with a new claim. The others match a claim signed before a key rotation.
-            const fingerprints = transactionalPushFingerprints(this.fingerprintSigner, hogFlow.id, parsed.data)
+            // Only a keyed send is claimed. The first one is stored with a new claim. The others match a claim signed before
+            // a key rotation.
+            const fingerprints = idempotencyKey
+                ? transactionalPushFingerprints(this.fingerprintSigner, hogFlow.id, parsed.data)
+                : []
             const runId = idempotencyKey ? keyedRunId(team.id, TRANSACTIONAL_PUSH_RUN_SCOPE, idempotencyKey) : undefined
             const answerClaim = (claimedFingerprint: string | undefined) =>
                 claimedFingerprint !== undefined && fingerprints.includes(claimedFingerprint)
