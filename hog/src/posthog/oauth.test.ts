@@ -5,7 +5,6 @@ import { z } from 'zod'
 import { run } from '@/cli'
 import { EXIT_FAILURE, HogError } from '@/core/errors'
 import type { Secrets } from '@/core/runtime'
-import { TelemetryBatch } from '@/core/telemetry'
 import { fakeRuntime, readJson, type FakeRuntime } from '@/testing'
 
 import { PostHogApi } from './api'
@@ -247,8 +246,8 @@ describe('OAuth credentials', () => {
         })
         expect(tokenRequests(runtime)).toEqual([])
         const events = runtime.requests
-            .filter((request) => request.url === 'https://us.i.posthog.com/batch/')
-            .flatMap((request) => TelemetryBatch.parse(request.body).batch)
+            .filter((request) => request.url === 'https://us.i.posthog.com/i/v1/analytics/events')
+            .flatMap((request) => (request.body as { batch: { event: string; properties: object }[] }).batch)
         expect(events.find((event) => event.event === '$exception')?.properties).toMatchObject({
             error_code: 'lock_unwritable',
             errno: 'EACCES',

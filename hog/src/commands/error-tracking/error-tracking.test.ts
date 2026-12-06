@@ -16,7 +16,6 @@ import { z } from 'zod'
 
 import * as providers from '@/ci/providers/registry'
 import { EXIT_FAILURE, EXIT_NEEDS_PERSON, EXIT_SUCCESS, EXIT_USAGE } from '@/core/errors'
-import { TelemetryBatch } from '@/core/telemetry'
 import { contentHash, SymbolDataType } from '@/error-tracking/container'
 import { NO_HERMES_CHUNK_IDS_DRY_RUN_WARNING } from '@/error-tracking/run'
 import { deriveBaseName } from '@/error-tracking/symbols'
@@ -49,12 +48,12 @@ const WORKLOAD_EXCHANGE = {
     scope: 'error_tracking:write',
 }
 
-const TELEMETRY = 'https://us.i.posthog.com/batch/'
+const TELEMETRY = 'https://us.i.posthog.com/i/v1/analytics/events'
 
 function exception(result: HogRun): unknown {
     return result.requests
         .filter((request) => request.url === TELEMETRY)
-        .flatMap((request) => TelemetryBatch.parse(request.body).batch)
+        .flatMap((request) => (request.body as { batch: { event: string; properties: unknown }[] }).batch)
         .find((event) => event.event === '$exception')?.properties
 }
 

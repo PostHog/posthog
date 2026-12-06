@@ -259,15 +259,17 @@ describe('workload credentials', () => {
         telemetry.capture('hog command run')
         await telemetry.flush()
 
-        const { batch } = runtime.requests.at(-1)!.body as { batch: { distinct_id: string; properties: object }[] }
+        const { batch } = runtime.requests.at(-1)!.body as {
+            batch: { distinct_id: string; properties: object; options: object }[]
+        }
         expect(batch[0]!.distinct_id).toMatch(/^workload_[0-9a-f]{32}$/)
         expect(JSON.stringify(batch)).not.toContain('1234')
         expect(batch[0]!.properties).toMatchObject({
             credential_type: 'workload',
             workload_provider: 'fake_ci',
-            $process_person_profile: false,
             $groups: { organization: 'org-uuid' },
         })
+        expect(batch[0]!.options).toEqual({ process_person_profile: false })
     })
 
     test('a job with no credentials at all names the fix in the job', async () => {

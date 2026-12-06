@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import type { EventMessage } from 'posthog-node'
 import { z } from 'zod'
 
 import type { AccessKey } from '@/posthog/access-key'
@@ -16,20 +17,63 @@ import type { Runtime } from './runtime'
 // PostHog's own project, where posthog-cli release builds send their events too.
 export const DEFAULT_TELEMETRY_TOKEN = 'sTMFPsFhdP1Ssg'
 
-const TELEMETRY_BATCH_URL = new URL('/batch/', INGESTION_HOSTS.us)
 // posthog-cli's timeout. A CLI must not hang on its own analytics.
 export const SEND_TIMEOUT_MS = 5000
 const ID_FILE = 'hog-telemetry-id'
 
-export const TelemetryBatch = z.object({ api_key: z.string(), batch: z.array(JsonObject).min(1) })
+export const TelemetryEvent = z.object({
+    event: z.string(),
+    timestamp: z.string(),
+    distinct_id: z.string(),
+    properties: JsonObject,
+    options: JsonObject,
+    groups: z.record(z.string(), z.string()).optional(),
+})
+export type TelemetryEvent = z.infer<typeof TelemetryEvent>
 
-export function postBatch(fetch: (url: URL, init: RequestInit) => Promise<Response>, body: string): Promise<Response> {
-    return fetch(TELEMETRY_BATCH_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body,
-        signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+export const TelemetryBatch = z.object({ token: z.string(), batch: z.array(TelemetryEvent).min(1) })
+export type TelemetryBatch = z.infer<typeof TelemetryBatch>
+
+export interface SendResult {
+    sent: boolean
+    error?: string
+}
+
+// One send, no retry, capped at SEND_TIMEOUT_MS, so neither the CLI nor its worker waits on analytics.
+export async function sendTelemetry(
+    fetch: (url: string, init: RequestInit) => Promise<Response>,
+    { token, batch }: TelemetryBatch
+): Promise<SendResult> {
+    const { PostHog } = await import('posthog-node')
+    let error: string | undefined
+    const client = new PostHog(token, {
+        host: String(INGESTION_HOSTS.us),
+        fetch: (url, init) => fetch(url, init as RequestInit),
+        flushAt: batch.length,
+        flushInterval: 0,
+        captureMaxRetries: 0,
+        requestTimeout: SEND_TIMEOUT_MS,
+        captureCompression: 'none',
+        // hog runs on a person's machine, so keep the GeoIP lookup and leave out $is_server, as before.
+        disableGeoip: false,
+        isServer: false,
     })
+    client.on('error', (cause: unknown) => {
+        error ??= cause instanceof Error ? cause.message : String(cause)
+    })
+    for (const { event, timestamp, distinct_id, properties, options, groups } of batch) {
+        client.capture({
+            event,
+            distinctId: distinct_id,
+            properties,
+            // Option values are JSON from this module's own events, which the schema checks only as an object.
+            options: options as EventMessage['options'],
+            groups,
+            timestamp: new Date(timestamp),
+        })
+    }
+    await client.shutdown(SEND_TIMEOUT_MS)
+    return error === undefined ? { sent: true } : { sent: false, error }
 }
 
 interface QueuedEvent {
@@ -38,18 +82,13 @@ interface QueuedEvent {
     timestamp: string
 }
 
-interface BatchEvent {
-    event: string
-    timestamp: string
-    distinct_id: string
-    properties: Record<string, unknown>
-}
-
 interface Sender {
     distinctId: string
     installId: string
     identified: boolean
     properties: Record<string, unknown>
+    options: Record<string, unknown>
+    groups?: Record<string, string>
 }
 
 export interface SentEvent {
@@ -141,6 +180,8 @@ export class Telemetry {
             timestamp,
             distinct_id: sender.distinctId,
             properties: { ...sender.properties, ...properties },
+            options: sender.options,
+            ...(sender.groups ? { groups: sender.groups } : {}),
         }))
         // Attempt to send telemetry in the background, except if:
         //   1. we're in debug mode, where we need to print the result
@@ -178,8 +219,8 @@ export class Telemetry {
                       ...this.commonProperties(),
                       install_method: await this.installMethod(),
                       invocation_id: undefined,
-                      $process_person_profile: false,
                   },
+                  options: { process_person_profile: false },
               }
         const sent = await this.post(
             [
@@ -188,6 +229,8 @@ export class Telemetry {
                     timestamp: new Date(this.runtime.now()).toISOString(),
                     distinct_id: sender.distinctId,
                     properties: { ...sender.properties, ...properties },
+                    options: sender.options,
+                    ...(sender.groups ? { groups: sender.groups } : {}),
                 },
             ],
             debug
@@ -208,7 +251,7 @@ export class Telemetry {
             Object.entries({
                 organization: identity?.organization ?? workload?.organization,
                 project: identity?.project,
-            }).filter(([, key]) => key !== undefined)
+            }).filter((entry): entry is [string, string] => entry[1] !== undefined)
         )
 
         return {
@@ -223,31 +266,33 @@ export class Telemetry {
                 env_id: key && isCloudHost(key.host) ? key.projectId : null,
                 credential_type: key?.status().kind ?? null,
                 ...(workload ? { workload_provider: workload.provider } : {}),
-                ...(identity?.distinctId ? {} : { $process_person_profile: false }),
-                ...(Object.keys(groups).length > 0 ? { $groups: groups } : {}),
             },
+            options: identity?.distinctId ? {} : { process_person_profile: false },
+            ...(Object.keys(groups).length > 0 ? { groups } : {}),
         }
     }
 
-    private async post(batch: BatchEvent[], debug: boolean): Promise<boolean> {
-        try {
-            const response = await postBatch(this.runtime.fetch, this.body(batch))
-            if (debug) {
-                this.runtime.writeStderr(`[debug] telemetry: sent ${batch.length} events, ${response.status}\n`)
-            }
-            return response.ok
-        } catch (error) {
-            if (debug) {
-                this.runtime.writeStderr(
-                    `[debug] telemetry: not sent: ${error instanceof Error ? error.message : error}\n`
-                )
-            }
+    private async post(batch: TelemetryEvent[], debug: boolean): Promise<boolean> {
+        const token = this.runtime.telemetryToken
+        if (token === undefined) {
             return false
         }
+        let result: SendResult
+        try {
+            result = await sendTelemetry(this.runtime.fetch, { token, batch })
+        } catch (error) {
+            result = { sent: false, error: error instanceof Error ? error.message : String(error) }
+        }
+        if (debug) {
+            this.runtime.writeStderr(
+                result.sent ? `[debug] telemetry: sent ${batch.length} events\n` : '[debug] telemetry: not sent\n'
+            )
+        }
+        return result.sent
     }
 
-    private body(batch: BatchEvent[]): string {
-        return JSON.stringify({ api_key: this.runtime.telemetryToken, batch })
+    private body(batch: TelemetryEvent[]): string {
+        return JSON.stringify({ token: this.runtime.telemetryToken, batch })
     }
 
     private commonProperties(): Record<string, unknown> {

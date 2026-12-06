@@ -339,7 +339,7 @@ describe('hog skills read and search', () => {
         )
 
         const batch = result.requests
-            .filter((request) => request.url === 'https://us.i.posthog.com/batch/')
+            .filter((request) => request.url === 'https://us.i.posthog.com/i/v1/analytics/events')
             .flatMap((request) => (request.body as { batch: unknown[] }).batch)
         expect(batch).toEqual([
             expect.objectContaining({
@@ -365,7 +365,7 @@ describe('hog skills read and search', () => {
         })
 
         const batch = result.requests
-            .filter((request) => request.url === 'https://us.i.posthog.com/batch/')
+            .filter((request) => request.url === 'https://us.i.posthog.com/i/v1/analytics/events')
             .flatMap((request) => (request.body as { batch: unknown[] }).batch)
         expect(batch).toEqual([
             expect.objectContaining({

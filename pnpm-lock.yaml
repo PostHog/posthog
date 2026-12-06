@@ -1607,6 +1607,9 @@ importers:
       jsonc-parser:
         specifier: 3.3.1
         version: 3.3.1
+      posthog-node:
+        specifier: ^6.5.2
+        version: 6.5.2(@opentelemetry/api@1.9.1)(rxjs@7.8.2)
       yaml:
         specifier: 2.9.1
         version: 2.9.1

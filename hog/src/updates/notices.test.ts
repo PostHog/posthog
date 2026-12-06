@@ -8,7 +8,7 @@ import type { Manifest } from './manifest'
 import { API_NOTICE_HEADER, appliesTo, NoticeList, Notices, type Notice } from './notices'
 
 const LATEST = 'https://releases.posthog.com/hog/latest/manifest.json'
-const TELEMETRY = 'https://us.i.posthog.com/batch/'
+const TELEMETRY = 'https://us.i.posthog.com/i/v1/analytics/events'
 const BUILT = '2026-01-01T00:00:00.000Z'
 const RUNNING = { version: '1.2.0', date: BUILT }
 const BREW = '/opt/homebrew/Cellar/hog/1.2.0/bin/hog'
