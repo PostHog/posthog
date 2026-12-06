@@ -497,7 +497,7 @@ class _ModelUnavailable(Exception):
         self.error = error
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(frozen=False)  # the counters grow as the pass scores
 class _Pass:
     """What one activity has scored so far."""
 
