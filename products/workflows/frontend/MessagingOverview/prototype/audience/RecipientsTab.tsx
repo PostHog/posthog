@@ -63,23 +63,37 @@ export function RecipientsTab(): JSX.Element {
                     {
                         title: 'Person',
                         key: 'person',
-                        render: (_, recipient) => (
-                            <LinkPrimitive
-                                to={urls.personByUUID(recipient.uuid)}
-                                className="flex min-w-0 items-center gap-2"
-                                data-attr="prototype-recipient-link"
-                            >
-                                <ProfilePicture name={recipient.name} size="md" />
-                                <span className="flex min-w-0 flex-col leading-tight">
-                                    <span className="max-w-64 truncate font-medium">{recipient.name}</span>
-                                    {recipient.email && recipient.email !== recipient.name && (
-                                        <span className="max-w-64 truncate text-xs text-secondary">
-                                            {recipient.email}
-                                        </span>
-                                    )}
+                        render: (_, recipient) => {
+                            const body = (
+                                <>
+                                    <ProfilePicture name={recipient.name} size="md" />
+                                    <span className="flex min-w-0 flex-col leading-tight">
+                                        <span className="max-w-64 truncate font-medium">{recipient.name}</span>
+                                        {recipient.email && recipient.email !== recipient.name && (
+                                            <span className="max-w-64 truncate text-xs text-secondary">
+                                                {recipient.email}
+                                            </span>
+                                        )}
+                                    </span>
+                                </>
+                            )
+                            return recipient.uuid.startsWith('log:') ? (
+                                <span
+                                    className="flex min-w-0 items-center gap-2"
+                                    title="No person record for this address"
+                                >
+                                    {body}
                                 </span>
-                            </LinkPrimitive>
-                        ),
+                            ) : (
+                                <LinkPrimitive
+                                    to={urls.personByUUID(recipient.uuid)}
+                                    className="flex min-w-0 items-center gap-2"
+                                    data-attr="prototype-recipient-link"
+                                >
+                                    {body}
+                                </LinkPrimitive>
+                            )
+                        },
                     },
                     {
                         title: 'Subscription',

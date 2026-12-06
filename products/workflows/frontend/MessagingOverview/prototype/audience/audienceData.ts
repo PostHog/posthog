@@ -159,10 +159,42 @@ export function useAudienceData(search: string): AudienceData {
         }
     }, [projectId, debounced])
 
-    const recipients = useMemo(
-        () => (people === null ? null : people.map((person) => toRecipient(person, lists))),
-        [people, lists]
-    )
+    const recipients = useMemo(() => {
+        if (people === null) {
+            return null
+        }
+        const fromPeople = people.map((person) => toRecipient(person, lists))
+        // Sends to an address with no person record still reach someone, so they are listed too.
+        const known = new Set(fromPeople.map((recipient) => recipient.email?.toLowerCase()).filter(Boolean))
+        const needle = debounced.toLowerCase()
+        const fromLog = new Map<string, Recipient>()
+        for (const entry of lists?.log ?? []) {
+            const email = entry.recipient.toLowerCase()
+            if (known.has(email) || (needle && !email.includes(needle))) {
+                continue
+            }
+            const recipient = fromLog.get(email) ?? {
+                uuid: `log:${email}`,
+                name: entry.recipient,
+                email: entry.recipient,
+                subscription: lists?.suppressed.has(email)
+                    ? 'suppressed'
+                    : lists?.optedOut.has(email)
+                      ? 'opted_out'
+                      : 'subscribed',
+                channels: lists?.suppressed.has(email) ? [] : ['email'],
+                lastEmail: entry,
+                sent: 0,
+                opened: 0,
+                clicked: 0,
+            }
+            recipient.sent += 1
+            recipient.opened += entry.opened ? 1 : 0
+            recipient.clicked += entry.clicked ? 1 : 0
+            fromLog.set(email, recipient)
+        }
+        return [...fromPeople, ...fromLog.values()]
+    }, [people, lists, debounced])
     const totals = useMemo(
         (): AudienceTotals | null =>
             lists && {
@@ -175,5 +207,11 @@ export function useAudienceData(search: string): AudienceData {
             },
         [lists]
     )
-    return { recipients, totalPeople, totals, failed }
+    return {
+        recipients,
+        totalPeople:
+            totalPeople === null || recipients === null ? totalPeople : Math.max(totalPeople, recipients.length),
+        totals,
+        failed,
+    }
 }
