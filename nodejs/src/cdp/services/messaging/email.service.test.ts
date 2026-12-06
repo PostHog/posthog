@@ -1764,8 +1764,8 @@ describe('EmailService', () => {
             let bucket: SesBucket
             let charges: jest.SpyInstance<Promise<boolean>, Parameters<RateLimiterService['chargeWithDebt']>>
 
-            const bucketOn = (valkey: RedisV2, claimDeadlineMs?: number): SesBucket => {
-                const limiter = new RateLimiterService(valkey, { name: 'ses-copies-test', claimDeadlineMs })
+            const bucketOn = (valkey: RedisV2): SesBucket => {
+                const limiter = new RateLimiterService(valkey, { name: 'ses-copies-test' })
                 charges = jest.spyOn(limiter, 'chargeWithDebt')
                 return { limiter, key: `@posthog-test/ses/global/${randomUUID()}`, capacity: 10, refillPerSecond: 0 }
             }
@@ -1829,31 +1829,23 @@ describe('EmailService', () => {
                 expect(await tokensLeft()).toBe(left)
             })
 
-            const fiftyCopies = Array.from({ length: 50 }, (_, copy) => `copy-${copy}@example.com`).join(', ')
+            const copies = (count: number): string =>
+                Array.from({ length: count }, (_, copy) => `copy-${copy}@example.com`).join(', ')
 
             it.each<[string, FakeSesFault, string, number]>([
-                [
-                    'SES refuses the send',
-                    { status: 400, type: 'MessageRejected', message: 'Rejected' },
-                    'a@example.com',
-                    10,
-                ],
+                ['SES refuses the send', { status: 400, type: 'MessageRejected', message: 'Rejected' }, copies(2), 10],
                 [
                     'SES throttles the send',
                     { status: 429, type: 'ThrottlingException', message: 'Rate exceeded' },
-                    'a@example.com',
+                    copies(2),
                     10,
                 ],
-                ['the connection drops after SES accepted the send', 'accept-then-drop-connection', 'a@example.com', 8],
-                [
-                    'the connection drops on a send to more recipients than SES takes',
-                    'accept-then-drop-connection',
-                    fiftyCopies,
-                    10,
-                ],
+                ['the connection drops after SES accepted the send', 'accept-then-drop-connection', copies(2), 8],
+                ['the connection drops on a send to as many recipients as SES takes', 'drop-connection', copies(49), 0],
+                ['the connection drops on a send to more recipients than SES takes', 'drop-connection', copies(50), 10],
             ])('charges the copies only when SES may have sent them: %s', async (_name, fault, cc, left) => {
                 ses.failWith(fault)
-                invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc, bcc: 'b@example.com' })
+                invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc })
 
                 await createService({}, { sesCopyBucket: bucket }).executeSendEmail(invocation)
 
@@ -1884,15 +1876,14 @@ describe('EmailService', () => {
                 expect(await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'shadow' })).toBe(before + 1)
             })
 
-            it('finishes the send before a charge to a Valkey that refuses connections gives up', async () => {
+            it('finishes the send while the charge waits on Valkey, and counts an error when Valkey fails', async () => {
                 const before = await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'error' })
-                const refusingValkey = createRedisV2PoolFromConfig({
-                    connection: { url: '127.0.0.1', options: { port: 1 }, exitOnRepeatedErrors: false },
-                    poolMinSize: 0,
-                    poolMaxSize: 1,
-                    acquireTimeoutMillis: 500,
-                })
-                const sender = createService({}, { sesCopyBucket: bucketOn(refusingValkey, 500) })
+                let failValkey: (error: Error) => void = () => {}
+                const heldValkey: RedisV2 = {
+                    useClient: () => new Promise((_, reject) => (failValkey = reject)),
+                    usePipeline: () => new Promise((_, reject) => (failValkey = reject)),
+                }
+                const sender = createService({}, { sesCopyBucket: bucketOn(heldValkey) })
                 invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc: 'a@example.com' })
 
                 const result = await sender.executeSendEmail(invocation)
@@ -1900,8 +1891,10 @@ describe('EmailService', () => {
                 expect(result.error).toBeUndefined()
                 expect(deliveredTo(ses, 'test@example.com')).toHaveLength(1)
                 expect(await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'error' })).toBe(before)
-                expect(await settledCharges()).toEqual([false])
-                expect(await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'error' })).toBe(before + 1)
+                failValkey(new Error('connection lost'))
+                await waitForExpect(async () =>
+                    expect(await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'error' })).toBe(before + 1)
+                )
             })
         })
 
