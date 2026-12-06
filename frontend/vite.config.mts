@@ -171,6 +171,7 @@ export default defineConfig(({ mode }) => {
         define: {
             global: 'globalThis',
             'process.env.NODE_ENV': isDev ? '"development"' : '"production"',
+            'process.env.VITE_PROTOTYPE': JSON.stringify(process.env.VITE_PROTOTYPE ?? ''),
         },
         css: {
             devSourcemap: true,

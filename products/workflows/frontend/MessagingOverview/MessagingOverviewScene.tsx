@@ -21,6 +21,8 @@ import { MessagingOverviewToolbar } from './MessagingOverviewToolbar'
 import { MessagingPeek } from './MessagingPeek'
 import { MessagingSentChart } from './MessagingSentChart'
 import { MessagingSpotlight } from './MessagingSpotlight'
+import { PrototypeHub } from './prototype/PrototypeHub'
+import { PROTOTYPE_ENABLED } from './prototype/prototypeParams'
 
 export const scene: SceneExport = {
     component: MessagingOverviewScene,
@@ -74,6 +76,10 @@ function OverviewBody({ overview }: { overview: MessagingOverviewApi }): JSX.Ele
 export function MessagingOverviewScene(): JSX.Element {
     const { overview, overviewFailed, overviewEnabled, hasNoMessages } = useValues(messagingOverviewLogic)
     useMessagingSurfaceArrival(Scene.MessagingOverview, 'overview', overviewEnabled)
+
+    if (PROTOTYPE_ENABLED) {
+        return <PrototypeHub />
+    }
 
     return (
         <SceneContent>

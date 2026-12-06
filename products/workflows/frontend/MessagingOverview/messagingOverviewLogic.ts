@@ -17,6 +17,8 @@ import {
     MessagingOverviewApi,
 } from 'products/workflows/frontend/generated/api.schemas'
 
+import { keepPrototypeParams } from './prototype/prototypeParams'
+
 export const MESSAGING_PAGE_SIZE = 25
 export const MESSAGING_MAX_SELECTED = 200
 
@@ -287,7 +289,7 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
     actionToUrl(({ values }) => {
         const toUrl = (): [string, Record<string, string | number>, Record<string, any>, { replace: boolean }] => [
             urls.messaging(),
-            searchParamsFromParams(values.params),
+            keepPrototypeParams(searchParamsFromParams(values.params)),
             router.values.hashParams,
             { replace: false },
         ]
