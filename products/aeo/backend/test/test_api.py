@@ -1,6 +1,7 @@
 import json
 import uuid
 import datetime as dt
+import contextlib
 from types import SimpleNamespace
 from typing import Any
 
@@ -39,7 +40,14 @@ from posthog.rate_limit import (
 from posthog.redis import TEST_clear_clients
 from posthog.token_bucket import BucketUnavailable, Budget, TEST_reset_scripts
 
-from products.aeo.backend import brand, catalog, coverage_budget, prompt_coverage, run_stats
+from products.aeo.backend import (
+    brand,
+    catalog,
+    coverage_budget,
+    prompt_coverage,
+    rankings as aeo_rankings,
+    run_stats,
+)
 from products.aeo.backend.check_brands import enrich_check_brands
 from products.aeo.backend.engine_settings import engine_schedule
 from products.aeo.backend.engines import top_domains
@@ -861,7 +869,7 @@ class TestAEOPromptAPI(APIBaseTest):
         [
             ("reader_bucket", "consume", 0),
             ("project_bucket", "consume", 1),
-            ("in_flight_slots", "get_client", None),
+            ("in_flight_slots", "eval", None),
         ]
     )
     def test_coverage_reads_are_refused_with_a_retry_when_redis_cannot_answer(
@@ -875,24 +883,67 @@ class TestAEOPromptAPI(APIBaseTest):
             failure = patch.object(
                 coverage_budget,
                 "consume",
-                side_effect=lambda key, budget: (
-                    BucketUnavailable(error="down") if next(calls) == failing_call else real_consume(key, budget)
+                side_effect=lambda key, budget, **kwargs: (
+                    BucketUnavailable(error="down")
+                    if next(calls) == failing_call
+                    else real_consume(key, budget, **kwargs)
                 ),
             )
         else:
-            failure = patch.object(
-                coverage_budget, "get_client", return_value=MagicMock(eval=MagicMock(side_effect=RedisError))
+            client = coverage_budget.get_client(
+                socket_timeout=coverage_budget.ADMISSION_REDIS_TIMEOUT_SECONDS,
+                socket_connect_timeout=coverage_budget.ADMISSION_REDIS_TIMEOUT_SECONDS,
             )
+            failure = patch.object(client, "eval", side_effect=RedisError)
 
-        with patch.object(coverage_budget, "PROJECT_BUDGET", Budget(burst=1, per_hour=1)):
-            with failure:
-                refused = self.client.get(self.url, query)
-                plain = self.client.get(self.url).status_code
-            recovered = self.client.get(self.url, query).status_code
+        with failure, patch.object(coverage_budget, "refund", wraps=coverage_budget.refund) as refund:
+            refused = self.client.get(self.url, query)
+            plain = self.client.get(self.url).status_code
 
         assert (refused.status_code, refused.headers["Retry-After"]) == (status.HTTP_503_SERVICE_UNAVAILABLE, "5")
         assert plain == status.HTTP_200_OK
-        assert recovered == status.HTTP_200_OK
+        assert refund.call_count == 0
+
+    def test_one_reader_cannot_hold_every_coverage_slot(self) -> None:
+        self._fresh_coverage_buckets()
+        query = {"include_brand_coverage": "true"}
+        colleague = self._create_user("colleague@example.com")
+
+        with contextlib.ExitStack() as held:
+            for _ in range(coverage_budget.READER_MAX_IN_FLIGHT):
+                held.enter_context(admit_coverage_read(self.team.pk, self.user.pk))
+            own = self.client.get(self.url, query).status_code
+            self.client.force_login(colleague)
+            theirs = self.client.get(self.url, query).status_code
+
+        assert (own, theirs) == (status.HTTP_429_TOO_MANY_REQUESTS, status.HTTP_200_OK)
+
+    def test_every_statement_of_a_coverage_read_runs_capped(self) -> None:
+        self._fresh_coverage_buckets()
+        self._record_coverage_set()
+        query = {"coverage": "competitors_only", "include_brand_coverage": "true"}
+
+        with CaptureQueriesContext(connection) as captured:
+            response = self.client.get(self.url, query)
+
+        assert response.status_code == status.HTTP_200_OK
+        statements = [query["sql"] for query in captured.captured_queries]
+        cap = next(i for i, sql in enumerate(statements) if sql.startswith("SET LOCAL statement_timeout"))
+        assert not [sql for sql in statements[:cap] if "posthog_aeo" in sql]
+
+    def test_a_coverage_read_past_its_deadline_stops_before_its_slot_can_expire(self) -> None:
+        self._fresh_coverage_buckets()
+        self._record_coverage_set()
+        query = {"coverage": "competitors_only", "include_brand_coverage": "true"}
+
+        with patch.object(coverage_budget, "READ_DEADLINE_SECONDS", 0):
+            late = self.client.get(self.url, query)
+            plain = self.client.get(self.url).status_code
+
+        assert (late.status_code, late.headers["Retry-After"]) == (status.HTTP_503_SERVICE_UNAVAILABLE, "5")
+        assert plain == status.HTTP_200_OK
+        statement_seconds = prompt_coverage.COVERAGE_STATEMENT_TIMEOUT_MS / 1000
+        assert coverage_budget.READ_DEADLINE_SECONDS + statement_seconds < coverage_budget.IN_FLIGHT_TTL_SECONDS
 
     @parameterized.expand([("matching", "_MATCHING_PROMPTS_SQL"), ("totals", "_PROMPT_TOTALS_SQL")])
     def test_coverage_reads_each_brand_row_once(self, _name: str, statement: str) -> None:
@@ -1900,6 +1951,50 @@ class TestAEOPromptAPI(APIBaseTest):
 
         assert rankings["competitors_confirmed"] is False
         assert [row["domain"] for row in rankings["brands"]] == ["third.io", "example.com"]
+
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_coverage_fallback_reads_only_the_catalog_brands_the_window_cites(self) -> None:
+        ids = self._import_prompts([{"prompt": "funnels?"}])
+        with team_scope(self.team.pk):
+            for index, status_ in enumerate(["ignored", "suggested", "confirmed"]):
+                AEOBrand.objects.create(
+                    team=self.team,
+                    name=f"Old {index}",
+                    domain=f"old{index}.io",
+                    kind="publisher",
+                    status=status_,
+                    source="citations",
+                )
+        self._record_check(
+            ids["funnels?"],
+            "claude-web-search",
+            minutes_ago=10,
+            answer_text="Third.",
+            cited_urls=["https://third.io/y"],
+        )
+        create_own_brand(self.team, "example.com")
+        self._catalog_cited_domains()
+        loaded: set[str] = set()
+
+        def spy(lookup: Any) -> Any:
+            def read(*args: Any, **kwargs: Any) -> Any:
+                result = lookup(*args, **kwargs)
+                loaded.update(result)
+                return result
+
+            return read
+
+        with (
+            patch.object(aeo_rankings, "_catalog_brand_ids", spy(aeo_rankings._catalog_brand_ids)),
+            patch.object(aeo_rankings, "_catalog_exclusions", spy(aeo_rankings._catalog_exclusions)),
+        ):
+            response = self.client.get(self.url, {"include_brand_coverage": "true"})
+
+        assert response.status_code == status.HTTP_200_OK
+        assert [mention["domain"] for mention in response.json()["results"][0]["brand_coverage"]["brands"]] == [
+            "third.io"
+        ]
+        assert loaded == {"third.io"}
 
     def _record_topic_matrix_checks(self) -> dict[str, str]:
         ids = self._import_prompts(

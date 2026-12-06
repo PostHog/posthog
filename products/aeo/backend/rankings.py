@@ -557,9 +557,9 @@ def ranked_competitors(
         until=window.until,
         scope_params=scope_sql_params(scope),
     )
-    competitors = _fallback_competitors(
-        team_id, citations.ranked_domains(), target_domains, targets, _catalog_brand_ids(team_id)
-    )
+    ranked_domains = citations.ranked_domains()
+    catalog_ids = _catalog_brand_ids(team_id, domains=[domain for domain, _ in ranked_domains])
+    competitors = _fallback_competitors(team_id, ranked_domains, target_domains, targets, catalog_ids)
     return {domain: _brand_name(domain) for domain in competitors}
 
 
@@ -571,11 +571,12 @@ def _fallback_competitors(
     catalog_ids: Mapping[str, uuid.UUID],
 ) -> list[str]:
     # Each competitor ranks by its catalog brand, so a domain the catalog does not have yet waits for the sync.
+    candidates = [(domain, count) for domain, count in ranked_domains if domain in catalog_ids]
     return _competitors(
-        [(domain, count) for domain, count in ranked_domains if domain in catalog_ids],
+        candidates,
         targets,
         brand_names(target_domains),
-        catalog_excluded=_catalog_exclusions(team_id),
+        catalog_excluded=_catalog_exclusions(team_id, [domain for domain, _ in candidates]),
     )
 
 
@@ -608,15 +609,23 @@ def _catalog_competitors(team_id: int, status: BrandStatus) -> dict[str, str]:
     return dict(rows)
 
 
-def _catalog_brand_ids(team_id: int) -> dict[str, uuid.UUID]:
-    return dict(AEOBrand.objects.for_team(team_id).values_list("domain", "id"))
+def _catalog_brand_ids(team_id: int, *, domains: list[str] | None = None) -> dict[str, uuid.UUID]:
+    rows = AEOBrand.objects.for_team(team_id)
+    if domains is not None:
+        rows = rows.filter(domain__in=domains)
+    return dict(rows.values_list("domain", "id"))
 
 
-def _catalog_exclusions(team_id: int) -> set[str]:
-    """Domains a person ignored or confirmed as something other than a competitor, so the fallback skips them."""
-    rows = AEOBrand.objects.for_team(team_id).filter(
-        Q(status=BrandStatus.IGNORED.value)
-        | (Q(status=BrandStatus.CONFIRMED.value) & ~Q(kind=BrandKind.COMPETITOR.value))
+def _catalog_exclusions(team_id: int, domains: list[str]) -> set[str]:
+    """The `domains` a person ignored or confirmed as something other than a competitor, so the fallback skips
+    them."""
+    rows = (
+        AEOBrand.objects.for_team(team_id)
+        .filter(domain__in=domains)
+        .filter(
+            Q(status=BrandStatus.IGNORED.value)
+            | (Q(status=BrandStatus.CONFIRMED.value) & ~Q(kind=BrandKind.COMPETITOR.value))
+        )
     )
     return set(rows.values_list("domain", flat=True))
 
