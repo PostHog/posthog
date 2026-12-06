@@ -1,15 +1,24 @@
-"""The DataForSEO client for AI visibility engines, on PostHog's own account.
+"""Answer engines backed by DataForSEO, on PostHog's own account.
 
-`post_live` sends one live task for a project and reads DataForSEO's answer, within the account's shared egress
-budget and the project's own daily budget. The engines use DataForSEO's live endpoints. A run checks each prompt on a
-worker thread and records it when every engine has answered, and a standard-queue task can take up to 45 minutes, so
-polling the queue would hold a worker that long per prompt. Live costs more per answer and answers within about two
-minutes, like the gateway engines.
+DataForSEO runs the prompt on the consumer surface, such as the ChatGPT app or Google's AI Mode, and returns the
+answer with the sources it cites. Legal cleared these engines on conditions, and the code holds each one:
+
+- A request carries the prompt text, the fixed market from settings and the engine's fixed switches, and nothing
+  else: no project, organization or person identifier, and no `tag`. `live_task` builds every request, and
+  `test_dataforseo.py` pins its keys and values.
+- Each engine is off by default, and only the projects in `AEO_DATAFORSEO_ENGINES_FLAG` see it
+  (`engine_settings.py`). Without the flag, or with the engine off, nothing builds the engine, so no call is made.
+
+The engines use DataForSEO's live endpoints. A run checks each prompt on a worker thread and records it when every
+engine has answered, and a standard-queue task can take up to 45 minutes, so polling the queue would hold a worker
+that long per prompt. Live costs more per answer and answers within about two minutes, like the gateway engines.
 """
 
 from __future__ import annotations
 
+import re
 import time
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -28,7 +37,17 @@ from posthog.egress.dataforseo.transport import (
 )
 from posthog.egress.limiter.policies import Priority
 
-from products.aeo.backend.engines import _request_error, _SharedBackoff, _ThreadSessions
+from products.aeo.backend.engines import (
+    CHATGPT_APP,
+    GEMINI_APP,
+    CitationCheck,
+    ParsedAnswer,
+    _dedupe_urls,
+    _request_error,
+    _SharedBackoff,
+    _ThreadSessions,
+)
+from products.aeo.backend.facade.contracts import CheckMode
 
 logger = structlog.get_logger(__name__)
 
@@ -47,6 +66,39 @@ MAX_PACE_SECONDS = 60.0
 MAX_ERROR_MESSAGE_LENGTH = 200
 
 DATAFORSEO_BACKOFF = _SharedBackoff()
+
+_MARKDOWN_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_BLANK_LINES = re.compile(r"\n{3,}")
+
+
+def encode_keyword(prompt: str) -> str:
+    """DataForSEO URL-decodes the keyword, so a literal `%` or `+` must be sent encoded or the prompt changes."""
+    return prompt.replace("%", "%25").replace("+", "%2B")
+
+
+def live_task(prompt: str, switches: dict[str, bool]) -> dict[str, DataForSEOJSON]:
+    """The whole request for one prompt. Only the prompt, the market and the engine's fixed switches go out."""
+    return {
+        "keyword": encode_keyword(prompt),
+        "location_code": settings.AEO_DATAFORSEO_LOCATION_CODE,
+        "language_code": settings.AEO_DATAFORSEO_LANGUAGE_CODE,
+        **switches,
+    }
+
+
+def answer_markdown(markdown: object) -> str:
+    """The answer without its images. ChatGPT's answers embed image links hundreds of characters long, which carry no
+    brand or citation and would only crowd out answer text under the storage cap."""
+    if not isinstance(markdown, str):
+        return ""
+    return _BLANK_LINES.sub("\n\n", _MARKDOWN_IMAGE.sub("", markdown)).strip()
+
+
+def source_urls(entries: object) -> list[str]:
+    """The `url` of each entry of a DataForSEO list, in order."""
+    if not isinstance(entries, list):
+        return []
+    return [str(entry["url"]) for entry in entries if isinstance(entry, dict) and entry.get("url")]
 
 
 @frozen
@@ -169,3 +221,112 @@ def post_live(
         first = results[0] if isinstance(results, list) and results and isinstance(results[0], dict) else None
         return LiveResult(result=first, cost_usd=cost)
     raise AssertionError("unreachable: the last attempt returns")
+
+
+@frozen
+class DataForSEOEndpoint:
+    """One DataForSEO surface as an engine.
+
+    `switches` are fixed per engine, never derived from the project."""
+
+    engine: str
+    model: str
+    path: str
+    switches: dict[str, bool]
+    max_keyword_chars: int
+    parse: Callable[[dict[str, Any]], ParsedAnswer]
+
+
+class DataForSEOEngine:
+    mode = CheckMode.WEB_SEARCH
+
+    def __init__(self, endpoint: DataForSEOEndpoint) -> None:
+        if not (settings.DATAFORSEO_LOGIN and settings.DATAFORSEO_PASSWORD):
+            raise ValueError("DataForSEO is not configured (DATAFORSEO_LOGIN / DATAFORSEO_PASSWORD)")
+        self.name = endpoint.engine
+        self.model = endpoint.model
+        self._endpoint = endpoint
+        self._sessions = _ThreadSessions(trust_env=True)
+        self._revoked = threading.Event()
+
+    def revoke(self) -> None:
+        """The project's flag or setting turned the engine off during a run: make no more calls."""
+        self._revoked.set()
+
+    def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck:
+        # `trace_id` and `custom_properties` carry PostHog ids for the gateway's events. None of them may reach
+        # DataForSEO: only the team id is read, for the project's daily budget, and the request never carries it.
+        endpoint = self._endpoint
+        team_id = custom_properties.get("team_id")
+        if not team_id:
+            return self._failed("no_team: a DataForSEO check needs the project it runs for")
+        task = live_task(prompt, endpoint.switches)
+        keyword_chars = len(str(task["keyword"]))
+        if keyword_chars > endpoint.max_keyword_chars:
+            return self._failed(
+                f"prompt_too_long: {keyword_chars} characters, this engine takes up to {endpoint.max_keyword_chars}"
+            )
+        if self._revoked.is_set():
+            return self._failed("engine_turned_off: the engine was turned off during the run")
+        live = post_live(endpoint.path, task, self._sessions, team_id=team_id)
+        if live.error is not None:
+            logger.warning("aeo_dataforseo_check_failed", engine=self.name, error=live.error)
+            return self._failed(live.error, cost_usd=live.cost_usd)
+        parsed = endpoint.parse(live.result or {})
+        if not parsed.answer_text:
+            return self._failed("no_answer: the result holds no answer", cost_usd=live.cost_usd)
+        model = (live.result or {}).get("model") or (live.result or {}).get("model_name")
+        return CitationCheck(
+            engine=self.name,
+            model=model if isinstance(model, str) and model else self.model,
+            mode=self.mode,
+            cited_urls=parsed.cited_urls,
+            retrieved_urls=parsed.retrieved_urls,
+            search_queries=parsed.search_queries,
+            answer_text=parsed.answer_text,
+            cost_usd=live.cost_usd,
+        )
+
+    def _failed(self, error: str, *, cost_usd: float | None = None) -> CitationCheck:
+        return CitationCheck(engine=self.name, model=self.model, mode=self.mode, error=error, cost_usd=cost_usd)
+
+
+def parse_llm_scraper(result: dict[str, Any]) -> ParsedAnswer:
+    """An LLM Scraper result: `sources` are what the answer cites, `search_results` what the assistant read, and
+    `fan_out_queries` the searches it ran. An answer can come back without any of them, even with web search forced,
+    and Gemini's results carry no search results or searches at all."""
+    queries = result.get("fan_out_queries")
+    return ParsedAnswer(
+        answer_text=answer_markdown(result.get("markdown")),
+        cited_urls=_dedupe_urls(source_urls(result.get("sources"))),
+        retrieved_urls=_dedupe_urls(source_urls(result.get("search_results"))),
+        search_queries=[str(query) for query in queries if query] if isinstance(queries, list) else [],
+    )
+
+
+ENDPOINTS: dict[str, DataForSEOEndpoint] = {
+    endpoint.engine: endpoint
+    for endpoint in (
+        DataForSEOEndpoint(
+            engine=CHATGPT_APP,
+            model="chatgpt",
+            path="/v3/ai_optimization/chat_gpt/llm_scraper/live/advanced",
+            # Without it ChatGPT may answer from training data, and that answer cites nothing.
+            switches={"force_web_search": True},
+            max_keyword_chars=2000,
+            parse=parse_llm_scraper,
+        ),
+        DataForSEOEndpoint(
+            engine=GEMINI_APP,
+            model="gemini",
+            path="/v3/ai_optimization/gemini/llm_scraper/live/advanced",
+            switches={},
+            max_keyword_chars=2000,
+            parse=parse_llm_scraper,
+        ),
+    )
+}
+
+
+def build_engine(engine: str) -> DataForSEOEngine:
+    return DataForSEOEngine(ENDPOINTS[engine])
