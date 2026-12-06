@@ -33,6 +33,8 @@ import type {
     SetPlaceIconApi,
     TodayHighlightsRetrieveParams,
     TodayReportsKeyClausesRetrieveParams,
+    TodayWrappedAudioRetrieveParams,
+    WrappedApi,
 } from './api.schemas'
 
 // https://stackoverflow.com/questions/49579094/typescript-conditional-types-filter-out-readonly-properties-pick-only-requir/49579497#49579497
@@ -548,5 +550,66 @@ export const todaySeasonalChecklistProgressDestroy = async (
     return apiMutator<void>(getTodaySeasonalChecklistProgressDestroyUrl(projectId), {
         ...options,
         method: 'DELETE',
+    })
+}
+
+export const getTodayWrappedRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/today/wrapped/`
+}
+
+/**
+ * The project's Wrapped for the year: an animated walk through the products the project used, with one number for each. The Wrapped is made once per project, in the background, after someone starts it. While the status is `computing`, poll every 3 seconds. 404 when the person does not have the new navigation or the Wrapped flag.
+ * @summary Get the project's Wrapped
+ */
+export const todayWrappedRetrieve = async (projectId: string, options?: RequestInit): Promise<WrappedApi> => {
+    return apiMutator<WrappedApi>(getTodayWrappedRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getTodayWrappedAudioRetrieveUrl = (projectId: string, params: TodayWrappedAudioRetrieveParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/today/wrapped/audio/?${stringifiedParams}`
+        : `/api/projects/${projectId}/today/wrapped/audio/`
+}
+
+/**
+ * The voice recording of one narration line of the ready Wrapped, as `audio/mpeg`. Only lines with an `audio` key in the script have one. The response does not support range requests, so load the whole file before you play it.
+ * @summary Get the recording of a Wrapped narration line
+ */
+export const todayWrappedAudioRetrieve = async (
+    projectId: string,
+    params: TodayWrappedAudioRetrieveParams,
+    options?: RequestInit
+): Promise<Blob> => {
+    return apiMutator<Blob>(getTodayWrappedAudioRetrieveUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getTodayWrappedGenerateCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/today/wrapped/generate/`
+}
+
+/**
+ * Starts making the project's Wrapped and returns its state. Does nothing when a Wrapped is computing or ready, so it is safe to call again. A failed Wrapped starts again. Numbers come from queries over the year's data. AI only rewords the narration, and only when the organization allows AI data processing. 404 when the person does not have the new navigation or the Wrapped flag.
+ * @summary Start the project's Wrapped
+ */
+export const todayWrappedGenerateCreate = async (projectId: string, options?: RequestInit): Promise<WrappedApi> => {
+    return apiMutator<WrappedApi>(getTodayWrappedGenerateCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
     })
 }

@@ -51,6 +51,7 @@ from ..facade.contracts import (
     SeasonalProgress,
     SignalPreview,
     SignalView,
+    Wrapped,
 )
 from ..facade.enums import (
     CitedSource,
@@ -68,6 +69,7 @@ from ..facade.enums import (
     RailDisplay,
     SeasonalActionKind,
     SeasonalItemIcon,
+    WrappedStatus,
 )
 
 
@@ -689,6 +691,124 @@ class SeasonalProgressSerializer(DataclassSerializer):
 
     class Meta:
         dataclass = SeasonalProgress
+
+
+_LINE_TEXT_HELP = "What Max says, as at most 2 rows separated by a newline, each at most 42 characters."
+
+
+class WrappedLineSerializer(serializers.Serializer):
+    text = serializers.CharField(help_text=_LINE_TEXT_HELP)
+    durationMs = serializers.IntegerField(
+        help_text="How long the line stays on screen, in milliseconds. With a recording, its length plus a short pause."
+    )
+    audio = serializers.CharField(
+        required=False,
+        help_text="Key of the line's recording. Pass it as `line` to the audio endpoint. Absent when the line has no recording.",
+    )
+
+
+class WrappedCardSerializer(serializers.Serializer):
+    title = serializers.CharField(help_text="Small text above the value.")
+    value = serializers.CharField(help_text="The large text of the card.")
+    caption = serializers.CharField(help_text="Small text below the value.")
+
+
+class WrappedOutroSerializer(WrappedLineSerializer):
+    leadIn = WrappedLineSerializer(help_text="The line Max says on the way to the closing card.")
+    card = WrappedCardSerializer(help_text="The closing card.")
+
+
+class WrappedHeadlineSerializer(serializers.Serializer):
+    label = serializers.CharField(  # type: ignore[assignment]
+        help_text="Name of the product or topic the scene is about."
+    )
+    value = serializers.FloatField(help_text="The scene's main number. A percentage when `format` is `percent`.")
+    format = serializers.ChoiceField(
+        choices=["compact", "grouped", "percent"],
+        help_text="How to show `value`: `compact` as 1.2M, `grouped` as 1,234,567, `percent` as 62%.",
+    )
+    caption = serializers.CharField(help_text="What the number counts, to show after it.")
+
+
+class WrappedChartPointSerializer(serializers.Serializer):
+    label = serializers.CharField(  # type: ignore[assignment]
+        help_text="The month as `Jan`, or the first day of the week as `Jan 1`."
+    )
+    value = serializers.IntegerField(help_text="The count in that month or week.")
+
+
+class WrappedChartHighlightSerializer(serializers.Serializer):
+    index = serializers.IntegerField(help_text="Index in `points` of the point to mark.")
+    label = serializers.CharField(  # type: ignore[assignment]
+        help_text="Text to show at the marked point."
+    )
+
+
+class WrappedChartShareSerializer(serializers.Serializer):
+    label = serializers.CharField(  # type: ignore[assignment]
+        help_text="Name of the group."
+    )
+    share = serializers.FloatField(help_text="The group's share of the whole, in percent.")
+
+
+class WrappedChartSerializer(serializers.Serializer):
+    kind = serializers.ChoiceField(
+        choices=["series", "shares", "ambient"],
+        help_text="`series` has `points`, `unit` and sometimes `highlight`. `shares` has `items`. `ambient` has `intensity` and no data to draw.",
+    )
+    unit = serializers.CharField(required=False, help_text="What each point of a series counts.")
+    points = WrappedChartPointSerializer(many=True, required=False, help_text="The points of a series, oldest first.")
+    highlight = WrappedChartHighlightSerializer(required=False, help_text="The point of a series to mark.")
+    items = WrappedChartShareSerializer(
+        many=True, required=False, help_text="The groups of a shares chart, largest first."
+    )
+    intensity = serializers.FloatField(
+        required=False, help_text="How strong an ambient scene's effect is, from 0 to 1."
+    )
+
+
+class WrappedSceneSerializer(serializers.Serializer):
+    type = serializers.ChoiceField(
+        choices=["ridge", "river", "flags", "dunes", "storm", "tide", "fireflies", "aurora", "constellation"],
+        help_text="The landscape the scene plays in.",
+    )
+    product = serializers.CharField(help_text="Key of what the scene's numbers are about, such as `web_analytics`.")
+    headline = WrappedHeadlineSerializer(help_text="The scene's main number.")
+    leadIn = WrappedLineSerializer(help_text="The line Max says on the way into the scene.")
+    narration = WrappedLineSerializer(many=True, help_text="The 2 lines Max says in the scene, in order.")
+    chart = WrappedChartSerializer(help_text="The data the landscape draws.")
+
+
+class WrappedScriptSerializer(serializers.Serializer):
+    version = serializers.IntegerField(help_text="Version of the script's shape.")
+    year = serializers.IntegerField(help_text="The year the script covers.")
+    intro = WrappedLineSerializer(help_text="The line Max opens with.")
+    outro = WrappedOutroSerializer(help_text="The line Max closes with, its lead-in and the closing card.")
+    scenes = WrappedSceneSerializer(
+        many=True,
+        help_text="One scene for each product the project used with data in the year, in play order. Empty when the project had none.",
+    )
+
+
+class WrappedSerializer(DataclassSerializer):
+    status = serializers.ChoiceField(
+        choices=WrappedStatus.choices,
+        help_text="`not_started` when nobody asked for the project's Wrapped yet. `computing` while it is made: poll again every 3 seconds. `ready` when `script` can play. `failed` when the last attempt failed or stopped: start it again.",
+    )
+    year = serializers.IntegerField(help_text="The year the Wrapped covers.")
+    script = WrappedScriptSerializer(
+        allow_null=True, help_text="What the player shows and says. Null unless the status is `ready`."
+    )
+
+    class Meta:
+        dataclass = Wrapped
+
+
+class WrappedAudioQuerySerializer(serializers.Serializer):
+    line = serializers.RegexField(
+        r"^[a-z0-9-]{1,32}$",
+        help_text="Key of the narration line, from the `audio` field of a line in the script.",
+    )
 
 
 _PLACE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")

@@ -80,7 +80,8 @@
         "common/storybook/*",
         "docs/onboarding/**/*",
         "packages/quill/packages/charts/src/**/*",
-        "packages/llm-normalizer/src/**/*"
+        "packages/llm-normalizer/src/**/*",
+        "products/today/packages/canvas-player/src/**/*"
     ],
     "exclude": ["frontend/dist/**/*", "**/*.mdx"],
     "ts-node": {

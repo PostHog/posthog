@@ -1064,6 +1064,17 @@ FIRECRAWL_EGRESS_PER_MINUTE_BUDGET = get_from_env("FIRECRAWL_EGRESS_PER_MINUTE_B
 FIRECRAWL_EGRESS_HOURLY_BUDGET = get_from_env("FIRECRAWL_EGRESS_HOURLY_BUDGET", 1000, type_cast=int)
 
 ####
+# ElevenLabs (outbound text to speech, see posthog/egress/elevenlabs/)
+ELEVENLABS_API_KEY = get_from_env("ELEVENLABS_API_KEY", "")
+# Operator ceilings on character spend, because ElevenLabs limits concurrency and publishes no request rate.
+ELEVENLABS_EGRESS_PER_MINUTE_BUDGET = get_from_env("ELEVENLABS_EGRESS_PER_MINUTE_BUDGET", 120, type_cast=int)
+ELEVENLABS_EGRESS_HOURLY_BUDGET = get_from_env("ELEVENLABS_EGRESS_HOURLY_BUDGET", 1500, type_cast=int)
+# The voice and model that narrate Today Wrapped. The voice only exists in PostHog's own ElevenLabs workspace,
+# so another instance sets its own id, or an empty one for a Wrapped with no voiceover.
+TODAY_WRAPPED_VOICE_ID = get_from_env("TODAY_WRAPPED_VOICE_ID", "BlvSfuRqYjtSlO74n1io")
+TODAY_WRAPPED_VOICE_MODEL = get_from_env("TODAY_WRAPPED_VOICE_MODEL", "eleven_flash_v2_5")
+
+####
 # TypeSafe (System One judgments from the Jev model, see posthog/egress/typesafe/)
 TYPESAFE_API_KEY = get_from_env("TYPESAFE_API_KEY", "")
 # Half of TypeSafe's published per-minute request limit, which can change without notice.

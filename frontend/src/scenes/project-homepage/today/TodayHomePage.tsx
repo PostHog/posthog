@@ -51,6 +51,24 @@ function TodaySeasonalChecklistSlot({ sampleData }: { sampleData: boolean }): JS
     )
 }
 
+const TodayWrappedBanner = lazyWithRetry(() =>
+    import('products/today/frontend/wrapped/TodayWrappedBanner').then((m) => ({ default: m.TodayWrappedBanner }))
+)
+
+function TodayWrappedSlot({ sampleData }: { sampleData: boolean }): JSX.Element | null {
+    const enabled = useFeatureFlag('TODAY_WRAPPED')
+    if (!enabled || sampleData) {
+        return null
+    }
+    return (
+        <PostHogErrorBoundary fallback={<></>}>
+            <Suspense fallback={null}>
+                <TodayWrappedBanner />
+            </Suspense>
+        </PostHogErrorBoundary>
+    )
+}
+
 const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long' })
 
 function TodayMetaLine(): JSX.Element {
@@ -144,6 +162,7 @@ export function TodayHomePage(): JSX.Element {
         <div ref={rootRef} className="TodayHome Today__page" data-quill>
             <TodaySampleBanner />
             <TodayPromoBanner />
+            <TodayWrappedSlot sampleData={useSampleData} />
             <TodaySeasonalChecklistSlot sampleData={useSampleData} />
             <section className="TodayHome__intro" aria-label="Today">
                 <div className="TodayHome__greeting">

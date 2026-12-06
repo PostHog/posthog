@@ -10,6 +10,7 @@ from ..feature_flags import (
     is_enabled_for as is_enabled_for,
     is_places_enabled_for as is_places_enabled_for,
     is_seasonal_checklist_enabled_for,
+    is_wrapped_enabled_for,
     may_ask_jev as may_ask_jev,
 )
 from ..logic import (
@@ -22,6 +23,7 @@ from ..logic import (
 )
 from ..logic.jev import GatewayJev
 from ..logic.seasonal_checklist import clear_progress, save_progress, seasonal_checklist
+from ..logic.wrapped import lifecycle as wrapped
 from . import contracts
 
 
@@ -29,6 +31,7 @@ def delete_highlights_for_teams(team_ids: list[int]) -> None:
     """Remove every highlights row of the given teams. Called from team deletion, which no foreign key covers."""
     highlights.delete_for_teams(team_ids)
     places.delete_for_teams(team_ids)
+    wrapped.delete_for_teams(team_ids)
 
 
 def _jev(team: Team, user: User, model: str | None = None) -> GatewayJev:
@@ -112,6 +115,28 @@ def reset_seasonal_progress(*, team: Team, user: User) -> bool:
     if not is_seasonal_checklist_enabled_for(user, team):
         return False
     return clear_progress(team, user, timezone.now())
+
+
+def get_wrapped(*, team: Team, user: User) -> contracts.Wrapped | None:
+    """The project's Wrapped for the year and how far it is. None when the person is not offered a Wrapped."""
+    if not is_wrapped_enabled_for(user, team):
+        return None
+    return wrapped.get_wrapped(team)
+
+
+def generate_wrapped(*, team: Team, user: User) -> contracts.Wrapped | None:
+    """Start the project's Wrapped unless one is computing or ready. None when the person is not offered a Wrapped."""
+    if not is_wrapped_enabled_for(user, team):
+        return None
+    return wrapped.generate_wrapped(team, user)
+
+
+def wrapped_audio(*, team: Team, user: User, line: str) -> bytes | None:
+    """The MP3 of one narration line of the ready Wrapped. None when the person is not offered a Wrapped or the
+    script has no recording for that line."""
+    if not is_wrapped_enabled_for(user, team):
+        return None
+    return wrapped.read_audio(team, line)
 
 
 get_places = places.get_places

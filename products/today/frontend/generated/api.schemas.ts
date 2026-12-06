@@ -1551,6 +1551,211 @@ export interface SeasonalProgressApi {
     dismissed: boolean
 }
 
+/**
+ * * `not_started` - Not started
+ * * `computing` - Computing
+ * * `ready` - Ready
+ * * `failed` - Failed
+ */
+export type WrappedStatusEnumApi = (typeof WrappedStatusEnumApi)[keyof typeof WrappedStatusEnumApi]
+
+export const WrappedStatusEnumApi = {
+    NotStarted: 'not_started',
+    Computing: 'computing',
+    Ready: 'ready',
+    Failed: 'failed',
+} as const
+
+export interface WrappedLineApi {
+    /** What Max says, as at most 2 rows separated by a newline, each at most 42 characters. */
+    text: string
+    /** How long the line stays on screen, in milliseconds. With a recording, its length plus a short pause. */
+    durationMs: number
+    /** Key of the line's recording. Pass it as `line` to the audio endpoint. Absent when the line has no recording. */
+    audio?: string
+}
+
+export interface WrappedCardApi {
+    /** Small text above the value. */
+    title: string
+    /** The large text of the card. */
+    value: string
+    /** Small text below the value. */
+    caption: string
+}
+
+export interface WrappedOutroApi {
+    /** What Max says, as at most 2 rows separated by a newline, each at most 42 characters. */
+    text: string
+    /** How long the line stays on screen, in milliseconds. With a recording, its length plus a short pause. */
+    durationMs: number
+    /** Key of the line's recording. Pass it as `line` to the audio endpoint. Absent when the line has no recording. */
+    audio?: string
+    /** The line Max says on the way to the closing card. */
+    leadIn: WrappedLineApi
+    /** The closing card. */
+    card: WrappedCardApi
+}
+
+/**
+ * * `ridge` - ridge
+ * * `river` - river
+ * * `flags` - flags
+ * * `dunes` - dunes
+ * * `storm` - storm
+ * * `tide` - tide
+ * * `fireflies` - fireflies
+ * * `aurora` - aurora
+ * * `constellation` - constellation
+ */
+export type WrappedSceneTypeEnumApi = (typeof WrappedSceneTypeEnumApi)[keyof typeof WrappedSceneTypeEnumApi]
+
+export const WrappedSceneTypeEnumApi = {
+    Ridge: 'ridge',
+    River: 'river',
+    Flags: 'flags',
+    Dunes: 'dunes',
+    Storm: 'storm',
+    Tide: 'tide',
+    Fireflies: 'fireflies',
+    Aurora: 'aurora',
+    Constellation: 'constellation',
+} as const
+
+/**
+ * * `compact` - compact
+ * * `grouped` - grouped
+ * * `percent` - percent
+ */
+export type WrappedHeadlineFormatEnumApi =
+    (typeof WrappedHeadlineFormatEnumApi)[keyof typeof WrappedHeadlineFormatEnumApi]
+
+export const WrappedHeadlineFormatEnumApi = {
+    Compact: 'compact',
+    Grouped: 'grouped',
+    Percent: 'percent',
+} as const
+
+export interface WrappedHeadlineApi {
+    /** Name of the product or topic the scene is about. */
+    label: string
+    /** The scene's main number. A percentage when `format` is `percent`. */
+    value: number
+    /** How to show `value`: `compact` as 1.2M, `grouped` as 1,234,567, `percent` as 62%.
+     *
+     * * `compact` - compact
+     * * `grouped` - grouped
+     * * `percent` - percent */
+    format: WrappedHeadlineFormatEnumApi
+    /** What the number counts, to show after it. */
+    caption: string
+}
+
+/**
+ * * `series` - series
+ * * `shares` - shares
+ * * `ambient` - ambient
+ */
+export type WrappedChartKindEnumApi = (typeof WrappedChartKindEnumApi)[keyof typeof WrappedChartKindEnumApi]
+
+export const WrappedChartKindEnumApi = {
+    Series: 'series',
+    Shares: 'shares',
+    Ambient: 'ambient',
+} as const
+
+export interface WrappedChartPointApi {
+    /** The month as `Jan`, or the first day of the week as `Jan 1`. */
+    label: string
+    /** The count in that month or week. */
+    value: number
+}
+
+export interface WrappedChartHighlightApi {
+    /** Index in `points` of the point to mark. */
+    index: number
+    /** Text to show at the marked point. */
+    label: string
+}
+
+export interface WrappedChartShareApi {
+    /** Name of the group. */
+    label: string
+    /** The group's share of the whole, in percent. */
+    share: number
+}
+
+export interface WrappedChartApi {
+    /** `series` has `points`, `unit` and sometimes `highlight`. `shares` has `items`. `ambient` has `intensity` and no data to draw.
+     *
+     * * `series` - series
+     * * `shares` - shares
+     * * `ambient` - ambient */
+    kind: WrappedChartKindEnumApi
+    /** What each point of a series counts. */
+    unit?: string
+    /** The points of a series, oldest first. */
+    points?: WrappedChartPointApi[]
+    /** The point of a series to mark. */
+    highlight?: WrappedChartHighlightApi
+    /** The groups of a shares chart, largest first. */
+    items?: WrappedChartShareApi[]
+    /** How strong an ambient scene's effect is, from 0 to 1. */
+    intensity?: number
+}
+
+export interface WrappedSceneApi {
+    /** The landscape the scene plays in.
+     *
+     * * `ridge` - ridge
+     * * `river` - river
+     * * `flags` - flags
+     * * `dunes` - dunes
+     * * `storm` - storm
+     * * `tide` - tide
+     * * `fireflies` - fireflies
+     * * `aurora` - aurora
+     * * `constellation` - constellation */
+    type: WrappedSceneTypeEnumApi
+    /** Key of what the scene's numbers are about, such as `web_analytics`. */
+    product: string
+    /** The scene's main number. */
+    headline: WrappedHeadlineApi
+    /** The line Max says on the way into the scene. */
+    leadIn: WrappedLineApi
+    /** The 2 lines Max says in the scene, in order. */
+    narration: WrappedLineApi[]
+    /** The data the landscape draws. */
+    chart: WrappedChartApi
+}
+
+export interface WrappedScriptApi {
+    /** Version of the script's shape. */
+    version: number
+    /** The year the script covers. */
+    year: number
+    /** The line Max opens with. */
+    intro: WrappedLineApi
+    /** The line Max closes with, its lead-in and the closing card. */
+    outro: WrappedOutroApi
+    /** One scene for each product the project used with data in the year, in play order. Empty when the project had none. */
+    scenes: WrappedSceneApi[]
+}
+
+export interface WrappedApi {
+    /** `not_started` when nobody asked for the project's Wrapped yet. `computing` while it is made: poll again every 3 seconds. `ready` when `script` can play. `failed` when the last attempt failed or stopped: start it again.
+     *
+     * * `not_started` - Not started
+     * * `computing` - Computing
+     * * `ready` - Ready
+     * * `failed` - Failed */
+    status: WrappedStatusEnumApi
+    /** The year the Wrapped covers. */
+    year: number
+    /** What the player shows and says. Null unless the status is `ready`. */
+    script: WrappedScriptApi | null
+}
+
 export type TodayHighlightsRetrieveParams = {
     /**
      * Retry failed sources. An active computation is reused.
@@ -1563,4 +1768,13 @@ export type TodayReportsKeyClausesRetrieveParams = {
      * Whether to mark the impact sentence. Pass false when the page shows an impact number instead.
      */
     include_impact?: boolean
+}
+
+export type TodayWrappedAudioRetrieveParams = {
+    /**
+     * Key of the narration line, from the `audio` field of a line in the script.
+     * @minLength 1
+     * @pattern ^[a-z0-9-]{1,32}$
+     */
+    line: string
 }

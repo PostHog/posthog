@@ -4,8 +4,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import cast
 
+from django.http import HttpResponse
+
 import structlog
-from drf_spectacular.utils import OpenApiResponse
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiResponse, extend_schema
 from pydantic import TypeAdapter
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -52,6 +55,8 @@ from .serializers import (
     SetPlaceIconSerializer,
     UpdatePlaceItemSerializer,
     UpdatePlaceSerializer,
+    WrappedAudioQuerySerializer,
+    WrappedSerializer,
 )
 
 logger = structlog.get_logger(__name__)
@@ -99,6 +104,15 @@ class PlacesSustainedThrottle(UserRateThrottle):
     scope = "today_places_sustained"
     rate = "3000/day"
 
+
+class WrappedGenerateThrottle(UserRateThrottle):
+    scope = "today_wrapped_generate"
+    rate = "10/hour"
+
+
+WRAPPED_NOT_FOUND = OpenApiResponse(description="The person is not offered a Wrapped.")
+# A ready Wrapped is never made again, so its recordings never change.
+WRAPPED_AUDIO_CACHE = "private, max-age=604800, immutable"
 
 PLACES_WRITE_ACTIONS = (
     "replace_places",
@@ -154,12 +168,15 @@ class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         "seasonal_checklist",
         "places",
         "place_icons",
+        "wrapped",
+        "wrapped_audio",
     ]
     scope_object_write_actions = [
         "set_pulse_pins",
         "set_hidden_pulse_numbers",
         "set_seasonal_progress",
         "reset_seasonal_progress",
+        "generate_wrapped",
         *PLACES_WRITE_ACTIONS,
     ]
 
@@ -176,6 +193,8 @@ class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 throttle()
                 for throttle in (BurstRateThrottle, SustainedRateThrottle, PlacesBurstThrottle, PlacesSustainedThrottle)
             ]
+        if self.action == "generate_wrapped":
+            return [BurstRateThrottle(), SustainedRateThrottle(), WrappedGenerateThrottle()]
         return super().get_throttles()
 
     def _places_user(self) -> User:
@@ -283,6 +302,52 @@ class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if not api.reset_seasonal_progress(team=self.team, user=cast(User, request.user)):
             raise NotFound()
         return Response(status=204)
+
+    @validated_request(
+        responses={200: OpenApiResponse(response=WrappedSerializer), 404: WRAPPED_NOT_FOUND},
+        summary="Get the project's Wrapped",
+        description="The project's Wrapped for the year: an animated walk through the products the project used, with one number for each. The Wrapped is made once per project, in the background, after someone starts it. While the status is `computing`, poll every 3 seconds. 404 when the person does not have the new navigation or the Wrapped flag.",
+    )
+    @action(detail=False, methods=["get"], url_path="wrapped")
+    def wrapped(self, request: Request, **kwargs) -> Response:
+        found = api.get_wrapped(team=self.team, user=cast(User, request.user))
+        if found is None:
+            raise NotFound()
+        return Response(WrappedSerializer(found).data)
+
+    @validated_request(
+        responses={200: OpenApiResponse(response=WrappedSerializer), 404: WRAPPED_NOT_FOUND},
+        summary="Start the project's Wrapped",
+        description="Starts making the project's Wrapped and returns its state. Does nothing when a Wrapped is computing or ready, so it is safe to call again. A failed Wrapped starts again. Numbers come from queries over the year's data. AI only rewords the narration, and only when the organization allows AI data processing. 404 when the person does not have the new navigation or the Wrapped flag.",
+    )
+    @action(detail=False, methods=["post"], url_path="wrapped/generate", required_scopes=["today:write", "query:read"])
+    def generate_wrapped(self, request: Request, **kwargs) -> Response:
+        found = api.generate_wrapped(team=self.team, user=cast(User, request.user))
+        if found is None:
+            raise NotFound()
+        return Response(WrappedSerializer(found).data)
+
+    # Not `validated_request`: it checks that the view returns a DRF Response, and a DRF Response would render
+    # the MP3 bytes as JSON.
+    @extend_schema(
+        parameters=[WrappedAudioQuerySerializer],
+        responses={
+            (200, "audio/mpeg"): OpenApiResponse(
+                response=OpenApiTypes.BINARY, description="The recording, as an MP3 file."
+            ),
+            404: OpenApiResponse(description="No recording for that line, or the person is not offered a Wrapped."),
+        },
+        summary="Get the recording of a Wrapped narration line",
+        description="The voice recording of one narration line of the ready Wrapped, as `audio/mpeg`. Only lines with an `audio` key in the script have one. The response does not support range requests, so load the whole file before you play it.",
+    )
+    @action(detail=False, methods=["get"], url_path="wrapped/audio")
+    def wrapped_audio(self, request: Request, **kwargs) -> HttpResponse:
+        query = WrappedAudioQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        audio = api.wrapped_audio(team=self.team, user=cast(User, request.user), line=query.validated_data["line"])
+        if audio is None:
+            raise NotFound()
+        return HttpResponse(audio, content_type="audio/mpeg", headers={"Cache-Control": WRAPPED_AUDIO_CACHE})
 
     @validated_request(
         responses={200: OpenApiResponse(response=PulsePinsSerializer)},
