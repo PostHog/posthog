@@ -6,25 +6,18 @@ take templates, because a label that changed with each check would make each che
 a receiver that keys on labels.
 """
 
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from typing import Final
 from urllib.parse import quote
 
 import re2
 import structlog
 
-from posthog.dataclasses import frozen
-
 from products.alerts_platform.backend.facade.grouping import UNSTORABLE, clipped_to, encoded_length
+from products.alerts_platform.backend.logic import annotation_template
 
 logger = structlog.get_logger(__name__)
-
-
-@frozen
-class _Template:
-    start: int
-    end: int
-    body: str
 
 
 MAX_RULE_LABELS: Final = 20
@@ -39,9 +32,9 @@ _NAME: Final = re2.compile(_NAME_PATTERN)
 _RESERVED_PREFIX: Final = "posthog_"
 _RESERVED_LABELS: Final = frozenset({"alertname"})
 
-_LABEL_REFERENCE: Final = re2.compile(rf"\s*\$labels\.({_NAME_PATTERN})\s*")
-_VALUE_REFERENCE: Final = re2.compile(r"\s*\$value\s*")
+_LINK_SCHEME: Final = "https://"
 _LINK_HOST: Final = re2.compile(r"[a-zA-Z0-9.-]+(:[0-9]+)?")
+_LINK_HOST_END: Final = re2.compile(r"[/?#\\]")
 
 
 class InvalidRuleMetadata(ValueError):
@@ -67,22 +60,18 @@ def validate_annotations(annotations: Mapping[str, str], known_labels: Collectio
     for name, value in annotations.items():
         _check_name(name, "annotation")
         _check_value(name, value, _MAX_ANNOTATION_VALUE_BYTES)
-        for reference in _referenced_labels(name, value):
-            if reference not in known_labels:
-                raise InvalidRuleMetadata(
-                    f"Annotation `{name}` uses `$labels.{reference}`, which is not a grouping key or a label of this alert."
-                )
-        if name.endswith("_url"):
-            _check_link(name, value)
-
-
-def _check_link(name: str, value: str) -> None:
-    # A label value comes from query results, so it may change which page a link opens, never which site.
-    if not value.startswith("https://"):
-        raise InvalidRuleMetadata(f"Annotation `{name}` must start with https://.")
-    host = re2.split(r"[/?#]", value.removeprefix("https://"), maxsplit=1)[0]
-    if not _LINK_HOST.fullmatch(host):
-        raise InvalidRuleMetadata(f"Annotation `{name}` must name its host without a template.")
+        with _template_errors(name):
+            template = annotation_template.parse(value)
+            for reference in template.label_references():
+                if reference not in known_labels:
+                    raise InvalidRuleMetadata(
+                        f"Annotation `{name}` uses `$labels.{reference}`, which is not a grouping key or a label of this alert."
+                    )
+            for pattern in template.literal_patterns():
+                annotation_template.compile_pattern(pattern)
+            if name.endswith("_url"):
+                host_nodes, _path_nodes = _split_link(name, template)
+                _render_host(name, host_nodes)
 
 
 def render_annotations(
@@ -91,16 +80,16 @@ def render_annotations(
     """Each annotation with its templates filled in from one group's labels and value.
 
     A label the group does not carry renders as nothing, as in Prometheus. An annotation that no
-    longer validates is left out rather than sent with its template showing.
+    longer validates, or whose template fails, is left out rather than sent with its template showing.
 
     A rendered annotation is held to the size a stored one may have. A template that repeats a long
     label can otherwise grow past what a provider accepts, and PagerDuty refuses the whole event. A
     cut link would open the wrong page, so a link that renders too long is left out instead.
     """
     rendered: dict[str, str] = {}
-    for name, template in annotations.items():
+    for name, source in annotations.items():
         try:
-            text = _render(name, template, labels, value)
+            text = _render(name, source, labels, value)
             if name.endswith("_url") and encoded_length(text) > _MAX_ANNOTATION_VALUE_BYTES:
                 raise InvalidRuleMetadata(f"Annotation `{name}` renders a link that is too long.")
             rendered[name] = clipped_to(text, _MAX_ANNOTATION_VALUE_BYTES)
@@ -109,24 +98,69 @@ def render_annotations(
     return rendered
 
 
-def _render(name: str, template: str, labels: Mapping[str, str], value: float | None) -> str:
-    quote_values = name.endswith("_url")
-    parts: list[str] = []
-    position = 0
-    for template_part in _templates(name, template):
-        reference = _reference(name, template_part.body)
-        if reference is None:
-            filled = "" if value is None else f"{value:g}"
-        else:
-            filled = labels.get(reference, "")
-        parts.append(template[position : template_part.start])
-        parts.append(quote(filled, safe="") if quote_values else filled)
-        position = template_part.end
-    parts.append(template[position:])
-    rendered = "".join(parts)
-    if quote_values and _has_dot_segment(rendered):
+def _render(name: str, source: str, labels: Mapping[str, str], value: float | None) -> str:
+    with _template_errors(name):
+        template = annotation_template.parse(source)
+        if not name.endswith("_url"):
+            return _render_nodes(template.nodes, labels, value)
+        host_nodes, path_nodes = _split_link(name, template)
+        host = _render_host(name, host_nodes)
+        # Quoting each printed value keeps a label from adding a path segment, a query or a fragment.
+        path = _render_nodes(path_nodes, labels, value, escape_output=_quote_all)
+    rendered = _LINK_SCHEME + host + path
+    if _has_dot_segment(rendered):
         raise InvalidRuleMetadata(f"Annotation `{name}` renders a link that leaves its path.")
     return rendered
+
+
+def _quote_all(text: str) -> str:
+    return quote(text, safe="")
+
+
+def _render_nodes(
+    nodes: Sequence[annotation_template.Node],
+    labels: Mapping[str, str],
+    value: float | None,
+    escape_output: Callable[[str], str] | None = None,
+) -> str:
+    data = annotation_template.LabelsData(labels=labels, value=value)
+    return annotation_template.render(nodes, data=data, escape_output=escape_output)
+
+
+def _split_link(
+    name: str, template: annotation_template.Template
+) -> tuple[tuple[annotation_template.Node, ...], tuple[annotation_template.Node, ...]]:
+    """The nodes before the first `/`, `?`, `#` or backslash of the template's own text after `https://`, and the rest.
+
+    A browser reads a backslash as a slash, so it ends the host as a slash does.
+    """
+    nodes = template.nodes
+    first = nodes[0] if nodes else None
+    if not isinstance(first, annotation_template.Text) or not first.text.startswith(_LINK_SCHEME):
+        raise InvalidRuleMetadata(f"Annotation `{name}` must start with https://.")
+    rest = (annotation_template.Text(text=first.text.removeprefix(_LINK_SCHEME)), *nodes[1:])
+    for index, node in enumerate(rest):
+        if not isinstance(node, annotation_template.Text):
+            continue
+        separator = _LINK_HOST_END.search(node.text)
+        if separator is None:
+            continue
+        before, after = node.text[: separator.start()], node.text[separator.start() :]
+        host = (*rest[:index], annotation_template.Text(text=before))
+        return host, (annotation_template.Text(text=after), *rest[index + 1 :])
+    return rest, ()
+
+
+def _render_host(name: str, nodes: Sequence[annotation_template.Node]) -> str:
+    # A host that reads no label or value renders the same for every group, so ingested data never picks the site.
+    if annotation_template.reads_data(nodes):
+        raise InvalidRuleMetadata(
+            f"Annotation `{name}` must name its host without a label or value, so a link always opens the same site."
+        )
+    host = _render_nodes(nodes, {}, None)
+    if not _LINK_HOST.fullmatch(host):
+        raise InvalidRuleMetadata(f"Annotation `{name}` must name a plain host after https://.")
+    return host
 
 
 def _has_dot_segment(url: str) -> bool:
@@ -136,35 +170,12 @@ def _has_dot_segment(url: str) -> bool:
     return any(segment.lower().replace("%2e", ".") in (".", "..") for segment in re2.split(r"[/\\]", path)[3:])
 
 
-def _referenced_labels(name: str, value: str) -> list[str]:
-    return [
-        reference for template in _templates(name, value) if (reference := _reference(name, template.body)) is not None
-    ]
-
-
-def _reference(name: str, body: str) -> str | None:
-    """The label a template body names, or None for `$value`. Raises for anything else."""
-    if label := _LABEL_REFERENCE.fullmatch(body):
-        return label.group(1)
-    if _VALUE_REFERENCE.fullmatch(body):
-        return None
-    raise InvalidRuleMetadata(
-        f"Annotation `{name}` has an unsupported template `{{{{{body}}}}}`. "
-        "Use {{ $labels.<name> }} or {{ $value }}."
-    )
-
-
-def _templates(name: str, value: str) -> list[_Template]:
-    # A pattern needing both delimiters would skip an unclosed `{{` and every check after it.
-    templates: list[_Template] = []
-    position = 0
-    while (start := value.find("{{", position)) != -1:
-        end = value.find("}}", start + 2)
-        if end == -1:
-            raise InvalidRuleMetadata(f"Annotation `{name}` has a `{{{{` with no closing `}}}}`.")
-        position = end + 2
-        templates.append(_Template(start=start, end=position, body=value[start + 2 : end]))
-    return templates
+@contextmanager
+def _template_errors(name: str) -> Iterator[None]:
+    try:
+        yield
+    except annotation_template.TemplateError as error:
+        raise InvalidRuleMetadata(f"Annotation `{name}` has a template problem: {error}") from None
 
 
 def _check_name(name: str, kind: str) -> None:
