@@ -104,6 +104,7 @@ from products.signals.backend.scout_harness.tools.scratchpad import (
     count_live_entries_created_by,
     has_live_entry_created_by,
 )
+from products.signals.backend.scout_harness.tools.structured_output import STRUCTURED_OUTPUT_COUNT_KEY
 from products.signals.backend.scout_harness.trial_launch import (
     TrialLaunch,
     assert_trial_model_access,
@@ -648,6 +649,9 @@ async def _arun_signals_scout(
         emitted_count, _ = await database_sync_to_async(_read_run_metrics, thread_sensitive=False)(
             run_id, team.parent_team_id or team.id
         )
+        structured_output_props = await database_sync_to_async(_structured_output_props, thread_sensitive=False)(
+            run_id, team.parent_team_id or team.id
+        )
         # A run that got all the way through closes the breaker: the lane works, so any streak
         # it had accumulated is stale and a standing auto-pause is lifted (this is also how the
         # half-open probe recovers a paused lane once its underlying cause is fixed). Any
@@ -681,7 +685,7 @@ async def _arun_signals_scout(
             service_tier=service_tier,
             runtime=runtime,
             experiment=experiment,
-            extra_properties=outcome_properties,
+            extra_properties={**outcome_properties, **structured_output_props},
         )
         return RunResult(
             run_id=str(run_id),
@@ -2116,6 +2120,21 @@ def _read_run_metrics(run_id: Any, team_id: int) -> tuple[int, str | None]:
         return 0, None
     emitted_count, task_run_id = row
     return emitted_count or 0, str(task_run_id) if task_run_id else None
+
+
+def _structured_output_props(run_id: Any, team_id: int) -> dict[str, Any]:
+    # A run whose structured-output channel was live and recorded nothing still completes, because
+    # its close-out text is kept. Without these, a judge that wrote no records reads the same as a
+    # healthy run in the lifecycle stream. Empty when the channel was off, so absence means "no
+    # channel" rather than "no records".
+    metadata = (
+        SignalScoutRun.objects.unscoped().filter(team_id=team_id, id=run_id).values_list("metadata", flat=True).first()
+    ) or {}
+    if not metadata.get("structured_output_schema"):
+        return {}
+    count = metadata.get(STRUCTURED_OUTPUT_COUNT_KEY)
+    count = count if isinstance(count, int) else 0
+    return {"structured_output_count": count, "has_structured_output": count > 0}
 
 
 def _capture_run_started(
