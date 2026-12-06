@@ -29,6 +29,7 @@ import {
     editorDesignForEmail,
     buildPersonPropertyMergeValue,
     emailTemplaterLogic,
+    htmlAsSent,
     latestEmailEditSaved,
     saveWithLatestEmailEdit,
 } from './emailTemplaterLogic'
@@ -443,6 +444,16 @@ describe('emailTemplaterLogic', () => {
             emailTemplaterLogic({ ...logic.props, value: onChange.mock.lastCall[0] })
             expect(loadDesign).not.toHaveBeenCalled()
             editor.destroy()
+        })
+
+        it('opening a destination email unescapes braces only where its save escaped them', () => {
+            const stored =
+                '<html><head><style>p \\{ margin: 0; }</style></head><body><p title="<!--">a \\{ b</p><p title="-->">c</p></body></html>'
+
+            const opened = htmlAsSent('email', stored)
+
+            expect(opened).toContain('p { margin: 0; }')
+            expect(opened).toContain('a \\{ b')
         })
 
         it("saves a destination email's variables as Hog, which its template engine reads", async () => {

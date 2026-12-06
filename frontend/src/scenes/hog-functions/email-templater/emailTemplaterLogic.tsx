@@ -372,10 +372,8 @@ export function htmlAsSent(type: EmailTemplaterType, html: string): string {
     if (type !== 'email') {
         return html
     }
-    return html.replace(
-        /(<style[^>]*>|<script[^>]*>|<!--)([\s\S]*?)(<\/style>|<\/script>|-->)/gi,
-        (_, open, body, close) => `${open}${body.replace(/\\\{/g, '{')}${close}`
-    )
+    // Undoes the save's escape over the same parts it escaped, so a brace in the copy keeps its meaning.
+    return html.includes('\\{') ? mapHogCodeText(html, (text) => text.replace(/\\\{/g, '{')) : html
 }
 
 function emailWithEdit(
@@ -1735,24 +1733,25 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
 ])
 
 function escapeHTMLStringCurlies(htmlString: string): string {
+    return mapHogCodeText(htmlString, (text) => text.replace(/{/g, '\\{'))
+}
+
+/** Rewrites the text of style and script elements and comments, the parts of a Hog template that aren't copy. */
+function mapHogCodeText(htmlString: string, map: (text: string) => string): string {
     const parser = new DOMParser()
     const doc = parser.parseFromString(htmlString, 'text/html')
-
-    function escapeCurlyBraces(text: string): string {
-        return text.replace(/{/g, '\\{')
-    }
 
     function processNode(node: Node): void {
         if (node.nodeType === Node.ELEMENT_NODE) {
             const element = node as HTMLElement
             if (element.tagName === 'STYLE' || element.tagName === 'SCRIPT') {
-                element.textContent = escapeCurlyBraces(element.textContent || '')
+                element.textContent = map(element.textContent || '')
             } else {
                 Array.from(node.childNodes).forEach(processNode)
             }
         } else if (node.nodeType === Node.COMMENT_NODE) {
             const commentContent = (node as Comment).nodeValue || ''
-            ;(node as Comment).nodeValue = escapeCurlyBraces(commentContent)
+            ;(node as Comment).nodeValue = map(commentContent)
         }
     }
 
