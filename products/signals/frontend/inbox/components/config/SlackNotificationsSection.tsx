@@ -276,15 +276,25 @@ function ChannelTarget({
  * Backed by the `slack_notification_*` fields on `userAutonomyLogic`.
  */
 function PerUserNotificationCard({ integrations }: { integrations: IntegrationType[] }): JSX.Element {
-    const { autonomyConfig, autonomyConfigLoading, slackNotificationsSaving, slackPickersExpanded } =
-        useValues(userAutonomyLogic)
-    const { updateSlackNotifications, setSlackPickersExpanded } = useActions(userAutonomyLogic)
+    const { teamConfig } = useValues(signalTeamConfigLogic)
+    const {
+        autonomyConfig,
+        autonomyConfigLoading,
+        slackNotificationsSaving,
+        slackAutomaticDirectMessagesUpdating,
+        slackPickersExpanded,
+    } = useValues(userAutonomyLogic)
+    const { updateSlackNotifications, setSlackPickersExpanded, setSlackAutomaticDirectMessages } =
+        useActions(userAutonomyLogic)
 
     const { selectedIntegrationId, integration, channel, savedMode, recipient, enabled } = readSlackTarget(
         autonomyConfig,
         integrations
     )
     const minPriority = autonomyConfig?.slack_notification_min_priority ?? null
+    const automaticDmStatus = teamConfig?.slack_automatic_direct_messages ?? null
+    const automaticDmActive = automaticDmStatus?.enabled === true
+    const automaticDmEnabled = autonomyConfig?.slack_automatic_direct_messages !== false
 
     // Resolving a direct message costs a `users.info` call, so a workspace that never granted the
     // scope for it can only fail the save. Decide that here instead of sending a save Slack refuses.
@@ -308,6 +318,14 @@ function PerUserNotificationCard({ integrations }: { integrations: IntegrationTy
         } else {
             setPendingMode(null)
             setSlackPickersExpanded(false)
+            updateSlackNotifications({ integrationId: null, channel: null })
+        }
+    }
+
+    const onClearCustomTarget = (): void => {
+        setPendingMode(null)
+        setSlackPickersExpanded(false)
+        if (selectedIntegrationId !== null || channel) {
             updateSlackNotifications({ integrationId: null, channel: null })
         }
     }
@@ -351,23 +369,76 @@ function PerUserNotificationCard({ integrations }: { integrations: IntegrationTy
     // "On" means the controls are visible, which a saved integration or target implies on its own.
     const showPickers = slackPickersExpanded || selectedIntegrationId !== null || !!channel
 
+    const description = automaticDmActive
+        ? enabled
+            ? 'Direct messages for P0 to P2 reports are automatic across all of your projects. Your custom target below takes priority.'
+            : automaticDmEnabled
+              ? 'PostHog automatically sends you a direct message for P0 to P2 reports assigned to you. Applies to all of your projects.'
+              : 'Automatic direct messages for P0 to P2 reports are turned off across all of your projects.'
+        : "Get pinged when you're a suggested reviewer. PostHog can send you a direct message, or post in a channel you pick."
+
     return (
         <div className={SLACK_CARD_CLASS_NAME}>
             <div className="flex items-start justify-between gap-4">
-                <SlackCardHeader
-                    title="Notify me directly"
-                    description="Get pinged when you're a suggested reviewer. PostHog can send you a direct message, or post in a channel you pick."
-                />
-                <LemonSwitch
-                    checked={showPickers}
-                    onChange={onToggleEnabled}
-                    disabled={slackNotificationsSaving || (autonomyConfigLoading && autonomyConfig === null)}
-                    aria-label="Enable Slack notifications"
-                />
+                <SlackCardHeader title="Notify me directly" description={description} />
+                {automaticDmActive ? (
+                    <LemonSwitch
+                        checked={automaticDmEnabled}
+                        onChange={(checked) => setSlackAutomaticDirectMessages(checked)}
+                        disabled={
+                            slackAutomaticDirectMessagesUpdating || (autonomyConfigLoading && autonomyConfig === null)
+                        }
+                        aria-label="Automatic Slack direct messages"
+                        data-attr="inbox-automatic-slack-dm-switch"
+                    />
+                ) : (
+                    <LemonSwitch
+                        checked={showPickers}
+                        onChange={onToggleEnabled}
+                        disabled={slackNotificationsSaving || (autonomyConfigLoading && autonomyConfig === null)}
+                        aria-label="Enable Slack notifications"
+                    />
+                )}
             </div>
+
+            {automaticDmActive && automaticDmEnabled && automaticDmStatus?.matched === false && !enabled && (
+                <LemonBanner type="info">
+                    PostHog could not match your email to a member in this Slack workspace. Connect your Slack account
+                    or choose a custom destination below.
+                </LemonBanner>
+            )}
+
+            {automaticDmActive && !showPickers && (
+                <div>
+                    <LemonButton
+                        type="secondary"
+                        size="xsmall"
+                        onClick={() => setSlackPickersExpanded(true)}
+                        data-attr="inbox-slack-custom-target-expand"
+                    >
+                        Use a custom channel or priority
+                    </LemonButton>
+                </div>
+            )}
 
             {showPickers && (
                 <div className="flex flex-col gap-3 border-t border-primary border-dashed pt-3">
+                    {automaticDmActive && (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-medium text-secondary">Custom destination</span>
+                            <LemonButton
+                                type="tertiary"
+                                size="xsmall"
+                                onClick={onClearCustomTarget}
+                                loading={slackNotificationsSaving}
+                                disabledReason={slackNotificationsSaving ? 'Saving notification settings' : undefined}
+                                data-attr="inbox-slack-custom-target-clear"
+                            >
+                                {selectedIntegrationId !== null || channel ? 'Remove custom destination' : 'Cancel'}
+                            </LemonButton>
+                        </div>
+                    )}
+
                     {integrations.length > 1 && (
                         <div className="flex flex-col gap-1 min-w-0">
                             <span className="text-xs text-secondary">Workspace</span>

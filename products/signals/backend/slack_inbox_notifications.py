@@ -17,6 +17,7 @@ import re
 import json
 import logging
 from collections.abc import Collection, Iterable
+from typing import Literal
 
 from django.conf import settings
 
@@ -49,6 +50,7 @@ from products.signals.backend.models import (
     SignalTeamConfig,
     SignalUserAutonomyConfig,
 )
+from products.signals.backend.report_access import may_read_reports
 from products.signals.backend.report_content_gates import (
     organization_inbox_slack_section_blocks_enabled,
     organization_inbox_slack_state_buttons_enabled,
@@ -61,8 +63,9 @@ from products.signals.backend.report_generation.resolve_reviewers import (
     resolve_org_github_login_to_users,
     resolve_org_users_by_uuid,
 )
-from products.signals.backend.report_urls import ReportLinkSource, build_report_url
+from products.signals.backend.report_urls import ReportLinkSource, build_notifications_settings_url, build_report_url
 from products.signals.backend.scout_authorship import report_is_hidden_from_inbox
+from products.signals.backend.slack_dm_experiment import automatic_direct_messages_enabled
 from products.signals.backend.slack_formatting import (
     first_sentence as _first_sentence,
     is_safe_slack_http_url,
@@ -76,6 +79,7 @@ from products.signals.backend.slack_report_threads import record_report_slack_th
 from products.signals.backend.task_run_artefacts import SIGNALS_PRODUCT, TASK_RUN_TYPE_IMPLEMENTATION
 from products.signals.backend.typed_report_links import incoming_links
 from products.slack_app.backend.facade.api import (
+    resolve_weak_slack_member_id,
     slack_followup_invite,
     slack_report_implementation_button,
     slack_report_state_followup_blocks,
@@ -96,6 +100,9 @@ _SLACK_CONTEXT_MAX_LEN = 3000
 _INBOX_INVITE_UTM_TAGS = "utm_source=posthog&utm_campaign=signals_inbox&utm_medium=slack"
 # Bound message size / avoid pinging a crowd.
 _MAX_REVIEWER_MENTIONS = 5
+_AUTOMATIC_DM_MAX_PRIORITY = AutonomyPriority.P2
+
+SlackNotificationRouting = Literal["own_target", "automatic", "team_default"]
 
 # Deep link opened by the PostHog Desktop app. Override via env for dev (`posthog-code-dev`).
 POSTHOG_CODE_INBOX_DEEP_LINK_SCHEME = getattr(settings, "POSTHOG_CODE_INBOX_DEEP_LINK_SCHEME", "posthog-code")
@@ -295,6 +302,17 @@ class _OwnTarget:
     min_priority: str | None
 
 
+def _automatic_dm_opted_out_user_ids(user_ids: set[int]) -> set[int]:
+    if not user_ids:
+        return set()
+    return set(
+        SignalUserAutonomyConfig.objects.filter(
+            user_id__in=user_ids,
+            slack_automatic_direct_messages=False,
+        ).values_list("user_id", flat=True)
+    )
+
+
 def _own_target_configs_by_user(team_id: int, user_ids: set[int]) -> dict[int, _OwnTarget]:
     """Per-user configs that name an own Slack target on this team's integration.
 
@@ -321,8 +339,8 @@ def _own_target_configs_by_user(team_id: int, user_ids: set[int]) -> dict[int, _
     }
 
 
-def _team_notification_target(team_id: int, *, priority: str | None) -> tuple[IntegrationRecord, str] | None:
-    """The team-default channel and the Slack workspace that owns it."""
+def _configured_team_notification(team_id: int) -> tuple[IntegrationRecord, str, str | None] | None:
+    """The configured team channel, owning Slack workspace, and optional channel priority cutoff."""
     config = (
         SignalTeamConfig.objects.filter(team_id=team_id)
         .only(
@@ -335,12 +353,21 @@ def _team_notification_target(team_id: int, *, priority: str | None) -> tuple[In
     channel = ((config.default_slack_notification_channel if config else None) or "").strip()
     if config is None or not channel:
         return None
-    if config.default_slack_notification_min_priority and not _meets_min_priority(
-        priority, config.default_slack_notification_min_priority
-    ):
-        return None
     integration = _team_notification_integration(team_id, config)
-    return (integration, channel) if integration is not None else None
+    if integration is None:
+        return None
+    return (integration, channel, config.default_slack_notification_min_priority)
+
+
+def _team_notification_target(team_id: int, *, priority: str | None) -> tuple[IntegrationRecord, str] | None:
+    """The team-default channel and the Slack workspace that owns it."""
+    configured = _configured_team_notification(team_id)
+    if configured is None:
+        return None
+    integration, channel, min_priority = configured
+    if min_priority and not _meets_min_priority(priority, min_priority):
+        return None
+    return (integration, channel)
 
 
 def _team_notification_integration(team_id: int, config: SignalTeamConfig | None) -> IntegrationRecord | None:
@@ -465,6 +492,8 @@ def _build_message_blocks(
     priority: str | None = None,
     offer_implementation: bool = False,
     slack_integration_id: int | None = None,
+    link_source: ReportLinkSource = ReportLinkSource.SLACK,
+    automatic_dm_settings_url: str | None = None,
 ) -> tuple[list[dict], str]:
     title_line = _display_title(report.title)
     header_text = (
@@ -518,10 +547,26 @@ def _build_message_blocks(
         {
             "type": "button",
             "text": {"type": "plain_text", "text": "Review in PostHog", "emoji": True},
-            "url": build_report_url(report.team_id, report.id, ReportLinkSource.SLACK),
+            "url": build_report_url(report.team_id, report.id, link_source),
         }
     )
     blocks.append({"type": "actions", "elements": action_elements})
+    if automatic_dm_settings_url:
+        blocks.append(
+            {
+                "type": "context",
+                "elements": [
+                    {
+                        "type": "mrkdwn",
+                        "text": (
+                            "You received this direct message because you are a suggested reviewer for this report. "
+                            f"<{automatic_dm_settings_url}|Turn off automatic direct messages>"
+                        ),
+                        "verbatim": True,
+                    }
+                ],
+            }
+        )
 
     return blocks, _escape_mrkdwn(title_line)
 
@@ -532,10 +577,18 @@ class _ChannelRoute:
     The destination is a channel, or a member whose id Slack turns into a direct message.
     """
 
-    def __init__(self, integration: IntegrationRecord, channel: str, *, is_team_channel: bool) -> None:
+    def __init__(
+        self,
+        integration: IntegrationRecord,
+        channel: str,
+        *,
+        is_team_channel: bool,
+        routing: SlackNotificationRouting,
+    ) -> None:
         self.integration = integration
         self.channel = channel
         self.is_team_channel = is_team_channel
+        self.routing = routing
         self.is_direct_message = is_slack_member_target(channel)
         self.users: list[User] = []
         self.owner_users: dict[int, User] = {}
@@ -546,6 +599,7 @@ class _Destination:
     integration: IntegrationRecord
     channel: str
     is_team_channel: bool
+    routing: SlackNotificationRouting = "team_default"
 
 
 class _RouteTable:
@@ -563,11 +617,15 @@ class _RouteTable:
         route = self._routes.get(key)
         if route is None:
             route = _ChannelRoute(
-                destination.integration, destination.channel, is_team_channel=destination.is_team_channel
+                destination.integration,
+                destination.channel,
+                is_team_channel=destination.is_team_channel,
+                routing=destination.routing,
             )
             self._routes[key] = route
         elif destination.is_team_channel:
             route.is_team_channel = True
+            route.routing = destination.routing
         if user is not None:
             route.users.append(user)
             route.owner_users[user.id] = user
@@ -584,25 +642,49 @@ def _reviewer_destination(
     priority: str | None,
     team_integration: IntegrationRecord | None,
     team_channel: str | None,
+    automatic_dm_enabled: bool = False,
+    can_read_reports: bool = False,
+    automatic_dm_member_id: str | None = None,
+    automatic_dm_opted_out: bool = False,
 ) -> _Destination | None:
-    """Where one suggested reviewer is notified: their own target if set, else the team default.
+    """Where one suggested reviewer is notified: own target, automatic DM, or team default.
 
-    `None` means this reviewer gets no notification at all.
+    `None` means this reviewer gets no notification at all. A personal target always wins,
+    including when its own priority threshold filters the report out.
     """
     if own_config is not None:
         if not _meets_min_priority(priority, own_config.min_priority):
             return None
-        integration: IntegrationRecord | None = own_config.integration
-        channel = own_config.channel
-        is_team_channel = False
-    elif team_integration is not None and team_channel:
-        integration, channel, is_team_channel = team_integration, team_channel, True
-    else:
-        return None
-
-    if integration is None or not channel:
-        return None
-    return _Destination(integration=integration, channel=channel, is_team_channel=is_team_channel)
+        if not own_config.channel:
+            return None
+        return _Destination(
+            integration=own_config.integration,
+            channel=own_config.channel,
+            is_team_channel=False,
+            routing="own_target",
+        )
+    if (
+        team_integration is not None
+        and automatic_dm_enabled
+        and _meets_min_priority(priority, _AUTOMATIC_DM_MAX_PRIORITY)
+        and can_read_reports
+        and not automatic_dm_opted_out
+        and automatic_dm_member_id
+    ):
+        return _Destination(
+            integration=team_integration,
+            channel=automatic_dm_member_id,
+            is_team_channel=False,
+            routing="automatic",
+        )
+    if team_integration is not None and team_channel:
+        return _Destination(
+            integration=team_integration,
+            channel=team_channel,
+            is_team_channel=True,
+            routing="team_default",
+        )
+    return None
 
 
 def _build_reviewer_routes(
@@ -614,7 +696,8 @@ def _build_reviewer_routes(
 ) -> list[_ChannelRoute]:
     """Route resolvable suggested reviewers to a destination.
 
-    Own target (filtered by the reviewer's min-priority) if set, else the team default. A reviewer
+    Own target (filtered by the reviewer's min-priority) if set, else an automatic DM for P0-P2
+    reports when enabled, readable, matched, and not opted out, else the team default. A reviewer
     filtered out of their own target is not pinged. Reviewers sharing a destination are grouped so
     each channel is posted to once. The team-default channel receives every report and shows every
     suggested owner. It pings only the reviewers routed there.
@@ -624,17 +707,36 @@ def _build_reviewer_routes(
     )
     reviewer_users = {user.id: user for user in User.objects.filter(id__in=reviewer_user_ids)}
     own_configs = _own_target_configs_by_user(report.team_id, reviewer_user_ids)
+    auto_dm_on = (
+        bool(reviewer_user_ids)
+        and team_integration is not None
+        and _meets_min_priority(priority, _AUTOMATIC_DM_MAX_PRIORITY)
+        and automatic_direct_messages_enabled(report.team)
+    )
+    opted_out_ids = _automatic_dm_opted_out_user_ids(reviewer_user_ids) if auto_dm_on else set()
 
     table = _RouteTable()
     for user_id in sorted(reviewer_user_ids):
         user = reviewer_users.get(user_id)
         if user is None:
             continue
+        own_config = own_configs.get(user_id)
+        opted_out = user_id in opted_out_ids
+        can_read = False
+        member_id: str | None = None
+        if auto_dm_on and own_config is None and not opted_out and team_integration is not None:
+            can_read = may_read_reports(user=user, team=report.team)
+            if can_read:
+                member_id = resolve_weak_slack_member_id(team_integration, user)
         destination = _reviewer_destination(
-            own_config=own_configs.get(user_id),
+            own_config=own_config,
             priority=priority,
             team_integration=team_integration,
             team_channel=team_channel,
+            automatic_dm_enabled=auto_dm_on,
+            can_read_reports=can_read,
+            automatic_dm_member_id=member_id,
+            automatic_dm_opted_out=opted_out,
         )
         if destination is None:
             continue
@@ -642,7 +744,12 @@ def _build_reviewer_routes(
 
     if team_integration is not None and team_channel:
         table.add(
-            _Destination(integration=team_integration, channel=team_channel, is_team_channel=True),
+            _Destination(
+                integration=team_integration,
+                channel=team_channel,
+                is_team_channel=True,
+                routing="team_default",
+            ),
             owner_users=(reviewer_users[user_id] for user_id in sorted(reviewer_users)),
         )
 
@@ -721,6 +828,12 @@ def _deliver_route_notification(
             priority=priority,
             offer_implementation=offer_implementation,
             slack_integration_id=route.integration.id,
+            link_source=(
+                ReportLinkSource.SLACK_AUTOMATIC_DM if route.routing == "automatic" else ReportLinkSource.SLACK
+            ),
+            automatic_dm_settings_url=(
+                build_notifications_settings_url(report.team_id) if route.routing == "automatic" else None
+            ),
         )
         # Added here rather than inside the block builder, which stays free of the integration so it
         # can be tested without one. Approval is read now, not assumed from generation time: a
@@ -798,6 +911,7 @@ def _capture_notification_delivered(
                     "trigger": trigger,
                     "destination": "team" if route.is_team_channel else "user",
                     "target_kind": "direct_message" if route.is_direct_message else "channel",
+                    "routing": route.routing,
                     "reviewer_count": len(route.users),
                     "delivered": delivered,
                 },
@@ -846,8 +960,14 @@ def dispatch_inbox_item_notifications(report_id: str, team_id: int) -> int:
         return 0
 
     priority = _latest_priority(report)
-    team_target = _team_notification_target(team_id, priority=priority)
-    team_integration, team_channel = team_target if team_target is not None else (None, None)
+    configured_team_target = _configured_team_notification(team_id)
+    if configured_team_target is not None:
+        team_integration, configured_channel, team_min_priority = configured_team_target
+        team_channel = (
+            configured_channel if (not team_min_priority or _meets_min_priority(priority, team_min_priority)) else None
+        )
+    else:
+        team_integration, team_channel = None, None
 
     routes = _build_reviewer_routes(
         report,
@@ -909,26 +1029,66 @@ def _resolve_added_reviewer_user_ids(
     return user_ids & set(report.team.all_users_with_access().filter(id__in=user_ids).values_list("id", flat=True))
 
 
-def _build_added_reviewer_routes(team_id: int, user_ids: set[int], priority: str | None) -> list[_ChannelRoute]:
-    """Route each added reviewer to their own configured target, with no team-default fallback."""
-    own_configs = _own_target_configs_by_user(team_id, user_ids)
+def _build_added_reviewer_routes(report: SignalReport, user_ids: set[int], priority: str | None) -> list[_ChannelRoute]:
+    """Route each added reviewer to their own target or an automatic DM, with no team-default fallback."""
+    own_configs = _own_target_configs_by_user(report.team_id, user_ids)
     users_by_id = {user.id: user for user in User.objects.filter(id__in=user_ids)}
+
+    team_integration: IntegrationRecord | None = None
+    team_channel: str | None = None
+    auto_dm_on = False
+    if _priority_rank(priority) is not None and _meets_min_priority(priority, _AUTOMATIC_DM_MAX_PRIORITY):
+        configured_team_target = _configured_team_notification(report.team_id)
+        if configured_team_target is not None:
+            team_integration, team_channel, _ = configured_team_target
+            auto_dm_on = automatic_direct_messages_enabled(report.team)
+    opted_out_ids = _automatic_dm_opted_out_user_ids(user_ids) if auto_dm_on else set()
 
     table = _RouteTable()
     for user_id in sorted(user_ids):
         user = users_by_id.get(user_id)
+        if user is None:
+            continue
         config = own_configs.get(user_id)
-        if user is None or config is None:
+        if config is not None:
+            # An unprioritized report still pings a reviewer with no min-priority threshold: the
+            # initial path would have delivered it via the team channel, but this path has no
+            # fallback, so `_meets_min_priority`'s no-priority-never-notifies rule would lose it.
+            min_priority = config.min_priority
+            if (priority is not None or min_priority is not None) and not _meets_min_priority(priority, min_priority):
+                continue
+            table.add(
+                _Destination(
+                    integration=config.integration,
+                    channel=config.channel,
+                    is_team_channel=False,
+                    routing="own_target",
+                ),
+                user=user,
+            )
             continue
-        # An unprioritized report still pings a reviewer with no min-priority threshold: the
-        # initial path would have delivered it via the team channel, but this path has no
-        # fallback, so `_meets_min_priority`'s no-priority-never-notifies rule would lose it.
-        min_priority = config.min_priority
-        if (priority is not None or min_priority is not None) and not _meets_min_priority(priority, min_priority):
+
+        if not auto_dm_on or team_integration is None or not team_channel:
             continue
-        table.add(
-            _Destination(integration=config.integration, channel=config.channel, is_team_channel=False), user=user
+        opted_out = user_id in opted_out_ids
+        can_read = False
+        member_id: str | None = None
+        if not opted_out:
+            can_read = may_read_reports(user=user, team=report.team)
+            if can_read:
+                member_id = resolve_weak_slack_member_id(team_integration, user)
+        destination = _reviewer_destination(
+            own_config=None,
+            priority=priority,
+            team_integration=team_integration,
+            team_channel=team_channel,
+            automatic_dm_enabled=auto_dm_on,
+            can_read_reports=can_read,
+            automatic_dm_member_id=member_id,
+            automatic_dm_opted_out=opted_out,
         )
+        if destination is not None and destination.routing == "automatic":
+            table.add(destination, user=user)
     return table.routes()
 
 
@@ -970,6 +1130,13 @@ def dispatch_reviewer_added_notifications(
         )
         return 0
 
+    if report_is_hidden_from_inbox(team_id, report_id):
+        logger.info(
+            "dispatch_reviewer_added_notifications: authoring scout keeps reports out of the inbox, skipping",
+            extra={"report_id": report_id, "team_id": team_id},
+        )
+        return 0
+
     # Mirror the initial notification's gate: only reports actually surfaced in the inbox
     # (READY and actionable) notify. Status is checked here because — unlike the generation
     # pipeline — this path has no upstream READY guarantee.
@@ -984,7 +1151,7 @@ def dispatch_reviewer_added_notifications(
         return 0
 
     priority = _latest_priority(report)
-    routes = _build_added_reviewer_routes(team_id, user_ids, priority)
+    routes = _build_added_reviewer_routes(report, user_ids, priority)
     if not routes:
         return 0
 

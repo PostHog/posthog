@@ -112,6 +112,8 @@ from products.signals.backend.report_search import (
 from products.signals.backend.reviewer_rules import ReviewerRules
 from products.signals.backend.scout_harness.tags import slugify_tag
 from products.signals.backend.scout_harness.tools.report import is_self_improvement_title
+from products.signals.backend.slack_dm_experiment import automatic_direct_messages_enabled
+from products.signals.backend.slack_inbox_notifications import _team_notification_integration
 from products.signals.backend.source_filter_preview import PREVIEW_MAX_CONDITIONS
 from products.signals.backend.source_filters import (
     SourceFilterPreviewStatus,
@@ -123,6 +125,7 @@ from products.signals.backend.source_filters import (
     saved_filter_fingerprint,
 )
 from products.signals.backend.source_issues import source_issues_by_report
+from products.slack_app.backend.facade.api import linked_slack_user_id
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema
 from products.warehouse_sources.backend.facade.types import ExternalDataSchemaStatus
 
@@ -937,6 +940,25 @@ class _AutostartBaseBranchesField(serializers.DictField):
 
 
 # many=False: the read action is named `list` for routing, but the config is a per-project
+class SlackAutomaticDirectMessagesStatusSerializer(serializers.Serializer):
+    enabled = serializers.BooleanField(
+        read_only=True,
+        help_text=(
+            "Whether automatic Slack direct messages for P0 to P2 reports are active for this project "
+            "(enabled for the organization and a team notification channel is configured)."
+        ),
+    )
+    matched = serializers.BooleanField(
+        read_only=True,
+        allow_null=True,
+        help_text=(
+            "Whether the current user is matched to an eligible Slack member in the project's "
+            "notification workspace, or null when no lookup has run yet or automatic direct messages "
+            "are not active for this project."
+        ),
+    )
+
+
 # singleton. Without this drf-spectacular types the response as a paginated list.
 @extend_schema_serializer(many=False)
 class SignalTeamConfigSerializer(serializers.ModelSerializer):
@@ -1128,6 +1150,12 @@ class SignalTeamConfigSerializer(serializers.ModelSerializer):
             "local midnight. Always false when max_reports_per_day is null."
         )
     )
+    slack_automatic_direct_messages = serializers.SerializerMethodField(
+        help_text=(
+            "Read-only status of automatic Slack report direct messages for this project and whether "
+            "the current user is matched in the connected workspace."
+        )
+    )
 
     def to_representation(self, instance: SignalTeamConfig) -> dict[str, object]:
         representation = dict(super().to_representation(instance))
@@ -1212,6 +1240,34 @@ class SignalTeamConfigSerializer(serializers.ModelSerializer):
             return False
         return self._reports_today_count(obj) >= obj.max_reports_per_day
 
+    @extend_schema_field(SlackAutomaticDirectMessagesStatusSerializer)
+    def get_slack_automatic_direct_messages(self, obj: SignalTeamConfig) -> dict[str, bool | None]:
+        channel = (obj.default_slack_notification_channel or "").strip()
+        if not channel or not automatic_direct_messages_enabled(obj.team):
+            return {"enabled": False, "matched": None}
+        integration = _team_notification_integration(obj.team_id, obj)
+        if integration is None:
+            return {"enabled": False, "matched": None}
+
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if not isinstance(user, User) or not user.is_authenticated:
+            return {"enabled": True, "matched": None}
+
+        from products.slack_app.backend.facade.api import weak_slack_member_link_status  # noqa: PLC0415
+
+        matched = weak_slack_member_link_status(
+            team_id=obj.team_id,
+            integration_id=integration.id,
+            user_id=user.id,
+        )
+        if matched is not None:
+            return {"enabled": True, "matched": matched}
+        workspace_id = integration.integration_id or ""
+        if workspace_id and linked_slack_user_id(user=user, slack_team_id=workspace_id):
+            return {"enabled": True, "matched": True}
+        return {"enabled": True, "matched": None}
+
     class Meta:
         model = SignalTeamConfig
         fields = [
@@ -1241,6 +1297,7 @@ class SignalTeamConfigSerializer(serializers.ModelSerializer):
             "anomaly_scoring_available",
             "reports_generated_today",
             "daily_report_limit_reached",
+            "slack_automatic_direct_messages",
             "created_at",
             "updated_at",
         ]
@@ -1249,6 +1306,7 @@ class SignalTeamConfigSerializer(serializers.ModelSerializer):
             "anomaly_scoring_available",
             "reports_generated_today",
             "daily_report_limit_reached",
+            "slack_automatic_direct_messages",
             "created_at",
             "updated_at",
         ]
@@ -1493,6 +1551,7 @@ class SignalUserAutonomyConfigSerializer(serializers.ModelSerializer):
             "slack_notification_integration_id",
             "slack_notification_channel",
             "slack_notification_min_priority",
+            "slack_automatic_direct_messages",
             "github_assign_on_pull_request",
             "github_open_pull_request_ready",
             "created_at",
@@ -1511,6 +1570,12 @@ class SignalUserAutonomyConfigSerializer(serializers.ModelSerializer):
                 "help_text": (
                     "Minimum report priority that triggers a Slack notification. P0 is highest. "
                     "Null means notify on every priority. When set, reports without a priority judgment do not notify."
+                )
+            },
+            "slack_automatic_direct_messages": {
+                "help_text": (
+                    "Whether to receive automatic Slack direct messages for P0 to P2 reports assigned to this "
+                    "user across all projects. True by default; a missing config row also counts as true."
                 )
             },
             "github_assign_on_pull_request": {
@@ -1567,6 +1632,13 @@ class SignalUserAutonomyConfigCreateSerializer(serializers.Serializer):
         allow_null=True,
         help_text=(
             "P0 is highest. Null = notify for every priority. When set, reports without a priority judgment do not notify."
+        ),
+    )
+    slack_automatic_direct_messages = serializers.BooleanField(
+        required=False,
+        help_text=(
+            "Set false to opt out of automatic Slack direct messages for P0 to P2 reports across all "
+            "projects, or true to receive them again. True by default."
         ),
     )
     github_assign_on_pull_request = serializers.BooleanField(
