@@ -43,6 +43,8 @@ from posthog.rate_limit import (
     AEOTopicBrandPromptsSustainedRateThrottle,
     AEOTopicRelabelBurstRateThrottle,
     AEOTopicRelabelSustainedRateThrottle,
+    BurstRateThrottle,
+    SustainedRateThrottle,
 )
 
 from products.aeo.backend.facade.api import (
@@ -2375,7 +2377,13 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         detail=False,
         methods=["get"],
         pagination_class=None,
-        throttle_classes=[AEOMoversBurstRateThrottle, AEOMoversSustainedRateThrottle],
+        # Action-level throttles replace the defaults, so the shared per-key limits are listed too.
+        throttle_classes=[
+            BurstRateThrottle,
+            SustainedRateThrottle,
+            AEOMoversBurstRateThrottle,
+            AEOMoversSustainedRateThrottle,
+        ],
     )
     def movers(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         with date_range_errors():
