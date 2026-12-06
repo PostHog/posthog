@@ -63,7 +63,7 @@ from products.tasks.backend.exceptions import (
 from products.tasks.backend.facade.agent_run_starts import AGENT_PARENT_TASK_ID_STATE_KEY
 from products.tasks.backend.facade.gateway import mint_private_gateway_token, revoke_private_gateway_token
 from products.tasks.backend.facade.profiles import MAX_MCP_EXCLUDE_TOOLS, GithubAccess, TaskProfile
-from products.tasks.backend.feature_flags import is_mcp_exec_skills_enabled
+from products.tasks.backend.feature_flags import get_model_access_error, is_mcp_exec_skills_enabled
 from products.tasks.backend.logic.model_access import ModelAccess, resolve_model_access
 from products.tasks.backend.logic.services.desktop_gateway_token import (
     POSTHOG_CODE_CREDITS_EXHAUSTED_DETAIL,
@@ -1892,6 +1892,15 @@ def _record_pinned_gateway_product(
     return True
 
 
+def _entitled_family_models(ai_product: str, run_model: str | None, distinct_id: str | None) -> tuple[str, ...]:
+    selected = model_catalog.gateway_model_id(run_model) if run_model else None
+    return tuple(
+        model
+        for model in minted_family_models(ai_product)
+        if model == selected or get_model_access_error(model, distinct_id=distinct_id) is None
+    )
+
+
 AI_CREDITS_EXHAUSTED_DETAIL = (
     "This project has used its monthly PostHog AI credits. "
     "Raise the AI credit limit in billing settings, or wait for the next billing period."
@@ -1990,7 +1999,7 @@ def ai_gateway_env_vars(
         if free_pin is not None:
             mint_kwargs["allowed_models"] = free_pin
         mint_kwargs["limit_tier"] = posthog_code_limit_tier(team_id, distinct_id)
-    family_models = () if "allowed_models" in mint_kwargs else minted_family_models(ai_product)
+    family_models = () if "allowed_models" in mint_kwargs else _entitled_family_models(ai_product, model, distinct_id)
     if family_models:
         mint_kwargs["family_models"] = family_models
     elif "allowed_models" not in mint_kwargs and ai_product in PRODUCT_MODEL_FAMILIES:
