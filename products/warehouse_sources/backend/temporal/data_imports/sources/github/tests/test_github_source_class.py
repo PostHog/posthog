@@ -185,6 +185,9 @@ class TestGithubSource:
             # An empty/non-JSON body on the same call, e.g. a GitHub-side error page or a truncated
             # response rather than the expected token payload.
             "Non-JSON response when refreshing installation token: ",
+            # A well-formed but non-token body: GitHub's generic internal-error envelope rather than
+            # a denial of this installation.
+            'Failed to refresh installation token: {\n  "message": "Server Error"\n}\n',
         ],
     )
     def test_token_mint_transport_error_is_retryable_not_non_retryable(self, observed_error):
