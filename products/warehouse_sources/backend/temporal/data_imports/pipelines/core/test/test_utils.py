@@ -1836,6 +1836,20 @@ def test_apply_enabled_columns_projection(
     assert sorted(dropped) == sorted(set(_projection_input_table().column_names) - set(expected_columns))
 
 
+def test_apply_enabled_columns_projection_retains_protected_columns():
+    table, dropped = apply_enabled_columns_projection(
+        _projection_input_table(),
+        enabled_columns=["name"],
+        primary_keys=["id"],
+        incremental_field=None,
+        partition_keys=None,
+        protected_columns=["amount"],
+    )
+
+    assert table.column_names == ["id", "name", "amount", "_ph_debug"]
+    assert dropped == ["updated_at"]
+
+
 def test_apply_enabled_columns_projection_drops_spoofed_internal_lookalikes():
     # A source can't smuggle a deselected column past the projection by giving it a name that
     # merely looks internal (_ph_*/_dlt_*) — only the pipeline's own exact internal columns survive.
@@ -1936,11 +1950,10 @@ def test_merge_observed_columns_unions_and_refreshes():
     [
         # SQL sources project enabled_columns in their SELECT — no Delta-write drop.
         ("Postgres", False),
-        # Managed-schema sources must never drop columns (canonical HogQL schema needs them all),
-        # even if a stale enabled_columns is still persisted.
-        ("Stripe", False),
-        ("Zendesk", False),
-        # Generic API sources get the generic Delta-write drop.
+        # Managed-schema and generic API sources get the generic Delta-write drop.
+        ("Stripe", True),
+        ("Paddle", True),
+        ("Zendesk", True),
         ("Hubspot", True),
         # Unknown source types fail closed.
         ("NotARealSource", False),

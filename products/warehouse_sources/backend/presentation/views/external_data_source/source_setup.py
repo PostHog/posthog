@@ -128,6 +128,9 @@ from products.warehouse_sources.backend.presentation.views.external_data_schema 
     canonical_masked_columns,
     masked_columns_error,
     pinned_table_ids,
+    revenue_analytics_excluded_columns_error,
+    revenue_analytics_masked_columns_error,
+    revenue_analytics_required_columns,
     source_supports_column_selection,
     truncate_error,
     unsupported_row_filter_reason,
@@ -620,12 +623,16 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
         return cached
 
     @extend_schema_field(serializers.ListField(child=serializers.DictField()))
-    def get_schemas(self, instance: ExternalDataSource):
+    def get_schemas(self, instance: ExternalDataSource) -> Any:
         prefetched_schemas = getattr(instance, "_prefetched_objects_cache", {}).get("schemas")
         if prefetched_schemas is not None:
             schemas = [schema for schema in prefetched_schemas if not schema.deleted]
         else:
             schemas = list(instance.schemas.exclude(deleted=True).order_by("name"))
+        # Reuse the already-hydrated source (including revenue_analytics_config) so per-schema
+        # serialization does not fire one source query per schema.
+        for schema in schemas:
+            schema.source = instance
         if self.context.get(COMPACT_CONTEXT_KEY):
             return ExternalDataSchemaSummarySerializer(
                 schemas,
@@ -643,6 +650,11 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
         }
         if self.context.get("schemas_list_only"):
             return ExternalDataSchemaListSerializer(schemas, many=True, read_only=True, context=context).data
+        schemas_by_table_id: dict[Any, list[ExternalDataSchema]] = {}
+        for schema in schemas:
+            if schema.table_id is not None:
+                schemas_by_table_id.setdefault(schema.table_id, []).append(schema)
+        context["schemas_by_table_id"] = schemas_by_table_id
         context[WEBHOOK_ISSUES_CONTEXT_KEY] = webhook_issues(instance.team_id, schemas)
         return ExternalDataSchemaSerializer(schemas, many=True, read_only=True, context=context).data
 
@@ -2241,6 +2253,28 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
             else:
                 sync_type_config = {"schema_metadata": schema_metadata}
 
+            required_ra_columns = (
+                revenue_analytics_required_columns(
+                    source_type,
+                    schema_name,
+                    revenue_analytics_enabled=new_source_model.is_revenue_analytics_enabled,
+                )
+                if enabled_columns is not None or masked_columns
+                else ()
+            )
+
+            if enabled_columns is not None:
+                if ra_error := revenue_analytics_excluded_columns_error(
+                    enabled_columns,
+                    required_ra_columns,
+                    [column[0] for column in introspected_columns],
+                ):
+                    self._delete_new_source(new_source_model, cdc_adapter if cdc_enabled else None)
+                    return Response(
+                        status=status.HTTP_400_BAD_REQUEST,
+                        data={"message": f"Column selection not allowed for schema '{schema_name}': {ra_error}"},
+                    )
+
             if masked_columns:
                 masking_error = masked_columns_error(
                     masked_columns,
@@ -2252,7 +2286,8 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                     or detected_primary_keys
                     or [column[0] for column in introspected_columns if column[0].lower() == "id"][:1],
                     incremental_fields=[incremental_field],
-                )
+                    is_webhook_only=bool(source_schema and source_schema.webhook_only),
+                ) or revenue_analytics_masked_columns_error(masked_columns, required_ra_columns)
                 if masking_error:
                     self._delete_new_source(new_source_model, cdc_adapter if cdc_enabled else None)
                     return Response(

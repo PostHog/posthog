@@ -303,10 +303,8 @@ class _BaseSource(ABC, Generic[ConfigType]):
     detects_primary_keys: bool = False
 
     # `True` for sources whose HogQL tables use a PostHog-managed canonical schema
-    # (`external_table_definitions`) — Stripe, Paddle, Zendesk. Their query exposes a fixed
-    # field set (and powers revenue analytics), so the physical column set must stay complete.
-    # Column selection is disabled for these: dropping a canonically-referenced column makes the
-    # generated s3() structure miss it and the query fails to resolve the field.
+    # (`external_table_definitions`) — Stripe, Paddle, Zendesk. `resolve_external_table_fields`
+    # adapts those curated definitions to dropped and masked columns at query time.
     has_managed_hogql_schema: bool = False
 
     # Opt-in: set `True` only on sources whose `get_schemas` iterates a static endpoint

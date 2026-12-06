@@ -224,6 +224,14 @@ class PersonPropertySyncProgress:
 class RevenueSourceTable:
     id: UUID
     name: str
+    columns: frozenset[str] | None = None
+    masked_columns: frozenset[str] = field(default_factory=frozenset)
+
+    def has_column(self, name: str) -> bool:
+        return self.columns is None or name in self.columns
+
+    def has_unmasked_column(self, name: str) -> bool:
+        return self.has_column(name) and name not in self.masked_columns
 
 
 @dataclass(frozen=True)

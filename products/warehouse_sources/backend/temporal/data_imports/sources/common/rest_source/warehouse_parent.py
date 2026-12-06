@@ -14,7 +14,10 @@ from posthog.dataclasses import frozen
 
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import get_schema_if_exists
-from products.warehouse_sources.backend.temporal.data_imports.naming_convention import NamingConvention
+from products.warehouse_sources.backend.temporal.data_imports.naming_convention import (
+    NamingConvention,
+    fold_column_name,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arrow_utils import (
     pyarrow_schema_from_arrow_exportable,
 )
@@ -316,6 +319,16 @@ def resolve_parent_table_ref(
             # Same eagerness for the filter: the reader rebuilds this, but a missing or
             # unfilterable column must surface while the API fallback is still possible.
             _row_filter_scan_and_predicate(delta_table, parent_name, row_filter)
+        masked_columns = getattr(parent_schema, "masked_columns", None)
+        if masked_columns:
+            # A masked column holds a one-way digest instead of the upstream value fan-out needs.
+            masked_folded = {fold_column_name(col) for col in masked_columns if isinstance(col, str)}
+            needed = [*(required_columns or ()), *([row_filter.field] if row_filter is not None else [])]
+            masked_needed = [col for col in needed if fold_column_name(col) in masked_folded]
+            if masked_needed:
+                raise WarehouseParentTableNotFoundError(
+                    f"Parent table '{parent_name}' masks required column(s) {sorted(masked_needed)}"
+                )
         return ParentTableRef(uri=uri, version=delta_table.version())
     except WarehouseParentTableNotFoundError:
         raise

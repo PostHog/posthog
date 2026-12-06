@@ -490,8 +490,8 @@ class TestReplaceScopeHandOff:
 
         projected: list[pa.Table] = []
 
-        async def project(*args: Any) -> pa.Table:
-            projected.append(await _real_observe_and_project_table(*args))
+        async def project(*args: Any, **kwargs: Any) -> pa.Table:
+            projected.append(await _real_observe_and_project_table(*args, **kwargs))
             raise _Stop
 
         with patch(f"{_PIPELINE}.observe_and_project_table", side_effect=project), pytest.raises(_Stop):
@@ -500,6 +500,46 @@ class TestReplaceScopeHandOff:
         [result] = projected
         assert "_file_name" in result.column_names
         assert "other" not in result.column_names
+
+    @pytest.mark.asyncio
+    async def test_column_selection_drops_deselected_hinted_columns_and_observes_them(self) -> None:
+        pipeline = _make_pipeline()
+        pipeline._uses_delta_write_column_selection = True
+        schema = cast(Any, pipeline._schema)
+        schema.enabled_columns = ["id", "currency"]
+        schema.incremental_field = "created"
+        schema.partitioning_keys_override = None
+        schema.partitioning_keys = None
+        schema.masked_columns = None
+        pipeline._resource.primary_keys = ["id"]
+        pipeline._resource.partition_keys = None
+        pipeline._resource.replace_scope = None
+        pipeline._resource.column_hints = {
+            "id": "text",
+            "created": "bigint",
+            "currency": "text",
+            "receipt_email": "text",
+            "description": "text",
+        }
+        table = pa.table(
+            {"id": ["ch_1"], "created": [1700000000], "currency": ["usd"], "receipt_email": ["a@example.com"]}
+        )
+
+        staged: list[pa.Table] = []
+
+        async def capture_stage(pa_table: pa.Table, _batch_index: int, _row_count: int) -> int:
+            staged.append(pa_table)
+            raise _Stop
+
+        class _Stop(Exception):
+            pass
+
+        with patch.object(pipeline, "_stage_batch", side_effect=capture_stage), pytest.raises(_Stop):
+            await pipeline._process_batch(pa_table=table, batch_index=0, row_count=1)
+
+        [result] = staged
+        assert set(result.column_names) == {"id", "created", "currency", "_ph_debug"}
+        assert {"id", "created", "currency", "receipt_email", "description"} <= set(pipeline._observed_columns)
 
 
 class TestPreWriteMaintenanceBeforeAnAppendRestore:

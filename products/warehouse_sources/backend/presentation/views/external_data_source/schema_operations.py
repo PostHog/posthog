@@ -922,8 +922,11 @@ class ExternalDataSourceSchemaOperationsMixin(base.ExternalDataSourceViewSetBase
             team_id=self.team_id,
             source_id=source.id,
             id__in=schema_ids,
-        ).select_related("source", "table__credential", "table__external_data_source")
-        source_schemas_by_id = {schema.id: schema for schema in source_schemas}
+        ).select_related("table__credential", "table__external_data_source")
+        source_schemas_by_id = {}
+        for schema in source_schemas:
+            schema.source = source
+            source_schemas_by_id[schema.id] = schema
 
         if len(source_schemas_by_id) != len(schema_ids):
             raise ValidationError("One or more schemas could not be found for this source")
