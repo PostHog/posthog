@@ -347,10 +347,7 @@ export interface PostHogRefusalErrorOptions {
     method: string
 }
 
-/**
- * Thrown for a 429 that refuses the request for a reason a retry does not clear, such as a spent
- * budget or a spend limit. The server names that reason in `code`. See `getApiRefusalCode`.
- */
+/** A 429 whose `code` names a limit that a retry does not clear. See `getApiRefusalCode`. */
 export class PostHogRefusalError extends PostHogApiError {
     public readonly code: string
 
@@ -371,11 +368,7 @@ export class PostHogRefusalError extends PostHogApiError {
 // DRF's own throttle code, and the code some endpoints send for an upstream rate limit.
 const GENERIC_THROTTLE_CODES = new Set(['throttled', 'rate_limited'])
 
-/**
- * The code of a 429 that refuses the request, as opposed to one that throttles it. A refusal names
- * its own reason in `code` and sends no Retry-After, because waiting does not clear a spent budget or
- * a spend limit. A 429 with a Retry-After stays a rate limit, because the server says when to retry.
- */
+/** A refusal sends no Retry-After, because waiting does not clear a spent budget. A 429 with one stays a rate limit. */
 export function getApiRefusalCode(status: number, body: string, retryAfterSeconds: number | null): string | undefined {
     if (status !== 429 || retryAfterSeconds !== null) {
         return undefined
