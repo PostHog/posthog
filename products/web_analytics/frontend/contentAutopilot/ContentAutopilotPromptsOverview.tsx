@@ -148,14 +148,14 @@ export const ContentAutopilotPromptsOverview = (): JSX.Element => {
                     data-attr="content-autopilot-prompts-overview-kpi-cited"
                 />
                 <ContentAutopilotKpiStat
-                    label="Citation position"
+                    label="Link position"
                     description={`${POSITION_DESCRIPTION} ${base}`}
                     value={tiles.position}
                     onClick={() => setChartMetric('position')}
                     data-attr="content-autopilot-prompts-overview-kpi-position"
                 />
                 <ContentAutopilotKpiStat
-                    label="Mention place"
+                    label="Name position"
                     description={
                         overview.tracked_competitors === 0
                             ? MENTION_PLACE_NO_COMPETITORS_DESCRIPTION

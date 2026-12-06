@@ -1,5 +1,6 @@
-import type { AEOPromptSetRankingsApi } from 'products/web_analytics/frontend/generated/api.schemas'
+import type { AEOPromptSetRankingsApi, AEORankedBrandApi } from 'products/web_analytics/frontend/generated/api.schemas'
 
+import { shareChange } from './shares'
 import { daysFromFirstData } from './visibilityChart'
 
 export interface RankingsChartSeries {
@@ -47,3 +48,8 @@ export function rankingsChart(rankings: AEOPromptSetRankingsApi): RankingsChart 
         hasData: series.some(({ data }) => data.some(Number.isFinite)),
     }
 }
+
+/** True when at least one brand has a change to show. Without one, the earlier period has too few answers for any
+ *  brand, so a column of blanks would only repeat that. */
+export const rankingsHaveChange = (brands: Pick<AEORankedBrandApi, 'visibility' | 'previous_visibility'>[]): boolean =>
+    brands.some((brand) => shareChange(brand.visibility, brand.previous_visibility) !== null)

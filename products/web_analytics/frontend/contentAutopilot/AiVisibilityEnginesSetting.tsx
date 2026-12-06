@@ -9,7 +9,7 @@ import { FREQUENCY_OPTIONS } from './engineFrequency'
 import { settingsEngines, unavailableEngineReason } from './utils'
 
 export const FREQUENCY_TOOLTIP =
-    'Every 72 hours checks a third of your prompts each day, and weekly a seventh, so every prompt gets one check per period.'
+    'Daily checks every prompt once a day. Every 72 hours checks each prompt once in three days, a third of them each day. Weekly checks each prompt once a week, a seventh of them each day.'
 export const NO_SEARCH_NOTE =
     'Answers from what the model already knows, without searching the web. It never cites pages, so compare its mention rate.'
 
