@@ -242,6 +242,24 @@ def _group_type_index_of_blob(column_name: str) -> int | None:
     return int(group_column_match.group(1)) if group_column_match else None
 
 
+# Functions that return the default array item when they find none, and the position of the array they return it from.
+_DEFAULT_ITEM_ARRAY_POSITION: dict[str, int] = {"arrayElement": 0, "arrayFirst": 1, "arrayLast": 1}
+
+
+def _enum_array_as_strings(array: ast.Expr, stack: Iterable[AST]) -> ast.Call:
+    used = {arg for node in stack if isinstance(node, ast.Lambda) for arg in node.args}
+    name = "enum_item"
+    suffix = 1
+    while name in used:
+        name = f"enum_item_{suffix}"
+        suffix += 1
+    item = ast.Field(chain=[name], type=ast.LambdaArgumentType(name=name))
+    return ast.Call(
+        name="arrayMap",
+        args=[ast.Lambda(args=[name], expr=ast.Call(name="toString", args=[item])), array],
+    )
+
+
 class ClickHousePrinter(BasePrinter):
     DIALECT_NAME: ClassVar[HogQLDialect] = "clickhouse"
     _reads_native_events_table: bool = False
@@ -1269,7 +1287,7 @@ class ClickHousePrinter(BasePrinter):
                 f"'Array(Int64)'. '{type_arg.value}' is not a data type."
             )
 
-    def visit_call(self, node: ast.Call):
+    def visit_call(self, node: ast.Call) -> str:
         if is_decision_call(node.name):
             raise QueryError(f"{node.name} must run through the HogQL query executor. It cannot be embedded in SQL.")
         # Direct property reads keep their stored strings here even when metadata reports a different type.
@@ -1300,7 +1318,24 @@ class ClickHousePrinter(BasePrinter):
         elif node.name == "defaultValueOfTypeName" and node.args:
             self._check_type_name_arg(node.name, "first", node.args[0])
 
+        position = _DEFAULT_ITEM_ARRAY_POSITION.get(node.name)
+        if position is not None and position < len(node.args) and self._is_enum_array(node.args[position]):
+            args = list(node.args)
+            args[position] = _enum_array_as_strings(args[position], self.stack)
+            node = dataclasses.replace(node, args=args)
+
         return super().visit_call(node)
+
+    def visit_array_access(self, node: ast.ArrayAccess) -> str:
+        if self._is_enum_array(node.array):
+            node = dataclasses.replace(node, array=_enum_array_as_strings(node.array, self.stack))
+        return super().visit_array_access(node)
+
+    def _is_enum_array(self, expr: ast.Expr) -> bool:
+        if expr.type is None:
+            return False
+        resolved = expr.type.resolve_constant_type(self.context)
+        return isinstance(resolved, ast.ArrayType) and isinstance(resolved.item_type, ast.EnumType)
 
     def visit_array_slice(self, node: ast.ArraySlice):
         array_str = self.visit(node.array)

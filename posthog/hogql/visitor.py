@@ -382,6 +382,9 @@ class TraversingVisitor(Visitor[None]):
     def visit_string_array_type(self, node: ast.StringArrayType):
         pass
 
+    def visit_enum_type(self, node: ast.EnumType) -> None:
+        pass
+
     def visit_boolean_type(self, node: ast.BooleanType):
         pass
 

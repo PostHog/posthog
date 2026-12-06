@@ -386,6 +386,24 @@ def _select_type_columns(
     return list(select_type.columns.items())
 
 
+def _select_query_projection_types(
+    query: ast.SelectQuery | ast.SelectSetQuery,
+    projection_index: int,
+    context: HogQLContext,
+) -> list[ast.ConstantType]:
+    if isinstance(query, ast.SelectSetQuery):
+        return [
+            branch_type
+            for sub in query.select_queries()
+            for branch_type in _select_query_projection_types(sub, projection_index, context)
+        ]
+    if projection_index < len(query.select):
+        projection_type = query.select[projection_index].type
+        if projection_type is not None:
+            return [projection_type.resolve_constant_type(context)]
+    return [ast.UnknownType()]
+
+
 def unify_select_set_columns(
     select_types: list[ast.SelectQueryType | ast.SelectSetQueryType],
     dialect: HogQLDialect,
@@ -397,24 +415,26 @@ def unify_select_set_columns(
 
     branch_columns_per_select = [_select_type_columns(select_type) for select_type in select_types]
     first_columns = branch_columns_per_select[0]
+    first_leaf = select_queries[0] if select_queries else None
+    while isinstance(first_leaf, ast.SelectSetQuery):
+        first_leaf = first_leaf.initial_select_query
     columns: dict[str, ast.Type] = {}
-    for index, (column_name, _) in enumerate(first_columns):
+    for index, (column_name, first_col_type) in enumerate(first_columns):
         projection_index = index
-        if dialect == "trino" and select_queries and isinstance(select_queries[0], ast.SelectQuery):
-            for candidate_index, projection in enumerate(select_queries[0].select):
-                if (isinstance(projection, ast.Alias) and projection.alias == column_name) or (
-                    isinstance(projection, ast.Field) and projection.chain[-1] == column_name
+        if isinstance(first_leaf, ast.SelectQuery):
+            for candidate_index, projection in enumerate(first_leaf.select):
+                if (
+                    (isinstance(projection, ast.Alias) and projection.alias == column_name)
+                    or (isinstance(projection, ast.Field) and projection.chain[-1] == column_name)
+                    or projection.type is first_col_type
                 ):
                     projection_index = candidate_index
                     break
         branch_types: list[ast.ConstantType] = []
         for branch_index, branch_columns in enumerate(branch_columns_per_select):
             query = select_queries[branch_index] if select_queries else None
-            if dialect == "trino" and isinstance(query, ast.SelectQuery) and projection_index < len(query.select):
-                projection_type = query.select[projection_index].type
-                branch_types.append(
-                    projection_type.resolve_constant_type(context) if projection_type is not None else ast.UnknownType()
-                )
+            if query is not None:
+                branch_types.extend(_select_query_projection_types(query, projection_index, context))
                 continue
             if index >= len(branch_columns):
                 branch_types.append(ast.UnknownType())
@@ -2693,7 +2713,7 @@ class Resolver(CloningVisitor):
         )
         return node
 
-    def visit_field(self, node: ast.Field):
+    def visit_field(self, node: ast.Field) -> ast.Expr:
         """Visit a field such as ast.Field(chain=["e", "properties", "$browser"])"""
         if len(node.chain) == 0:
             raise ResolutionError("Invalid field access with empty chain")
@@ -2782,16 +2802,17 @@ class Resolver(CloningVisitor):
                     # Table CTE: can only be used in FROM clauses (handled in visit_join_expr)
                     raise QueryError(f"Cannot use table CTE {cte.name} as a value. Use it in a FROM clause instead.")
                 elif cte.cte_type == "column":
-                    # Try to extract the actual return type from the scalar CTE's SELECT query
-                    # Scalar CTEs should return a single column, so we get the type of the first selected column
                     inner_type: ast.Type = ast.StringType()
-                    if isinstance(cte.type.select_query_type, ast.SelectQueryType):
-                        select_query_type = cte.type.select_query_type
-                        if select_query_type.columns:
-                            # Get the type of the first (and should be only) column
-                            first_column_type = next(iter(select_query_type.columns.values()), None)
+                    cte_expr_type = cte.expr.type
+                    if isinstance(cte_expr_type, ast.SelectQueryType):
+                        if cte_expr_type.columns:
+                            first_column_type = next(iter(cte_expr_type.columns.values()), None)
                             if first_column_type is not None:
                                 inner_type = first_column_type
+                    elif isinstance(cte_expr_type, ast.SelectSetQueryType):
+                        inner_type = cte_expr_type.resolve_constant_type(self.context)
+                    elif cte_expr_type is not None:
+                        inner_type = cte_expr_type
 
                     return ast.Field(chain=node.chain, type=ast.FieldAliasType(alias=name, type=inner_type))
                 else:
