@@ -340,7 +340,7 @@ export function applyTransformResult(
  * (the pipeline fails open per record; the test-invocation API surfaces the error).
  */
 export function resolveLogTransformationInputs(
-    fn: Pick<HogFunctionType, 'inputs' | 'encrypted_inputs'>,
+    fn: Pick<HogFunctionType, 'inputs' | 'encrypted_inputs' | 'id' | 'team_id'>,
     globals: Omit<LogTransformationGlobals, 'inputs'>,
     timeoutMs: number
 ): { inputs: Record<string, unknown>; durationMs: number } {
@@ -354,16 +354,25 @@ export function resolveLogTransformationInputs(
 
     for (const [key, input] of entries) {
         if (input?.bytecode && (input.templating ?? 'hog') === 'hog') {
+            // The server keeps a boolean, number or object input in its own shape instead of compiling it to one
+            // program, so it is not counted as refused input.
+            if (!Array.isArray(input.bytecode)) {
+                throw new Error(`Could not resolve input '${key}': input is not a text template`)
+            }
             const {
                 execResult,
                 error,
                 durationMs: execMs,
-            } = execHogImmediate(input.bytecode, {
-                globals: { ...globals, inputs },
-                timeout: timeoutMs,
-                maxAsyncSteps: 0,
-                memoryLimit: LOG_TRANSFORMATION_MEMORY_LIMIT_BYTES,
-            })
+            } = execHogImmediate(
+                input.bytecode,
+                {
+                    globals: { ...globals, inputs },
+                    timeout: timeoutMs,
+                    maxAsyncSteps: 0,
+                    memoryLimit: LOG_TRANSFORMATION_MEMORY_LIMIT_BYTES,
+                },
+                { source: 'logs_transformation', teamId: fn.team_id, functionId: fn.id }
+            )
             durationMs += execMs
             if (error || execResult?.error || !execResult?.finished) {
                 throw new Error(`Could not resolve input '${key}': ${error ?? execResult?.error}`)
@@ -383,6 +392,8 @@ export interface ExecuteLogTransformationOptions {
     timeoutMs?: number
     /** Values redacted from captured print() output (e.g. secret input values). */
     sensitiveValues?: string[]
+    teamId?: number
+    functionId?: string
 }
 
 /**
@@ -399,19 +410,23 @@ export function executeLogTransformation(
     const timeoutMs = options.timeoutMs ?? DEFAULT_LOG_TRANSFORMATION_TIMEOUT_MS
     const logs: string[] = []
 
-    const { execResult, error, durationMs } = execHogImmediate(bytecode, {
-        globals,
-        timeout: timeoutMs,
-        maxAsyncSteps: 0,
-        memoryLimit: LOG_TRANSFORMATION_MEMORY_LIMIT_BYTES,
-        functions: {
-            print: (...args: unknown[]) => {
-                if (logs.length < MAX_LOG_TRANSFORMATION_PRINT_LOGS) {
-                    logs.push(sanitizeLogMessage(args, options.sensitiveValues))
-                }
+    const { execResult, error, durationMs } = execHogImmediate(
+        bytecode,
+        {
+            globals,
+            timeout: timeoutMs,
+            maxAsyncSteps: 0,
+            memoryLimit: LOG_TRANSFORMATION_MEMORY_LIMIT_BYTES,
+            functions: {
+                print: (...args: unknown[]) => {
+                    if (logs.length < MAX_LOG_TRANSFORMATION_PRINT_LOGS) {
+                        logs.push(sanitizeLogMessage(args, options.sensitiveValues))
+                    }
+                },
             },
         },
-    })
+        { source: 'logs_transformation', teamId: options.teamId, functionId: options.functionId }
+    )
 
     if (error || execResult?.error) {
         return { status: 'failed', durationMs, logs, error: String(error ?? execResult?.error) }

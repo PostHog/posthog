@@ -24,13 +24,15 @@ describe('hog render queue benchmark', () => {
         const nextTurn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
         try {
             let first: Awaited<ReturnType<typeof execHog>> | undefined
-            void execHog(leaf).then((outcome) => (first = outcome))
+            void execHog(leaf, undefined, { source: 'hog_function' }).then((outcome) => (first = outcome))
             for (let turn = 0; jest.getTimerCount() === 0 && turn < 1000; turn++) {
                 await nextTurn()
             }
             const deadline = new AbortController()
             const queuedAt = process.hrtime.bigint()
-            const queued = Array.from({ length: 50_000 }, () => execHog(leaf, undefined, deadline.signal))
+            const queued = Array.from({ length: 50_000 }, () =>
+                execHog(leaf, undefined, { source: 'hog_function' }, deadline.signal)
+            )
             const queueMs = Number(process.hrtime.bigint() - queuedAt) / 1_000_000
             await nextTurn()
 
