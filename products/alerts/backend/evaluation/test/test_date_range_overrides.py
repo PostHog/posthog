@@ -42,6 +42,8 @@ from products.alerts.backend.evaluation.trends import (
     PERCENTAGE_THRESHOLD_ON_ABSOLUTE_VALUE_MESSAGE,
     RELATIVE_CONDITION_ON_NON_TIME_SERIES_MESSAGE,
     TrendsExtractor,
+    TrendsThresholdSettings,
+    threshold_decision,
     threshold_filters_override,
 )
 
@@ -353,7 +355,7 @@ class TestTrendsExtractorIncompletePeriods(TestCase):
             ),
         ]
     )
-    def test_a_check_decides_on_the_result_it_fetched(
+    def test_a_result_handed_over_decides_as_the_check_that_fetched_it(
         self, _name: str, alert: MagicMock, values: list[float], expected: bool | str, query: dict | None = None
     ) -> None:
         query = query or _clipped_trends_query()
@@ -370,7 +372,10 @@ class TestTrendsExtractorIncompletePeriods(TestCase):
             threshold = InsightThreshold.model_validate(alert.threshold.configuration)
             return bool(evaluate_threshold(extracted, condition, threshold).breaches)
 
-        assert _decision(fetched) == expected
+        def handed_over() -> bool:
+            return threshold_decision(TrendsThresholdSettings.of(alert), query, result).breached
+
+        assert _decision(fetched) == _decision(handed_over) == expected
 
     def test_metrics_settings_mismatch_is_a_broken_config(self):
         with self.assertRaisesRegex(AlertExtractionError, INSIGHT_TYPE_CHANGED_MESSAGE):

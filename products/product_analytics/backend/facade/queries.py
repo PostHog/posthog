@@ -39,7 +39,6 @@ _LAZY = {
     "TrendsQueryRunner": "trends.trends_query_runner",
     "calculate_with_series_values": "trends.series_values_serving",
     "compared_series_values": "trends.series_values_serving",
-    "precomputed_series_values": "trends.series_values_rewrite",
     "series_values_shadow_enabled": "trends.series_values_serving",
     "trends_actors_date_window": "trends.trends_actors_date_window",
     "anchored_segment_to_funnels_query": "paths_v2.funnel_converter",
@@ -74,9 +73,6 @@ if TYPE_CHECKING:
         CalendarHeatmapTrendsQueryRunner,
     )
     from products.product_analytics.backend.hogql_queries.trends.display import TrendsDisplay  # noqa: F401
-    from products.product_analytics.backend.hogql_queries.trends.series_values_rewrite import (  # noqa: F401
-        precomputed_series_values,
-    )
     from products.product_analytics.backend.hogql_queries.trends.series_values_serving import (  # noqa: F401
         calculate_with_series_values,
         compared_series_values,

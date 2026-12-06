@@ -2,6 +2,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, Literal
 
@@ -30,6 +31,8 @@ from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.alerts.backend.evaluation.attempt_budget import attempt_outlasts
+from products.alerts.backend.evaluation.contract import AlertExtractionError
+from products.alerts.backend.evaluation.delay import DelayedEvaluationUnavailable
 from products.alerts.backend.evaluation.query_slot import QuerySlotFull
 from products.alerts.backend.models.alert import AlertConfiguration
 from products.alerts.backend.platform_series_values_shadow_detail import (
@@ -38,17 +41,19 @@ from products.alerts.backend.platform_series_values_shadow_detail import (
     SHADOW_READ_MAX_SECONDS,
     SHADOW_REQUEST_MAX_BYTES,
     SeriesValuesShadowRequest,
+    SeriesValuesShadowThreshold,
 )
 from products.alerts_platform.backend.facade.payload import payload_bytes
 from products.product_analytics.backend.facade.contracts import (
     PrecomputedSeriesValues,
+    SeriesValuesAsServed,
     SeriesValuesOutcome,
     SeriesValuesUnavailable,
 )
 from products.product_analytics.backend.facade.queries import (
     TrendsQueryRunner,
     calculate_with_series_values,
-    precomputed_series_values,
+    compared_series_values,
     series_values_shadow_enabled,
 )
 
@@ -74,6 +79,12 @@ class ShadowComparison:
     newest_difference_hours_back: int | None = None
     freshly_built: bool = False
     features: tuple[str, ...] = ()
+    decision_changed: bool | None = None
+    live_breached: bool | None = None
+    decision_unknown: str | None = None
+    as_served_buckets: int | None = None
+    as_served_split_bucket: bool | None = None
+    as_served_settled_hours: float | None = None
 
 
 def effective_trends_runner(
@@ -220,6 +231,18 @@ class ShadowComparisonRequest:
             live_duration_ms=live_duration_ms,
             not_served_reason=self._not_served_reason,
             partly_served=self._partly_served,
+            threshold=self._threshold,
+        )
+
+    @property
+    def _threshold(self) -> SeriesValuesShadowThreshold | None:
+        if self.alert_kind != "threshold" or self.alert.threshold is None:
+            return None
+        return SeriesValuesShadowThreshold(
+            config=self.alert.config or {},
+            condition=self.alert.condition,
+            configuration=self.alert.threshold.configuration,
+            evaluation_delay_intervals=self.alert.evaluation_delay_intervals,
         )
 
 
@@ -272,13 +295,105 @@ def _compare_in(
     try:
         # The build and the read are ClickHouse queries, so they count against the caller's query cap.
         with query_slot():
-            precomputed = precomputed_series_values(runner, wait_timeout_seconds=SHADOW_BUILD_BUDGET_SECONDS)
+            precomputed = compared_series_values(runner, wait_timeout_seconds=SHADOW_BUILD_BUDGET_SECONDS)
     except QuerySlotFull:
         return ShadowComparison(outcome="unavailable", reason="no_query_slot")
     comparison = compare_precomputed_values(precomputed, [{"days": request.live_days, "data": request.live_values}])
     if request.partly_served and comparison.outcome in ("match", "mismatch", "partial"):
         return ShadowComparison(outcome="served", freshly_built=comparison.freshly_built, features=comparison.features)
-    return comparison
+    if comparison.outcome not in ("match", "mismatch", "partial") or not isinstance(
+        precomputed, PrecomputedSeriesValues
+    ):
+        return comparison
+    return _with_decision(team, request, precomputed, comparison)
+
+
+def _with_decision(
+    team: Team, request: SeriesValuesShadowRequest, precomputed: PrecomputedSeriesValues, comparison: ShadowComparison
+) -> ShadowComparison:
+    from products.alerts.backend.evaluation.trends import (  # noqa: PLC0415
+        ThresholdDecision,
+        TrendsThresholdSettings,
+        threshold_decision,
+    )
+
+    as_served = precomputed.as_served
+    if request.threshold is None or as_served is None:
+        return comparison
+    comparison = replace(
+        comparison,
+        as_served_settled_hours=as_served.settled_hours,
+        as_served_buckets=len(as_served.stored_buckets) + (as_served.split_bucket is not None),
+        as_served_split_bucket=as_served.split_bucket is not None,
+    )
+    if not comparison.as_served_buckets:
+        return replace(comparison, decision_unknown="not_served")
+    settings = TrendsThresholdSettings(
+        alert_id=request.alert_id,
+        config=request.threshold.config,
+        condition=request.threshold.condition,
+        threshold=request.threshold.configuration,
+        evaluation_delay_intervals=request.threshold.evaluation_delay_intervals,
+        base_currency=team.base_currency,
+        timezone=team.timezone,
+    )
+
+    def decided(values: tuple[float, ...]) -> ThresholdDecision:
+        return threshold_decision(settings, request.query, _as_result(request.live_days, values))
+
+    try:
+        live = decided(tuple(request.live_values))
+        if live.compared_dates & _split_without_stored_value(request, precomputed.values, as_served):
+            return replace(comparison, live_breached=live.breached, decision_unknown="split_bucket")
+        decision_changed = any(
+            decided(values).breached != live.breached
+            for values in _as_served_candidates(request, precomputed.values, as_served)
+        )
+    except _CANCELLATION:
+        raise
+    except (AlertExtractionError, DelayedEvaluationUnavailable) as err:
+        return replace(comparison, decision_unknown=type(err).__name__)
+    except Exception as err:
+        _capture(err, team.pk, request.alert_id)
+        return replace(comparison, decision_unknown=type(err).__name__)
+    return replace(comparison, decision_changed=decision_changed, live_breached=live.breached)
+
+
+def _split_without_stored_value(
+    request: SeriesValuesShadowRequest, stored: dict[datetime, float], as_served: SeriesValuesAsServed
+) -> set[str]:
+    if as_served.split_bucket is None or as_served.split_bucket in stored:
+        return set()
+    return {day for day in request.live_days if datetime.fromisoformat(day) == as_served.split_bucket}
+
+
+def _as_served_candidates(
+    request: SeriesValuesShadowRequest, stored: dict[datetime, float], as_served: SeriesValuesAsServed
+) -> list[tuple[float, ...]]:
+    buckets = [datetime.fromisoformat(day) for day in request.live_days]
+    split_from_events = tuple(
+        stored.get(bucket, live) if bucket in as_served.stored_buckets else live
+        for bucket, live in zip(buckets, request.live_values)
+    )
+    split_from_stored = tuple(
+        stored.get(bucket, value) if bucket == as_served.split_bucket else value
+        for bucket, value in zip(buckets, split_from_events)
+    )
+    return [
+        values
+        for values in dict.fromkeys((split_from_events, split_from_stored))
+        if values != tuple(request.live_values)
+    ]
+
+
+def _as_result(days: tuple[str, ...], values: tuple[float, ...]) -> InsightResult:
+    return InsightResult(
+        result=[{"label": "", "days": list(days), "data": list(values)}],
+        last_refresh=None,
+        cache_key=None,
+        is_cached=False,
+        timezone=None,
+    )
 
 
 def _timed_out(err: Exception) -> bool:
@@ -401,6 +516,12 @@ def _record(
                 "live_duration_ms": live_duration_ms,
                 "not_served_reason": not_served_reason,
                 "partly_served": partly_served,
+                "decision_changed": comparison.decision_changed,
+                "live_breached": comparison.live_breached,
+                "decision_unknown": comparison.decision_unknown,
+                "as_served_buckets": comparison.as_served_buckets,
+                "as_served_split_bucket": comparison.as_served_split_bucket,
+                "as_served_settled_hours": comparison.as_served_settled_hours,
             },
             groups=groups(team.organization, team),
         )
