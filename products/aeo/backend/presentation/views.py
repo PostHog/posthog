@@ -85,6 +85,7 @@ from products.aeo.backend.facade.api import (
     update_brand,
     update_engine_setting,
     update_prompt,
+    validate_date_range,
 )
 from products.aeo.backend.facade.contracts import (
     AI_VISIBILITY_ACCESS_FLAG,
@@ -2100,6 +2101,9 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         query = request.validated_query_data
         # Only the coverage reads aggregate the whole window, so a plain page keeps the default throttles.
         if query["coverage"] or query["brand"] or query["include_brand_coverage"]:
+            # A range the reads refuse costs nothing, so it is rejected before it spends the project's budget.
+            with date_range_errors():
+                validate_date_range(self.team.timezone, query["date_from"], query["date_to"])
             for throttle in (AEOPromptCoverageBurstRateThrottle(), AEOPromptCoverageSustainedRateThrottle()):
                 if not throttle.allow_request(request, self):
                     raise Throttled(wait=throttle.wait())

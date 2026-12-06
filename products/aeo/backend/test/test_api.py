@@ -748,7 +748,7 @@ class TestAEOPromptAPI(APIBaseTest):
                 self.url,
                 {
                     "coverage": coverage,
-                    "offset": offset,
+                    "offset": str(offset),
                     **({"include_brand_coverage": "true"} if with_brands else {}),
                 },
             )
@@ -777,6 +777,19 @@ class TestAEOPromptAPI(APIBaseTest):
 
         assert statuses[-1] == (status.HTTP_429_TOO_MANY_REQUESTS if throttled else status.HTTP_200_OK)
         assert statuses[:2] == [status.HTTP_200_OK, status.HTTP_200_OK]
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    def test_a_coverage_read_with_a_refused_range_spends_no_budget(self, _rate_limit_enabled: MagicMock) -> None:
+        cache.clear()
+        self.addCleanup(cache.clear)
+        query = {"include_brand_coverage": "true"}
+
+        with patch.object(AEOPromptCoverageBurstRateThrottle, "rate", "1/minute"):
+            refused = [self.client.get(self.url, {**query, "date_from": "-200d"}).status_code for _ in range(2)]
+            allowed = self.client.get(self.url, query).status_code
+
+        assert refused == [status.HTTP_400_BAD_REQUEST, status.HTTP_400_BAD_REQUEST]
+        assert allowed == status.HTTP_200_OK
 
     @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
     def test_coverage_reads_share_one_budget_across_a_project_and_its_child_environment(
@@ -860,6 +873,21 @@ class TestAEOPromptAPI(APIBaseTest):
         assert listed["own?"]["brand_coverage"]["answers"] == 2
         assert listed["competitors only long ago?"]["brand_coverage"] is None
         assert listed["never checked?"]["brand_coverage"] is None
+
+    def test_the_own_brand_mention_names_one_brand_however_many_own_domains(self) -> None:
+        self._record_coverage_set()
+        for index in range(3):
+            create_own_brand(self.team, f"sister{index}.dev")
+
+        shared = next(
+            row
+            for row in self.client.get(self.url, {"limit": "100", "include_brand_coverage": "true"}).json()["results"]
+            if row["prompt"] == "shared?"
+        )
+
+        own = [mention for mention in shared["brand_coverage"]["brands"] if mention["is_own"]]
+        assert len(own) == 1
+        assert own[0]["name"] in {"example", "sister0", "sister1", "sister2"}
 
     @parameterized.expand(
         [
