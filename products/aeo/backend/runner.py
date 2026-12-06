@@ -14,6 +14,7 @@ gateway-key owner's project, not the checked team's, and carries the
 
 from __future__ import annotations
 
+import time
 import uuid
 import hashlib
 import datetime as dt
@@ -37,8 +38,8 @@ from products.aeo.backend import prompt_limit
 from products.aeo.backend.catalog import own_domains
 from products.aeo.backend.check_brands import BrandMatcher, catalog_identities, write_check_brands
 from products.aeo.backend.check_keywords import write_check_keywords
-from products.aeo.backend.engine_settings import engine_schedule
-from products.aeo.backend.engines import AICreditsExhausted, CitationEngine, build_check_fields
+from products.aeo.backend.engine_settings import engine_schedule, list_engine_settings
+from products.aeo.backend.engines import AICreditsExhausted, CitationEngine, RevocableEngine, build_check_fields
 from products.aeo.backend.facade.contracts import CitationRunSummary
 from products.aeo.backend.facts import write_facts
 from products.aeo.backend.models import AEOCitationCheck, AEOPrompt
@@ -133,9 +134,18 @@ def run_citation_checks(
     done = 0
     superseded = 0
     pending: set[Future[PromptCheckResult]] = set(futures)
+    revocable: list[RevocableEngine] = [
+        engine for engine in {*engines, *weekly_engines} if isinstance(engine, RevocableEngine)
+    ]
+    gate_checked_at = time.monotonic()
     try:
         while pending:
-            finished, pending = wait(pending, return_when=FIRST_COMPLETED)
+            finished, pending = wait(
+                pending, timeout=GATE_RECHECK_SECONDS if revocable else None, return_when=FIRST_COMPLETED
+            )
+            if revocable and time.monotonic() - gate_checked_at >= GATE_RECHECK_SECONDS:
+                revoke_closed_engines(team, revocable)
+                gate_checked_at = time.monotonic()
             for future in finished:
                 done += 1
                 try:
@@ -221,6 +231,21 @@ def run_citation_checks(
     if record and rows_written:
         start_brand_sentiment_workflow(canonical_team_id, run_id)
     return summary, checks
+
+
+# How stale the gate an engine checks before each paid call may be. The workers must not touch the database, so the
+# run reads the flag and the settings on its own thread this often and revokes what they no longer allow.
+GATE_RECHECK_SECONDS = 30
+
+
+def revoke_closed_engines(team: Team, engines: list[RevocableEngine]) -> None:
+    """Revoke the engines the project's flag or settings no longer allow, so a run in progress stops paying for them.
+    An engine that can be revoked makes no call once it is."""
+    allowed = {setting.engine for setting in list_engine_settings(team.id) if setting.enabled and setting.available}
+    for engine in engines:
+        if engine.name not in allowed:
+            logger.info("aeo_citation_engine_revoked", team_id=team.id, engine=engine.name)
+            engine.revoke()
 
 
 @frozen
@@ -333,8 +358,8 @@ def _weekly_due(
             prompt_id__in=candidates,
             engine__in=[engine.name for engine in weekly_engines],
             created_at__gte=checked_before,
-            check_failed=False,
         )
+        .filter(_COUNTS_AS_CHECKED)
         .values_list("prompt_id", "engine")
     )
     due = {
@@ -342,6 +367,15 @@ def _weekly_due(
         for prompt_id in candidates
     }
     return {prompt_id: engines for prompt_id, engines in due.items() if engines}
+
+
+# A failed check the engine billed for, such as a DataForSEO result without an answer, still counts as the day's
+# check: a retry would bill again, and every dispatch of the day would retry it. A free failure is retried.
+_COUNTS_AS_CHECKED = Q(check_failed=False) | Q(cost_usd__gt=0)
+
+
+def _counts_as_checked(fields: dict[str, Any]) -> bool:
+    return not fields["check_failed"] or (fields["cost_usd"] or 0) > 0
 
 
 def _drop_queued(pool: ThreadPoolExecutor, pending: set[Future[_T]]) -> set[Future[_T]]:
@@ -376,7 +410,7 @@ def _record_prompt_checks(
     # A prompt every daily engine failed on was not really checked, so leave it first in line for the
     # next run. Weekly answers count only when no daily engine runs, because the next run skips their engines.
     answered = any(
-        not fields["check_failed"] and (fields["engine"] in daily_names or not daily_names)
+        _counts_as_checked(fields) and (fields["engine"] in daily_names or not daily_names)
         for fields in fields_per_engine
     )
     try:
@@ -429,8 +463,8 @@ def _record_prompt_checks(
                         prompt_id=prompt.id,
                         engine__in=weekly_names,
                         created_at__gte=checked_before,
-                        check_failed=False,
                     )
+                    .filter(_COUNTS_AS_CHECKED)
                     .values_list("engine", flat=True)
                 )
                 fields_per_engine = [fields for fields in fields_per_engine if fields["engine"] not in recorded]
