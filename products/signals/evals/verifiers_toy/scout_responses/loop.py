@@ -1,6 +1,7 @@
 """Tool-calling loop on the OpenAI responses API, for models that reason between tool calls."""
 
 import json
+import uuid
 import asyncio
 import argparse
 from contextlib import AsyncExitStack
@@ -85,6 +86,9 @@ async def main() -> None:
         api_key=args.api_key,
         timeout=httpx.Timeout(None, connect=5.0),
         http_client=DefaultAsyncHttpxClient(verify=certifi.where()),
+        # The gateway hashes this header to choose a provider. Without it each request can reach a different
+        # provider, and a provider rejects encrypted reasoning that another provider issued.
+        default_headers={"X-PostHog-Session-Id": str(uuid.uuid4())},
     )
     gate = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=5.0)) if args.tool_interception_url else None
     config = json.loads(args.mcp_config or "{}")
