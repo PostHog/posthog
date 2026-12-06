@@ -1752,11 +1752,16 @@ class CreateReplayVisionScannerTool(ReplayVisionGatesMixin, MaxTool):
         """
         # The same precedence `_scope_for` stores by, so the count matches the arms that get saved.
         if variants:
+            # The caller's own list, so counting it concedes nothing they did not already send.
             watched = len(dict.fromkeys(variants))
-        else:
+        elif is_experiment_accessible(self.user_access_control, self._team.id, experiment_id):
+            # `targetable_experiments` leaves object-level access to its caller, so resolving the
+            # set for a denied id would hand them its arm count through the preview.
             targetable = targetable_experiments(self._team, experiment_ids=[experiment_id])
             experiment = next((e for e in targetable if e.id == experiment_id), None)
             watched = len(experiment.variants) if experiment else 0
+        else:
+            watched = 0
         if watched == 1:
             return "one variant's participants in an experiment"
         if watched > 1:

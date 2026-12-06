@@ -1336,6 +1336,25 @@ class TestCreateReplayVisionScannerTool(BaseTest):
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
+    async def test_the_confirmation_counts_no_arms_for_a_denied_experiment(self):
+        # `targetable_experiments` leaves object-level access to its caller, so resolving the set
+        # here would tell a caller who cannot read the experiment how many arms it has.
+        from products.experiments.backend.facade.testing import hide_experiment_from_access_filter
+
+        experiment = await sync_to_async(create_experiment)(
+            self.team, "denied-preview-flag", self.user, launched=True, variants=["control", "test"]
+        )
+        with patch(f"{_MAX_TOOLS}.scope_api_enabled", return_value=True):
+            tool = await CreateReplayVisionScannerTool.create_tool_class(team=self.team, user=self.user)
+
+        with hide_experiment_from_access_filter(experiment.id):
+            denied = await tool.format_dangerous_operation_preview(name="hidden", experiment_id=experiment.id)
+
+        assert "an experiment's participants" in denied
+        assert "2 variants" not in denied
+
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
     async def test_the_tool_offers_the_retired_type_only_while_the_flag_is_off(self):
         with patch(f"{_MAX_TOOLS}.scope_api_enabled", return_value=False):
             legacy = await CreateReplayVisionScannerTool.create_tool_class(team=self.team, user=self.user)
