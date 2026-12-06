@@ -18,7 +18,9 @@ ui_apps:
     home:
         type: custom
         app_name: PostHog Home
-        description: Full-page PostHog home with live metrics, recent changes and activity, and a dashboard, or ways to set up a project with no events
+        description:
+            Full-page PostHog home with live metrics, recent changes and activity, and a dashboard, or ways to set up a
+            project with no events
         clipboard_write: true
     query-results:
         type: custom
