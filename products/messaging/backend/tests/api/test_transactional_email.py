@@ -2989,6 +2989,9 @@ class TestTransactionalEmail(APIBaseTest):
         other_domain_flow = MessageTemplate.objects.get(id=templates["other_domain"].id).transactional_hog_flow_id
         assert other_domain_flow is not None
         other_domain_version = HogFlow.objects.get(id=other_domain_flow).version
+        MessageTemplate.objects.filter(id=templates["welcome"].id).update(
+            draft_content={"email": {"subject": "Draft", "from": {"email": "hello@example.org"}}}
+        )
         sender = Integration.objects.create(
             team=self.team,
             kind="email",
@@ -3024,6 +3027,9 @@ class TestTransactionalEmail(APIBaseTest):
             "other_domain": (True, None),
         }
         assert HogFlow.objects.get(id=other_domain_flow).version == other_domain_version
+        # A draft saved before the move still publishes, because it moves too.
+        draft = MessageTemplate.objects.get(id=templates["welcome"].id).draft_content
+        assert draft["email"]["from"] == {"email": "hello@example.org", "integrationId": sender.id}
 
     @override_settings(WORKFLOWS_SANDBOX_EMAIL_RUNTIME_ENABLED=True)
     def test_only_a_test_sender_template_keeps_an_address_without_a_sender(self, mock_post, _flag, _capture):

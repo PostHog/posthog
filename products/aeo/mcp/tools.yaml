@@ -111,8 +111,8 @@ tools:
         description: >
             List every answer engine the project can run, in display order: whether this deployment can run it
             (`available`), whether the project runs it (`enabled`) and how often (`frequency`, daily or weekly). The
-            no-search engines (`claude-no-search`, `openai-no-search`) answer from training data alone, so read their
-            mention rate; they never cite.
+            no-search engine (`openai-no-search`) answers from training data alone, so read its mention rate; it never
+            cites.
         feature_flag: web-analytics-content-autopilot
     aeo-engines-update:
         operation: aeo_engines_partial_update
