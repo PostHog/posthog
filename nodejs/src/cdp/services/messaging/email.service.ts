@@ -1254,8 +1254,6 @@ export class EmailService {
             result.messageAssets.push(assetRow)
         }
 
-        // A failure here is final: rescheduleAfterSendError already took SES throttling, and nothing
-        // retries a failed send.
         if (this.emailStatusService && isTransactionalEmailSend(invocation)) {
             this.emailStatusService.queue({
                 teamId: invocation.teamId,
