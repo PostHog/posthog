@@ -248,14 +248,20 @@ export class CdpEventsConsumer<
                 `CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS (${budgetMs}) must be 0 or at least ${MIN_RETRY_BUDGET_MS}: a shorter budget leaves no room for a retry`
             )
         }
-        const limits = {
-            CONSUMER_REBALANCE_TIMEOUT_MS: this.config.CONSUMER_REBALANCE_TIMEOUT_MS,
-            CONSUMER_BACKGROUND_TASK_TIMEOUT_MS: this.config.CONSUMER_BACKGROUND_TASK_TIMEOUT_MS,
-        }
-        for (const [name, limitMs] of Object.entries(limits)) {
+        const timeouts = 'the last attempt and the claim release must finish before a rebalance or the batch timeout'
+        const limits: [string, number, string][] = [
+            ['CONSUMER_REBALANCE_TIMEOUT_MS', this.config.CONSUMER_REBALANCE_TIMEOUT_MS, timeouts],
+            ['CONSUMER_BACKGROUND_TASK_TIMEOUT_MS', this.config.CONSUMER_BACKGROUND_TASK_TIMEOUT_MS, timeouts],
+            [
+                'CYCLOTRON_NODE_JANITOR_CLEANUP_GRACE_MS',
+                this.config.CYCLOTRON_NODE_JANITOR_CLEANUP_GRACE_MS,
+                'a retry after an unknown outcome relies on the committed row still being there to refuse a second insert',
+            ],
+        ]
+        for (const [name, limitMs, reason] of limits) {
             if (budgetMs > limitMs / 2) {
                 throw new Error(
-                    `CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS (${budgetMs}) must be at most half of ${name} (${limitMs}): the last attempt and the claim release must finish before a rebalance or the batch timeout`
+                    `CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS (${budgetMs}) must be at most half of ${name} (${limitMs}): ${reason}`
                 )
             }
         }

@@ -76,4 +76,38 @@ describe('queueRetryingRefusals', () => {
         expect(stored).toEqual(failed ? [] : runs)
         expect(Math.max(...clock.attemptsAt)).toBeLessThan(BUDGET_MS)
     })
+
+    it.each([
+        { name: 'queues a run once when the retry after an unknown outcome succeeds', then: null },
+        { name: 'holds the claims when the retry finds the rows already stored', then: '23505' },
+        { name: 'holds the claims when every attempt answers an unknown outcome', then: '40003' },
+        { name: 'holds the claims when refusals follow an unknown outcome', then: QUEUE_FULL },
+    ])('$name', async ({ then }) => {
+        const clock = fakeClock()
+        const stored: CyclotronJobInvocation[] = []
+
+        const failure = await queueRetryingRefusals(runs, {
+            queue: (chunk) => {
+                const code = clock.attemptsAt.length === 0 ? '40003' : then
+                clock.attemptsAt.push(clock.now())
+                if (code) {
+                    return Promise.reject(Object.assign(new Error(code), { code, severity: 'ERROR' }))
+                }
+                stored.push(...chunk)
+                return Promise.resolve()
+            },
+            chunkSize: 100,
+            parallel: false,
+            budgetMs: BUDGET_MS,
+            fence: new AbortController().signal,
+            consumerEnding: () => false,
+            onFailure: () => {},
+            clock,
+        })
+
+        expect(failure).toEqual(then ? { error: expect.objectContaining({ code: then }), mayBeQueued: runs } : null)
+        expect(stored).toEqual(then ? [] : runs)
+        expect(clock.attemptsAt.length).toBeGreaterThan(1)
+        expect(Math.max(...clock.attemptsAt)).toBeLessThan(BUDGET_MS)
+    })
 })
