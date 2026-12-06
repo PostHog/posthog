@@ -6,7 +6,7 @@ import {
     EffectiveAccessControlEntry,
 } from '~/types'
 
-export type ScopeType = 'default' | 'role' | 'member'
+export type ScopeType = 'default' | 'role' | 'member' | 'service_account'
 
 /** Why a subject falls back to the level they do, as the settings UI phrases it. Derived from the
  * entry's inherited_access provenance by inheritedReasonOf(). */
@@ -23,7 +23,7 @@ export type GroupedAccessControlRuleModalLogicProps = {
     projectId: string
 }
 
-export type AccessControlsTab = 'defaults' | 'roles' | 'members'
+export type AccessControlsTab = 'defaults' | 'roles' | 'members' | 'service_accounts'
 
 export type AccessControlFilters = {
     roleIds: string[]

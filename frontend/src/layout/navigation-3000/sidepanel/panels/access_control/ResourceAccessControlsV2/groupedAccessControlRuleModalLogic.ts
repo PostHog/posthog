@@ -23,7 +23,11 @@ export interface groupedAccessControlRuleModalLogicValues {
     isOrgAdmin: boolean
     isProjectLevelShowingInherited: boolean
     isResourceLevelShowingInherited: (resource: APIScopeObject) => boolean
-    modalTitle: 'Update default access' | 'Update member access' | 'Update role access'
+    modalTitle:
+        | 'Update default access'
+        | 'Update member access'
+        | 'Update role access'
+        | 'Update service account access'
     productsDisabledReason: string | undefined
     projectDisabledReason: string | undefined
     projectInheritedReasonTooltip: string | undefined
@@ -99,7 +103,9 @@ export interface groupedAccessControlRuleModalLogicMeta {
         entry: (entry: AccessControlSettingsEntry) => AccessControlSettingsEntry
         scopeType: (scopeType: ScopeType) => ScopeType
         entryId: (entry: AccessControlSettingsEntry) => string
-        modalTitle: (scopeType: ScopeType) => 'Update default access' | 'Update member access' | 'Update role access'
+        modalTitle: (
+            scopeType: ScopeType
+        ) => 'Update default access' | 'Update member access' | 'Update role access' | 'Update service account access'
         isOrgAdmin: (entry: AccessControlSettingsEntry) => boolean
         productsDisabledReason: (
             loading: boolean,
@@ -219,7 +225,7 @@ export const groupedAccessControlRuleModalLogic = kea<groupedAccessControlRuleMo
 
         modalTitle: [
             (s) => [s.scopeType],
-            (scopeType: import('./types').ScopeType) => {
+            (scopeType: ScopeType) => {
                 switch (scopeType) {
                     case 'default':
                         return 'Update default access'
@@ -227,6 +233,8 @@ export const groupedAccessControlRuleModalLogic = kea<groupedAccessControlRuleMo
                         return 'Update role access'
                     case 'member':
                         return 'Update member access'
+                    case 'service_account':
+                        return 'Update service account access'
                 }
             },
         ],

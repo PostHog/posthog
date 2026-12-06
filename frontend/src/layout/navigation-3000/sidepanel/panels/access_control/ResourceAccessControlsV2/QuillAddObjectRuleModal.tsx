@@ -78,7 +78,7 @@ export function QuillAddObjectRuleModal({
                     <DialogDescription>
                         {scopeType === 'default'
                             ? "Grant or restrict everyone's access to a specific object."
-                            : `Grant or restrict this ${scopeType === 'role' ? 'role' : 'member'}'s access to a specific object.`}
+                            : `Grant or restrict this ${scopeType === 'service_account' ? 'service account' : scopeType}'s access to a specific object.`}
                     </DialogDescription>
                 </DialogHeader>
                 <DialogBody>
