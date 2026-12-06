@@ -87,7 +87,7 @@ function SenderStepContent({ onAddSender }: { onAddSender: () => void }): JSX.El
                 }}
             >
                 This email uses the PostHog test sender until you verify a sending domain. Until then, it only reaches
-                members of your organization.
+                members of your organization with a verified email address.
             </LemonBanner>
         )
     }

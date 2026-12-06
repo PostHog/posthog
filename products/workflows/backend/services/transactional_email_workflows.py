@@ -351,24 +351,31 @@ def create_transactional_email_workflow(
 
 @with_team_scope()
 def update_transactional_email_workflow(
-    *, team_id: int, user_id: Optional[int], hog_flow_id: UUID, content: TransactionalEmailContent
+    *,
+    team_id: int,
+    user_id: Optional[int],
+    hog_flow_id: UUID,
+    content: TransactionalEmailContent,
+    sender_only: bool = False,
 ) -> int | None:
     """Write the content as a new version. Return the sender it sends from, or None for the PostHog test sender.
-    An email on the test sender moves to a verified sender for its address once one exists."""
+    An email on the test sender moves to a verified sender for its address once one exists. With `sender_only`, that
+    move replaces only the email step and keeps the rest of the workflow, such as steps someone added to it."""
     with transaction.atomic():
         # The lock keeps the status read here current, so update_workflow can't find it changed.
         flow = (
             HogFlow.objects.select_for_update()
-            .only("status", "actions")
+            .only("status", "actions", "edges")
             .filter(team_id=team_id, pk=hog_flow_id)
             .first()
         )
         if flow is None:
             raise WorkflowNotFound()
         from_integration_id: int | None
+        was_on_test_sender = _on_test_sender(flow)
         if content.from_integration_id:
             from_integration_id = resolve_transactional_email_sender(team_id, content.from_integration_id)
-        elif _on_test_sender(flow):
+        elif was_on_test_sender:
             from_integration_id = _sender_for_address(team_id, content.from_email)
             if from_integration_id is None:
                 team = Team.objects.get(id=team_id)
@@ -379,11 +386,14 @@ def update_transactional_email_workflow(
                 provision_sandbox_sender(team, User.objects.filter(id=user_id).first() if user_id else None)
         else:
             from_integration_id = _current_sender(flow) or resolve_transactional_email_sender(team_id, None)
+        fields = _content_fields(content, from_integration_id)
+        if sender_only and was_on_test_sender and from_integration_id is not None:
+            fields = _with_only_the_email_step_replaced(flow, fields)
         update_workflow(
             team_id=team_id,
             user_id=user_id,
             hog_flow_id=hog_flow_id,
-            validated_data=_content_fields(content, from_integration_id),
+            validated_data=fields,
             route_to_draft=False,
             base_updated_at=None,
             base_live_updated_at=None,
@@ -392,6 +402,20 @@ def update_transactional_email_workflow(
             keeps_live_sensitivity=False,
         )
     return from_integration_id
+
+
+def _with_only_the_email_step_replaced(flow: HogFlow, fields: dict) -> dict:
+    new_step = _email_step(fields["actions"])
+    if new_step is None or _email_step(flow.actions) is None:
+        return fields
+    actions = [new_step if action.get("id") == TRANSACTIONAL_EMAIL_ACTION_ID else action for action in flow.actions]
+    trigger = next((action for action in actions if action.get("type") == "trigger"), None)
+    return {
+        **fields,
+        "actions": actions,
+        "edges": flow.edges,
+        **({"trigger": trigger["config"]} if trigger else {}),
+    }
 
 
 @with_team_scope()

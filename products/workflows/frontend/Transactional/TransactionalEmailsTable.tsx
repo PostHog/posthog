@@ -180,7 +180,7 @@ export function TransactionalEmailsTable(): JSX.Element {
                                                 </LemonTag>
                                             )}
                                             {row.template.sends_from_test_sender && (
-                                                <Tooltip title="Emails only reach members of your organization until you verify a sending domain.">
+                                                <Tooltip title="Emails only reach members of your organization with a verified email address until you verify a sending domain.">
                                                     <LemonTag
                                                         type="caution"
                                                         size="small"

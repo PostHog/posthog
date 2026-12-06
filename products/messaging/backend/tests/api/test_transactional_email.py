@@ -57,7 +57,12 @@ from products.messaging.backend.presentation.views import message_templates
 from products.messaging.backend.presentation.views.message_templates import CODE_SEND_FIELDS, EMAIL_SCHEDULED_SENDS_FLAG
 from products.messaging.backend.services import transactional_email
 from products.messaging.backend.services.code_email_source import SOURCE_DETECTION_FLAG
-from products.messaging.backend.services.transactional_email import TransactionalEmailStage, make_transactional
+from products.messaging.backend.services.transactional_email import (
+    TestSenderMovesFailed,
+    TransactionalEmailStage,
+    make_transactional,
+    move_test_sender_emails,
+)
 from products.messaging.backend.tasks.tasks import detect_code_email_source_task
 from products.messaging.backend.tests.fake_cdp_api import FakeAnalytics, FakeCdpApi
 from products.workflows.backend.facade.api import set_default_email_sender_if_unset
@@ -2990,6 +2995,18 @@ class TestTransactionalEmail(APIBaseTest):
         other_domain_flow = MessageTemplate.objects.get(id=templates["other_domain"].id).transactional_hog_flow_id
         assert other_domain_flow is not None
         other_domain_version = HogFlow.objects.get(id=other_domain_flow).version
+        welcome_flow = HogFlow.objects.get(
+            id=MessageTemplate.objects.get(id=templates["welcome"].id).transactional_hog_flow_id
+        )
+        guard = {"id": "guard", "name": "Wait", "description": "", "type": "delay", "config": {"delay_duration": "1m"}}
+        guarded_edges = [
+            {"from": "trigger_node", "to": "guard", "type": "continue"},
+            {"from": "guard", "to": "transactional_email", "type": "continue"},
+            {"from": "transactional_email", "to": "exit_node", "type": "continue"},
+        ]
+        HogFlow.objects.filter(id=welcome_flow.id).update(
+            actions=[welcome_flow.actions[0], guard, *welcome_flow.actions[1:]], edges=guarded_edges
+        )
         MessageTemplate.objects.filter(id=templates["welcome"].id).update(
             draft_content={"email": {"subject": "Draft", "from": {"email": "hello@example.org"}}}
         )
@@ -3037,6 +3054,14 @@ class TestTransactionalEmail(APIBaseTest):
             "other_domain": (True, None),
         }
         assert HogFlow.objects.get(id=other_domain_flow).version == other_domain_version
+        welcome_after = HogFlow.objects.get(id=welcome_flow.id)
+        assert [action["id"] for action in welcome_after.actions] == [
+            "trigger_node",
+            "guard",
+            "transactional_email",
+            "exit_node",
+        ]
+        assert welcome_after.edges == guarded_edges
         # A draft saved before the move still publishes, because it moves too.
         draft = MessageTemplate.objects.get(id=templates["welcome"].id).draft_content
         assert draft is not None
@@ -3045,6 +3070,35 @@ class TestTransactionalEmail(APIBaseTest):
         other_draft = MessageTemplate.objects.get(id=templates["billing"].id).draft_content
         assert other_draft is not None
         assert other_draft["email"]["from"] == {"email": "billing@example.net"}
+
+    @override_settings(WORKFLOWS_SANDBOX_EMAIL_RUNTIME_ENABLED=True)
+    def test_a_move_that_fails_is_reported_so_the_task_retries_it(self, mock_post, _flag, _capture):
+        self._without_a_verified_sender(unverified_sender=False)
+        template = self._test_sender_template({"email": "hello@example.org"})
+        made = self.client.post(
+            f"/api/projects/{self.team.id}/messaging_templates/{template.id}/make_transactional/", {}, format="json"
+        )
+        assert made.json()["sends_from_test_sender"] is True, made.json()
+        Integration.objects.create(
+            team=self.team,
+            kind="email",
+            integration_id="hello@example.org",
+            config={"email": "hello@example.org", "domain": "example.org", "provider": "maildev", "verified": True},
+        )
+
+        with patch(
+            "products.messaging.backend.services.transactional_email.update_transactional_email_workflow",
+            side_effect=OperationalError("connection reset"),
+        ):
+            with pytest.raises(TestSenderMovesFailed):
+                move_test_sender_emails(self.team.id, "example.org")
+        assert self._shown(template)["sends_from_test_sender"] is True
+
+        assert move_test_sender_emails(self.team.id, "example.org") == 1
+        assert self._shown(template)["sends_from_test_sender"] is False
+
+    def _shown(self, template: MessageTemplate) -> dict[str, Any]:
+        return self.client.get(f"/api/projects/{self.team.id}/messaging_templates/{template.id}/").json()
 
     @override_settings(WORKFLOWS_SANDBOX_EMAIL_RUNTIME_ENABLED=True)
     def test_only_a_test_sender_template_keeps_an_address_without_a_sender(self, mock_post, _flag, _capture):

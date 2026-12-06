@@ -316,8 +316,9 @@ PIPELINE_REFUSALS: dict[str, tuple[type[TransactionalEmailError], str]] = {
     ),
     "sandbox_recipient_not_member": (
         SandboxRecipientNotMember,
-        "The PostHog test sender only sends to members of your organization until this project verifies a sending "
-        "domain, so this email wasn't sent. Verify a sending domain at {setup_url} to send to anyone.",
+        "The PostHog test sender only sends to members of your organization with a verified email address until this "
+        "project verifies a sending domain, so this email wasn't sent. Verify a sending domain at {setup_url} to send "
+        "to anyone.",
     ),
     "sandbox_fields_unsupported": (SandboxFieldsUnsupported, SANDBOX_FIELDS_UNSUPPORTED),
     "sandbox_sender_unavailable": (
@@ -353,13 +354,13 @@ BATCH_INVALID_RECIPIENT = (
 SANDBOX_SENDER_KIND = "email_sandbox"
 SANDBOX_SENDER_WARNING = (
     "This email goes out from the PostHog test sender, because this project has no verified sending domain. The "
-    "PostHog test sender only sends to members of your organization. Verify a sending domain to send to anyone from "
-    "your own address."
+    "PostHog test sender only sends to members of your organization with a verified email address. Verify a sending "
+    "domain to send to anyone from your own address."
 )
 BATCH_SANDBOX_SENDER_WARNING = (
     "PostHog accepted these emails to send from the PostHog test sender, because this project has no verified "
-    "sending domain. The PostHog test sender only sends to members of your organization. Verify a sending domain to "
-    "send to anyone from your own address."
+    "sending domain. The PostHog test sender only sends to members of your organization with a verified email address. "
+    "Verify a sending domain to send to anyone from your own address."
 )
 
 FILES_REFUSALS: dict[str, tuple[str, str, str]] = {
@@ -629,9 +630,12 @@ def check_transactional_update(template_id: UUID, team_id: int, fields: dict[str
     )
 
 
-def sync_transactional_workflow(team_id: int, template_id: UUID, *, user_id: int | None) -> int | None:
+def sync_transactional_workflow(
+    team_id: int, template_id: UUID, *, user_id: int | None, sender_only: bool = False
+) -> int | None:
     """Write the template's current content as a new version of its workflow, if it has one. Return the verified
-    sender an email workflow sends from, or None when it has none, such as on the PostHog test sender."""
+    sender an email workflow sends from, or None when it has none, such as on the PostHog test sender. With
+    `sender_only`, an email that moves off the test sender keeps the rest of its workflow as it is."""
     template = MessageTemplate.objects.get(team_id=team_id, id=template_id)
     if not template.transactional_hog_flow_id or template.deleted:
         return None
@@ -651,6 +655,7 @@ def sync_transactional_workflow(team_id: int, template_id: UUID, *, user_id: int
             user_id=user_id,
             hog_flow_id=hog_flow_id,
             content=_content(template),
+            sender_only=sender_only,
         )
         _keep_template_sender(template, sender_id)
         return sender_id
@@ -712,19 +717,28 @@ def _sender_id_for(team_id: int, address: str) -> int | None:
         return None
 
 
-def move_test_sender_emails(team_id: int) -> int:
+class TestSenderMovesFailed(Exception):
+    """Some emails that could move off the PostHog test sender didn't. A retry moves the ones still on it."""
+
+
+def move_test_sender_emails(team_id: int, domain: str | None = None) -> int:
     """Move each transactional email on the PostHog test sender to a verified sender for its address, where one
-    exists. Return how many moved."""
+    exists. With `domain`, only emails whose address is on that domain are checked. Return how many moved, and raise
+    TestSenderMovesFailed after trying them all when any couldn't move."""
     flow_ids = transactional_workflows_on_test_sender(team_id=team_id)
     if not flow_ids:
         return 0
     templates = MessageTemplate.objects.filter(
         team_id=team_id, deleted=False, transactional_hog_flow_id__in=flow_ids
-    ).values_list("id", "content")
+    ).values_list("id", "content__email__from")
     moved = 0
+    failed = 0
     with defer_hog_flow_reloads():
-        for template_id, content in templates:
-            address = _template_sender((content or {}).get("email") or {}).get("email") or ""
+        for template_id, sender in templates:
+            address = (sender.get("email") if isinstance(sender, dict) else None) or ""
+            # An email with no address sends from the project's default sender, which any verification can set.
+            if domain and address and (email_domain(address) or "").lower() != domain.lower():
+                continue
             # Only an email that can move is saved, so a verification doesn't write a version for every other one.
             if _sender_id_for(team_id, address) is None:
                 continue
@@ -732,9 +746,10 @@ def move_test_sender_emails(team_id: int) -> int:
                 with transaction.atomic():
                     # The lock orders the move with a save of the same template, so neither writes over the other.
                     lock_transactional_workflow_id(team_id, template_id)
-                    if sync_transactional_workflow(team_id, template_id, user_id=None) is not None:
+                    if sync_transactional_workflow(team_id, template_id, user_id=None, sender_only=True) is not None:
                         moved += 1
             except Exception as e:
+                failed += 1
                 logger.warning(
                     "transactional_email_test_sender_move_failed",
                     team_id=team_id,
@@ -743,6 +758,8 @@ def move_test_sender_emails(team_id: int) -> int:
                 )
     if moved:
         logger.info("transactional_emails_moved_off_test_sender", team_id=team_id, moved=moved)
+    if failed:
+        raise TestSenderMovesFailed()
     return moved
 
 

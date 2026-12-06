@@ -71,9 +71,9 @@ export function SendStep(): JSX.Element {
             <>
                 {sendsFromTestSender ? (
                     <LemonBanner type="warning" className="w-full max-w-200">
-                        This email sends from the PostHog test sender. It only reaches members of your organization
-                        until you verify a sending domain. Then it moves to that domain, and your code keeps the same
-                        API call.
+                        This email sends from the PostHog test sender. It only reaches members of your organization with
+                        a verified email address until you verify a sending domain. Then it moves to that domain, and
+                        your code keeps the same API call.
                     </LemonBanner>
                 ) : null}
                 <TransactionalEmailApiExample templateId="TEMPLATE_ID" variables={variables} />
