@@ -12,6 +12,7 @@ condition set that reads one of those is settled by a second query against the t
 one found, which is a sort-key lookup rather than a scan.
 """
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -23,6 +24,7 @@ from posthog.hogql.query import execute_hogql_query
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.clickhouse.workload import Workload
 from posthog.dataclasses import frozen
+from posthog.exceptions import ClickHouseQueryTimeOut
 from posthog.hogql_queries.ai.ai_table_resolver import AIEventsExpiredError, AIEventsNotFoundError, query_ai_events
 from posthog.hogql_queries.ai.utils import HEAVY_PROPERTY_NAMES
 from posthog.models.team import Team
@@ -55,6 +57,7 @@ MAX_CANDIDATE_ID_BYTES = 256
 CANDIDATE_QUERY_TYPE = "EvaluationBackfillCandidates"
 COUNT_QUERY_TYPE = "EvaluationBackfillCount"
 HEAVY_MATCH_QUERY_TYPE = "EvaluationBackfillHeavyConditions"
+UNIT_ID_COVERAGE_QUERY_TYPE = "EvaluationBackfillUnitIdCoverage"
 
 _TARGET_TYPES: dict[str, str] = {
     EvaluationTarget.GENERATION.value: "generation_uuid",
@@ -79,6 +82,19 @@ WHERE event = '$ai_generation'
   AND {condition_filter}
   AND {not_already_evaluated}
 GROUP BY unit_id
+"""
+
+# Asks only whether the unit id exists, so it carries no condition filter and no dedupe: a window
+# whose generations all lack the id must read differently from one whose generations merely miss
+# the conditions. The `with_unit_id` predicate mirrors the unit id filter of `_UNITS_SQL`; change both together.
+_UNIT_ID_COVERAGE_SQL = """
+SELECT
+    count() AS total,
+    countIf(isNotNull({unit_key}) AND {unit_key} != '' AND length({unit_key}) <= {max_id_bytes}) AS with_unit_id
+FROM events
+WHERE event = '$ai_generation'
+  AND timestamp >= {window_start}
+  AND timestamp < {window_end}
 """
 
 # Settles the condition sets that read a heavy property, over the traces the units query already
@@ -415,10 +431,13 @@ class BackfillScope:
     `to_evaluate` is what the run would grade, so the toggle decides which side of the split it
     takes. `already_judged` is reported either way: a zero estimate means nothing is left, and
     without that second number the surface cannot tell that apart from an empty range.
+    `unit_ids_missing` says the window holds generations but none carries the unit id, so a zero
+    here is a gap in the data rather than a range or a filter that matches nothing.
     """
 
     to_evaluate: int
     already_judged: int
+    unit_ids_missing: bool = False
 
 
 def _scope_from_counts(rows: list[tuple[Any, ...]], rerun_existing: bool) -> BackfillScope:
@@ -427,7 +446,48 @@ def _scope_from_counts(rows: list[tuple[Any, ...]], rerun_existing: bool) -> Bac
     return BackfillScope(to_evaluate=total if rerun_existing else total - judged, already_judged=judged)
 
 
-def count_backfill_candidates(
+def _scope_with_unit_ids_missing(
+    scope: BackfillScope,
+    *,
+    team: Team,
+    target: str,
+    window_start: datetime,
+    window_end: datetime,
+    max_execution_time: int,
+) -> BackfillScope:
+    """Flag an empty session scope whose window holds generations but none with `$ai_session_id`.
+
+    The check runs only when `to_evaluate` and `already_judged` are both zero, so a window that had
+    something to count never pays for the extra read. It ignores conditions on purpose: when no
+    generation carries the session id, no condition can make a session match. Other targets return
+    unchanged: producers often leave out `$ai_session_id`, and this check covers only that gap.
+
+    The flag only improves an error message. A timeout therefore returns the scope unchanged instead
+    of failing the count.
+    """
+    if target != EvaluationTarget.SESSION.value or scope.to_evaluate or scope.already_judged:
+        return scope
+    query = parse_select(
+        _UNIT_ID_COVERAGE_SQL,
+        placeholders={
+            "unit_key": _unit_key(target),
+            "max_id_bytes": ast.Constant(value=MAX_CANDIDATE_ID_BYTES),
+            "window_start": ast.Constant(value=window_start),
+            "window_end": ast.Constant(value=window_end),
+        },
+    )
+    assert isinstance(query, ast.SelectQuery)
+    try:
+        rows = _run(query, team=team, query_type=UNIT_ID_COVERAGE_QUERY_TYPE, max_execution_time=max_execution_time)
+    except ClickHouseQueryTimeOut:
+        return scope
+    total, with_unit_id = (int(rows[0][0]), int(rows[0][1])) if rows else (0, 0)
+    if total == 0 or with_unit_id > 0:
+        return scope
+    return replace(scope, unit_ids_missing=True)
+
+
+def _count_units(
     *,
     team: Team,
     evaluation_id: str,
@@ -495,6 +555,47 @@ def count_backfill_candidates(
         max_execution_time=max_execution_time,
     )
     return _scope_from_counts(rows, rerun_existing)
+
+
+def count_backfill_candidates(
+    *,
+    team: Team,
+    evaluation_id: str,
+    target: str,
+    settle_horizon: timedelta,
+    conditions: list[dict[str, Any]],
+    window_start: datetime,
+    window_end: datetime,
+    rerun_existing: bool,
+    max_execution_time: int = MAX_EXECUTION_TIME_SECONDS,
+    report_unit_ids_missing: bool = False,
+) -> BackfillScope:
+    """What a window holds, plus a session window with no session ids told apart from an empty one.
+
+    The second part costs one more read on an empty session scope, so only a caller that shows the
+    answer to a person asks for it.
+    """
+    scope = _count_units(
+        team=team,
+        evaluation_id=evaluation_id,
+        target=target,
+        settle_horizon=settle_horizon,
+        conditions=conditions,
+        window_start=window_start,
+        window_end=window_end,
+        rerun_existing=rerun_existing,
+        max_execution_time=max_execution_time,
+    )
+    if not report_unit_ids_missing:
+        return scope
+    return _scope_with_unit_ids_missing(
+        scope,
+        team=team,
+        target=target,
+        window_start=window_start,
+        window_end=window_end,
+        max_execution_time=max_execution_time,
+    )
 
 
 def fetch_backfill_candidates(
