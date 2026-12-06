@@ -16,11 +16,11 @@ import { join } from 'node:path'
 
 import type { CatalogSkill, SkillReadResult, SkillsLibrary, SkillsResult } from '@posthog/mcp/src/cli/library-types'
 
-import { EXIT_NEEDS_PERSON, EXIT_SUCCESS, EXIT_USAGE } from '@/core/errors'
+import { EXIT_CANCELLED, EXIT_FAILURE, EXIT_NEEDS_PERSON, EXIT_SUCCESS, EXIT_USAGE } from '@/core/errors'
 import { escapeControls } from '@/core/output'
 import { processRuntime } from '@/core/runtime'
 import { LOGIN_SCOPES } from '@/posthog/device-auth'
-import { AGENTS_FILE, writeBlock } from '@/setup/agents-md'
+import { AGENTS_FILE, earlyBlock, writeBlock } from '@/setup/agents-md'
 import { FIXTURE_CATALOG } from '@/setup/sources/fixture-catalog'
 import { STEP_IDS } from '@/setup/state'
 import { fakeRuntime, readJson, runHog, type HogRun } from '@/testing'
@@ -96,7 +96,14 @@ function fakeSkills(catalog: CatalogSkill[] = CATALOG): SkillsLibrary {
 interface World {
     run(
         argv: string[],
-        extra?: { cwd?: string; telemetry?: boolean; person?: string[]; env?: Record<string, string> }
+        extra?: {
+            cwd?: string
+            telemetry?: boolean
+            person?: string[]
+            env?: Record<string, string>
+            commandExitCode?: number
+            commandError?: Error
+        }
     ): Promise<HogRun>
     files: Record<string, string>
     // When PostHog received each event, as epoch milliseconds.
@@ -246,6 +253,8 @@ function world(files: Record<string, string> = {}, cwd = '/work'): World {
                 respond,
                 skills: () => fakeSkills(state.catalog),
                 telemetryToken: extra.telemetry ? 'phc_telemetry' : undefined,
+                commandExitCode: extra.commandExitCode,
+                commandError: extra.commandError,
             })
             state.files = result.files
             keychain = result.keychain
@@ -547,8 +556,86 @@ describe('hog setup', () => {
     test('a person sees how to answer at the terminal, not the instructions for an agent', async () => {
         const result = await world().run(['setup', 'status'], { person: [] })
 
-        expect(result.stdout).toContain('Next: Run hog setup to say what you want to use PostHog for.')
+        expect(result.stdout).toContain('Next: Run hog setup to set up PostHog.')
         expect(result.stdout).not.toContain("Don't ask the user")
+        expect(result.commands).toEqual([])
+    })
+
+    const POSTHOG_JSON = { '/work/posthog.json': JSON.stringify({ host: EU, projectId: 42 }) }
+
+    test.each<[string, Record<string, string>, Record<string, string>, string[]]>([
+        ['in a new app', {}, {}, []],
+        ['with the project posthog.json names', POSTHOG_JSON, {}, ['--project-id', '42']],
+        ['with the project HOG_PROJECT_ID names', POSTHOG_JSON, { HOG_PROJECT_ID: '7' }, ['--project-id', '7']],
+    ])('a person who runs hog setup gets the Wizard for this folder, %s', async (_name, files, env, project) => {
+        const result = await world(files).run(['setup'], { person: [], env })
+
+        expect(result.exitCode).toBe(EXIT_SUCCESS)
+        expect(result.commands).toEqual([['npx', '-y', '@posthog/wizard@latest', ...project]])
+        expect(result.commandEnvs).toEqual([{ POSTHOG_WIZARD_INSTALL_DIR: '/work' }])
+        expect(result.requests).toEqual([])
+    })
+
+    test.each<[string, { commandExitCode?: number; commandError?: Error }, number, string]>([
+        ['the Wizard fails', { commandExitCode: 2 }, EXIT_FAILURE, 'The Wizard exited with code 2.'],
+        ['they cancel in the Wizard', { commandExitCode: 130 }, EXIT_CANCELLED, 'Cancelled.'],
+        ['npx does not start', { commandError: new Error('spawn refused') }, EXIT_FAILURE, 'the Wizard: spawn refused'],
+    ])('a person is told why the Wizard did not finish when %s', async (_name, outcome, exitCode, message) => {
+        const result = await world().run(['setup'], { person: [], telemetry: true, ...outcome })
+
+        expect(result.exitCode).toBe(exitCode)
+        expect(result.stderr).toContain(message)
+        expect(telemetryEvents(result).map((event) => event.properties.setup_action)).toContain('wizard')
+    })
+
+    const NEW_APP_ANSWERS = ['Track signups', 'product-analytics', 'us']
+    const SELF_HOSTED = 'https://ph.example.com'
+
+    test.each<[string, Record<string, string>, { argv?: string[]; env?: Record<string, string>; answers?: string[] }]>([
+        ['in a folder that is already set up', setUpFolder(), {}],
+        ['where a teammate left the setup unfinished', setUpFolder({ section: earlyBlock() }), {}],
+        ['when --host names the PostHog', {}, { argv: ['setup', '--host', EU], answers: NEW_APP_ANSWERS.slice(0, 2) }],
+        [
+            'when posthog.json names a self-hosted PostHog',
+            { '/work/posthog.json': JSON.stringify({ host: SELF_HOSTED }) },
+            { answers: NEW_APP_ANSWERS },
+        ],
+        [
+            'when the latest login was to a self-hosted PostHog',
+            {
+                '/home/test/.config/hog/settings.json': JSON.stringify({
+                    logins: {
+                        [SELF_HOSTED]: {
+                            '7': {
+                                store: 'keychain',
+                                type: 'personal_api_key',
+                                projectId: '7',
+                                host: SELF_HOSTED,
+                                loggedInAt: 1,
+                            },
+                        },
+                    },
+                }),
+            },
+            { answers: NEW_APP_ANSWERS.slice(0, 2) },
+        ],
+        ['with telemetry off', {}, { env: { HOG_NO_TELEMETRY: '1' }, answers: NEW_APP_ANSWERS }],
+        ['with --raw', {}, { argv: ['setup', '--raw'], answers: NEW_APP_ANSWERS }],
+    ])('a person gets no Wizard %s', async (_name, files, { argv = ['setup'], env, answers = [] }) => {
+        const result = await world(files).run(argv, { person: answers, env })
+
+        expect(result.commands).toEqual([])
+    })
+
+    test('a person who runs hog setup goes on with the setup an agent started', async () => {
+        const machine = world()
+        machine.login = 'pending'
+        await machine.run(['setup', ...ANSWERS])
+        machine.login = 'approved'
+
+        const result = await machine.run(['setup'], { person: [] })
+
+        expect(result.commands).toEqual([])
     })
 
     test('a person answers at the terminal, and options they pass are not asked again', async () => {

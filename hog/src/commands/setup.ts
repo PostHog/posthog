@@ -49,6 +49,8 @@ const OPTIONS = {
 
 const AGENT_LEADING_KEYS = ['step', 'status', 'code', 'next', 'done'] as const
 
+type CommandResult = SetupResult | { step: 'wizard' }
+
 function agentResult(result: SetupResult): unknown {
     const { skills } = result.context
     return skills ? { ...result, context: { ...result.context, skills: skills.map((skill) => skill.id) } } : result
@@ -131,7 +133,7 @@ function nextLines(out: Output, next: NextAction): [string, ...string[]] {
 function nextBlock(out: Output, result: SetupResult): string[] {
     const [first, ...rest] =
         result.step === 'purpose'
-            ? [`Run ${out.style('hog setup', 'bold')} to say what you want to use PostHog for.`]
+            ? [`Run ${out.style('hog setup', 'bold')} to set up PostHog.`]
             : nextLines(out, result.next)
     return [`${out.style('Next:', 'bold')} ${first}`, ...rest]
 }
@@ -192,6 +194,7 @@ export default defineCommand({
     scopes: ['project:read', 'query:read'],
     notes: [
         '`hog setup` guides you through setting up PostHog step by step. It does the current step and keeps going until a step needs you or your agent. Its output names that step and what to do before you run it again.',
+        'At a terminal, `hog setup` with no options in a folder with no setup yet runs the Wizard (`npx @posthog/wizard`), which needs Node.js 22.22 or later. hog runs its own steps for a self-hosted PostHog, with `--host` or `HOG_HOST`, and with telemetry off.',
         '`hog setup status` shows the current step and changes nothing.',
         "In a folder that is already set up, `--products` adds those products: hog logs in to the project in posthog.json if it needs to, turns them on, and gives their skills. It doesn't install PostHog again.",
         'The setup belongs to the folder of the closest posthog.json, or to this folder when there is none, so each app in a monorepo has its own.',
@@ -206,7 +209,7 @@ export default defineCommand({
         'hog setup status',
     ],
 
-    async run({ args, options, ctx }): Promise<SetupResult> {
+    async run({ args, options, ctx }): Promise<CommandResult> {
         if (args.action !== undefined && args.action !== 'status') {
             throw new HogError(
                 'invalid_setup_command',
@@ -234,27 +237,40 @@ export default defineCommand({
             ctx.globals.skipSslVerification === true
         )
 
+        const prompts = next && !given && !ctx.globals.raw ? ctx.prompts : undefined
+        if (prompts) {
+            const { handToWizard } = await import('@/setup/wizard')
+            if (await handToWizard(ctx, prompts)) {
+                return { step: 'wizard' }
+            }
+        }
+
         const { runSetup } = await import('@/setup/run')
         return { ...(await runSetup(ctx, { next, ...options })), hog }
     },
 
     human({ args, result, out }) {
-        printSetup(out, result, args.action !== 'status')
+        if (result.step !== 'wizard') {
+            printSetup(out, result, args.action !== 'status')
+        }
     },
 
     agent({ result, out }) {
-        out.json(agentResult(result), { first: AGENT_LEADING_KEYS })
+        out.json(result.step === 'wizard' ? result : agentResult(result), { first: AGENT_LEADING_KEYS })
     },
 
-    logo: (result) => result.status === 'connected' && result.context.loggedIn,
+    logo: (result) => result.step !== 'wizard' && result.status === 'connected' && result.context.loggedIn,
 
     // The agent does `run` and `read` itself, so only an approval waits on the person.
-    exitCode: (result) => (result.next.kind === 'wait' ? EXIT_NEEDS_PERSON : EXIT_SUCCESS),
+    exitCode: (result) => (result.step !== 'wizard' && result.next.kind === 'wait' ? EXIT_NEEDS_PERSON : EXIT_SUCCESS),
 
-    telemetry: ({ args, result }) => ({
-        setup_action: args.action ?? 'run',
-        setup_step: result.step,
-        setup_status: result.status,
-        setup_code: result.code,
-    }),
+    telemetry: ({ args, result }) =>
+        result.step === 'wizard'
+            ? {}
+            : {
+                  setup_action: args.action ?? 'run',
+                  setup_step: result.step,
+                  setup_status: result.status,
+                  setup_code: result.code,
+              },
 })

@@ -38,7 +38,7 @@ export interface Prompts {
     spinner(message: string, style?: SpinnerStyle): Promise<Spinner>
 }
 
-const cancelled = (): HogError => new HogError('cancelled', 'Cancelled.', undefined, EXIT_CANCELLED)
+export const cancelled = (): HogError => new HogError('cancelled', 'Cancelled.', undefined, EXIT_CANCELLED)
 
 function answer<Value>(value: Value): Exclude<Value, symbol> {
     if (clack.isCancel(value)) {

@@ -221,7 +221,11 @@ The exit code says what happened, so a script or an agent can branch without rea
 `hog setup` does the current step, keeps going through every step that needs nobody, and stops at the first one that needs the person or the agent.
 `hog setup status` shows where the setup of this folder is, and changes nothing.
 The setup is built for a coding agent: it works out what the project uses PostHog for, and runs `hog setup` itself after each step.
-A person at a terminal gets prompts for any answer the options leave out.
+A person at a terminal who runs `hog setup` with no options in a new app gets the Wizard instead.
+hog runs it as `npx @posthog/wizard@latest` on the setup's folder, with the project `posthog.json` or `HOG_PROJECT_ID` names, and the setup agent needs Node.js 22.22 or later.
+hog doesn't record that the agent ran, so `hog setup status` still shows hog's steps as unfinished.
+hog keeps its own steps once the folder has a setup, for a self-hosted PostHog, with `--host` or `HOG_HOST`, and with [telemetry](#telemetry) off, because the Wizard sends its own usage data.
+In those steps and with options, a person gets prompts for any answer the options leave out.
 Agents get JSON: `{ step, status, code, next: { kind, command, read, instructions }, done, context }`, where `next.kind` is `run`, `read`, `wait` or `done`. The outcome comes before `context`, so an agent that sees only the start of the output still knows where setup stands. `context.skills` lists skill names only, as `hog skills list` does, and `hog skills search` describes them.
 [src/setup/README.md](src/setup/README.md) draws the steps for a person alone and for a person with an agent.
 Setup runs only on the latest hog: it stops with `hog_outdated` and the update command when a newer release exists. See [Updates](#updates).
