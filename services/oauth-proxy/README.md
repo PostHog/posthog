@@ -21,9 +21,9 @@ The one exception is the OpenID Connect ID token: the worker verifies the region
 | `GET`  | `/oauth/authorize`, `/authorize`          | Region picker page, then redirect to the regional authorize endpoint               |
 | `GET`  | `/oauth/callback/<regional_client_id>`    | Receives the regional callback and forwards it to the client's `redirect_uri`      |
 | `POST` | `/oauth/token`, `/token`                  | Token exchange, routed by region                                                   |
-| `POST` | `/oauth/revoke`                           | Routed by `client_id`, falls back to trying both regions                           |
-| `POST` | `/oauth/introspect`                       | US first, then EU (a 200 with `active: false` counts as a miss)                    |
-| `GET`  | `/oauth/userinfo`                         | Tries both regions with the bearer token                                           |
+| `POST` | `/oauth/revoke`                           | Routed by the token's tag or record, else by `client_id`, else tries both regions  |
+| `POST` | `/oauth/introspect`                       | Routed by the token's tag, else US then EU (`active: false` counts as a miss)      |
+| `GET`  | `/oauth/userinfo`                         | Routed by the bearer token's tag, else tries both regions                          |
 | `GET`  | `/oauth/scopes`                           | The grantable API scopes and what each covers, fetched from US (10m cache)         |
 | `GET`  | `/static/fonts/*.woff2`                   | RoundHog faces for the region picker, bundled from `@posthog/brand`                |
 
@@ -48,8 +48,6 @@ Trailing slashes are optional; paths are normalized before matching.
    Those two cookies are `HttpOnly` and `SameSite=Lax`. Nothing in the browser reads them, because the worker takes them from the request Cookie header, so `HttpOnly` keeps a script on any sibling `posthog.com` origin from reading or overwriting them. A browser withholds a `Strict` cookie on the cross-site top-level navigation an OAuth client arrives by, so `ph_current_instance` and the other `Strict` cookies never reach this worker. Only page JavaScript can read them.
    The worker stores the region choice in KV under the `client_id`, swaps in the regional `client_id`, replaces `redirect_uri` with the proxy callback for that regional `client_id`, and redirects to the region.
    For clients with a stored `redirect_uris` list, it also generates a nonce, stores the client's original `redirect_uri` and `state` under that nonce and the client's callback path, and sends the regional server that nonce as `state` instead of the client's own.
-   For a client without a mapping, it records the region under the flow's PKCE `code_challenge` instead, because the region sends that client's code straight back to it.
-   The challenge travels in the authorize URL, so the record also holds a hash of a random id the worker sets in the `__Host-ph_oauth_flow` cookie (`HttpOnly`, `SameSite=Lax`, one hour). A later authorize can move the record only with that cookie: the user can still switch regions in the picker, but nobody else can.
 
 3. **Callback.**
    The regional server sends the user to `/oauth/callback/<regional_client_id>/` with the nonce from step 2 as `state`.
@@ -71,13 +69,13 @@ Clients registered directly against a region keep their own `redirect_uri` and f
   A region selection keyed by `client_id` can't do this on its own: an integration that registers once and
   shares the `client_id` across its users would have a later user's authorize overwrite an
   earlier user's region before their code is exchanged.
-- A client the proxy holds no mapping for, such as a CIMD client, has no code route.
-  The authorize step records its region under the flow's PKCE `code_challenge`, and the token request finds it by hashing its `code_verifier`.
-  Only the browser that started the flow can move that record (step 2).
-  Each token response to such a client also records the region that issued its `refresh_token`, read from `posthog_region`.
-  A code or refresh token with a record goes only to that region, even when that region rejects it.
-  A code exchange whose record cannot be written fails with a 503 rather than hand out a refresh token with no record.
-  A request with no record falls back to the paths below. There, the proxy tries a client without a mapping in US first and then EU.
+- Each region starts the codes and tokens it issues with its region: a code is `eu` or `us` and 44 base57 characters, and an access or refresh token is `pha_` or `phr_`, then `eu` or `us`, and 44.
+  A tagged code or refresh token goes only to that region, even when that region rejects it. So does a revoke, introspection or userinfo request that names one. For a client with a mapping that sends its credentials in the body, the proxy swaps in that region's `client_id` and secret.
+  An untagged code or refresh token never has that length, so it never reads as tagged.
+- Refresh tokens issued before the tags carry none, and CIMD and DCR refresh tokens do not rotate.
+  So each token response to a client without a mapping records the region that issued an untagged `refresh_token`, read from `posthog_region`, and a refresh or revoke with a record goes only to that region.
+  A code exchange whose record cannot be written fails with a 503 rather than hand out an untagged refresh token with no record.
+  A request with neither a tag nor a record falls back to the paths below. There, the proxy tries a client without a mapping in US first and then EU.
 - Otherwise a KV hit on `client_id` is the fast path.
 - `authorization_code` grants with no stored region are rejected rather than replayed against both regions, because sending an auth code to the wrong server would leak it.
 - `refresh_token` grants treat a `client_id` selection as a first guess, since another user of
@@ -136,8 +134,7 @@ Without `OIDC_SIGNING_KEY` the worker serves the regional ID token unchanged and
 | `callback:<sha256>`         | 1 hour  | The client's original `redirect_uri`, stored under `client_id`                              |
 | `pending_callback:<sha256>` | 1 hour  | The client's original `redirect_uri` and `state`, under its callback path and a proxy nonce |
 | `code_route:<sha256>`       | 10 min  | `us` or `eu`, `redirect_uri` and `client_id`, under the code a forwarded callback carried   |
-| `pkce_route:<sha256>`       | 1 hour  | `us` or `eu` and the flow cookie's hash, under `client_id` and the PKCE `code_challenge`    |
-| `refresh_route:<sha256>`    | 90 days | `us` or `eu`, under a refresh token issued to a client without a mapping                    |
+| `refresh_route:<sha256>`    | 90 days | `us` or `eu`, under an untagged refresh token issued to a client without a mapping          |
 
 Key material is SHA-256 hashed because `state` and the nonce are opaque and can exceed Cloudflare's 512 byte key limit.
 `pending_callback:` records are deleted once `/oauth/callback` reads them, so a nonce is single-use.
@@ -161,10 +158,7 @@ CI runs the typecheck and the test suite on any change under `services/oauth-pro
 
 ## Deploying
 
-```sh
-pnpm --filter @posthog/auth-proxy deploy
-```
-
-This needs Cloudflare credentials for the PostHog account.
+Cloudflare Workers Builds deploys the worker on every push to `master`, so merging a change here deploys it.
+Nobody deploys it by hand.
 The worker name, KV binding, and observability settings live in `wrangler.jsonc`.
 Secrets are not in that file. wrangler has no declaration for a `secret put` secret, so `wrangler.jsonc` only names them in a comment and the typed contract lives on `Env` in `src/index.ts`.

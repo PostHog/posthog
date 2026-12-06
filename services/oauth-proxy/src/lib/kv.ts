@@ -1,5 +1,3 @@
-import { base64url } from 'jose'
-
 import { type Region, isRegion } from './constants'
 
 export interface ClientMapping {
@@ -16,7 +14,6 @@ const REGION_PREFIX = 'region:'
 const CALLBACK_PREFIX = 'callback:'
 const PENDING_CALLBACK_PREFIX = 'pending_callback:'
 const CODE_ROUTE_PREFIX = 'code_route:'
-const PKCE_ROUTE_PREFIX = 'pkce_route:'
 const REFRESH_ROUTE_PREFIX = 'refresh_route:'
 
 const REGION_SELECTION_TTL = 3600
@@ -24,8 +21,6 @@ const CALLBACK_TTL = 3600
 const PENDING_CALLBACK_TTL = 3600
 // Regional servers expire authorization codes after 5 minutes (AUTHORIZATION_CODE_EXPIRE_SECONDS).
 const CODE_ROUTE_TTL = 600
-// Written at authorize, before login and consent, so it must outlive that step and not only the code.
-export const PKCE_ROUTE_TTL = 3600
 // A regional server deletes a refresh token only once its access token has been expired for
 // REFRESH_TOKEN_EXPIRE_SECONDS plus OAUTH_EXPIRED_TOKEN_RETENTION_PERIOD (products/growth/dags/oauth.py).
 const REFRESH_ROUTE_TTL = 60 * 60 * 24 * 90
@@ -34,13 +29,10 @@ const REFRESH_ROUTE_TTL = 60 * 60 * 24 * 90
 // (notably the OAuth `state` parameter) that exceed that limit, so we derive
 // a bounded cache key via SHA-256 before hitting KV.
 export async function hashKey(raw: string): Promise<string> {
-    return Array.from(await sha256(raw))
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw))
+    return Array.from(new Uint8Array(digest))
         .map((b) => b.toString(16).padStart(2, '0'))
         .join('')
-}
-
-async function sha256(raw: string): Promise<Uint8Array> {
-    return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw)))
 }
 
 export async function getClientMapping(kv: KVNamespace, proxyClientId: string): Promise<ClientMapping | null> {
@@ -162,44 +154,6 @@ export async function getCodeRoute(kv: KVNamespace, code: string): Promise<CodeR
         return data
     }
     return null
-}
-
-/**
- * Where one flow was sent, for a client whose callback the proxy never sees (a CIMD client).
- * The region delivers that code straight to the client, so the token endpoint matches the flow by
- * its PKCE verifier, which only the client that started the flow can present.
- */
-async function pkceRouteKey(clientId: string, codeChallenge: string): Promise<string> {
-    return `${PKCE_ROUTE_PREFIX}${await hashKey(`${clientId}\n${codeChallenge}`)}`
-}
-
-interface PkceRoute {
-    region: Region
-    owner: string
-}
-
-/** The challenge travels in the authorize URL, so only the browser that started a flow may move it. */
-export async function putPkceRoute(
-    kv: KVNamespace,
-    clientId: string,
-    codeChallenge: string,
-    region: Region,
-    owner: string
-): Promise<boolean> {
-    const key = await pkceRouteKey(clientId, codeChallenge)
-    const ownerHash = await hashKey(owner)
-    const existing = (await kv.get(key, 'json')) as PkceRoute | null
-    if (existing && existing.owner !== ownerHash) {
-        return false
-    }
-    await kv.put(key, JSON.stringify({ region, owner: ownerHash }), { expirationTtl: PKCE_ROUTE_TTL })
-    return true
-}
-
-export async function getPkceRoute(kv: KVNamespace, clientId: string, codeVerifier: string): Promise<Region | null> {
-    const key = await pkceRouteKey(clientId, base64url.encode(await sha256(codeVerifier)))
-    const region = ((await kv.get(key, 'json')) as PkceRoute | null)?.region
-    return isRegion(region) ? region : null
 }
 
 export async function putRefreshRoute(kv: KVNamespace, refreshToken: string, region: Region): Promise<void> {

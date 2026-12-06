@@ -2,10 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { handleAuthorize } from '@/handlers/authorize'
 import { handleCallback } from '@/handlers/callback'
+import { handleRevoke } from '@/handlers/passthrough'
 import { handleToken } from '@/handlers/token'
 import { hashKey, putPendingCallback } from '@/lib/kv'
 
-import { createInMemoryKV } from './helpers'
+import { base57, createInMemoryKV } from './helpers'
 
 // One registration used by many users, as an integration that runs DCR once per connector
 // (or ships a fixed client) does. Users from both regions share this client_id, so the
@@ -21,10 +22,6 @@ const MAPPING = {
     created_at: 0,
 }
 
-// The example pair from RFC 7636, appendix B.
-const CODE_VERIFIER = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'
-const CODE_CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM'
-
 type Region = 'us' | 'eu'
 
 function stubRegions(issued: Record<string, Region>): ReturnType<typeof vi.fn> {
@@ -32,7 +29,7 @@ function stubRegions(issued: Record<string, Region>): ReturnType<typeof vi.fn> {
         const url = new URL(String(input instanceof Request ? input.url : input))
         const region: Region = url.hostname.startsWith('eu.') ? 'eu' : 'us'
         const body = new URLSearchParams(String(init?.body ?? (input instanceof Request ? await input.text() : '')))
-        const credential = body.get('code') ?? body.get('refresh_token') ?? ''
+        const credential = body.get('code') ?? body.get('refresh_token') ?? body.get('token') ?? ''
         const expectedClient = region === 'eu' ? MAPPING.eu_client_id : MAPPING.us_client_id
         if (issued[credential] === region && body.get('client_id') === expectedClient) {
             return new Response(
@@ -63,8 +60,7 @@ async function authorize(kv: KVNamespace, region: Region, state: string): Promis
     const response = await handleAuthorize(
         new Request(
             `https://oauth.posthog.com/oauth/authorize/?client_id=${PROXY_CLIENT_ID}` +
-                `&redirect_uri=${encodeURIComponent(CLIENT_REDIRECT_URI)}&response_type=code&state=${state}&_region=${region}` +
-                `&code_challenge=${CODE_CHALLENGE}&code_challenge_method=S256`
+                `&redirect_uri=${encodeURIComponent(CLIENT_REDIRECT_URI)}&response_type=code&state=${state}&_region=${region}`
         ),
         kv
     )
@@ -85,6 +81,21 @@ async function token(kv: KVNamespace, params: Record<string, string>): Promise<R
         }),
         kv,
         {}
+    )
+}
+
+async function revoke(kv: KVNamespace, revokedToken: string): Promise<Response> {
+    return handleRevoke(
+        new Request('https://oauth.posthog.com/oauth/revoke/', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+                client_id: PROXY_CLIENT_ID,
+                client_secret: 'us_secret',
+                token: revokedToken,
+            }).toString(),
+        }),
+        kv
     )
 }
 
@@ -148,6 +159,29 @@ describe('a client shared by users in both regions', () => {
         ])
         expect(await kv.get(`region:${await hashKey(PROXY_CLIENT_ID)}`)).toBe('eu')
     })
+
+    it.each<{ endpoint: string; send: (refreshToken: string) => Promise<Response> }>([
+        {
+            endpoint: 'token',
+            send: (refreshToken) => token(kv, { grant_type: 'refresh_token', refresh_token: refreshToken }),
+        },
+        { endpoint: 'revoke', send: (refreshToken) => revoke(kv, refreshToken) },
+    ])(
+        "sends a tagged refresh token to the $endpoint endpoint only in its region, as that region's client",
+        async ({ send }) => {
+            const refreshToken = `phr_eu${base57(44)}`
+            const fetchMock = stubRegions({ [refreshToken]: 'eu' })
+            await kv.put(`region:${await hashKey(PROXY_CLIENT_ID)}`, 'us')
+
+            const response = await send(refreshToken)
+
+            expect(response.status).toBe(200)
+            expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).hostname)).toEqual(['eu.posthog.com'])
+            const forwarded = new URLSearchParams(String(fetchMock.mock.calls[0]![1]!.body))
+            expect(forwarded.get('client_id')).toBe('shared_eu_client')
+            expect(forwarded.get('client_secret')).toBe('eu_secret')
+        }
+    )
 
     it('does not try the other region when the selected region accepts the refresh', async () => {
         const fetchMock = stubRegions({ rt_us: 'us' })
@@ -221,7 +255,7 @@ describe('a client shared by users in both regions', () => {
         expect(String(fetchMock.mock.calls[0]![0])).toMatch(/^https:\/\/us\.posthog\.com/)
     })
 
-    it('keeps a client with a mapping off the per-flow and per-token routes', async () => {
+    it('keeps a client with a mapping off the refresh token records', async () => {
         const fetchMock = stubRegions({ code_eu: 'eu', rt_eu: 'eu' })
         const flow = await authorize(kv, 'eu', 'eu_state')
         await callback(kv, flow, 'code=code_eu')
@@ -230,7 +264,6 @@ describe('a client shared by users in both regions', () => {
             grant_type: 'authorization_code',
             code: 'code_eu',
             redirect_uri: CLIENT_REDIRECT_URI,
-            code_verifier: CODE_VERIFIER,
         })
         expect(exchanged.status).toBe(200)
         const refreshed = await token(kv, { grant_type: 'refresh_token', refresh_token: 'rt_eu' })
@@ -238,11 +271,11 @@ describe('a client shared by users in both regions', () => {
 
         expect(new URLSearchParams(String(fetchMock.mock.lastCall![1]!.body)).get('client_id')).toBe('shared_eu_client')
         const puts = vi.mocked(kv.put).mock.calls.map(([key]) => key as string)
-        expect(puts.filter((key) => key.startsWith('pkce_route:') || key.startsWith('refresh_route:'))).toEqual([])
+        expect(puts.filter((key) => key.startsWith('refresh_route:'))).toEqual([])
     })
 
     it('routes a refresh through the client mapping even when the token has a recorded route', async () => {
-        stubRegions({ rt_eu: 'eu' })
+        const fetchMock = stubRegions({ rt_eu: 'eu' })
         const viaRegionalClientId = await token(kv, {
             client_id: MAPPING.eu_client_id,
             client_secret: MAPPING.eu_client_secret,
@@ -250,10 +283,51 @@ describe('a client shared by users in both regions', () => {
             refresh_token: 'rt_eu',
         })
         expect(viaRegionalClientId.status).toBe(200)
+        fetchMock.mockClear()
 
         const response = await token(kv, { grant_type: 'refresh_token', refresh_token: 'rt_eu' })
 
         expect(response.status).toBe(200)
+        expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).hostname)).toEqual(['eu.posthog.com'])
+    })
+
+    it("ignores a code route whose region disagrees with the code's tag", async () => {
+        const code = `eu${base57(44)}`
+        const fetchMock = stubRegions({ [code]: 'eu' })
+        const victimFlow = await authorize(kv, 'eu', 'victim_state')
+        const attackerFlow = await authorize(kv, 'us', 'attacker_state')
+        await callback(kv, victimFlow, `code=${code}`)
+        await callback(kv, attackerFlow, `code=${code}`)
+
+        const response = await token(kv, { grant_type: 'authorization_code', code, redirect_uri: CLIENT_REDIRECT_URI })
+
+        expect(response.status).toBe(200)
+        expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).hostname)).toEqual(['eu.posthog.com'])
+    })
+
+    it('sends a tagged code with no code route only to its region, with the proxy callback as redirect_uri', async () => {
+        const code = `eu${base57(44)}`
+        const fetchMock = stubRegions({ [code]: 'eu' })
+        await authorize(kv, 'eu', 'eu_state')
+        await authorize(kv, 'us', 'us_state')
+
+        const response = await token(kv, { grant_type: 'authorization_code', code, redirect_uri: CLIENT_REDIRECT_URI })
+
+        expect(response.status).toBe(200)
+        expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).hostname)).toEqual(['eu.posthog.com'])
+        expect(new URLSearchParams(String(fetchMock.mock.calls[0]![1]!.body)).get('redirect_uri')).toBe(
+            'https://oauth.posthog.com/oauth/callback/shared_eu_client/'
+        )
+    })
+
+    it('refuses a tagged refresh token from a region the client has no registration in', async () => {
+        await kv.put(`client:${PROXY_CLIENT_ID}`, JSON.stringify({ ...MAPPING, eu_client_id: '' }))
+        const fetchMock = stubRegions({})
+
+        const response = await token(kv, { grant_type: 'refresh_token', refresh_token: `phr_eu${base57(44)}` })
+
+        expect(response.status).toBe(400)
+        expect(fetchMock).not.toHaveBeenCalled()
     })
 
     it('records nothing for a callback that carries an error instead of a code', async () => {
