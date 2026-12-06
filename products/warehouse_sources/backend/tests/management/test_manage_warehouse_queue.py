@@ -289,9 +289,20 @@ class TestFailRun:
         job.refresh_from_db()
         assert job.status == ExternalDataJob.Status.FAILED
 
-    def test_cancel_workflow_connects_with_overrides_and_cancels(self, team, queue_conn, fake_redis):
+    @pytest.mark.parametrize(
+        "mode_flag,expected_job_status,expected_failed_batches",
+        [
+            ("--cancel-workflow", ExternalDataJob.Status.FAILED, 2),
+            ("--cancel-only", ExternalDataJob.Status.RUNNING, 0),
+        ],
+        ids=["fail_then_cancel", "cancel_only"],
+    )
+    def test_cancel_workflow_connects_with_overrides_and_cancels(
+        self, mode_flag, expected_job_status, expected_failed_batches, team, queue_conn, fake_redis
+    ):
         _, schema, job = _create_pipeline(team)
-        _seed_active_run(queue_conn, team=team, schema=schema, job=job, run_uuid=str(uuid4()))
+        run_uuid = str(uuid4())
+        _seed_active_run(queue_conn, team=team, schema=schema, job=job, run_uuid=run_uuid)
         handle = MagicMock(cancel=AsyncMock())
         client = MagicMock(**{"get_workflow_handle.return_value": handle})
         connect_mock = AsyncMock(return_value=client)
@@ -303,7 +314,7 @@ class TestFailRun:
                 str(team.pk),
                 "--schema-id",
                 str(schema.id),
-                "--cancel-workflow",
+                mode_flag,
                 "--temporal-host",
                 "temporal-fe.internal",
                 "--live-run",
@@ -314,6 +325,9 @@ class TestFailRun:
         client.get_workflow_handle.assert_called_once_with(job.workflow_id)
         handle.cancel.assert_awaited_once()
         assert f"cancellation requested for {job.workflow_id}" in out
+        job.refresh_from_db()
+        assert job.status == expected_job_status
+        assert _failed_status_counts_by_run(queue_conn).get(run_uuid, 0) == expected_failed_batches
 
     def test_only_stuck_fails_only_inactive_runs_and_allows_unscoped_use(self, team, queue_conn, fake_redis):
         # a wedged run: last queue activity 8h ago (past the 6h default grace)

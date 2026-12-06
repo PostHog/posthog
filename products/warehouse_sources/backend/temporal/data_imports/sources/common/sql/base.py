@@ -27,6 +27,10 @@ from typing import TYPE_CHECKING, Any, Generic
 import structlog
 
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema, persist_schema_metadata
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import (
+    SourceTypePausedError,
+    is_source_type_paused,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import ConfigType, SimpleSource
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.implementation import (
@@ -112,6 +116,10 @@ class SQLSource(SimpleSource[ConfigType], Generic[ConfigType]):
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
+        # Every API schema check and credential check of a SQL source reaches the database here.
+        if is_source_type_paused(team_id, self.source_type):
+            raise SourceTypePausedError()
+
         impl = self.get_implementation
         with impl.connect(config, team_id=team_id) as conn:
             columns_by_table = impl.get_columns(conn, config, names)

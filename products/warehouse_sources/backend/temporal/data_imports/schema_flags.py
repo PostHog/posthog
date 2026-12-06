@@ -61,9 +61,19 @@ def is_source_flag_enabled(source: ExternalDataSource, flag: str) -> bool:
     )
 
 
-# Stops sync runs and schema discovery for the source types it is released to. CDC capture and
-# runs that already passed the lock are not stopped, and an evaluation outage lets runs through.
+# Stops sync runs, schema discovery and SQL schema checks for the source types it is released to.
+# CDC capture and a read already in progress are not stopped, and an evaluation outage lets runs through.
 WAREHOUSE_SOURCES_PAUSED_FLAG = "warehouse-sources-paused"
+
+SOURCE_TYPE_PAUSED_MESSAGE = (
+    "PostHog has paused syncs for this type of source for now. Your synced data is kept, and syncs "
+    "start again on their own when the pause ends."
+)
+
+
+class SourceTypePausedError(Exception):
+    def __init__(self) -> None:
+        super().__init__(SOURCE_TYPE_PAUSED_MESSAGE)
 
 
 def is_source_type_paused(team_id: int, source_type: str) -> bool:

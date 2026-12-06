@@ -7,11 +7,12 @@ from typing import Any
 
 import pytest
 from posthog.test.base import BaseTest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from products.warehouse_sources.backend.facade.source_config import SourceConfig
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import SourceTypePausedError
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.config import Config
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.base import (
@@ -133,6 +134,14 @@ class TestGetSchemas:
         source, impl = _make_source(columns_by_table={"messages": [("id", "int", False)]})
         source.get_schemas(_FakeConfig(), team_id=7)
         assert impl.connect_team_ids == [7]
+
+    def test_a_paused_source_type_opens_no_connection(self) -> None:
+        source, impl = _make_source(columns_by_table={"messages": [("id", "int", False)]})
+
+        with patch("posthoganalytics.feature_enabled", return_value=True), pytest.raises(SourceTypePausedError):
+            source.get_schemas(_FakeConfig(), team_id=7)
+
+        assert impl.connect_team_ids == []
 
     def test_returns_one_source_schema_per_table(self) -> None:
         source, _ = _make_source(
