@@ -1,4 +1,5 @@
 import uuid
+from contextlib import AbstractContextManager, nullcontext
 from datetime import timedelta
 from urllib.parse import urlencode
 
@@ -12,9 +13,16 @@ from parameterized import parameterized
 from posthog.api.id_jag import JWT_BEARER_GRANT_TYPE
 from posthog.api.oauth.client_assertion import PRIVATE_KEY_REQUIRED_MESSAGE
 from posthog.constants import AvailableFeature
-from posthog.models.oauth import OAuthAccessToken, OAuthApplication, OAuthRefreshToken
+from posthog.models.oauth import (
+    OAuthAccessToken,
+    OAuthApplication,
+    OAuthConnectionRevocation,
+    OAuthRefreshToken,
+    revoke_oauth_session,
+)
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team.team import Team
+from posthog.models.user import User
 
 from products.access_control.backend.models.access_control import AccessControl
 
@@ -31,6 +39,7 @@ from ee.api.agentic_provisioning.test.base import (
 
 TOKEN_URL = "/api/agentic/oauth/token"
 OAUTH_TOKEN_URL = "/oauth/token/"
+OAUTH_TOKEN_VIEW = "ee.api.agentic_provisioning.views.oauth_token"
 
 
 class TestOAuthTokenExchange(ProvisioningTestBase):
@@ -451,3 +460,51 @@ class TestOAuthTokenExchange(ProvisioningTestBase):
         assert res.status_code == expected_status
         if expected_status == 400:
             assert res.json()["error"] == "invalid_grant"
+
+    @parameterized.expand(
+        [
+            ("issued_before_disconnect", "before_exchange", -120, 400),
+            ("missing_issued_at", "before_exchange", None, 400),
+            ("disconnect_lands_while_exchange_waits_for_connection_lock", "during_lock_wait", -120, 400),
+            ("issued_after_disconnect", "before_exchange", 120, 200),
+            ("only_other_connections_disconnected", "other_connections", -120, 200),
+        ]
+    )
+    def test_code_exchange_against_user_disconnect(
+        self, _name: str, disconnect_at: str, issued_offset_seconds: int | None, expected_status: int
+    ) -> None:
+        refresh_token = OAuthRefreshToken.objects.get(token=self._request_bearer_token().json()["refresh_token"])
+        issued_at = (
+            (timezone.now() + timedelta(seconds=issued_offset_seconds)).isoformat()
+            if issued_offset_seconds is not None
+            else None
+        )
+        code, verifier = self._mint_code_with_overrides(issued_at=issued_at)
+
+        def disconnect(**_: object) -> None:
+            revoke_oauth_session(refresh_token=refresh_token)
+
+        lock_wait: AbstractContextManager[object] = nullcontext()
+        if disconnect_at == "during_lock_wait":
+            lock_wait = patch(f"{OAUTH_TOKEN_VIEW}.lock_oauth_connection", side_effect=disconnect)
+        elif disconnect_at == "before_exchange":
+            disconnect()
+        else:
+            other_user = User.objects.create_and_join(self.organization, "other-user@example.com", None)
+            OAuthConnectionRevocation.objects.bulk_create(
+                [
+                    OAuthConnectionRevocation(user=other_user, application=self.partner, revoked_at=timezone.now()),
+                    OAuthConnectionRevocation(
+                        user=self.user, application=self._client_secret_partner(), revoked_at=timezone.now()
+                    ),
+                ]
+            )
+        with lock_wait:
+            res = self._exchange_code(code, verifier)
+
+        assert res.status_code == expected_status, res.content
+        if expected_status == 400:
+            assert res.json() == {
+                "error": "invalid_grant",
+                "error_description": "The connection was revoked; re-authorize.",
+            }

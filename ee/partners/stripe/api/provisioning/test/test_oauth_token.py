@@ -2,6 +2,8 @@ import time
 import base64
 import hashlib
 import secrets
+from contextlib import AbstractContextManager, nullcontext
+from datetime import timedelta
 from urllib.parse import urlencode
 
 from unittest.mock import patch
@@ -11,10 +13,11 @@ from django.utils import timezone
 from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
-from posthog.models.oauth import OAuthAccessToken, OAuthRefreshToken
+from posthog.models.oauth import OAuthAccessToken, OAuthConnectionRevocation, OAuthRefreshToken, revoke_oauth_session
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team.team import Team
 from posthog.models.team.team_provisioning_config import TeamProvisioningConfig
+from posthog.models.user import User
 from posthog.models.utils import generate_random_oauth_refresh_token
 
 from products.access_control.backend.models.access_control import AccessControl
@@ -28,6 +31,7 @@ from ee.partners.stripe.api.provisioning.test.base import (
 )
 
 TOKEN_URL = f"{BASE_PATH}/oauth/token"
+VIEWS = "ee.partners.stripe.api.provisioning.views"
 
 
 class TestOAuthToken(StripeProvisioningTestBase):
@@ -134,13 +138,61 @@ class TestOAuthToken(StripeProvisioningTestBase):
     def test_sessions_revoked_fails_closed_for_codes_without_issued_at(self):
         self.stripe_app.sessions_revoked_at = timezone.now()
         self.stripe_app.save(update_fields=["sessions_revoked_at"])
-        self._seed_auth_code("code_revoked")
+        self._seed_auth_code("code_revoked", issued_at=None)
         res = self._post_token({"grant_type": "authorization_code", "code": "code_revoked"})
         assert res.status_code == 400
         assert res.json() == {
             "error": "invalid_grant",
             "error_description": "Application sessions were revoked; re-authorize.",
         }
+
+    @parameterized.expand(
+        [
+            ("issued_before_disconnect", "before_exchange", -120, 400),
+            ("missing_issued_at", "before_exchange", None, 400),
+            ("disconnect_lands_while_exchange_waits_for_connection_lock", "during_lock_wait", -120, 400),
+            ("issued_after_disconnect", "before_exchange", 120, 200),
+            ("only_other_connections_disconnected", "other_connections", -120, 200),
+        ]
+    )
+    def test_code_exchange_against_user_disconnect(
+        self, _name: str, disconnect_at: str, issued_offset_seconds: int | None, expected_status: int
+    ) -> None:
+        refresh_token = OAuthRefreshToken.objects.get(token=self._request_bearer_token().json()["refresh_token"])
+        issued_at = (
+            (timezone.now() + timedelta(seconds=issued_offset_seconds)).isoformat()
+            if issued_offset_seconds is not None
+            else None
+        )
+        self._seed_auth_code("code_pending", issued_at=issued_at)
+
+        def disconnect(**_: object) -> None:
+            revoke_oauth_session(refresh_token=refresh_token)
+
+        lock_wait: AbstractContextManager[object] = nullcontext()
+        if disconnect_at == "during_lock_wait":
+            lock_wait = patch(f"{VIEWS}.lock_oauth_connection", side_effect=disconnect)
+        elif disconnect_at == "before_exchange":
+            disconnect()
+        else:
+            other_user = User.objects.create_and_join(self.organization, "other-user@example.com", None)
+            OAuthConnectionRevocation.objects.bulk_create(
+                [
+                    OAuthConnectionRevocation(user=other_user, application=self.stripe_app, revoked_at=timezone.now()),
+                    OAuthConnectionRevocation(
+                        user=self.user, application=self._create_other_partner_app(), revoked_at=timezone.now()
+                    ),
+                ]
+            )
+        with lock_wait:
+            res = self._post_token({"grant_type": "authorization_code", "code": "code_pending"})
+
+        assert res.status_code == expected_status, res.content
+        if expected_status == 400:
+            assert res.json() == {
+                "error": "invalid_grant",
+                "error_description": "The connection was revoked; re-authorize.",
+            }
 
     def test_refresh_token_rotation(self):
         first = self._request_bearer_token().json()
