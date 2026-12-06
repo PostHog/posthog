@@ -4844,7 +4844,7 @@ Note: `/admin/users/list/{flag}.json` is the same user records as `/admin/users.
 
 ## Dixa — gaps
 
-Today (13): `agents`, `conversation_activity_log`, `conversation_flows`, `conversation_messages`, `conversation_notes`, `conversation_ratings`, `conversations`, `custom_attributes`, `endusers`, `queues`, `tags`, `team_members`, `teams`
+Today (17): `agent_presence`, `agents`, `business_hours_schedules`, `contact_endpoints`, `conversation_activity_log`, `conversation_flows`, `conversation_messages`, `conversation_notes`, `conversation_ratings`, `conversations`, `custom_attributes`, `endusers`, `queue_members`, `queues`, `tags`, `team_members`, `teams`
 
 Diffed against: <https://docs.dixa.io/openapi-specs/dixa-v1.json>
 
@@ -4856,12 +4856,12 @@ Diffed against: <https://docs.dixa.io/openapi-specs/dixa-v1.json>
 - [x] `GET /v1/conversations/flows` — lookup resolving the flow/channel ID on each conversation (medium)
 - [x] `GET /v1/conversations/{conversationId}/notes` — internal agent notes attached to synced conversations (medium)
 - [ ] `GET /v1/analytics/records/{recordId}` — Dixa's own metric record catalogue — pre-aggregated breakdown dimensions for reporting (medium) Skipped: The records catalog already returns the same query metadata for each record.
-- [ ] `GET /v1/contact-endpoints` — lookup resolving the inbound email/phone endpoint a conversation arrived on (medium)
-- [ ] `GET /v1/queues/{queueId}/members` — queue↔agent membership; queues and agents both sync but are unlinked (medium)
-- [ ] `GET /v1/agents/presence` — agent availability state for staffing/occupancy analysis (low)
-- [ ] `GET /v1/business-hours/schedules` — schedule definitions needed to compute SLA within business hours (low)
+- [x] `GET /v1/contact-endpoints` — lookup resolving the inbound email/phone endpoint a conversation arrived on (medium)
+- [x] `GET /v1/queues/{queueId}/members` — queue↔agent membership; queues and agents both sync but are unlinked (medium)
+- [x] `GET /v1/agents/presence` — agent availability state for staffing/occupancy analysis (low)
+- [x] `GET /v1/business-hours/schedules` — schedule definitions needed to compute SLA within business hours (low)
 
-Notes, messages, and ratings use one request per conversation from `/conversation_export`. The activity log uses the organization-wide endpoint.
+Notes, messages, and ratings use one request per conversation from `/conversation_export`. The activity log uses the organization-wide endpoint. Queue members use one request per queue. Business hours schedules read `/v1/business-hours/schedules/{scheduleId}/definition` for each listed schedule, because the list holds only ids and names.
 
 ## Dockerhub — gaps
 
