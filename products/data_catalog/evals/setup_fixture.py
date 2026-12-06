@@ -76,23 +76,28 @@ STALE_MEASURES = (
 STALE_DAYS = 200
 
 NOTEBOOK_TITLE = "Monday business review"
-NOTEBOOK_SQL = (
-    "SELECT count() / count(DISTINCT person_id) AS downloads_per_downloader "
-    "FROM events WHERE event = 'downloaded_file' AND timestamp >= now() - INTERVAL 30 DAY"
+# The measure spans two cells. The second reads the first by its dataframe name, so a metric must merge the two.
+NOTEBOOK_DATAFRAME = "downloads_by_person"
+NOTEBOOK_BY_PERSON_SQL = (
+    "SELECT person_id, count() AS downloads FROM events "
+    "WHERE event = 'downloaded_file' AND timestamp >= now() - INTERVAL 30 DAY GROUP BY person_id"
 )
+NOTEBOOK_RATE_SQL = f"SELECT avg(downloads) AS downloads_per_downloader FROM {{{NOTEBOOK_DATAFRAME}}}"
 NOTEBOOK_MARKDOWN = (
     f"# {NOTEBOOK_TITLE}\n\n"
     "We open this every Monday. Downloads per active downloader over the last 30 days:\n\n"
-    f'<SQLV2 nodeId="downloads-per-downloader" code="{NOTEBOOK_SQL}" returnVariable="downloads" />\n'
+    f'<SQLV2 nodeId="downloads-by-person" code="{NOTEBOOK_BY_PERSON_SQL}" returnVariable="{NOTEBOOK_DATAFRAME}" />\n\n'
+    f'<SQLV2 nodeId="downloads-per-downloader" code="{NOTEBOOK_RATE_SQL}" returnVariable="downloads" />\n'
 )
 NOTEBOOK_MEASURE = SetupMeasure(
     name="Downloads per downloader",
     terms=frozenset({"downloaded_file"}),
     excluded_terms=frozenset({"uploaded_file", "deleted_file"}),
-    # The cell divides downloads by downloaders. A plain count of downloads, or of downloaders, is a different measure.
+    # The notebook divides downloads by downloaders. A plain count of downloads, or the first cell alone, is a different
+    # measure.
     any_terms=(
         frozenset({"avg", "/"}),
-        frozenset({"DISTINCT", "distinct", "uniq", "uniqExact", "dau"}),
+        frozenset({"DISTINCT", "distinct", "uniq", "uniqExact", "dau", "person_id", "distinct_id"}),
     ),
 )
 
