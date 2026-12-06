@@ -13,8 +13,10 @@ import { sceneLogic } from 'scenes/sceneLogic'
 import { Scene } from 'scenes/sceneTypes'
 import { urls } from 'scenes/urls'
 
+import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
+import { MessagingOverviewScene } from './MessagingOverview/MessagingOverviewScene'
 import { MESSAGING_NAV_TAB_KEYS, MessagingNavTabKey } from './messagingTabs'
 import { useMessagingSurfaceArrival } from './useMessagingSurfaceArrival'
 
@@ -64,6 +66,7 @@ const scenes: any = {
     [Scene.Broadcasts]: () => broadcastsLoads.then(() => sceneModule(BroadcastsScene)),
     [Scene.Workflows]: () => sceneModule(WorkflowsScene),
     [Scene.Transactional]: () => transactionalLoads.then(() => sceneModule(TransactionalScene)),
+    [Scene.MessagingOverview]: () => sceneModule(MessagingOverviewScene),
     [Scene.Dashboards]: () => sceneModule(DashboardsScene),
     [Scene.SavedInsights]: () => insightsLoads.then(() => sceneModule(InsightsScene)),
 }
@@ -132,6 +135,7 @@ describe('messagingSurfaceArrivalLogic', () => {
     }
 
     beforeEach(async () => {
+        useMocks({ get: { '/api/projects/:team_id/hog_flows/messaging_overview/': () => [500, {}] } })
         jest.mocked(posthog.capture).mockClear()
         workflowsSuspends = null
         transactionalLoads = Promise.resolve()
@@ -215,6 +219,22 @@ describe('messagingSurfaceArrivalLogic', () => {
 
         expect(arrivedSurfaces()).toEqual(surfaces)
         expect(homeFlagExposures()).toEqual([])
+    })
+
+    it.each<[string, string[], string[]]>([
+        [
+            'is its own surface, and its filters stay on it',
+            [FEATURE_FLAGS.EMAIL_MESSAGING_HOME],
+            ['overview', 'broadcasts', 'overview'],
+        ],
+        ['records no arrival while the home flag is off', [], ['broadcasts']],
+    ])('the overview %s', async (_, flags, surfaces) => {
+        setFlags(flags)
+        for (const url of [urls.messaging(), `${urls.messaging()}?tab=live`, urls.broadcasts(), urls.messaging()]) {
+            await navigate({ push: url })
+        }
+
+        expect(arrivedSurfaces()).toEqual(surfaces)
     })
 
     it.each<[string, boolean, string | null, string[]]>([
@@ -302,11 +322,14 @@ describe('messagingSurfaceArrivalLogic', () => {
         expect(arrivedSurfaces()).toEqual(surfaces)
     })
 
-    it('reports the home flag', async () => {
+    it.each([
+        [urls.transactional(), { surface: 'transactional', via: 'legacy', flag_enabled: true }],
+        [urls.messaging(), { surface: 'overview', via: 'home', flag_enabled: true }],
+    ])('reports the home flag and the way in for %s', async (url, arrival) => {
         setFlags([FEATURE_FLAGS.EMAIL_MESSAGING_HOME])
-        await navigate({ push: urls.transactional() })
+        await navigate({ push: url })
 
-        expect(arrivals()).toEqual([{ surface: 'transactional', via: 'legacy', flag_enabled: true }])
+        expect(arrivals()).toEqual([arrival])
     })
 
     it('records an arrival on persisted flags before fresh flags arrive', async () => {

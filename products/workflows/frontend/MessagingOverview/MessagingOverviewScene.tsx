@@ -3,7 +3,7 @@ import { useActions, useValues } from 'kea'
 
 import { LemonBanner, LemonSkeleton } from '@posthog/lemon-ui'
 
-import { SceneExport } from 'scenes/sceneTypes'
+import { Scene, SceneExport } from 'scenes/sceneTypes'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
@@ -11,12 +11,14 @@ import { ProductKey } from '~/queries/schema/schema-general'
 
 import type { MessagingOverviewApi } from 'products/workflows/frontend/generated/api.schemas'
 
+import { useMessagingSurfaceArrival } from '../useMessagingSurfaceArrival'
 import { MessagingHealthCard } from './MessagingHealthCard'
 import { MessagingMessagesTable } from './MessagingMessagesTable'
 import { MessagingNewMenu } from './MessagingNewMenu'
 import { MessagingOnboarding } from './MessagingOnboarding'
 import { messagingOverviewLogic } from './messagingOverviewLogic'
 import { MessagingOverviewToolbar } from './MessagingOverviewToolbar'
+import { MessagingPeek } from './MessagingPeek'
 import { MessagingSentChart } from './MessagingSentChart'
 
 export const scene: SceneExport = {
@@ -62,12 +64,14 @@ function OverviewBody({ overview }: { overview: MessagingOverviewApi }): JSX.Ele
                     <MessagingMessagesTable overview={overview} />
                 </div>
             )}
+            <MessagingPeek />
         </div>
     )
 }
 
 export function MessagingOverviewScene(): JSX.Element {
     const { overview, overviewFailed, overviewEnabled, hasNoMessages } = useValues(messagingOverviewLogic)
+    useMessagingSurfaceArrival(Scene.MessagingOverview, 'overview', overviewEnabled)
 
     return (
         <SceneContent>

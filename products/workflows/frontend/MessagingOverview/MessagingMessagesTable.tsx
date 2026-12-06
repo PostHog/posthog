@@ -16,12 +16,13 @@ import {
     KIND_LABELS,
     bounceRate,
     clickRate,
-    messageEditorHref,
     noDeviceRate,
     openRate,
+    perSendSeries,
     sentCount,
 } from './messagingMetrics'
 import { MESSAGING_PAGE_SIZE, MessagingTab, messagingOverviewLogic } from './messagingOverviewLogic'
+import { messagingPeekLogic } from './messagingPeekLogic'
 
 const TABS: { key: MessagingTab; label: string }[] = [
     { key: 'all', label: 'All' },
@@ -34,6 +35,20 @@ const TABS: { key: MessagingTab; label: string }[] = [
 
 function rateText(rate: number | null): string | null {
     return rate === null ? null : percentage(rate, 1)
+}
+
+function MessagingOpenButton({ message }: { message: MessagingMessageApi }): JSX.Element {
+    const { openPeek } = useActions(messagingPeekLogic)
+    return (
+        <LemonButton
+            size="small"
+            type="secondary"
+            onClick={() => openPeek(message)}
+            data-attr="messaging-overview-row-open"
+        >
+            Open
+        </LemonButton>
+    )
 }
 
 const COLUMNS: LemonTableColumns<MessagingMessageApi> = [
@@ -95,13 +110,14 @@ const COLUMNS: LemonTableColumns<MessagingMessageApi> = [
     {
         title: 'Bounce',
         key: 'bounce',
-        tooltip: 'Emails that bounced, per email sent. For push only messages, sends with no eligible device.',
+        tooltip:
+            'Emails that bounced, per email sent. For push only messages, sends with no eligible device. The trend line shows bounces per send.',
         render: (_, message) => {
             const pushOnly = !message.channels.includes('email')
             return (
                 <MessagingMetricCell
                     value={rateText(pushOnly ? noDeviceRate(message.counts) : bounceRate(message.counts))}
-                    series={pushOnly ? null : message.bounce_series}
+                    series={pushOnly ? null : perSendSeries(message.bounce_series, message.sent_series)}
                     extra={pushOnly ? <span className="text-xs text-tertiary">No eligible device</span> : null}
                 />
             )
@@ -110,17 +126,23 @@ const COLUMNS: LemonTableColumns<MessagingMessageApi> = [
     {
         title: 'Open rate',
         key: 'open',
-        tooltip: 'Email opens per email delivered, plus push opens per push sent.',
+        tooltip: 'Email opens per email delivered, plus push opens per push sent. The trend line shows opens per send.',
         render: (_, message) => (
-            <MessagingMetricCell value={rateText(openRate(message.counts))} series={message.open_series} />
+            <MessagingMetricCell
+                value={rateText(openRate(message.counts))}
+                series={perSendSeries(message.open_series, message.sent_series)}
+            />
         ),
     },
     {
         title: 'Click rate',
         key: 'click',
-        tooltip: 'Email link clicks per email delivered.',
+        tooltip: 'Email link clicks per email delivered. The trend line shows clicks per send.',
         render: (_, message) => (
-            <MessagingMetricCell value={rateText(clickRate(message.counts))} series={message.click_series} />
+            <MessagingMetricCell
+                value={rateText(clickRate(message.counts))}
+                series={perSendSeries(message.click_series, message.sent_series)}
+            />
         ),
     },
     {
@@ -137,16 +159,7 @@ const COLUMNS: LemonTableColumns<MessagingMessageApi> = [
     {
         key: 'actions',
         width: 0,
-        render: (_, message) => (
-            <LemonButton
-                size="small"
-                type="secondary"
-                to={messageEditorHref(message)}
-                data-attr="messaging-overview-row-open"
-            >
-                Open
-            </LemonButton>
-        ),
+        render: (_, message) => <MessagingOpenButton message={message} />,
     },
 ]
 

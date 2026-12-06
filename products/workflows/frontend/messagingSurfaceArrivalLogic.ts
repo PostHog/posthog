@@ -9,7 +9,7 @@ import { Scene, SceneParams } from 'scenes/sceneTypes'
 import { isMessagingSetupTab } from './messagingTabs'
 
 // pinned: analytics property values
-export type MessagingSurface = 'calendar' | 'broadcasts' | 'transactional' | 'templates' | 'setup'
+export type MessagingSurface = 'overview' | 'calendar' | 'broadcasts' | 'transactional' | 'templates' | 'setup'
 
 let surfaceAtUnmount: { sceneChange: SceneParams; surface: MessagingSurface | null } | null = null
 
@@ -25,6 +25,8 @@ function surfaceOfTab(tab: string | undefined): MessagingSurface | null {
 
 function legacyMessagingSurface(sceneId: Scene, tab: string): MessagingSurface | null {
     switch (sceneId) {
+        case Scene.MessagingOverview:
+            return 'overview'
         case Scene.Transactional:
             return 'transactional'
         case Scene.Broadcasts:
@@ -93,7 +95,7 @@ export const messagingSurfaceArrivalLogic = kea<messagingSurfaceArrivalLogicType
                 // pinned: analytics event name
                 posthog.capture('messaging surface viewed', {
                     surface,
-                    via: 'legacy',
+                    via: surface === 'overview' ? 'home' : 'legacy',
                     flag_enabled: !!peekFeatureFlag(values.featureFlags, FEATURE_FLAGS.EMAIL_MESSAGING_HOME),
                 })
             }
