@@ -110,15 +110,15 @@ function refusalOf(authorization: SandboxAuthorization): SandboxCodeSendRefusal 
 }
 
 export function testSenderMembershipCheck(db: PostgresRouter, tenantName: string): TestSenderMembershipCheck {
-    return async (teamId, recipient) => {
-        const [authorization] = await readSandboxAuthorizations(db, {
-            teamId,
-            recipients: [recipient.trim()],
-            tenantName,
-        })
-        if (authorization.ok) {
+    return async (teamId, recipients) => {
+        const authorizations = await readSandboxAuthorizations(db, { teamId, recipients, tenantName })
+        if (authorizations.every((authorization) => authorization.ok)) {
             return 'member'
         }
-        return authorization.reason === 'authorization_unavailable' ? 'unavailable' : 'not_member'
+        return authorizations.some(
+            (authorization) => !authorization.ok && authorization.reason === 'authorization_unavailable'
+        )
+            ? 'unavailable'
+            : 'not_member'
     }
 }

@@ -904,12 +904,31 @@ describe('a transactional email sent from code on the sandbox sender', () => {
             expect(metricNames(results).filter((name) => name.startsWith('email_sandbox'))).toEqual([])
         })
 
-        it.each<[string, (outsider: string) => { to: string; cc: string }]>([
-            ['to a non-member', (outsider) => ({ to: outsider, cc: '' })],
-            ['a copy to a non-member', (outsider) => ({ to: member, cc: outsider })],
+        // A generic step records no transactional status, so only its run log shows the skip.
+        it.each<
+            [
+                string,
+                (outsider: string) => { to: string; cc: string },
+                'function_email' | 'function',
+                { status: string; reason: string }[],
+            ]
+        >([
+            [
+                'to a non-member',
+                (outsider) => ({ to: outsider, cc: '' }),
+                'function_email',
+                [{ status: 'failed', reason: 'sandbox_recipient_not_member' }],
+            ],
+            [
+                'a copy to a non-member',
+                (outsider) => ({ to: member, cc: outsider }),
+                'function_email',
+                [{ status: 'failed', reason: 'sandbox_recipient_not_member' }],
+            ],
+            ['to a non-member from a generic step', (outsider) => ({ to: outsider, cc: '' }), 'function', []],
         ])(
             'does not send %s that the test sender accepted once the step moved to a verified sender',
-            async (_, sendTo) => {
+            async (_, sendTo, stepType, statuses) => {
                 const { to, cc } = sendTo(`other-${new UUIDT().toString()}@example.com`)
                 const res = await sendTemplate(to, { 'x-posthog-member-check': 'at-send' })
                 expect(res.status).toEqual(202)
@@ -923,6 +942,7 @@ describe('a transactional email sent from code on the sandbox sender', () => {
                         JSON.stringify({
                             ...hogFlow.actions[1],
                             ...codeSendEmail,
+                            type: stepType,
                             config: {
                                 ...codeSendEmail.config,
                                 template_id: emailTemplateId,
@@ -935,12 +955,12 @@ describe('a transactional email sent from code on the sandbox sender', () => {
                     'test:move-template-step-to-own-sender'
                 )
 
-                await deliver()
+                const results = await deliver()
 
-                expect(world.ses.delivered).toEqual([])
-                expect(deliveryStatuses(res.body.invocation_id)).toEqual([
-                    { status: 'failed', reason: 'sandbox_recipient_not_member' },
-                ])
+                expect(runLogs(results)).toContainEqual(
+                    expect.stringContaining('a recipient is not a member of the organization')
+                )
+                expect(deliveryStatuses(res.body.invocation_id)).toEqual(statuses)
             }
         )
 

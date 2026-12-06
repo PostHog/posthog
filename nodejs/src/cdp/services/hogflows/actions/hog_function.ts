@@ -102,7 +102,9 @@ const WORKFLOW_USAGE_KEYS = {
 type Action = Extract<HogFlowAction, { type: FunctionActionType }>
 
 export type TestSenderMembership = 'member' | 'not_member' | 'unavailable'
-export type TestSenderMembershipCheck = (teamId: number, recipient: string) => Promise<TestSenderMembership>
+export type TestSenderMembershipCheck = (teamId: number, recipients: string[]) => Promise<TestSenderMembership>
+// The most addresses one email reaches through SES.
+const MAX_TEST_SENDER_RECIPIENTS = 50
 
 type AwaitingResume = NonNullable<NonNullable<HogFlowInvocationContext['currentAction']>['awaitingResume']>
 
@@ -578,15 +580,16 @@ export class HogFunctionHandler implements ActionHandler {
             ...extractEmailsFromAddressList(email?.cc),
             ...extractEmailsFromAddressList(email?.bcc),
         ]
+        const unique = [...new Set(recipients.map((recipient) => recipient.trim().toLowerCase()))]
         const check = this.options.testSenderMembership
-        const memberships: TestSenderMembership[] =
-            recipients.length && check
-                ? await Promise.all(recipients.map((recipient) => check(invocation.teamId, recipient)))
-                : ['not_member']
-        if (memberships.every((membership) => membership === 'member')) {
+        const membership: TestSenderMembership =
+            unique.length && unique.length <= MAX_TEST_SENDER_RECIPIENTS && check
+                ? await check(invocation.teamId, unique)
+                : 'not_member'
+        if (membership === 'member') {
             return null
         }
-        if (memberships.includes('unavailable')) {
+        if (membership === 'unavailable') {
             throw new Error(
                 'Could not check that the recipient is a member of the organization, so the email was not sent'
             )
@@ -634,7 +637,12 @@ export class HogFunctionHandler implements ActionHandler {
                 })
         )
 
-        if (action.type === 'function_email' && invocation.state.testSenderMembersOnly && !hogExecutorOptions?.isTest) {
+        if (
+            invocation.state.testSenderMembersOnly &&
+            !hogExecutorOptions?.isTest &&
+            (action.type === 'function_email' ||
+                (await this.hogFlowFunctionsService.templateSendsEmail(action.config.template_id)))
+        ) {
             const refused = await this.refusedOutsideTestSenderMembers(
                 hogFunctionInvocation,
                 action,
