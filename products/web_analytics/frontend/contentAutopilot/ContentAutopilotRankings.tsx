@@ -39,6 +39,7 @@ import { ContentAutopilotRateBar } from './ContentAutopilotRateBar'
 import { ContentAutopilotSentimentShareBar } from './ContentAutopilotSentimentShareBar'
 import { ContentAutopilotSiteLabel } from './ContentAutopilotSiteLabel'
 import { contentAutopilotTopicBrandModalLogic } from './contentAutopilotTopicBrandModalLogic'
+import { competitorsShownNote } from './rankingsReport'
 import { formatShare, shareChange } from './shares'
 import { segmentPrompts, windowRange } from './utils'
 import { DAY_POINTS } from './visibilityChart'
@@ -189,7 +190,6 @@ export const ContentAutopilotRankings = (): JSX.Element => {
         )
     }
 
-    const shownCompetitors = rankings.brands.filter((brand) => !brand.is_target).length
     return (
         <section className="@container/rankings flex flex-col gap-4" data-attr="content-autopilot-rankings">
             <div className="grid grid-cols-1 @5xl/rankings:grid-cols-2 gap-4">
@@ -199,11 +199,7 @@ export const ContentAutopilotRankings = (): JSX.Element => {
                 <AiVisibilityCard
                     title="Brands"
                     className="h-full"
-                    footer={
-                        shownCompetitors < rankings.competitors_total
-                            ? `Showing your ${shownCompetitors} most visible competitors of ${rankings.competitors_total}.`
-                            : undefined
-                    }
+                    footer={competitorsShownNote(rankings)}
                     actions={
                         <Button
                             variant="outline"
