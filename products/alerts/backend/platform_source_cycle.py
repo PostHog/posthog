@@ -56,12 +56,12 @@ from products.alerts.backend.evaluation.attempt_budget import attempt_outlasts
 from products.alerts.backend.evaluation.comparator import MAX_BREACH_MESSAGES
 from products.alerts.backend.evaluation.contract import AlertDataUnavailableError, AlertExtractionError
 from products.alerts.backend.evaluation.dispatcher import PerSeriesEvaluation, check_alert_per_series
-from products.alerts.backend.evaluation.query_slot import QuerySlotFull
-from products.alerts.backend.evaluation.series_values_shadow import (
-    ShadowComparisonRequest,
+from products.alerts.backend.evaluation.precompute_comparison import (
+    RequestedComparison,
     collecting_shadow_comparisons,
     compare_after_check,
 )
+from products.alerts.backend.evaluation.query_slot import QuerySlotFull
 from products.alerts.backend.facade.contracts import INSIGHT_EVENT_IDS_BY_INCIDENT_ACTION
 from products.alerts.backend.insight_alert_state_machine import (
     INSIGHT_ALERT_POLICY,
@@ -89,9 +89,9 @@ from products.alerts.backend.platform_insight_alert import (
     insight_row_settings,
 )
 from products.alerts.backend.platform_investigation import with_investigation
-from products.alerts.backend.platform_series_values_shadow_detail import (
-    SeriesValuesShadowInputs,
-    SeriesValuesShadowRequest,
+from products.alerts.backend.precompute_comparison_request import (
+    PrecomputeComparisonInputs,
+    PrecomputeComparisonRequest,
     with_shadow_requests,
 )
 from products.alerts_platform.backend.facade.api import (
@@ -485,11 +485,9 @@ def _shadow_query_slot(holder: str) -> Iterator[None]:
         release_evaluation_slot(holder, held_until=held_until, key=SHADOW_INFLIGHT_KEY)
 
 
-def _with_shadows(
-    outcome: PlatformAlertOutcome, comparisons: Sequence[ShadowComparisonRequest]
-) -> PlatformAlertOutcome:
+def _with_shadows(outcome: PlatformAlertOutcome, comparisons: Sequence[RequestedComparison]) -> PlatformAlertOutcome:
     """The outcome with the stored series values comparisons the check asked for, to run once it is recorded."""
-    requests: list[SeriesValuesShadowRequest] = []
+    requests: list[PrecomputeComparisonRequest] = []
     for comparison in comparisons:
         request = comparison.deferred(live_duration_ms=outcome.query_duration_ms)
         if request is None:
@@ -501,7 +499,7 @@ def _with_shadows(
     return with_shadow_requests(outcome, tuple(requests))
 
 
-def compare_series_values_after_check(inputs: SeriesValuesShadowInputs, *, holder: str) -> None:
+def compare_precompute_after_check(inputs: PrecomputeComparisonInputs, *, holder: str) -> None:
     """Runs the stored series values comparisons a recorded check asked for.
 
     Each one takes a slot of its own from the shadows' share of the query pool, so its build and read stay

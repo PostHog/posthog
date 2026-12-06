@@ -26,37 +26,37 @@ from posthog.errors import CHQueryErrorQueryWasCancelled
 from posthog.exceptions import ClickHouseQueryTimeOut
 
 from products.alerts.backend.evaluation.dispatcher import check_alert_for_insight
-from products.alerts.backend.evaluation.query_slot import QuerySlotFull
-from products.alerts.backend.evaluation.series_values_shadow import (
+from products.alerts.backend.evaluation.precompute_comparison import (
     SHADOW_COMPARISON_EVENT,
     calculate_alert_trends,
     collecting_shadow_comparisons,
     compare_after_check,
     compare_precomputed_values,
 )
+from products.alerts.backend.evaluation.query_slot import QuerySlotFull
 from products.alerts.backend.models.alert import AlertConfiguration, Threshold
-from products.alerts.backend.platform_series_values_shadow_detail import (
+from products.alerts.backend.platform_source_cycle import QUERY_ID_PREFIX
+from products.alerts.backend.precompute_comparison_request import (
     SHADOW_BUILD_BUDGET_SECONDS,
     SHADOW_READ_MAX_SECONDS,
-    SeriesValuesShadowRequest,
-    SeriesValuesShadowThreshold,
+    PrecomputeComparisonRequest,
+    PrecomputeComparisonThreshold,
 )
-from products.alerts.backend.platform_source_cycle import QUERY_ID_PREFIX
 from products.analytics_platform.backend.models.preaggregation_job import PreaggregationJob
 from products.product_analytics.backend.facade.contracts import (
-    PrecomputedSeriesValues,
-    SeriesValuesAsServed,
-    SeriesValuesBlocker,
-    SeriesValuesBuildError,
-    SeriesValuesUnavailable,
+    PrecomputeAsServed,
+    PrecomputeBlocker,
+    PrecomputeBuildError,
+    PrecomputedValues,
+    PrecomputeUnavailable,
 )
 from products.product_analytics.backend.facade.models import Insight
 
 _NOW = "2024-01-15T12:00:00Z"
-_SHADOW = "products.alerts.backend.evaluation.series_values_shadow"
-_SERVING = "products.product_analytics.backend.hogql_queries.trends.series_values_serving"
+_SHADOW = "products.alerts.backend.evaluation.precompute_comparison"
+_SERVING = "products.product_analytics.backend.hogql_queries.trends.precompute.serving"
 _EXECUTOR_SYNC_EXECUTE = "products.analytics_platform.backend.lazy_computation.lazy_computation_executor.sync_execute"
-_STORED_READ = f"{_SHADOW}.compared_series_values"
+_STORED_READ = f"{_SHADOW}.compared_precomputed_values"
 _LIVE_DURATION_MS = 25
 
 _THRESHOLD_DETECTOR = {"type": "threshold", "upper_bound": 100.0}
@@ -84,7 +84,7 @@ def _platform_check(
     for comparison in comparisons:
         request = comparison.deferred(live_duration_ms=_LIVE_DURATION_MS)
         if request is not None:
-            carried = value_to_type(SeriesValuesShadowRequest, json.loads(json.dumps(asdict(request))))
+            carried = value_to_type(PrecomputeComparisonRequest, json.loads(json.dumps(asdict(request))))
             compare_after_check(alert.team, carried, query_slot)
     return result
 
@@ -100,7 +100,7 @@ def _trends_query(interval: str) -> dict[str, Any]:
 
 @override_settings(IN_UNIT_TESTING=True)
 @time_machine.travel(_NOW, tick=False)
-class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
+class TestPrecomputeComparisonForAlerts(ClickhouseTestMixin, APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
         PreaggregationJob.objects.filter(team_id=self.team.pk).delete()
@@ -416,7 +416,7 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         assert runs == [0]
 
     @parameterized.expand(
-        [("preparing_the_request", "payload_bytes"), ("reading_stored_values", "compared_series_values")]
+        [("preparing_the_request", "payload_bytes"), ("reading_stored_values", "compared_precomputed_values")]
     )
     def test_a_failing_shadow_step_records_an_error_and_never_changes_the_check(self, _name: str, step: str) -> None:
         alert = self._alert(detector=_THRESHOLD_DETECTOR)
@@ -438,10 +438,10 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
             shadowed, properties = self._shadowed_check(alert)
 
         assert shadowed == live
-        assert (properties["outcome"], properties["reason"]) == ("error", "SeriesValuesBuildError")
+        assert (properties["outcome"], properties["reason"]) == ("error", "PrecomputeBuildError")
         capture.assert_called_once()
         error, context = capture.call_args.args
-        assert isinstance(error, SeriesValuesBuildError)
+        assert isinstance(error, PrecomputeBuildError)
         assert "INSERT grant missing" in str(error)
         assert context["alert_id"] == str(alert.pk)
 
@@ -704,10 +704,8 @@ _STORED = {_EARLIER: 8.0, _LATER: 20.0}
 _RISE_OVER_15 = {"type": "absolute", "bounds": {"upper": 15}}
 
 
-def _stored(
-    as_served: SeriesValuesAsServed | None, values: dict[datetime, float] | None = None
-) -> PrecomputedSeriesValues:
-    return PrecomputedSeriesValues(values=values or _STORED, as_served=as_served)
+def _stored(as_served: PrecomputeAsServed | None, values: dict[datetime, float] | None = None) -> PrecomputedValues:
+    return PrecomputedValues(values=values or _STORED, as_served=as_served)
 
 
 class TestAsServedDecision(BaseTest):
@@ -715,23 +713,23 @@ class TestAsServedDecision(BaseTest):
         [
             (
                 "stored_start_and_events_end",
-                _stored(SeriesValuesAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER}))),
+                _stored(PrecomputeAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER}))),
                 (True, False, None, 1),
             ),
             (
                 "every_bucket_stored",
-                _stored(SeriesValuesAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER, _LATER}))),
+                _stored(PrecomputeAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER, _LATER}))),
                 (False, False, None, 2),
             ),
             (
                 "bucket_read_partly_from_stored_values",
-                _stored(SeriesValuesAsServed(settled_hours=6, split_bucket=_EARLIER)),
+                _stored(PrecomputeAsServed(settled_hours=6, split_bucket=_EARLIER)),
                 (True, False, None, 1),
             ),
             (
                 "stored_bucket_before_one_read_partly_from_stored_values",
                 _stored(
-                    SeriesValuesAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER}), split_bucket=_LATER),
+                    PrecomputeAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER}), split_bucket=_LATER),
                     {_EARLIER: 18.0, _LATER: 40.0},
                 ),
                 (True, False, None, 2),
@@ -739,23 +737,23 @@ class TestAsServedDecision(BaseTest):
             (
                 "stored_values_equal_events_where_served",
                 _stored(
-                    SeriesValuesAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER})),
+                    PrecomputeAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER})),
                     {_EARLIER: 18.0, _LATER: 20.0},
                 ),
                 (False, False, None, 1),
             ),
-            ("nothing_would_be_served", _stored(SeriesValuesAsServed(settled_hours=6)), (None, None, "not_served", 0)),
+            ("nothing_would_be_served", _stored(PrecomputeAsServed(settled_hours=6)), (None, None, "not_served", 0)),
             (
                 "compared_bucket_read_partly_from_stored_values_without_a_stored_value",
                 _stored(
-                    SeriesValuesAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER}), split_bucket=_LATER),
+                    PrecomputeAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER}), split_bucket=_LATER),
                     {_EARLIER: 8.0},
                 ),
                 (None, False, "split_bucket", 2),
             ),
             (
                 "bucket_without_a_stored_value_that_the_check_does_not_compare",
-                _stored(SeriesValuesAsServed(settled_hours=6, split_bucket=_EARLIER), {_LATER: 20.0}),
+                _stored(PrecomputeAsServed(settled_hours=6, split_bucket=_EARLIER), {_LATER: 20.0}),
                 (False, False, None, 1),
                 {"type": "absolute", "bounds": {"upper": 100}},
                 "absolute_value",
@@ -764,7 +762,7 @@ class TestAsServedDecision(BaseTest):
             (
                 "settings_the_check_fails_on",
                 _stored(
-                    SeriesValuesAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER})),
+                    PrecomputeAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER})),
                     {_EARLIER: 18.0, _LATER: 20.0},
                 ),
                 (None, None, "AlertExtractionError", 1),
@@ -773,7 +771,7 @@ class TestAsServedDecision(BaseTest):
             ),
             (
                 "stored_values_unavailable",
-                SeriesValuesUnavailable(reason=SeriesValuesBlocker.NOT_READY),
+                PrecomputeUnavailable(reason=PrecomputeBlocker.NOT_READY),
                 (None, None, None, None),
             ),
         ]
@@ -781,12 +779,12 @@ class TestAsServedDecision(BaseTest):
     def test_a_decision_is_replayed_on_what_a_served_check_would_have_read(
         self,
         _name: str,
-        precomputed: PrecomputedSeriesValues | SeriesValuesUnavailable,
+        precomputed: PrecomputedValues | PrecomputeUnavailable,
         recorded: tuple[bool | None, bool | None, str | None, int | None],
         threshold: dict[str, Any] = _RISE_OVER_15,
         condition: str = "relative_increase",
     ) -> None:
-        request = SeriesValuesShadowRequest(
+        request = PrecomputeComparisonRequest(
             alert_id="alert",
             calculation_interval="daily",
             created_by_id=None,
@@ -797,7 +795,7 @@ class TestAsServedDecision(BaseTest):
             live_values=(18.0, 30.0),
             live_cached=False,
             live_duration_ms=_LIVE_DURATION_MS,
-            threshold=SeriesValuesShadowThreshold(
+            threshold=PrecomputeComparisonThreshold(
                 config={"type": "TrendsAlertConfig", "series_index": 0},
                 condition={"type": condition},
                 configuration=threshold,
@@ -830,7 +828,7 @@ class TestComparePrecomputedValues(SimpleTestCase):
     def test_a_stored_day_missing_from_the_live_result_is_not_a_match(
         self, _name: str, stored: int, outcome: str, max_abs_difference: float
     ) -> None:
-        precomputed = PrecomputedSeriesValues(values={datetime(2024, 1, 13): 5, datetime(2024, 1, 14): stored})
+        precomputed = PrecomputedValues(values={datetime(2024, 1, 13): 5, datetime(2024, 1, 14): stored})
         live = [{"days": ["2024-01-14", "2024-01-15"], "data": [2, 3]}]
 
         comparison = compare_precomputed_values(precomputed, live)
@@ -852,7 +850,7 @@ class TestComparePrecomputedValues(SimpleTestCase):
     def test_a_mismatch_records_the_size_and_age_of_its_differences(
         self, _name: str, live_values: list[int], stored_newest: int, expected: tuple[int, int, float, float, int]
     ) -> None:
-        precomputed = PrecomputedSeriesValues(
+        precomputed = PrecomputedValues(
             values={datetime(2024, 1, 13): 5, datetime(2024, 1, 14): 2, datetime(2024, 1, 15): stored_newest}
         )
         live = [{"days": [f"2024-01-{13 + day}" for day in range(len(live_values))], "data": live_values}]
@@ -870,10 +868,10 @@ class TestComparePrecomputedValues(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("query_not_served", SeriesValuesUnavailable(reason=SeriesValuesBlocker.BREAKDOWN), "breakdown", 0),
+            ("query_not_served", PrecomputeUnavailable(reason=PrecomputeBlocker.BREAKDOWN), "breakdown", 0),
             (
                 "no_shared_day",
-                PrecomputedSeriesValues(values={datetime(2024, 1, 10): 5, datetime(2024, 1, 11): 5}),
+                PrecomputedValues(values={datetime(2024, 1, 10): 5, datetime(2024, 1, 11): 5}),
                 "no_overlapping_buckets",
                 2,
             ),
@@ -882,7 +880,7 @@ class TestComparePrecomputedValues(SimpleTestCase):
     def test_a_comparison_of_no_bucket_is_unavailable_not_a_match(
         self,
         _name: str,
-        precomputed: PrecomputedSeriesValues | SeriesValuesUnavailable,
+        precomputed: PrecomputedValues | PrecomputeUnavailable,
         reason: str,
         buckets_missing: int,
     ) -> None:

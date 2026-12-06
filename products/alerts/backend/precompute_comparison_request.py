@@ -16,7 +16,7 @@ from posthog.dataclasses import frozen
 
 from products.alerts_platform.backend.facade.contracts import PlatformAlertOutcome
 
-SERIES_VALUES_SHADOW_WORKFLOW: Final = "insight-alert-series-values-shadow"
+PRECOMPUTE_COMPARISON_WORKFLOW: Final = "insight-alert-series-values-shadow"
 # Never recorded: the evaluation workflow takes it off every outcome before the record.
 SHADOW_REQUESTS_KEY: Final = "series_values_shadow_requests"
 
@@ -38,7 +38,7 @@ SHADOW_REQUEST_MAX_BYTES: Final = 256 * 1024
 
 
 @frozen
-class SeriesValuesShadowThreshold:
+class PrecomputeComparisonThreshold:
     config: dict[str, Any]
     condition: dict[str, Any]
     configuration: dict[str, Any]
@@ -46,7 +46,7 @@ class SeriesValuesShadowThreshold:
 
 
 @frozen
-class SeriesValuesShadowRequest:
+class PrecomputeComparisonRequest:
     """One comparison a check asked for, with the live values the check decided on."""
 
     alert_id: str
@@ -61,21 +61,21 @@ class SeriesValuesShadowRequest:
     live_duration_ms: int | None
     not_served_reason: str | None = None
     partly_served: bool = False
-    threshold: SeriesValuesShadowThreshold | None = None
+    threshold: PrecomputeComparisonThreshold | None = None
 
 
 @frozen
-class SeriesValuesShadowInputs:
+class PrecomputeComparisonInputs:
     """The comparisons of one recorded check."""
 
     team_id: int
     configuration_id: str
     evaluation_key: str
-    requests: tuple[SeriesValuesShadowRequest, ...]
+    requests: tuple[PrecomputeComparisonRequest, ...]
 
 
 def with_shadow_requests(
-    outcome: PlatformAlertOutcome, requests: tuple[SeriesValuesShadowRequest, ...]
+    outcome: PlatformAlertOutcome, requests: tuple[PrecomputeComparisonRequest, ...]
 ) -> PlatformAlertOutcome:
     """The outcome with the comparisons on its first group. An outcome with no group cannot carry them."""
     if not requests or not outcome.groups:
@@ -87,19 +87,19 @@ def with_shadow_requests(
 
 def without_shadow_requests(
     team_id: int, outcomes: tuple[PlatformAlertOutcome, ...]
-) -> tuple[tuple[PlatformAlertOutcome, ...], tuple[SeriesValuesShadowInputs, ...]]:
+) -> tuple[tuple[PlatformAlertOutcome, ...], tuple[PrecomputeComparisonInputs, ...]]:
     """The outcomes without their comparisons, and the comparisons to start once the outcomes are recorded."""
     stripped: list[PlatformAlertOutcome] = []
-    shadows: list[SeriesValuesShadowInputs] = []
+    shadows: list[PrecomputeComparisonInputs] = []
     for outcome in outcomes:
-        requests: list[SeriesValuesShadowRequest] = []
+        requests: list[PrecomputeComparisonRequest] = []
         groups = []
         for group in outcome.groups:
             if SHADOW_REQUESTS_KEY not in group.source_detail:
                 groups.append(group)
                 continue
             requests.extend(
-                value_to_type(SeriesValuesShadowRequest, raw) for raw in group.source_detail[SHADOW_REQUESTS_KEY]
+                value_to_type(PrecomputeComparisonRequest, raw) for raw in group.source_detail[SHADOW_REQUESTS_KEY]
             )
             detail = {key: value for key, value in group.source_detail.items() if key != SHADOW_REQUESTS_KEY}
             groups.append(replace(group, source_detail=detail))
@@ -108,7 +108,7 @@ def without_shadow_requests(
             continue
         stripped.append(replace(outcome, groups=tuple(groups)))
         shadows.append(
-            SeriesValuesShadowInputs(
+            PrecomputeComparisonInputs(
                 team_id=team_id,
                 configuration_id=str(outcome.configuration_id),
                 evaluation_key=outcome.evaluation_key,

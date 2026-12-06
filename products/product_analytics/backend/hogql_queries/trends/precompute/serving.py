@@ -16,30 +16,30 @@ from posthog.hogql_queries.apply_dashboard_filters import apply_dashboard_filter
 from posthog.models.team import Team
 
 from products.product_analytics.backend.facade.contracts import (
-    PrecomputedSeriesValues,
-    SeriesValuesBlocker as Blocker,
-    SeriesValuesFeature as Feature,
-    SeriesValuesMode,
-    SeriesValuesOutcome,
-    SeriesValuesUnavailable,
+    PrecomputeBlocker as Blocker,
+    PrecomputedValues,
+    PrecomputeFeature as Feature,
+    PrecomputeMode,
+    PrecomputeOutcome,
+    PrecomputeUnavailable,
 )
-from products.product_analytics.backend.hogql_queries.trends.series_values_rewrite import (
-    SeriesValuesRewrite,
-    precomputed_series_values,
-    rewriting_series_values,
-    series_values_blocker,
+from products.product_analytics.backend.hogql_queries.trends.precompute.trends_counts import (
+    PrecomputeRewrite,
+    precompute_blocker,
+    precomputed_values,
+    rewriting_with_precompute,
 )
 from products.product_analytics.backend.hogql_queries.trends.trends_query_runner import (
-    SeriesValuesProvenance,
+    PrecomputeProvenance,
     TrendsQueryRunner,
-    series_values_cache_variant,
-    series_values_provenance,
+    precompute_cache_variant,
+    precompute_provenance,
 )
 
 logger = structlog.get_logger(__name__)
 
-SERIES_VALUES_SERVE_FLAG = "series-values-serve"
-SERIES_VALUES_SHADOW_FLAG = "alerts-series-values-precompute"
+PRECOMPUTE_SERVE_FLAG = "series-values-serve"
+PRECOMPUTE_SHADOW_FLAG = "alerts-series-values-precompute"
 PROPOSED_SETTLED_HOURS = 6
 
 
@@ -82,7 +82,7 @@ def _flag[T](team: Team, key: str, read: Callable[..., T]) -> T | None:
 
 
 def _trust(team: Team) -> _Trust | None:
-    flag = _flag(team, SERIES_VALUES_SERVE_FLAG, posthoganalytics.get_feature_flag_result)
+    flag = _flag(team, PRECOMPUTE_SERVE_FLAG, posthoganalytics.get_feature_flag_result)
     if flag is None or not flag.enabled:
         return None
     payload = flag.payload if isinstance(flag.payload, dict) else {}
@@ -105,37 +105,35 @@ def _effective_query(team: Team, query: TrendsQuery, filters_override: dict[str,
 
 
 @contextmanager
-def _serving(trust: _Trust) -> Iterator[tuple[SeriesValuesRewrite, SeriesValuesProvenance]]:
-    variant = series_values_cache_variant.set(f":series_values:{','.join(sorted(trust.kinds))}:{trust.settled_hours:g}")
+def _serving(trust: _Trust) -> Iterator[tuple[PrecomputeRewrite, PrecomputeProvenance]]:
+    variant = precompute_cache_variant.set(f":series_values:{','.join(sorted(trust.kinds))}:{trust.settled_hours:g}")
     try:
-        with rewriting_series_values(
+        with rewriting_with_precompute(
             "serve", trusted=trust.kinds, settled_seconds=trust.settled_hours * 3600, build_on_miss=False
         ) as request:
-            provenance = SeriesValuesProvenance(outcome=partial(_outcome_text, request))
-            answering = series_values_provenance.set(provenance)
+            provenance = PrecomputeProvenance(outcome=partial(_outcome_text, request))
+            answering = precompute_provenance.set(provenance)
             try:
                 yield request, provenance
             finally:
-                series_values_provenance.reset(answering)
+                precompute_provenance.reset(answering)
     finally:
-        series_values_cache_variant.reset(variant)
+        precompute_cache_variant.reset(variant)
 
 
-def _outcome_text(request: SeriesValuesRewrite) -> str:
+def _outcome_text(request: PrecomputeRewrite) -> str:
     if request.reads_stored_values:
         return f"served:{request.unstored[0].value}" if request.unstored else "served"
     return request.declined[0].value if request.declined else ""
 
 
-def _outcome(text: object, unserved: SeriesValuesMode) -> SeriesValuesOutcome:
+def _outcome(text: object, unserved: PrecomputeMode) -> PrecomputeOutcome:
     if isinstance(text, str):
         served = text == "served" or text.startswith("served:")
         reason = text.removeprefix("served").removeprefix(":")
         if not reason or reason in Blocker:
-            return SeriesValuesOutcome(
-                mode="served" if served else unserved, reason=Blocker(reason) if reason else None
-            )
-    return SeriesValuesOutcome(mode="live", reason=Blocker.UNKNOWN_OUTCOME)
+            return PrecomputeOutcome(mode="served" if served else unserved, reason=Blocker(reason) if reason else None)
+    return PrecomputeOutcome(mode="live", reason=Blocker.UNKNOWN_OUTCOME)
 
 
 def _replayed(err: Exception) -> bool:
@@ -145,8 +143,8 @@ def _replayed(err: Exception) -> bool:
 
 
 def _serve[R: _Cacheable](
-    team: Team, trust: _Trust, calculate: Callable[[], R], unserved: SeriesValuesMode
-) -> tuple[R, SeriesValuesOutcome]:
+    team: Team, trust: _Trust, calculate: Callable[[], R], unserved: PrecomputeMode
+) -> tuple[R, PrecomputeOutcome]:
     with _serving(trust) as (request, provenance):
         try:
             result = calculate()
@@ -163,19 +161,19 @@ def _serve[R: _Cacheable](
             failure,
             {"feature": "series_values", "phase": "serve", "team_id": team.pk, "trusted_kinds": sorted(trust.kinds)},
         )
-    return calculate(), SeriesValuesOutcome(mode=unserved, reason=Blocker.SERVE_FAILED)
+    return calculate(), PrecomputeOutcome(mode=unserved, reason=Blocker.SERVE_FAILED)
 
 
-def series_values_shadow_enabled(team: Team) -> bool:
-    return bool(_flag(team, SERIES_VALUES_SHADOW_FLAG, posthoganalytics.feature_enabled))
+def precompute_shadow_enabled(team: Team) -> bool:
+    return bool(_flag(team, PRECOMPUTE_SHADOW_FLAG, posthoganalytics.feature_enabled))
 
 
-def compared_series_values(
+def compared_precomputed_values(
     runner: TrendsQueryRunner, *, wait_timeout_seconds: float | None = None
-) -> PrecomputedSeriesValues | SeriesValuesUnavailable:
+) -> PrecomputedValues | PrecomputeUnavailable:
     trust = _trust(runner.team)
     settled_hours = trust.settled_hours if trust is not None else PROPOSED_SETTLED_HOURS
-    return precomputed_series_values(
+    return precomputed_values(
         runner,
         wait_timeout_seconds=wait_timeout_seconds,
         as_served_settled_hours=settled_hours if _served_bucket_by_bucket(runner.query) else None,
@@ -189,29 +187,29 @@ def _served_bucket_by_bucket(query: TrendsQuery) -> bool:
     return not (query.modifiers or cumulative or smoothed)
 
 
-def calculate_with_series_values[R: _Cacheable](
+def calculate_with_precompute[R: _Cacheable](
     team: Team,
     query: TrendsQuery,
     calculate: Callable[[], R],
     *,
     filters_override: dict[str, Any] | None = None,
-) -> tuple[R, SeriesValuesOutcome]:
+) -> tuple[R, PrecomputeOutcome]:
     trust = _trust(team)
-    shadow = series_values_shadow_enabled(team)
+    shadow = precompute_shadow_enabled(team)
     if trust is None and not shadow:
-        return calculate(), SeriesValuesOutcome(mode="live")
+        return calculate(), PrecomputeOutcome(mode="live")
     try:
-        blocker = series_values_blocker(_effective_query(team, query, filters_override))
+        blocker = precompute_blocker(_effective_query(team, query, filters_override))
     except Exception as err:
         if _stops_the_caller(err):
             raise
         capture_exception(err, {"feature": "series_values", "phase": "plan", "team_id": team.pk})
-        return calculate(), SeriesValuesOutcome(mode="live")
+        return calculate(), PrecomputeOutcome(mode="live")
     if blocker is not None:
-        return calculate(), SeriesValuesOutcome(mode="live", reason=blocker)
-    unserved: SeriesValuesMode = "shadow" if shadow else "live"
+        return calculate(), PrecomputeOutcome(mode="live", reason=blocker)
+    unserved: PrecomputeMode = "shadow" if shadow else "live"
     if trust is None:
-        return calculate(), SeriesValuesOutcome(mode=unserved)
+        return calculate(), PrecomputeOutcome(mode=unserved)
     if query.modifiers:
-        return calculate(), SeriesValuesOutcome(mode=unserved, reason=Blocker.MODIFIERS)
+        return calculate(), PrecomputeOutcome(mode=unserved, reason=Blocker.MODIFIERS)
     return _serve(team, trust, calculate, unserved)

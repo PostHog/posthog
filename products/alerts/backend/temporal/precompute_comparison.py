@@ -19,31 +19,31 @@ if TYPE_CHECKING:
 with workflow.unsafe.imports_passed_through():
     from posthog.temporal.common.utils import close_db_connections
 
-    from products.alerts.backend.platform_series_values_shadow_detail import (
-        SERIES_VALUES_SHADOW_WORKFLOW,
+    from products.alerts.backend.precompute_comparison_request import (
+        PRECOMPUTE_COMPARISON_WORKFLOW,
         SHADOW_START_TO_CLOSE,
-        SeriesValuesShadowInputs,
+        PrecomputeComparisonInputs,
     )
 
 
-@activity.defn
+@activity.defn(name="compare_platform_insight_series_values_activity")
 @close_db_connections
-def compare_platform_insight_series_values_activity(inputs: SeriesValuesShadowInputs) -> None:
-    from products.alerts.backend.platform_source_cycle import compare_series_values_after_check  # noqa: PLC0415
+def compare_platform_insight_precompute_activity(inputs: PrecomputeComparisonInputs) -> None:
+    from products.alerts.backend.platform_source_cycle import compare_precompute_after_check  # noqa: PLC0415
 
     info = activity.info()
-    compare_series_values_after_check(inputs, holder=f"{info.workflow_id}:{info.attempt}")
+    compare_precompute_after_check(inputs, holder=f"{info.workflow_id}:{info.attempt}")
 
 
-@workflow.defn(name=SERIES_VALUES_SHADOW_WORKFLOW)
-class InsightAlertSeriesValuesShadowWorkflow(PostHogWorkflow):
-    inputs_cls = SeriesValuesShadowInputs
+@workflow.defn(name=PRECOMPUTE_COMPARISON_WORKFLOW)
+class InsightAlertPrecomputeComparisonWorkflow(PostHogWorkflow):
+    inputs_cls = PrecomputeComparisonInputs
 
     @workflow.run
-    async def run(self, inputs: SeriesValuesShadowInputs) -> None:
+    async def run(self, inputs: PrecomputeComparisonInputs) -> None:
         try:
             await workflow.execute_activity(
-                compare_platform_insight_series_values_activity,
+                compare_platform_insight_precompute_activity,
                 inputs,
                 start_to_close_timeout=SHADOW_START_TO_CLOSE,
                 retry_policy=RetryPolicy(maximum_attempts=1),
@@ -52,5 +52,5 @@ class InsightAlertSeriesValuesShadowWorkflow(PostHogWorkflow):
             workflow.logger.warning("Could not compare a platform insight check with its stored series values")
 
 
-SERIES_VALUES_SHADOW_WORKFLOWS = [InsightAlertSeriesValuesShadowWorkflow]
-SERIES_VALUES_SHADOW_ACTIVITIES: list[ActivityDefinition] = [compare_platform_insight_series_values_activity]
+PRECOMPUTE_COMPARISON_WORKFLOWS = [InsightAlertPrecomputeComparisonWorkflow]
+PRECOMPUTE_COMPARISON_ACTIVITIES: list[ActivityDefinition] = [compare_platform_insight_precompute_activity]

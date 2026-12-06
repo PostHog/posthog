@@ -45,7 +45,7 @@ from products.alerts.backend.evaluation.detector import TrendsDetectorExtractor,
 from products.alerts.backend.evaluation.funnels import FunnelsExtractor
 from products.alerts.backend.evaluation.hogql import HogQLDetectorExtractor, HogQLExtractor
 from products.alerts.backend.evaluation.metrics import MetricsExtractor
-from products.alerts.backend.evaluation.series_values_shadow import record_unsupported_insight_kind
+from products.alerts.backend.evaluation.precompute_comparison import record_unsupported_insight_kind
 from products.alerts.backend.evaluation.trends import TrendsExtractor
 from products.alerts.backend.judge.contract import LLMDetectorUnavailableError
 from products.alerts.backend.llm_detector_limits import is_llm_detector_config

@@ -1,5 +1,5 @@
 # serializer version: 1
-# name: TestSeriesValuesRewrite.test_the_count_query_as_written_served_and_stored_only
+# name: TestPrecomputeTrendsCounts.test_the_count_query_as_written_served_and_stored_only
   '''
   -- as written
   SELECT
