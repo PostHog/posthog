@@ -330,9 +330,14 @@ class TestSuggestMetricsForTeam(BaseTest):
         assert temporal.start_workflow.await_count == 1
 
     def test_an_attempt_that_ends_after_its_retry_took_over_leaves_the_reservation_to_the_retry(self) -> None:
+        retry = RunHolder(step="weekly-run", attempt=2)
+        # A nested run through the public path would release before the first attempt ends, so the retry reserves
+        # directly and holds the project until the test ends.
+        self.addCleanup(metric_suggestions._release_run, self.team.id, retry)
+
         def retry_takes_over() -> None:
             # A retry after a heartbeat timeout reserves the project while the first attempt still runs.
-            metric_suggestions._reserve_run(self.team.id, RunHolder(step="weekly-run", attempt=2))
+            metric_suggestions._reserve_run(self.team.id, retry)
 
         first = self._run(_Drafter(), [self._shape(1, REVENUE)], during={"agent_runs": retry_takes_over})
         manual = self._run(_Drafter(), [self._shape(1, REVENUE)], holder=RunHolder(step="manual-run", attempt=1))
