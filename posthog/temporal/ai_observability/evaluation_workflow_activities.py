@@ -5,6 +5,7 @@ import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from itertools import batched
 from typing import Any
 
 from django.conf import settings
@@ -38,9 +39,11 @@ from posthog.temporal.ai_observability.retries import is_last_attempt
 from posthog.temporal.ai_observability.team_capture import capture_ai_internal_for_team, raise_emit_failure
 from posthog.temporal.common.errors import NonReportableApplicationError
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.ai_observability.backend.models.evaluations import Evaluation, EvaluationStatus
 from products.ai_observability.backend.models.provider_keys import LLMProviderKey
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 
 logger = structlog.get_logger(__name__)
 
@@ -239,9 +242,23 @@ async def send_evaluation_disabled_email_activity(inputs: SendEvaluationDisabled
             },
         )
 
-        for membership in get_members_to_notify(team, NotificationSetting.AI_EVALUATION_DISABLED.value):
-            if UserAccessControl(membership.user, team).check_access_level_for_object(evaluation, "viewer"):
-                message.add_user_recipient(membership.user)
+        memberships = get_members_to_notify(team, NotificationSetting.AI_EVALUATION_DISABLED.value)
+        resource = Resource(
+            type=ResourceType.EVALUATION,
+            id=str(evaluation.pk),
+            project_id=team.pk,
+            created_by_id=evaluation.created_by_id,
+        )
+        for audience in batched(memberships, 100, strict=False):
+            allowed = authorization.check(
+                [
+                    CheckRequest(resource=resource, action=Action.VIEW, subject=Subject(user_id=membership.user_id))
+                    for membership in audience
+                ]
+            )
+            for membership, can_view in zip(audience, allowed, strict=True):
+                if can_view:
+                    message.add_user_recipient(membership.user)
 
         if message.to:
             message.send()
