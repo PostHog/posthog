@@ -48,6 +48,7 @@ __all__ = [
     "SemanticTrustDecisionCorrectness",
     "MetricDescriptionConcise",
     "MetricDescriptionQuality",
+    "RequestedBinaryJudge",
     "MetricsCatalogQueried",
     "MetricsCatalogBeforeAnswer",
     "MetricsCatalogBeforeDataDiscovery",
@@ -190,7 +191,7 @@ def _reads_only_system_tables(call: ToolCall) -> bool:
     return bool(tables) and all(table.startswith("system.") for table in tables)
 
 
-def _is_tool_discovery(call: ToolCall) -> bool:
+def is_tool_discovery(call: ToolCall) -> bool:
     if call.name.startswith(_INFO_SYNTHETIC_PREFIX):
         return True
     if call.name.casefold() in _TOOL_DISCOVERY_TOOLS | _TOOL_DISCOVERY_COMMANDS:
@@ -204,7 +205,7 @@ def _is_tool_discovery(call: ToolCall) -> bool:
 
 
 def _is_data_bearing(call: ToolCall) -> bool:
-    if _is_tool_discovery(call) or call.name in (METRIC_LIST_TOOL, METRIC_DESCRIBE_TOOL):
+    if is_tool_discovery(call) or call.name in (METRIC_LIST_TOOL, METRIC_DESCRIBE_TOOL):
         return False
     if call.name in _KNOWN_DATA_BEARING_TOOLS or call.name.startswith("query-"):
         return True
@@ -571,25 +572,44 @@ step-by-step mechanics, names source tables or lineage, lists columns, compares 
 other metrics, or pads beyond 2 sentences."""
 
 
-class MetricDescriptionQuality(JudgedScorer):
-    """Binary LLM judge: does the description state meaning, rather than narrate the query?"""
+class RequestedBinaryJudge(JudgedScorer):
+    """Yes-or-no LLM judge that skips every case whose `expected` does not name it."""
 
-    def __init__(self, **kwargs):
+    def __init__(self, name: str, prompt_template: str, **kwargs):
         super().__init__(
-            name="metric_description_quality",
-            prompt_template=METRIC_DESCRIPTION_QUALITY_PROMPT,
+            name=name,
+            prompt_template=prompt_template,
             choice_scores=BINARY_CHOICE_SCORES,
             model=JUDGE_MODEL,
             max_completion_tokens=512,
             **kwargs,
         )
 
-    def _prepare(self, output, expected) -> dict[str, Any] | Score:
-        if not _requested(expected, self._name()):
-            return Score(name=self._name(), score=None, metadata={"reason": "not requested"})
+    def _skip_unrequested(self, expected: dict | None) -> Score | None:
+        if _requested(expected, self._name()):
+            return None
+        return Score(name=self._name(), score=None, metadata={"reason": "not requested"})
+
+    def _requested_parser(self, output: dict | None, expected: dict | None) -> LogParser | Score:
+        skipped = self._skip_unrequested(expected)
+        if skipped is not None:
+            return skipped
         parser = parser_for(output)
         if parser is None:
             return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
+        return parser
+
+
+class MetricDescriptionQuality(RequestedBinaryJudge):
+    """Binary LLM judge: does the description state meaning, rather than narrate the query?"""
+
+    def __init__(self, **kwargs):
+        super().__init__("metric_description_quality", METRIC_DESCRIPTION_QUALITY_PROMPT, **kwargs)
+
+    def _prepare(self, output, expected) -> dict[str, Any] | Score:
+        parser = self._requested_parser(output, expected)
+        if isinstance(parser, Score):
+            return parser
         writes = _description_writes(parser)
         if not writes:
             return Score(name=self._name(), score=0.0, metadata={"reason": "no successful metric write"})
@@ -1346,7 +1366,35 @@ how the agent found and checked its sources, and the final answer for what it to
 
 
 # render-ui shows a chart after the written analysis, so the text before it is still the answer.
-_PRESENTATION_TOOLS = frozenset({"render-ui", "show_actions", "task_summary_update"})
+# AskUserQuestion shows the user a question, and finish shows the user a closing report, so the text of both is part
+# of the answer.
+_ASK_TOOL = "AskUserQuestion"
+_FINISH_TOOL = "finish"
+_PRESENTATION_TOOLS = frozenset({"render-ui", "show_actions", "task_summary_update", _ASK_TOOL, _FINISH_TOOL})
+
+
+def _tool_name(block: dict[str, Any]) -> str:
+    return str(block.get("name") or "").rsplit("__", 1)[-1]
+
+
+def _shown_text(block: dict[str, Any]) -> str:
+    if block.get("type") == "text":
+        return str(block.get("text") or "")
+    if block.get("type") != "tool_use":
+        return ""
+    tool_input = block.get("input") or {}
+    if _tool_name(block) == _FINISH_TOOL:
+        return str(tool_input.get("report") or "")
+    if _tool_name(block) != _ASK_TOOL:
+        return ""
+    questions = tool_input.get("questions")
+    lines: list[str] = []
+    for question in questions if isinstance(questions, list) else []:
+        if not isinstance(question, dict):
+            continue
+        options = [str(option.get("label")) for option in question.get("options") or [] if isinstance(option, dict)]
+        lines.append(" ".join([str(question.get("question") or ""), *(f"[{label}]" for label in options)]))
+    return "\n".join(lines)
 
 
 def final_answer(output: dict[str, Any] | None) -> str:
@@ -1369,11 +1417,10 @@ def final_answer(output: dict[str, Any] | None) -> str:
         work = [
             index
             for index, block in enumerate(blocks)
-            if block.get("type") == "tool_use"
-            and str(block.get("name") or "").rsplit("__", 1)[-1] not in _PRESENTATION_TOOLS
+            if block.get("type") == "tool_use" and _tool_name(block) not in _PRESENTATION_TOOLS
         ]
         after_work = blocks[work[-1] + 1 :] if work else blocks
-        text = "\n".join(block["text"] for block in after_work if block.get("type") == "text" and block.get("text"))
+        text = "\n".join(shown for shown in map(_shown_text, after_work) if shown)
         if text:
             texts.append(text)
         if work:
