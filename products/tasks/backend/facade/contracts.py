@@ -240,11 +240,18 @@ class TaskRunDTO:
 
 @dataclass(frozen=True)
 class InProgressGithubRunsDTO:
-    """In-progress runs that block disconnecting a team GitHub integration."""
+    """In-progress runs that block disconnecting a team GitHub integration.
+
+    ``oldest_task_*`` names the oldest run that the requesting user can read. When the user can read
+    none, ``hidden_run_*`` tells who started the oldest run and when, without the task's content.
+    """
 
     count: int
     oldest_task_id: UUID | None = None
     oldest_task_title: str | None = None
+    hidden_run_started_by: str | None = None
+    hidden_run_started_at: datetime | None = None
+    hidden_run_origin_product: str | None = None
 
 
 @dataclass(frozen=True)
