@@ -157,7 +157,7 @@ def refresh_failure_patch(
         if grant_streak >= REFRESH_TERMINAL_FAILURE_COUNT and not config.get("refresh_terminal"):
             changes["refresh_terminal"] = True
             oauth_refresh_terminal_counter.labels(kind=integration.kind).inc()
-    else:
+    elif not config.get("refresh_terminal"):
         removed = ("refresh_invalid_grant_count",)
     return IntegrationPatch(config_patch=changes, config_remove=removed), attempt
 
