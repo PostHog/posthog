@@ -17,6 +17,8 @@ import { template as customerTaskTemplate } from '~/cdp/templates/_destinations/
 import { template as setVariableTemplate } from '~/cdp/templates/_destinations/posthog_workflows/posthog-set-variable.template'
 import { compileHog } from '~/cdp/templates/compiler'
 import { convertToHogFunctionFilterGlobal } from '~/cdp/utils/hog-function-filtering'
+import { hogBytecodeSignatureChecks, signBytecode } from '~/cdp/utils/hog-bytecode-signature'
+import { TEST_SIGNING_KEY } from '~/cdp/_tests/signed-bytecode'
 import { createRedisV2PoolFromConfig } from '~/common/redis/redis-v2'
 import { FakeUsageIngestion } from '~/common/usage-ingestion/_tests/fake-usage-ingestion'
 import { createHub } from '~/common/utils/db/hub'
@@ -1729,6 +1731,21 @@ describe('Hogflow Executor', () => {
 
             it('should exit early if exit condition is exit_on_conversion', async () => {
                 hogFlow.exit_condition = 'exit_on_conversion'
+                const conversionBytecode = [
+                    '_H',
+                    1,
+                    32,
+                    'Chrome',
+                    32,
+                    '$browser',
+                    32,
+                    'properties',
+                    32,
+                    'person',
+                    1,
+                    3,
+                    11,
+                ]
                 hogFlow.conversion = {
                     filters: [
                         {
@@ -1738,8 +1755,10 @@ describe('Hogflow Executor', () => {
                             operator: 'exact',
                         },
                     ],
-                    bytecode: ['_H', 1, 32, 'Chrome', 32, '$browser', 32, 'properties', 32, 'person', 1, 3, 11],
+                    bytecode: conversionBytecode,
+                    bytecode_sig: signBytecode(hogFlow.team_id, conversionBytecode, TEST_SIGNING_KEY),
                 }
+                hogBytecodeSignatureChecks.reset()
 
                 // Person does not match conversion filters yet
                 const invocation = createExampleHogFlowInvocation(
@@ -1803,6 +1822,12 @@ describe('Hogflow Executor', () => {
                       "Workflow exited early due to exit condition: exit_on_conversion ([Person:person_id|John Doe] matches conversion filters)",
                     ]
                 `)
+                // Enforce refuses a conversion check that loses the goal's signature, so it would never exit.
+                const filterChecks = (await hogBytecodeSignatureChecks.get()).values.filter(
+                    (v) => v.labels.source === 'hog_flow_filters'
+                )
+                // The fixture's other filters are unsigned; the conversion goal is the only signed one.
+                expect(filterChecks.map((v) => v.labels.result)).toContain('valid')
             })
 
             it('should exit early if exit condition is exit_on_trigger_not_matched', async () => {

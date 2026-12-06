@@ -402,13 +402,15 @@ export class HogTransformerService implements HogTransformer {
 
         // The Rust VM takes bytecode straight from the function, so the signature is checked here. A refusal
         // falls through to the Node VM, which refuses it again and records the failure on the invocation.
-        const refused = verifyBytecode({
-            scope: hogFunction.team_id,
-            bytecode: hogFunction.bytecode,
-            signature: hogFunction.bytecode_sig,
-            source: 'hog_transformation',
-            id: hogFunction.id,
-        })
+        const refused =
+            this.rustVmExecutor &&
+            verifyBytecode({
+                scope: hogFunction.team_id,
+                bytecode: hogFunction.bytecode,
+                signature: hogFunction.bytecode_sig,
+                source: 'hog_transformation',
+                id: hogFunction.id,
+            })
         if (this.rustVmExecutor && !refused) {
             const sensitiveValues = this.hogExecutor.getSensitiveValues(hogFunction, globalsWithInputs.inputs)
             const rustResult = this.config.hogRustVmBatchExecutionEnabled
