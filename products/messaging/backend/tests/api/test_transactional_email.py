@@ -3038,9 +3038,11 @@ class TestTransactionalEmail(APIBaseTest):
         assert HogFlow.objects.get(id=other_domain_flow).version == other_domain_version
         # A draft saved before the move still publishes, because it moves too.
         draft = MessageTemplate.objects.get(id=templates["welcome"].id).draft_content
+        assert draft is not None
         assert draft["email"]["from"] == {"email": "hello@example.org", "integrationId": sender.id}
         # A draft on a domain with no verified sender keeps its address rather than borrowing another domain's sender.
         other_draft = MessageTemplate.objects.get(id=templates["billing"].id).draft_content
+        assert other_draft is not None
         assert other_draft["email"]["from"] == {"email": "billing@example.net"}
 
     @override_settings(WORKFLOWS_SANDBOX_EMAIL_RUNTIME_ENABLED=True)

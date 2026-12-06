@@ -676,14 +676,17 @@ def _keep_template_sender(template: MessageTemplate, sender_id: int | None) -> N
     content = {**template.content, "email": {**email, "from": {**_template_sender(email), "integrationId": sender_id}}}
     updated_at = timezone.now()
     fields: dict[str, Any] = {"content": content, "updated_at": updated_at}
-    draft_email = (template.draft_content or {}).get("email")
-    draft_sender = _template_sender(draft_email) if isinstance(draft_email, dict) else {}
+    draft_content = template.draft_content or {}
+    draft_email = draft_content.get("email")
+    if not isinstance(draft_email, dict):
+        draft_email = {}
+    draft_sender = _template_sender(draft_email)
     # A draft saved on the test sender would otherwise fail to publish once the email has its own sender.
     if draft_sender.get("email") and not draft_sender.get("integrationId"):
         draft_sender_id = _sender_id_for(template.team_id, draft_sender["email"])
         if draft_sender_id is not None:
             draft = {**draft_email, "from": {**draft_sender, "integrationId": draft_sender_id}}
-            fields["draft_content"] = {**template.draft_content, "email": draft}
+            fields["draft_content"] = {**draft_content, "email": draft}
     MessageTemplate.objects.filter(team_id=template.team_id, id=template.id).update(**fields)
     # An open editor still holds the test sender, and a save from it would fail, so it is told to refresh.
     transaction.on_commit(lambda: _announce_template_edited(template, updated_at))
@@ -1264,8 +1267,9 @@ def _queue(
     replayed = bool(answer.get("replayed", False))
     if sandbox_warning is not None and not replayed:
         SANDBOX_FALLBACKS.labels(outcome="sandbox").inc()
-    elif sent_from_sandbox and sandbox_warning is None:
-        # A template on the PostHog test sender. The caller sees the same warning as a code send that fell back.
+    elif sent_from_sandbox and sandbox_warning is None and not payload.get("send"):
+        # A template on the PostHog test sender. The caller sees the same warning as a code send that fell back. A
+        # code send replayed after its team verified a sender carries the first send's sender kind, and gets none.
         if not replayed:
             TEMPLATE_TEST_SENDER_SENDS.labels(outcome="sandbox").inc()
         sandbox_warning = _sandbox_sender_warning(team_id, ())
