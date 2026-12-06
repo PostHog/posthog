@@ -1134,7 +1134,8 @@ class SendPushSerializer(serializers.Serializer):
 
 class SendTransactionalPushResponseSerializer(serializers.Serializer):
     message_id = serializers.CharField(
-        help_text="ID of the queued send. Delivery is reported against the template's workflow asynchronously."
+        help_text="ID of the queued send. Read whether it reached a device with GET "
+        "/api/projects/{project_id}/messaging/pushes/{message_id}/."
     )
     replayed = serializers.BooleanField(
         help_text="True when an earlier request with the same `Idempotency-Key` already queued this notification. "
@@ -1307,6 +1308,7 @@ TRANSACTIONAL_PUSH_SEND_SCOPE = "messaging:write"
 # `messaging` only sends, so making a push template sendable is a workflow edit.
 PUSH_MAKE_TRANSACTIONAL_SCOPE = "hog_flow:write"
 TRANSACTIONAL_EMAIL_STATUS_SCOPE = "transactional_email:read"
+TRANSACTIONAL_PUSH_STATUS_SCOPE = "messaging:read"
 
 
 def transactional_email_authorized_by(request: Any, required_scope: str) -> str:
