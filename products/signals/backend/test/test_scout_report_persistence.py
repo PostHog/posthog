@@ -1268,7 +1268,8 @@ class TestScoutReportSuggestedPrompts(BaseTest):
 
 class TestScoutReportTagsInUse(BaseTest):
     def test_lists_the_team_s_live_tags_most_used_first(self) -> None:
-        for tags in (["billing", "api"], ["api"], ["web"], []):
+        account = "ref-account-0b1e2f6a-9c3d-4e5f-8a7b-6c5d4e3f2a1b"
+        for tags in (["billing", "api", account], ["api", account], ["web", account], []):
             SignalReport.objects.create(team=self.team, tags=tags)
         SignalReport.objects.create(team=self.team, tags=["deleted-only"], status=SignalReport.Status.DELETED)
         SignalReport.objects.create(team=self.team, tags=["unsafe-only"], status=SignalReport.Status.SUPPRESSED)

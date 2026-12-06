@@ -89,7 +89,7 @@ from products.signals.backend.report_generation.reviewer_telemetry import captur
 from products.signals.backend.report_generation.select_repo import RepoSelectionResult, persisted_repo_selection
 from products.signals.backend.report_metrics import ReportMetric, metric_batch_error
 from products.signals.backend.report_prompts import normalize_suggested_prompts, suggested_prompts_batch_error
-from products.signals.backend.report_tags import set_report_tags
+from products.signals.backend.report_tags import is_reference_tag, set_report_tags
 from products.signals.backend.reviewer_rules import ReviewerProposal, ReviewerRules, contains_reviewer
 from products.signals.backend.scout_harness.tags import slugify_tag
 from products.signals.backend.scout_harness.tools.emit import SCOUT_SIGNAL_WEIGHT, SOURCE_PRODUCT, SOURCE_TYPE
@@ -493,8 +493,9 @@ def _apply_report_tags(report: SignalReport, tags: Sequence[str]) -> bool:
 def set_scout_report_tags(*, team_id: int, report_id: str, tags: Sequence[str]) -> bool:
     """Replace an existing report's tags (the `edit_report` tags path).
 
-    Team-scoped fail-closed. `tags` is the full set, so an empty sequence clears the tags. A caller
-    that means "leave them alone" does not call this. Returns whether the stored set changed.
+    Team-scoped fail-closed. `tags` is the full set, so an empty sequence clears the tags except the
+    reference tags, which `set_report_tags` keeps. A caller that means "leave them alone" does not
+    call this. Returns whether the stored set changed.
     """
     _validate_report_id(report_id)
     with transaction.atomic():
@@ -513,7 +514,8 @@ def scout_report_tags_in_use(*, team_id: int) -> list[str]:
     walks at most `_TAGS_IN_USE_REPORT_SAMPLE` entries of the `(team, created_at)` index whatever
     the team's history looks like. Deleted and suppressed reports do not count: a suppressed report
     failed the safety judge, so its tags must not reach other scouts' prompts. A stored value that is
-    not already a valid slug is skipped. Ties sort by slug, so the list is stable across runs.
+    not already a valid slug is skipped, and so is a reference tag, which names one object rather than
+    a category. Ties sort by slug, so the list is stable across runs.
     """
     rows = (
         SignalReport.objects.filter(team_id=team_id)
@@ -521,7 +523,13 @@ def scout_report_tags_in_use(*, team_id: int) -> list[str]:
         .values_list("status", "tags")[:_TAGS_IN_USE_REPORT_SAMPLE]
     )
     hidden = {SignalReport.Status.DELETED, SignalReport.Status.SUPPRESSED}
-    counts = Counter(tag for status, tags in rows if status not in hidden for tag in tags if slugify_tag(tag) == tag)
+    counts = Counter(
+        tag
+        for status, tags in rows
+        if status not in hidden
+        for tag in tags
+        if slugify_tag(tag) == tag and not is_reference_tag(tag)
+    )
     return sorted(counts, key=lambda tag: (-counts[tag], tag))[:MAX_TAGS_IN_USE]
 
 

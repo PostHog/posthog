@@ -76,6 +76,7 @@ from products.signals.backend.report_prompts import (
     MAX_SUGGESTED_PROMPTS_PER_REQUEST,
 )
 from products.signals.backend.report_scout_notes import MAX_REPORT_NOTE_TEXT_LENGTH
+from products.signals.backend.report_tags import MAX_REFERENCE_TAGS
 from products.signals.backend.scout_harness.config_registry import CRON_SCHEDULE_MAX_LENGTH, cron_schedule_error
 from products.signals.backend.scout_harness.derived_metadata import DERIVED_FLAG_KEYS, DERIVED_METADATA_KEY
 from products.signals.backend.scout_harness.fleet_sync import SYNC_SURFACES
@@ -2251,7 +2252,10 @@ class EmitReportRequestSerializer(serializers.Serializer):
             "Write lowercase kebab-case slugs that name the category of the report (`cost-spike`, "
             "`tracking-gap`), not the specific entity. Reuse a slug the project already uses before you "
             "coin a new one. Near-miss formats are normalized to slugs, and a tag that is empty or "
-            f"longer than {SignalReport.MAX_TAG_LENGTH} characters after normalization is rejected."
+            f"longer than {SignalReport.MAX_TAG_LENGTH} characters after normalization is rejected. "
+            "A reference tag names the one PostHog object the report is about, as "
+            "`ref-account-<account uuid>`. Add one only for an id a tool returned. A reference tag "
+            f"stays on the report: a later edit cannot remove it. A report holds at most {MAX_REFERENCE_TAGS}."
         ),
     )
     idempotency_key = serializers.CharField(
@@ -2523,7 +2527,11 @@ class EditReportRequestSerializer(ReviewerProposalSerializer):
             f"The report's full set of slug tags, at most {SignalReport.MAX_TAGS}. Replaces the report's "
             "tags rather than adding to them, so send every tag you want kept. Omit the field (or send "
             "null) to leave them untouched, and send an empty list to remove them. Reuse a slug the "
-            "project already uses before you coin a new one."
+            "project already uses before you coin a new one. Reference tags (`ref-account-<account uuid>`) "
+            "are the exception: the report keeps each one it holds even when you leave it out, and no "
+            "edit can remove one. You can add a reference tag for an id a tool returned, up to "
+            f"{MAX_REFERENCE_TAGS} per report. Reference tags count toward the cap of {SignalReport.MAX_TAGS}, "
+            "so an edit that passes the cap with them fails."
         ),
     )
     supersedes_implementation = serializers.BooleanField(

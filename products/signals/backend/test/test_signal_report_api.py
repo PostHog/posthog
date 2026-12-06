@@ -189,6 +189,11 @@ class TestSignalReportFilterQueryTags(SimpleTestCase):
         [
             ("normalizes_and_dedupes", ["Billing", "On Call", "on_call"], ["billing", "on-call"]),
             ("splits_a_comma_separated_value", ["billing,on-call"], ["billing", "on-call"]),
+            (
+                "keeps_a_reference_tag",
+                ["ref-account-0B1E2F6A-9C3D-4E5F-8A7B-6C5D4E3F2A1B"],
+                ["ref-account-0b1e2f6a-9c3d-4e5f-8a7b-6c5d4e3f2a1b"],
+            ),
         ]
     )
     def test_tags_normalize_to_slugs(self, _name: str, raw: list[str], expected: list[str]) -> None:
