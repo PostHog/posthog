@@ -140,8 +140,12 @@ def _default_overview() -> dict:
 
 
 def overview_query(team: Team, days: int, compare: bool = True) -> WebOverviewQuery:
+    return _overview_query(team, _digest_date_range_filter(days), compare)
+
+
+def _overview_query(team: Team, date_range: DateRange, compare: bool) -> WebOverviewQuery:
     return WebOverviewQuery(
-        dateRange=_digest_date_range_filter(days),
+        dateRange=date_range,
         compareFilter=CompareFilter(compare=compare),
         filterTestAccounts=_filter_test_accounts(team),
         properties=[],
@@ -213,16 +217,35 @@ def get_overview_for_team(
     user: User | None = None,
     bypass_warehouse_access_control: bool = False,
 ) -> dict:
-    tag_queries(product=ProductKey.WEB_ANALYTICS, team_id=team.pk, name="weekly_digest:web_overview")
-    runner = WebOverviewQueryRunner(
-        team=team,
-        query=overview_query(team, days, compare),
+    response = run_overview_query(
+        team,
+        _digest_date_range_filter(days),
+        compare,
+        execution_mode=execution_mode,
+        user=user,
         bypass_warehouse_access_control=bypass_warehouse_access_control,
     )
-    response = _require_digest_response(runner.run(execution_mode=execution_mode, user=user))
     return overview_from_items(
         team, response.results, date_from=response.dateFrom, date_to=response.dateTo, compare=compare
     )
+
+
+def run_overview_query(
+    team: Team,
+    date_range: DateRange,
+    compare: bool,
+    *,
+    execution_mode: ExecutionMode = DEFAULT_DIGEST_EXECUTION_MODE,
+    user: User | None = None,
+    bypass_warehouse_access_control: bool = False,
+) -> WebOverviewQueryResponse:
+    tag_queries(product=ProductKey.WEB_ANALYTICS, team_id=team.pk, name="weekly_digest:web_overview")
+    runner = WebOverviewQueryRunner(
+        team=team,
+        query=_overview_query(team, date_range, compare),
+        bypass_warehouse_access_control=bypass_warehouse_access_control,
+    )
+    return _require_digest_response(runner.run(execution_mode=execution_mode, user=user))
 
 
 def _format_duration(seconds: float | None) -> str:
@@ -239,20 +262,27 @@ def _format_duration(seconds: float | None) -> str:
     return f"{minutes}m {secs}s"
 
 
-def _run_stats_table_query(
+_STATS_TABLE_QUERY_NAMES = {
+    WebStatsBreakdown.PAGE: "weekly_digest:top_pages",
+    WebStatsBreakdown.INITIAL_REFERRING_DOMAIN: "weekly_digest:top_sources",
+}
+
+
+def run_stats_table_query(
     team: Team,
     breakdown_by: WebStatsBreakdown,
     limit: int,
-    days: int,
+    date_range: DateRange,
     compare: bool,
     *,
-    execution_mode: ExecutionMode,
-    user: User | None,
-    bypass_warehouse_access_control: bool,
+    execution_mode: ExecutionMode = DEFAULT_DIGEST_EXECUTION_MODE,
+    user: User | None = None,
+    bypass_warehouse_access_control: bool = False,
 ) -> WebStatsTableQueryResponse:
+    tag_queries(product=ProductKey.WEB_ANALYTICS, team_id=team.pk, name=_STATS_TABLE_QUERY_NAMES[breakdown_by])
     query = WebStatsTableQuery(
         breakdownBy=breakdown_by,
-        dateRange=_digest_date_range_filter(days),
+        dateRange=date_range,
         compareFilter=CompareFilter(compare=compare),
         limit=limit,
         orderBy=[WebAnalyticsOrderByFields.VISITORS, WebAnalyticsOrderByDirection.DESC],
@@ -275,12 +305,11 @@ def get_top_pages(
     user: User | None = None,
     bypass_warehouse_access_control: bool = False,
 ) -> list[dict]:
-    tag_queries(product=ProductKey.WEB_ANALYTICS, team_id=team.pk, name="weekly_digest:top_pages")
-    response = _run_stats_table_query(
+    response = run_stats_table_query(
         team,
         WebStatsBreakdown.PAGE,
         limit,
-        days,
+        _digest_date_range_filter(days),
         compare,
         execution_mode=execution_mode,
         user=user,
@@ -312,12 +341,11 @@ def get_top_sources(
     user: User | None = None,
     bypass_warehouse_access_control: bool = False,
 ) -> list[dict]:
-    tag_queries(product=ProductKey.WEB_ANALYTICS, team_id=team.pk, name="weekly_digest:top_sources")
-    response = _run_stats_table_query(
+    response = run_stats_table_query(
         team,
         WebStatsBreakdown.INITIAL_REFERRING_DOMAIN,
         limit,
-        days,
+        _digest_date_range_filter(days),
         compare,
         execution_mode=execution_mode,
         user=user,
@@ -345,6 +373,7 @@ def get_goals_for_team(
     days: int = 7,
     compare: bool = True,
     *,
+    date_range: DateRange | None = None,
     execution_mode: ExecutionMode = DEFAULT_DIGEST_EXECUTION_MODE,
     user: User | None = None,
     bypass_warehouse_access_control: bool = False,
@@ -353,7 +382,7 @@ def get_goals_for_team(
 
     try:
         query = WebGoalsQuery(
-            dateRange=_digest_date_range_filter(days),
+            dateRange=date_range or _digest_date_range_filter(days),
             compareFilter=CompareFilter(compare=compare),
             properties=[],
         )
@@ -381,14 +410,18 @@ def get_goals_for_team(
     return results
 
 
-def _digest_date_range(team: Team, days: int) -> QueryDateRange:
+def digest_period(team: Team, days: int, now: datetime | None = None) -> QueryDateRange:
     return QueryDateRange(
         date_range=_digest_date_range_filter(days),
         team=team,
         timezone_info=team.timezone_info,
         interval=None,
-        now=datetime.now(team.timezone_info),
+        now=(now or datetime.now()).astimezone(team.timezone_info),
     )
+
+
+def explicit_date_range(period: QueryDateRange) -> DateRange:
+    return DateRange(date_from=period.date_from_str, date_to=period.date_to_str, explicitDate=True)
 
 
 def _has_sessions_in_range(team: Team, date_from: datetime, date_to: datetime) -> bool:
@@ -421,7 +454,7 @@ def _zero_traffic_status(team: Team, date_from: datetime, date_to: datetime) -> 
 
 
 def get_digest_metadata(team: Team, overview: dict, days: int = 7, *, probe_sessions: bool = True) -> dict:
-    date_range = _digest_date_range(team, days)
+    date_range = digest_period(team, days)
     date_from = overview.get("date_from", date_range.date_from())
     date_to = overview.get("date_to", date_range.date_to())
     if overview["sessions"]["current"] or overview["pageviews"]["current"]:
@@ -522,7 +555,7 @@ def _dashboard_url(team: Team) -> str:
 
 
 def build_zero_traffic_digest(team: Team, days: int = 7) -> dict:
-    date_range = _digest_date_range(team, days)
+    date_range = digest_period(team, days)
     return assemble_team_digest(
         team,
         {**_default_overview(), **_period(team, date_range.date_from_str, date_range.date_to_str)},
@@ -653,31 +686,25 @@ def ranking_visitor_counts(
     return ranked
 
 
-def _build_scheduled_digest(team: Team, *, zero_traffic: bool, probe_sessions: bool) -> dict:
-    if zero_traffic:
-        return build_zero_traffic_digest(team)
-    # The scheduled digest has no acting user, and it emits team-wide aggregates that recipients
-    # only receive for projects they can access. Without the bypass, a test-account or action
-    # filter that reads a warehouse join fails closed and the team section is lost.
-    return build_team_digest(team, bypass_warehouse_access_control=True, probe_sessions=probe_sessions)
-
-
 def build_team_digests(
     teams: Iterable[Team],
     *,
     zero_traffic_team_ids: Collection[int] = frozenset(),
     probe_sessions: bool = True,
     retry_budget: CapacityRetryBudget | None = None,
+    build_with_traffic: Callable[[Team], dict] | None = None,
 ) -> TeamDigestBuild:
+    if build_with_traffic is None:
+        # The scheduled digest has no acting user, and it emits team-wide aggregates that recipients
+        # only receive for projects they can access. Without the bypass, a test-account or action
+        # filter that reads a warehouse join fails closed and the team section is lost.
+        build_with_traffic = partial(
+            build_team_digest, bypass_warehouse_access_control=True, probe_sessions=probe_sessions
+        )
     digests: dict[int, dict] = {}
     failed_teams: list[Team] = []
     for team in teams:
-        build = partial(
-            _build_scheduled_digest,
-            team,
-            zero_traffic=team.id in zero_traffic_team_ids,
-            probe_sessions=probe_sessions,
-        )
+        build = partial(build_zero_traffic_digest if team.id in zero_traffic_team_ids else build_with_traffic, team)
         try:
             digests[team.id] = with_capacity_retry(build, retry_budget)
         except Exception as e:
