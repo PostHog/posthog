@@ -14,6 +14,8 @@ import type {
     AddTableRequestApi,
     ApplyMigrationItemApi,
     ApplyMigrationItemResponseApi,
+    CatalogHintsRequestApi,
+    CatalogHintsResponseApi,
     CdcDisableResponseApi,
     CdcEnableRequestApi,
     CdcEnableResponseApi,
@@ -884,6 +886,28 @@ export const externalDataSourcesBulkUpdateSchemasPartialUpdate = async (
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(externalDataSourceBulkUpdateSchemasApi),
+    })
+}
+
+export const getExternalDataSourcesCatalogHintsCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/external_data_sources/${id}/catalog_hints/`
+}
+
+/**
+ * Stores descriptions of this source's tables and columns that an agent took from the project's source code, such as ORM models and enums. Each description names its table and column the way the source lists them, so the tables do not need to have synced. The call stores nothing when any description names a table or column that the source does not have, or holds text that looks like a credential.
+ * @summary Send table and column descriptions taken from the project's code
+ */
+export const externalDataSourcesCatalogHintsCreate = async (
+    projectId: string,
+    id: string,
+    catalogHintsRequestApi: CatalogHintsRequestApi,
+    options?: RequestInit
+): Promise<CatalogHintsResponseApi> => {
+    return apiMutator<CatalogHintsResponseApi>(getExternalDataSourcesCatalogHintsCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(catalogHintsRequestApi),
     })
 }
 

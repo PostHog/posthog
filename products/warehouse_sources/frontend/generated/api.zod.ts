@@ -842,6 +842,46 @@ export const ExternalDataSourcesBulkUpdateSchemasPartialUpdateBody = /* @__PURE_
 })
 
 /**
+ * Stores descriptions of this source's tables and columns that an agent took from the project's source code, such as ORM models and enums. Each description names its table and column the way the source lists them, so the tables do not need to have synced. The call stores nothing when any description names a table or column that the source does not have, or holds text that looks like a credential.
+ * @summary Send table and column descriptions taken from the project's code
+ */
+export const externalDataSourcesCatalogHintsCreateBodyDescriptionsItemTableNameMax = 400
+
+export const externalDataSourcesCatalogHintsCreateBodyDescriptionsItemColumnNameDefault = ``
+export const externalDataSourcesCatalogHintsCreateBodyDescriptionsItemColumnNameMax = 400
+
+export const externalDataSourcesCatalogHintsCreateBodyDescriptionsItemDescriptionMax = 500
+
+export const externalDataSourcesCatalogHintsCreateBodyDescriptionsMax = 500
+
+export const ExternalDataSourcesCatalogHintsCreateBody = /* @__PURE__ */ zod.object({
+    descriptions: zod
+        .array(
+            zod.object({
+                table_name: zod
+                    .string()
+                    .max(externalDataSourcesCatalogHintsCreateBodyDescriptionsItemTableNameMax)
+                    .describe('The table, named exactly as external-data-sources-db-schema lists it for this source.'),
+                column_name: zod
+                    .string()
+                    .max(externalDataSourcesCatalogHintsCreateBodyDescriptionsItemColumnNameMax)
+                    .default(externalDataSourcesCatalogHintsCreateBodyDescriptionsItemColumnNameDefault)
+                    .describe(
+                        'The column, named exactly as the source lists it. Leave it empty to describe the whole table.'
+                    ),
+                description: zod
+                    .string()
+                    .max(externalDataSourcesCatalogHintsCreateBodyDescriptionsItemDescriptionMax)
+                    .describe(
+                        'One or two sentences that state only what the code states, such as the meaning of each stored enum value, the unit of an amount, or a soft-delete filter. Do not guess. Do not copy values from .env files, fixtures or seed data.'
+                    ),
+            })
+        )
+        .max(externalDataSourcesCatalogHintsCreateBodyDescriptionsMax)
+        .describe('Up to 500 descriptions. A description for a table or column that already has one replaces it.'),
+})
+
+/**
  * Validate CDC prerequisites for an existing source using its stored credentials.
  *
  * The detail=False ``check_cdc_prerequisites`` action is for the creation wizard,

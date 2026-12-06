@@ -32,6 +32,7 @@ from products.access_control.backend.presentation.access_control import AccessCo
 from products.warehouse_sources.backend.facade.models import ExternalDataJob, ExternalDataSchema, ExternalDataSource
 
 from . import connection_options, credential_store, helpers, oauth_accounts, source_setup
+from .catalog_hints import ExternalDataSourceCatalogHintsMixin
 from .change_data_capture import ExternalDataSourceCDCMixin
 from .connection_options import ExternalDataSourceConnectionOptionsMixin
 from .credential_store import ExternalDataSourceCredentialStoreMixin
@@ -95,6 +96,7 @@ class ExternalDataSourceViewSet(
     ExternalDataSourceConnectionOptionsMixin,
     ExternalDataSourceWebhookSetupMixin,
     ExternalDataSourceCDCMixin,
+    ExternalDataSourceCatalogHintsMixin,
     TeamAndOrgViewSetMixin,
     AccessControlViewSetMixin,
     viewsets.ModelViewSet,
@@ -114,6 +116,7 @@ class ExternalDataSourceViewSet(
         "refresh_schemas",
         "add_table",
         "bulk_update_schemas",
+        "catalog_hints",
         "database_schema",
         "incremental_field_recommendations",
         "setup",
@@ -325,6 +328,9 @@ class ExternalDataSourceViewSet(
         queryset = queryset.exclude(deleted=True)
         canonical_source = helpers._canonical_legacy_managed_warehouse_source(queryset.filter(team_id=self.team_id))
         queryset = helpers._hide_noncanonical_managed_warehouse_sources(queryset, canonical_source)
+        if self.action == "catalog_hints":
+            # The action reads only the tables its hints name, so the per-schema prefetch below is waste here.
+            return queryset
 
         # `table__credential` holds EncryptedTextField key material. The list never reads it (trimmed
         # schema shape, include_columns=False), so joining it across every schema — tens of thousands on

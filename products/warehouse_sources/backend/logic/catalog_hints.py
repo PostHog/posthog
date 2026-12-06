@@ -1,0 +1,223 @@
+"""Store the table and column descriptions that an agent takes from a project's source code.
+
+An agent sends hints right after it connects a source, which is before the first sync. So a hint names
+a table the way the source lists it, and a later step applies the hint once the table exists. A hint
+is untrusted text, and every later agent query reads it, so the save refuses invented tables and
+credential-shaped text.
+"""
+
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from uuid import UUID
+
+from django.db import transaction
+
+from posthog.dataclasses import frozen
+from posthog.models import User
+from posthog.models.scoping.manager import resolve_effective_team_id
+from posthog.models.utils import (
+    OAUTH_ACCESS_TOKEN_PREFIX,
+    OAUTH_REFRESH_TOKEN_PREFIX,
+    PERSONAL_API_KEY_PREFIX,
+    SECRET_API_TOKEN_PREFIX,
+)
+
+from products.warehouse_sources.backend.models.catalog_hint import WarehouseCatalogHint
+from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
+from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+
+MAX_HINTS_PER_CALL = 500
+MAX_DESCRIPTION_LENGTH = 500
+MAX_HINTS_PER_SOURCE = 5000
+
+# `\b` treats `_` as part of a word, so a token right after an underscore (`key_phx_...`) would slip past it.
+_START = r"(?<![A-Za-z0-9])"
+
+_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        _START
+        + "(?:"
+        + "|".join(
+            re.escape(prefix)
+            for prefix in (
+                PERSONAL_API_KEY_PREFIX,
+                SECRET_API_TOKEN_PREFIX,
+                OAUTH_ACCESS_TOKEN_PREFIX,
+                OAUTH_REFRESH_TOKEN_PREFIX,
+            )
+        )
+        + r")[A-Za-z0-9]{16,}"
+    ),
+    re.compile(_START + r"gh[psour]_[A-Za-z0-9]{20,}"),
+    re.compile(_START + r"github_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(_START + r"(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])"),
+    re.compile(_START + r"[sr]k_(?:live|test)_[A-Za-z0-9]{16,}"),
+    # OpenAI and Anthropic keys, such as `sk-proj-...` and `sk-ant-...`.
+    re.compile(_START + r"sk-[A-Za-z0-9_-]{20,}"),
+    re.compile(_START + r"AIza[0-9A-Za-z_-]{35}"),
+    re.compile(_START + r"xox[abposr]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    re.compile(_START + r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
+    # Credentials in a URL, such as `postgres://user:password@host/db` or `postgres://:password@host`.
+    re.compile(r"://[^/\s:@]*:[^/\s@]+@"),
+    re.compile(r"django-insecure-[A-Za-z0-9!@#$%^&*(=+)_-]{20,}"),
+    re.compile(_START + r"gl(?:pat|ptt|dt|rt)-[A-Za-z0-9_-]{20,}"),
+)
+
+# A long value assigned to a secret-sounding name, such as `SECRET_KEY = ...` or `api_key: ...`. The name is a
+# bounded run checked in a second step: one pattern that wraps the secret word in open-ended word runs
+# backtracks on long text with no `:` or `=`, and costs a request seconds of CPU. Short values stay allowed,
+# so a description such as "token: refreshed hourly" passes.
+# The value is a lookahead, so a match does not consume a value that is itself the next name, as in
+# `config: SECRET_KEY = ...`.
+# The quote after the name covers JSON and Python dictionary keys, and the backslash covers JSON inside a string.
+_ASSIGNMENT = re.compile(r"([\w-]{1,64})\\?['\"]?\s*[:=](?=\s*\\?['\"]?[A-Za-z0-9+/_\-]{12,})")
+_SECRET_NAME = re.compile(r"(?i)password|passwd|secret|token|(?:api|access|private|signing|encryption|master)[_-]?key")
+
+
+@frozen
+class DescriptionHint:
+    table_name: str
+    column_name: str
+    description: str
+
+
+@frozen
+class SourceTable:
+    """A table of the source. ``columns`` is None while the source has not reported the table's columns."""
+
+    name: str
+    columns: frozenset[str] | None
+
+
+class HintsRefused(Exception):
+    def __init__(self, reasons: dict[int, str]) -> None:
+        super().__init__(reasons)
+        self.reasons = reasons
+
+
+class TooManyHints(Exception):
+    pass
+
+
+def candidate_table_names(names: Iterable[str]) -> set[str]:
+    """The stored table names that the given names can refer to.
+
+    Discovery can list a table as `public.orders` while the stored table keeps the name `orders`.
+    """
+    return {candidate for name in names for candidate in (name, name.rsplit(".", 1)[-1])}
+
+
+def refusals(hints: Sequence[DescriptionHint], tables: Mapping[str, SourceTable]) -> dict[int, str]:
+    """Why each refused hint is refused, keyed by its position in the batch.
+
+    ``tables`` maps every name a table answers to onto the table. A hint for a table with unknown columns
+    passes the column check.
+    """
+    reasons: dict[int, str] = {}
+    seen: set[tuple[str, str]] = set()
+    for index, hint in enumerate(hints):
+        table = tables.get(hint.table_name)
+        if table is None:
+            reasons[index] = (
+                f"Table '{hint.table_name}' is not in this source. Use a table name from the source's table list."
+            )
+            continue
+        if hint.column_name and not hint.column_name.strip():
+            reasons[index] = (
+                "A column name needs a character that is not a space. Leave it empty to describe the table."
+            )
+            continue
+        if hint.column_name and table.columns is not None and hint.column_name not in table.columns:
+            reasons[index] = f"Column '{hint.column_name}' is not in table '{hint.table_name}'."
+            continue
+        if any(_looks_like_secret(text) for text in (hint.description, hint.table_name, hint.column_name)):
+            reasons[index] = "The hint holds text that looks like a credential. Remove that text."
+            continue
+        key = (table.name, hint.column_name)
+        if key in seen:
+            reasons[index] = "An earlier hint in this batch describes the same table and column."
+            continue
+        seen.add(key)
+    return reasons
+
+
+def _looks_like_secret(text: str) -> bool:
+    if any(pattern.search(text) for pattern in _SECRET_PATTERNS):
+        return True
+    return any(_SECRET_NAME.search(match.group(1)) for match in _ASSIGNMENT.finditer(text))
+
+
+def save_description_hints(
+    *, team_id: int, source_id: UUID, hints: Sequence[DescriptionHint], user: User | None
+) -> int:
+    """Store the hints, replacing earlier hints for the same columns, and return how many were stored.
+
+    Raises ``HintsRefused`` and stores nothing when any hint is refused, and ``TooManyHints`` when the source
+    would hold more than ``MAX_HINTS_PER_SOURCE`` hints.
+    """
+    tables = _source_tables(team_id, source_id, {hint.table_name for hint in hints})
+    reasons = refusals(hints, tables)
+    if reasons:
+        raise HintsRefused(reasons)
+
+    # Reads resolve a child environment to its project, and bulk_create skips the save() that would.
+    project_team_id = resolve_effective_team_id(team_id)
+    rows = [
+        WarehouseCatalogHint(
+            team_id=project_team_id,
+            source_id=source_id,
+            created_by=user,
+            table_name=tables[hint.table_name].name,
+            column_name=hint.column_name,
+            description=hint.description,
+        )
+        for hint in hints
+    ]
+    with transaction.atomic():
+        # Lock the source so that two batches cannot both pass the cap on the same count.
+        list(
+            ExternalDataSource.objects.select_for_update()
+            .filter(id=source_id, team_id=team_id)
+            .values_list("id", flat=True)
+        )
+        _refuse_over_cap(team_id, source_id, {(tables[hint.table_name].name, hint.column_name) for hint in hints})
+        WarehouseCatalogHint.objects.for_team(team_id).bulk_create(
+            rows,
+            update_conflicts=True,
+            unique_fields=["source", "table_name", "column_name"],
+            # The first sender stays the row's creator, so a later replacement does not rewrite the history.
+            update_fields=["description", "updated_at"],
+        )
+    return len(rows)
+
+
+def _refuse_over_cap(team_id: int, source_id: UUID, keys: set[tuple[str, str]]) -> None:
+    # Each distinct column is a new row, and a source whose columns are not listed yet accepts any column name.
+    stored = WarehouseCatalogHint.objects.for_team(team_id).filter(source_id=source_id)
+    existing = set(stored.filter(table_name__in={table for table, _ in keys}).values_list("table_name", "column_name"))
+    if stored.count() + len(keys - existing) > MAX_HINTS_PER_SOURCE:
+        raise TooManyHints(
+            f"A source holds at most {MAX_HINTS_PER_SOURCE} descriptions. Send descriptions for the tables "
+            "people query most."
+        )
+
+
+def _source_tables(team_id: int, source_id: UUID, names: set[str]) -> dict[str, SourceTable]:
+    # Function-local because the `common.sql` package pulls dlt, temporalio and pyarrow into the import path.
+    from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.metadata import (  # noqa: PLC0415
+        extract_available_column_names,
+    )
+
+    tables: dict[str, SourceTable] = {}
+    for schema in ExternalDataSchema.objects.filter(
+        team_id=team_id, source_id=source_id, deleted=False, name__in=candidate_table_names(names)
+    ).only("name", "sync_type_config"):
+        columns = extract_available_column_names(schema.schema_metadata)
+        table = SourceTable(name=schema.name, columns=frozenset(columns) if columns else None)
+        tables[schema.name] = table
+        metadata = schema.schema_metadata or {}
+        source_schema, source_table = metadata.get("source_schema"), metadata.get("source_table_name")
+        if isinstance(source_schema, str) and isinstance(source_table, str):
+            tables.setdefault(f"{source_schema}.{source_table}", table)
+    return tables

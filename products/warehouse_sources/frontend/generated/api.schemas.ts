@@ -1577,6 +1577,37 @@ export interface ExternalDataSourceBulkUpdateSchemasApi {
     schemas: ExternalDataSourceBulkUpdateSchemaApi[]
 }
 
+export interface CatalogDescriptionHintApi {
+    /**
+     * The table, named exactly as external-data-sources-db-schema lists it for this source.
+     * @maxLength 400
+     */
+    table_name: string
+    /**
+     * The column, named exactly as the source lists it. Leave it empty to describe the whole table.
+     * @maxLength 400
+     */
+    column_name?: string
+    /**
+     * One or two sentences that state only what the code states, such as the meaning of each stored enum value, the unit of an amount, or a soft-delete filter. Do not guess. Do not copy values from .env files, fixtures or seed data.
+     * @maxLength 500
+     */
+    description: string
+}
+
+export interface CatalogHintsRequestApi {
+    /**
+     * Up to 500 descriptions. A description for a table or column that already has one replaces it.
+     * @maxItems 500
+     */
+    descriptions: CatalogDescriptionHintApi[]
+}
+
+export interface CatalogHintsResponseApi {
+    /** How many descriptions the call stored. */
+    saved: number
+}
+
 /**
  * * `posthog` - PostHog
  * * `self_managed` - Self managed
