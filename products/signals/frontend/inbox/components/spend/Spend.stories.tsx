@@ -24,6 +24,8 @@ const meta: Meta = {
                     period_start: '2026-05-12T00:00:00Z',
                     period_end: '2026-06-11T00:00:00Z',
                     scout_spend: { total_spend: 131.625, incomplete: true },
+                    implementation_spend: { total_spend: 412.5, incomplete: false },
+                    custom_agent_spend: { total_spend: 0, incomplete: false },
                     scouts: [
                         {
                             skill_name: 'signals-scout-general',
