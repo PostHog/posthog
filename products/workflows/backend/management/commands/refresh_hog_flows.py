@@ -19,7 +19,7 @@ from products.workflows.backend.facade.secrets import (
     plaintext_secret_map,
 )
 from products.workflows.backend.facade.writes import save_validated_workflow
-from products.workflows.backend.models.hog_flow.hog_flow import SIGNED_BYTECODE_FIELDS, HogFlow
+from products.workflows.backend.models.hog_flow.hog_flow import DRAFT_BYTECODE_FIELDS, SIGNED_BYTECODE_FIELDS, HogFlow
 from products.workflows.backend.presentation.views.hog_flow import HogFlowSerializer
 
 logger = structlog.get_logger(__name__)
@@ -64,6 +64,7 @@ class Command(BaseCommand):
         total_updated = 0
         error_count = 0
         unsigned = 0
+        unsigned_drafts = 0
 
         team_id = options.get("team_id")
         hog_flow_id = options.get("hog_flow_id")
@@ -195,6 +196,19 @@ class Command(BaseCommand):
                                             f"({saved.name!r}): {flow_unsigned} value(s)"
                                         )
                                     )
+                            # The refresh writes the live config only, so a dry run counts drafts too. A
+                            # draft staged before signing is signed when someone next saves it.
+                            draft_unsigned = count_unsigned_programs(
+                                hog_flow.team_id, [getattr(hog_flow, field) for field in DRAFT_BYTECODE_FIELDS]
+                            )
+                            if draft_unsigned:
+                                unsigned_drafts += 1
+                                self.stdout.write(
+                                    self.style.WARNING(
+                                        f"Unsigned draft: team {hog_flow.team_id}, workflow {hog_flow.id} "
+                                        f"({hog_flow.name!r}): {draft_unsigned} value(s)"
+                                    )
+                                )
                             total_updated += 1
                             logger.info(
                                 "Would refresh HogFlow" if dry_run else "Successfully refreshed HogFlow",
@@ -236,6 +250,7 @@ class Command(BaseCommand):
                 f"Processed: {total_processed}\n"
                 f"{'Would update' if dry_run else 'Updated'}: {total_updated}\n"
                 f"Workflows with unsigned bytecode: {unsigned}\n"
+                f"Drafts with unsigned bytecode: {unsigned_drafts}\n"
                 f"Errors: {error_count}"
             )
         )

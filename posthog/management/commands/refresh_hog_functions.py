@@ -120,7 +120,10 @@ def _set_signature(team_id: int, item: dict[str, Any]) -> None:
     try:
         signature = sign_bytecode(team_id, item["bytecode"])
     except ValueError:
-        signature = None
+        # A signature of the bytecode this compile replaced would read as tampered, not as unsigned.
+        item.pop("bytecode_sig", None)
+        return
+    # Without a key nothing is checked either, so a stored signature stays.
     if signature:
         item["bytecode_sig"] = signature
 
