@@ -81,6 +81,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     INCOMPLETE_RUN_ERROR,
     IncompleteRunError,
     _refuse_incomplete_run,
+    complete_run,
     finalize_run,
     mark_job_completed,
     run_post_load_for_already_processed_batch,
@@ -1891,22 +1892,40 @@ class TestPostImportTrigger:
 
     @parameterized.expand(
         [
-            ("cdc_sync_type", "cdc", None),
-            ("scd2_companion_write", "incremental", "scd2_append"),
+            ("cdc_main_table", "cdc", "incremental_merge", True, 2),
+            ("history_beside_main_table", "cdc", "scd2_append", False, 0),
+            ("history_only_table", "cdc", "scd2_append", True, 2),
         ]
     )
+    @patch("products.managed_warehouse.backend.facade.access.data_imports_registration_allowed", return_value=True)
+    @patch("posthog.models.Team.objects")
     @patch("posthog.temporal.common.client.async_connect", new_callable=AsyncMock)
-    def test_cdc_finals_do_not_trigger_post_import(
-        self, _case: str, sync_type: str, cdc_write_mode: str | None, mock_connect: AsyncMock
+    @patch(f"{_RUN_COMPLETION}.mark_job_completed")
+    def test_only_a_run_of_the_schemas_table_starts_registration_and_post_import(
+        self,
+        _case: str,
+        sync_type: str,
+        cdc_write_mode: str,
+        is_schema_table: bool,
+        expected_starts: int,
+        mock_mark_completed: MagicMock,
+        mock_connect: AsyncMock,
+        _mock_teams: MagicMock,
+        _mock_allowed: MagicMock,
     ) -> None:
-        # CDC finals land once per flush tick; triggering per tick would spam the fan-out.
-        signal = MagicMock()
-        signal.sync_type = sync_type
-        signal.cdc_write_mode = cdc_write_mode
+        client = MagicMock()
+        client.start_workflow = AsyncMock(return_value=None)
+        mock_connect.return_value = client
+        signal = ExportSignalMessage.from_dict(
+            _message(
+                is_final_batch=True, schema_id=str(uuid.uuid4()), sync_type=sync_type, cdc_write_mode=cdc_write_mode
+            )
+        )
 
-        trigger_post_import_workflow(signal)
+        complete_run(signal, PostLoadResult(queryable_folder="orders__query_1", is_schema_table=is_schema_table))
 
-        mock_connect.assert_not_called()
+        mock_mark_completed.assert_called_once()
+        assert client.start_workflow.call_count == expected_starts
 
     @parameterized.expand(
         [

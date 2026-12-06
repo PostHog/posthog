@@ -57,6 +57,8 @@ class PostLoadResult:
     #: True when post-load recorded the table size from the Delta log. When False, the caller has
     #: to get the size measured in another way.
     table_size_written: bool = False
+    #: False when the run wrote a table beside the schema's own, so its folder is not what `schema.table` serves.
+    is_schema_table: bool = True
 
 
 async def update_job_row_count(job_id: str, count: int, logger: FilteringBoundLogger) -> None:
@@ -762,6 +764,8 @@ async def run_post_load_operations(
     # The DeltaLake files still exist on S3 for the seeding step to read from.
     is_cdc_only_initial = cdc_write_mode is None and is_cdc_schema and schema.cdc_table_mode == "cdc_only"
 
+    # A `cdc_only` companion is the schema's only table, so it registers as the schema's table.
+    is_schema_table = schema.cdc_table_mode == "cdc_only" if is_cdc_companion else not is_cdc_only_initial
     table_size_written = False
     if not is_cdc_companion and not is_cdc_only_initial:
         table_size_written = await _register_table(
@@ -786,4 +790,6 @@ async def run_post_load_operations(
 
     await _run_post_load_steps(job, schema, source, delta_table_ref, is_cdc_companion, logger)
 
-    return PostLoadResult(queryable_folder=queryable_folder, table_size_written=table_size_written)
+    return PostLoadResult(
+        queryable_folder=queryable_folder, table_size_written=table_size_written, is_schema_table=is_schema_table
+    )
