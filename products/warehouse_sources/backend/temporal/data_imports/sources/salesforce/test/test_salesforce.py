@@ -249,13 +249,17 @@ class TestSalesforceSourceResumeWiring:
 class TestSalesforceApiVersionDispatch:
     @parameterized.expand(
         [
-            ("legacy", "v61.0", "/services/data/v61.0/query"),
-            ("current", "v67.0", "/services/data/v67.0/query"),
-            ("retired_pin", "v68.0", "/services/data/v68.0/query"),
+            ("legacy", "v61.0", False, "/services/data/v61.0/query"),
+            ("current", "v67.0", False, "/services/data/v67.0/query"),
+            ("retired_pin", "v68.0", False, "/services/data/v68.0/query"),
+            # `/query` hides soft-deleted records, so incremental syncs must read `/queryAll` to see deletes.
+            ("incremental_current", "v67.0", True, "/services/data/v67.0/queryAll"),
         ]
     )
-    def test_get_resource_path_uses_api_version(self, _name: str, api_version: str, expected_path: str) -> None:
-        resource = get_resource("Account", should_use_incremental_field=False, api_version=api_version)
+    def test_get_resource_path_uses_api_version(
+        self, _name: str, api_version: str, incremental: bool, expected_path: str
+    ) -> None:
+        resource = get_resource("Account", should_use_incremental_field=incremental, api_version=api_version)
 
         endpoint = resource["endpoint"]
         assert isinstance(endpoint, dict)
