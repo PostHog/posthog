@@ -86,8 +86,9 @@ def _cdp_paused() -> bool:
 def _count_cdp_failure() -> None:
     try:
         client = get_client()
-        if client.incr(PUSH_FAILURES_KEY) == 1:
-            client.expire(PUSH_FAILURES_KEY, PUSH_PAUSE_SECONDS)
+        # The expiry is set before the first count, so a failed second call can't leave a counter that never expires.
+        client.set(PUSH_FAILURES_KEY, 0, ex=PUSH_PAUSE_SECONDS, nx=True)
+        client.incr(PUSH_FAILURES_KEY)
     except Exception:
         logger.exception("transactional_push_failure_count_failed")
 
