@@ -63,7 +63,7 @@ class WorkdaySource(ResumableSource[WorkdaySourceConfig, WorkdayResumeConfig]):
             releaseStatus=ReleaseStatus.BETA,
             caption="""Pull your Workday HCM data into the PostHog Data warehouse over the Workday REST API.
 
-Register an API client for integrations in Workday (**Register API Client for Integrations**) with the `staffing` scope, then paste its client ID, client secret and refresh token below. To sync time blocks, also add the `Time Tracking` scope. To sync pay slips, also add the `Core Payroll` scope.
+Register an API client for integrations in Workday (**Register API Client for Integrations**) with the `staffing` scope, then paste its client ID, client secret and refresh token below. To sync time blocks, also add the `Time Tracking` scope. To sync pay slips, also add the `Core Payroll` scope. To sync worker organizations or supervisory organization members, also add the `Organizations and Roles` scope. To sync time off entries, also add the `Time Off and Leave` scope.
 
 Your hostname and tenant are the first two parts of your Workday URL — for `https://wd2-impl-services1.workday.com/acme_pt1`, the hostname is `wd2-impl-services1.workday.com` and the tenant is `acme_pt1`.""",
             iconPath="/static/services/workday.png",
