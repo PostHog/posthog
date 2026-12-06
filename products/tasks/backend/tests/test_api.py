@@ -17438,6 +17438,67 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
         self.assertEqual(response.status_code, expected_status)
         self.assertEqual(mock_post.called, flag_enabled)
 
+    @parameterized.expand([("with_the_flag", True), ("without_the_flag", False)])
+    @override_settings(DEBUG=False)
+    @patch("products.tasks.backend.temporal.client.signal_task_followup_message", return_value=True)
+    @patch("products.tasks.backend.feature_flags.posthoganalytics.feature_enabled")
+    @patch("products.tasks.backend.feature_flags.get_required_model_flag", return_value=GATED_MODEL_FLAG)
+    def test_command_messages_a_run_on_a_gated_model_only_with_its_flag(
+        self, _name, flag_enabled, _mock_required_flag, mock_feature_enabled, mock_signal_followup
+    ):
+        mock_feature_enabled.return_value = flag_enabled
+        task = self.create_task()
+        run = self._create_run_with_sandbox(task)
+        run.state = {**run.state, "model": "moonshotai/kimi-k3"}
+        run.save(update_fields=["state"])
+
+        response = self.client.post(self._command_url(task, run), self._make_user_message(), format="json")
+
+        self.assertEqual(mock_signal_followup.called, flag_enabled)
+        if flag_enabled:
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+        else:
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertEqual(response.json()["error"], "'moonshotai/kimi-k3' is not available for your account.")
+        self.assertEqual(mock_feature_enabled.call_args.kwargs["distinct_id"], self.user.distinct_id)
+
+    @parameterized.expand(
+        [
+            ("turn_with_the_flag", "prompt", True, status.HTTP_200_OK),
+            ("turn_without_the_flag", "prompt", False, status.HTTP_400_BAD_REQUEST),
+            ("steer_without_the_flag", "steer", False, status.HTTP_400_BAD_REQUEST),
+            ("read_without_the_flag", "get_state", False, status.HTTP_200_OK),
+        ]
+    )
+    @override_settings(SANDBOX_JWT_PRIVATE_KEY=TEST_RSA_PRIVATE_KEY, DEBUG=False)
+    @patch("products.tasks.backend.presentation.views.api.http_requests.post")
+    @patch("products.tasks.backend.feature_flags.posthoganalytics.feature_enabled")
+    @patch("products.tasks.backend.feature_flags.get_required_model_flag", return_value=GATED_MODEL_FLAG)
+    def test_command_starts_a_pi_turn_on_a_gated_model_only_with_its_flag(
+        self, _name, command_type, flag_enabled, expected_status, _mock_required_flag, mock_feature_enabled, mock_post
+    ):
+        reset_sandbox_jwt_key_cache()
+        mock_feature_enabled.return_value = flag_enabled
+        self._mock_agent_response(mock_post, {"jsonrpc": "2.0", "id": "native", "result": {"success": True}})
+        task = self.create_task(runtime=Task.Runtime.PI)
+        run = self._create_run_with_sandbox(task)
+        run.state = {**run.state, "model": "moonshotai/kimi-k3"}
+        run.save(update_fields=["state"])
+
+        response = self.client.post(
+            self._command_url(task, run),
+            {
+                "jsonrpc": "2.0",
+                "method": "pi/rpc",
+                "params": {"command": {"id": "native", "type": command_type, "message": "hi"}},
+                "id": "native",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, expected_status)
+        self.assertEqual(mock_post.called, expected_status == status.HTTP_200_OK)
+
     @override_settings(SANDBOX_JWT_PRIVATE_KEY=TEST_RSA_PRIVATE_KEY)
     @patch("products.tasks.backend.presentation.views.api.http_requests.post")
     def test_command_proxies_mcp_response_with_payload(self, mock_post):
