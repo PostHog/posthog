@@ -80,6 +80,7 @@ from posthog.dags.tests.conftest import insert_flag_evaluations
 from posthog.data_deletion import (
     QUERY_BACKED_MAX_EXECUTION_TIME,
     compile_event_uuid_query,
+    count_query_backed_deletion,
     create_event_deletion_request,
     preview_event_deletion,
 )
@@ -336,9 +337,11 @@ def test_claim_hogql_event_removal_snapshots_query_and_creator(user):
         created_by_id=user.pk,
         query="SELECT uuid FROM events",
         variables={},
+        session_table_version="v2",
     )
     request.refresh_from_db()
     assert request.status == RequestStatus.IN_PROGRESS
+    assert request.hogql_session_table_version == "v2"
     assert request.last_dagster_run_id == "run-1"
 
 
@@ -443,6 +446,33 @@ def test_query_deletion_executes_on_the_sessions_table_it_was_submitted_on(
 
     assert "raw_sessions_v3" in reviewed_sql
     assert f"FROM ({reviewed_sql}) AS selected" in execute.call_args.args[0]
+
+
+@pytest.mark.django_db
+def test_query_deletion_from_before_the_stored_version_executes_on_the_sessions_table_it_was_counted_on(team, user):
+    team.modifiers = {"sessionTableVersion": "v3"}
+    team.save()
+    request, _ = create_event_deletion_request(
+        query="SELECT uuid FROM events WHERE session.$entry_utm_source = 'newsletter'",
+        variables={},
+        submission_id=uuid4(),
+        team=team,
+        user=user,
+    )
+    request.hogql_session_table_version = None
+    request.status = RequestStatus.APPROVED
+    request.approved = True
+    request.save()
+
+    count_query_backed_deletion(request)
+    team.modifiers = {"sessionTableVersion": "v2"}
+    team.save()
+    claimed = _claim_hogql_event_removal(str(request.pk), "run-1", None)
+    assert claimed is not None
+    with patch("posthog.dags.data_deletion_requests.sync_execute", return_value=1) as execute:
+        HogQLEventDeletionExecutor(claimed).execute()
+
+    assert "raw_sessions_v3" in execute.call_args.args[0]
 
 
 @pytest.mark.django_db

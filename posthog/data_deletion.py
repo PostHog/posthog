@@ -115,6 +115,24 @@ def stored_session_table_version(request_version: str | None, team: Team) -> Ses
     return SessionTableVersion.V2
 
 
+def pin_session_table_version(request: DataDeletionRequest, team: Team) -> SessionTableVersion:
+    # A request submitted before the version was stored gets it on its first count or run. Later reads use the
+    # stored value, so a change to the project's modifiers between the count and the deletion changes nothing.
+    if not request.hogql_session_table_version:
+        version = stored_session_table_version(None, team).value
+        DataDeletionRequest.objects.filter(pk=request.pk, hogql_session_table_version__isnull=True).update(
+            hogql_session_table_version=version
+        )
+        # Another count or run may have pinned it first, so read back the stored value.
+        request.hogql_session_table_version = (
+            DataDeletionRequest.objects.filter(pk=request.pk)
+            .values_list("hogql_session_table_version", flat=True)
+            .first()
+            or version
+        )
+    return stored_session_table_version(request.hogql_session_table_version, team)
+
+
 MISSES_FLAG_CALLS_ERROR = (
     "Some of this project's $feature_flag_called events are stored only in posthog.flag_evaluations, so this "
     "query can't select them. To delete them too, add UNION ALL SELECT uuid FROM posthog.flag_evaluations "
@@ -254,7 +272,7 @@ def count_query_backed_deletion(request: DataDeletionRequest) -> int:
         team=team,
         user=user,
         ch_user=ClickHouseUser.META,
-        session_table_version=stored_session_table_version(request.hogql_session_table_version, team),
+        session_table_version=pin_session_table_version(request, team),
     )
     return _count_selected_uuids(
         selected,
@@ -298,8 +316,11 @@ def create_event_deletion_request(
 
         # The editor and the preview read the project's default sessions table, so the request keeps that version.
         selected = compile_event_uuid_query(query=query, variables=variables, team=team, user=user)
-        session_table_version = selected.context.modifiers.sessionTableVersion
-        if session_table_version in (None, SessionTableVersion.AUTO):
+        # A version stored on the project comes through as a string, not the enum.
+        session_table_version = SessionTableVersion(
+            selected.context.modifiers.sessionTableVersion or SessionTableVersion.AUTO
+        )
+        if session_table_version == SessionTableVersion.AUTO:
             # The database reads "auto" as v2.
             session_table_version = SessionTableVersion.V2
 
