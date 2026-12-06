@@ -11,6 +11,7 @@ import deltalake
 from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import HISTORY_NAMING
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta import history_upsert
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.history_upsert import (
+    HISTORY_CALL_TOO_LARGE_ERROR,
     HistoryChunkTooLargeError,
     HistoryFinalizeResult,
     finalize,
@@ -101,6 +102,31 @@ def _disk_filled_by_chunk_files(*, times: int | None) -> Any:
     return _free_bytes
 
 
+class _RowCappedHandle:
+    """A deltalite handle that refuses a call above `max_rows`, as its source limit refuses a call too large."""
+
+    def __init__(self, handle: Any, max_rows: int) -> None:
+        self._handle = handle
+        self._max_rows = max_rows
+
+    def key_buckets(self, *args: Any, **kwargs: Any) -> Any:
+        return self._handle.key_buckets(*args, **kwargs)
+
+    def scd2_upsert(self, data: pa.Table, *args: Any, **kwargs: Any) -> Any:
+        from deltalite import DeltaLiteSourceTooLargeError
+
+        if data.num_rows > self._max_rows:
+            raise DeltaLiteSourceTooLargeError("SCD2 upsert is too large")
+        return self._handle.scd2_upsert(data, *args, **kwargs)
+
+
+def _row_capped(max_rows: int) -> Any:
+    open_deltalite = history_upsert._open_deltalite
+    return patch.object(
+        history_upsert, "_open_deltalite", lambda *args: _RowCappedHandle(open_deltalite(*args), max_rows)
+    )
+
+
 class TestHistoryUpsert:
     @pytest.mark.asyncio
     async def test_a_sync_closes_changed_keys_and_skips_rows_that_are_not_newer(self, tmp_path: Path) -> None:
@@ -125,6 +151,52 @@ class TestHistoryUpsert:
         assert result is not None
         assert (result.staged_rows, result.rows_deduped, result.rows_reread, result.rows_backwards) == (6, 1, 1, 1)
         assert (result.versions_closed, result.chain_rows_closed) == (1, 1)
+
+    @pytest.mark.asyncio
+    async def test_a_change_stream_keeps_every_change_of_a_commit_and_drops_redeliveries(self, tmp_path: Path) -> None:
+        tables = _Tables(tmp_path)
+
+        def changes(rows: list[tuple[str, int]]) -> pa.Table:
+            # One commit: every change shares its commit position and time, and has its own change position.
+            batch = _batch([(1, name, _at(1)) for name, _ in rows])
+            return batch.append_column("seq", pa.array([10] * len(rows), type=pa.int64())).append_column(
+                "change", pa.array([change for _, change in rows], type=pa.int64())
+            )
+
+        async def run(run_uuid: str, batch: pa.Table) -> HistoryFinalizeResult | None:
+            await stage(
+                tables.staging,
+                batch,
+                key_columns=["id"],
+                naming=HISTORY_NAMING,
+                run_uuid=run_uuid,
+                batch_index=0,
+                order_columns=["seq", "change"],
+            )
+            return await tables.finalize(order_columns=["seq", "change"])
+
+        await run("run-1", changes([("pro", 101), ("team", 102)]))
+        # The next run reads the commit's last change, which landed in a later file, and the change before it again.
+        result = await run("run-2", changes([("team", 102), ("admin", 103)]))
+
+        rows = deltalake.DeltaTable(str(tables.path)).to_pyarrow_table().to_pylist()
+        assert sorted((r["change"], r["name"], r[_VALID_TO] is None) for r in rows) == [
+            (101, "pro", False),
+            (102, "team", False),
+            (103, "admin", True),
+        ]
+        assert result is not None
+        assert (result.rows_reread, result.rows_backwards) == (1, 0)
+
+    @pytest.mark.asyncio
+    async def test_a_call_over_the_source_limit_fails_without_retries_and_stays_staged(self, tmp_path: Path) -> None:
+        # The open versions a call reads count against the limit too, so retrying the same rows fails the same way.
+        tables = _Tables(tmp_path)
+        with _row_capped(max_rows=2), pytest.raises(HistoryChunkTooLargeError, match=HISTORY_CALL_TOO_LARGE_ERROR):
+            await tables.run("run-1", _batch([(1, "a", _at(1)), (2, "b", _at(2)), (3, "c", _at(3))]))
+
+        staged = deltalake.DeltaTable(str(tmp_path / "staging")).to_pyarrow_table()
+        assert staged.num_rows == 3
 
     @pytest.mark.parametrize("same_run", [True, False])
     @pytest.mark.asyncio
