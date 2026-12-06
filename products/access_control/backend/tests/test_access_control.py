@@ -87,6 +87,70 @@ class BaseAccessControlTest(APILicensedTest):
         self.organization_membership.save()
 
 
+class TestOrganizationAdminMemberRules(BaseAccessControlTest):
+    @parameterized.expand(
+        [
+            ("admin_legacy", OrganizationMembership.Level.ADMIN, False),
+            ("owner_legacy", OrganizationMembership.Level.OWNER, False),
+            ("admin_settings", OrganizationMembership.Level.ADMIN, True),
+            ("owner_settings", OrganizationMembership.Level.OWNER, True),
+        ]
+    )
+    def test_admin_rules_reject_writes_but_allow_clearing(
+        self, _name: str, level: OrganizationMembership.Level, settings_api: bool
+    ) -> None:
+        self._org_membership(OrganizationMembership.Level.OWNER)
+        member = self._create_user("rule-subject@example.com").organization_memberships.get(
+            organization=self.organization
+        )
+        member.level = level
+        member.save()
+        dashboard = Dashboard.objects.create(team=self.team, name="Access rule test")
+        targets = [
+            ("project", str(self.team.id), "/api/projects/@current/access_controls", "member"),
+            ("dashboard", None, "/api/projects/@current/resource_access_controls", "viewer"),
+            (
+                "dashboard",
+                str(dashboard.id),
+                f"/api/projects/@current/dashboards/{dashboard.id}/access_controls",
+                "viewer",
+            ),
+        ]
+        for resource, resource_id, endpoint, granted_level in targets:
+            with self.subTest(resource=resource, resource_id=resource_id):
+                body = {"resource": resource}
+                if resource_id is not None:
+                    body["resource_id"] = resource_id
+                if settings_api:
+                    endpoint = "/api/projects/@current/access_control_member_rules"
+                    body["member_id"] = str(member.id)
+                else:
+                    body["organization_member"] = str(member.id)
+                rules = AccessControl.objects.filter(
+                    team=self.team, resource=resource, resource_id=resource_id, organization_member=member
+                )
+                for access_level in ("none", granted_level):
+                    response = self.client.put(endpoint, {**body, "access_level": access_level})
+                    assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+                    assert "Organization admins and owners always have full access" in response.json()["detail"]
+                    assert not rules.exists()
+                rule = AccessControl.objects.create(
+                    team=self.team,
+                    resource=resource,
+                    resource_id=resource_id,
+                    organization_member=member,
+                    access_level=granted_level,
+                )
+                response = self.client.put(endpoint, {**body, "access_level": "none"})
+                assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+                rule.refresh_from_db()
+                assert rule.access_level == granted_level
+                for _ in range(2):
+                    response = self.client.put(endpoint, {**body, "access_level": None})
+                    assert response.status_code == status.HTTP_204_NO_CONTENT
+                    assert not rules.exists()
+
+
 class TestAccessControlProjectLevelAPI(BaseAccessControlTest):
     def test_project_change_rejected_if_not_org_admin(self):
         self._org_membership(OrganizationMembership.Level.MEMBER)
@@ -111,7 +175,10 @@ class TestAccessControlProjectLevelAPI(BaseAccessControlTest):
 
     def test_rule_changes_are_written_to_the_activity_log(self):
         self._org_membership(OrganizationMembership.Level.OWNER)
-        subject = {"organization_member": str(self.organization_membership.id)}
+        member = self._create_user("audit-subject@example.com").organization_memberships.get(
+            organization=self.organization
+        )
+        subject = {"organization_member": str(member.id)}
         for level in ("member", "admin", None):
             self._put_project_access_control({**subject, "access_level": level})
 
@@ -131,16 +198,17 @@ class TestAccessControlProjectLevelAPI(BaseAccessControlTest):
             "access_level": "member",
             "role_id": None,
             "role_name": None,
-            "organization_member_id": str(self.organization_membership.id),
+            "organization_member_id": str(member.id),
         }
 
     def test_project_change_if_in_access_control(self):
-        self._org_membership(OrganizationMembership.Level.ADMIN)
-        # Add ourselves to access
-        res = self._put_project_access_control(
-            {"organization_member": str(self.organization_membership.id), "access_level": "admin"}
+        AccessControl.objects.create(
+            team=self.team,
+            resource="project",
+            resource_id=str(self.team.id),
+            organization_member=self.organization_membership,
+            access_level="admin",
         )
-        assert res.status_code == status.HTTP_200_OK, res.json()
 
         self._org_membership(OrganizationMembership.Level.MEMBER)
 
@@ -196,10 +264,11 @@ class TestAccessControlProjectLevelAPI(BaseAccessControlTest):
         assert res.status_code == status.HTTP_403_FORBIDDEN, res.json()
         assert "Role-based access" in res.json()["detail"]
 
-        # Member-level writes still work — only the role-backed write is blocked
-        res = self._put_project_access_control(
-            {"organization_member": str(self.organization_membership.id), "access_level": "admin"}
+        member = self._create_user("feature-subject@example.com").organization_memberships.get(
+            organization=self.organization
         )
+        # Member-level writes still work — only the role-backed write is blocked
+        res = self._put_project_access_control({"organization_member": str(member.id), "access_level": "admin"})
         assert res.status_code == status.HTTP_200_OK, res.json()
 
     def test_project_change_rejected_if_role_belongs_to_another_organization(self):
@@ -1273,11 +1342,12 @@ class TestAccessControlPermissions(BaseAccessControlTest):
     def test_permits_access_with_member_control(self):
         self._org_membership(OrganizationMembership.Level.ADMIN)
         assert self._put_project_access_control({"access_level": "none"}).status_code == status.HTTP_200_OK
-        assert (
-            self._put_project_access_control(
-                {"access_level": "member", "organization_member": str(self.organization_membership.id)}
-            ).status_code
-            == status.HTTP_200_OK
+        AccessControl.objects.create(
+            team=self.team,
+            resource="project",
+            resource_id=str(self.team.id),
+            organization_member=self.organization_membership,
+            access_level="member",
         )
         self._org_membership(OrganizationMembership.Level.MEMBER)
 
@@ -1505,12 +1575,12 @@ class TestAccessControlFiltering(BaseAccessControlTest):
             self._put_notebook_access_control(self.other_user_notebook.short_id, {"access_level": "none"}).status_code
             == status.HTTP_200_OK
         )
-        assert (
-            self._put_notebook_access_control(
-                self.other_user_notebook.short_id,
-                {"organization_member": str(self.organization_membership.id), "access_level": "viewer"},
-            ).status_code
-            == status.HTTP_200_OK
+        AccessControl.objects.create(
+            team=self.team,
+            resource="notebook",
+            resource_id=str(self.other_user_notebook.id),
+            organization_member=self.organization_membership,
+            access_level="viewer",
         )
         self._org_membership(OrganizationMembership.Level.MEMBER)
 
@@ -1805,9 +1875,12 @@ class TestAccessControlScopeRequirements(BaseAccessControlTest):
             scopes=["access_control:write"],  # Write scope required for PUT
         )
 
+        member = self._create_user("scope-subject@example.com").organization_memberships.get(
+            organization=self.organization
+        )
         response = self.client.put(
             f"/api/projects/@current/notebooks/{notebook.short_id}/access_controls",
-            {"organization_member": str(self.organization_membership.id), "access_level": "viewer"},
+            {"organization_member": str(member.id), "access_level": "viewer"},
             headers={"authorization": f"Bearer {key_value}"},
         )
         assert response.status_code == status.HTTP_200_OK
@@ -2349,8 +2422,12 @@ class TestAccessControlMembersEndpoint(BaseAccessControlTest):
         org_admin_membership.level = OrganizationMembership.Level.ADMIN
         org_admin_membership.save()
         self._put_project_access_control({"access_level": "none"})
-        self._put_project_access_control(
-            {"organization_member": str(self.organization_membership.id), "access_level": "member"}
+        AccessControl.objects.update_or_create(
+            team=self.team,
+            resource="project",
+            resource_id=str(self.team.id),
+            organization_member=self.organization_membership,
+            defaults={"access_level": "member"},
         )
         self._put_project_access_control(
             {"organization_member": str(self.user2_membership.id), "access_level": "member"}
@@ -2382,8 +2459,12 @@ class TestAccessControlMembersEndpoint(BaseAccessControlTest):
         assert self._find_member(results, org_admin_membership.id) is not None
 
         # Explicit project admins who aren't org admins can edit, but still don't see the full roster
-        self._put_project_access_control(
-            {"organization_member": str(self.organization_membership.id), "access_level": "admin"}
+        AccessControl.objects.update_or_create(
+            team=self.team,
+            resource="project",
+            resource_id=str(self.team.id),
+            organization_member=self.organization_membership,
+            defaults={"access_level": "admin"},
         )
         self._org_membership(OrganizationMembership.Level.MEMBER)
         res = self.client.get("/api/projects/@current/access_control_members")
@@ -2477,8 +2558,12 @@ class TestAccessControlSubjectRulesEndpoints(BaseAccessControlTest):
         # An explicit project admin who isn't an org admin manages access from the filtered list,
         # so the detail endpoints stay available to them
         self._org_membership(OrganizationMembership.Level.ADMIN)
-        self._put_project_access_control(
-            {"organization_member": str(self.organization_membership.id), "access_level": "admin"}
+        AccessControl.objects.update_or_create(
+            team=self.team,
+            resource="project",
+            resource_id=str(self.team.id),
+            organization_member=self.organization_membership,
+            defaults={"access_level": "admin"},
         )
         self._org_membership(OrganizationMembership.Level.MEMBER)
         res = self.client.get(f"/api/projects/@current/{endpoint}?member_id={other_membership.id}")
@@ -2570,7 +2655,10 @@ class TestAccessControlSubjectRulesEndpoints(BaseAccessControlTest):
 
     def test_object_rules_write_addresses_objects_by_pk(self):
         notebook = Notebook.objects.create(team=self.team, title="Q3 planning", created_by=self.user)
-        member_id = str(self.organization_membership.id)
+        member = self._create_user("object-subject@example.com").organization_memberships.get(
+            organization=self.organization
+        )
+        member_id = str(member.id)
         res = self.client.put(
             "/api/projects/@current/access_control_object_rules",
             {
