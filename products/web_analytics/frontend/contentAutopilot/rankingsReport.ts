@@ -49,7 +49,11 @@ export function rankingsChart(rankings: AEOPromptSetRankingsApi): RankingsChart 
     }
 }
 
-/** True when at least one brand has a change to show. Without one, the earlier period has too few answers for any
- *  brand, so a column of blanks would only repeat that. */
-export const rankingsHaveChange = (brands: Pick<AEORankedBrandApi, 'visibility' | 'previous_visibility'>[]): boolean =>
-    brands.some((brand) => shareChange(brand.visibility, brand.previous_visibility) !== null)
+/** The note that replaces the change column when no brand has an earlier period to compare with, or null when the
+ *  column has something to show. An empty table needs neither. */
+export const rankingsChangeNote = (
+    brands: Pick<AEORankedBrandApi, 'visibility' | 'previous_visibility'>[]
+): string | null =>
+    brands.length === 0 || brands.some((brand) => shareChange(brand.visibility, brand.previous_visibility) !== null)
+        ? null
+        : 'Change appears once the earlier period has enough answers.'

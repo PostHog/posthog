@@ -39,7 +39,7 @@ import { ContentAutopilotRateBar } from './ContentAutopilotRateBar'
 import { ContentAutopilotSentimentShareBar } from './ContentAutopilotSentimentShareBar'
 import { ContentAutopilotSiteLabel } from './ContentAutopilotSiteLabel'
 import { contentAutopilotTopicBrandModalLogic } from './contentAutopilotTopicBrandModalLogic'
-import { rankingsHaveChange } from './rankingsReport'
+import { rankingsChangeNote } from './rankingsReport'
 import { formatShare, shareChange } from './shares'
 import { segmentPrompts, windowRange } from './utils'
 import { DAY_POINTS } from './visibilityChart'
@@ -190,7 +190,7 @@ export const ContentAutopilotRankings = (): JSX.Element => {
         )
     }
 
-    const showChange = rankingsHaveChange(rankings.brands)
+    const changeNote = rankingsChangeNote(rankings.brands)
 
     return (
         <section className="@container/rankings flex flex-col gap-4" data-attr="content-autopilot-rankings">
@@ -201,11 +201,7 @@ export const ContentAutopilotRankings = (): JSX.Element => {
                 <AiVisibilityCard
                     title="Brands"
                     className="h-full"
-                    footer={
-                        showChange || rankings.brands.length === 0
-                            ? undefined
-                            : 'Change appears once the earlier period has enough answers.'
-                    }
+                    footer={changeNote ?? undefined}
                     actions={
                         <Button
                             variant="outline"
@@ -343,7 +339,7 @@ export const ContentAutopilotRankings = (): JSX.Element => {
                                 key: 'previous_visibility',
                                 align: 'right',
                                 className: FROM_MD,
-                                isHidden: !showChange,
+                                isHidden: changeNote !== null,
                                 tooltip: `Change in visibility against the ${rankings.days} days before, in percentage points. Blank when the earlier days have too few answers to compare.`,
                                 render: (_, brand) => {
                                     const change = shareChange(brand.visibility, brand.previous_visibility)
