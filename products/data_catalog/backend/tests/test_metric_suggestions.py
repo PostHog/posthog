@@ -24,7 +24,7 @@ from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.temporal.oauth import SIGNALS_APP_CLIENT_ID_DEV
 
-from products.access_control.backend.models.access_control import AccessControl
+from products.access_control.backend.facade.testing import create_access_control
 from products.data_catalog.backend.facade.contracts import AgentSource, ChartSource, ProposedMetric
 from products.data_catalog.backend.logic import metric_suggestions, usage_uncovered
 from products.data_catalog.backend.logic.agent_query_log import AgentRun
@@ -38,7 +38,7 @@ from products.data_catalog.backend.logic.metric_suggestions import (
     suggested_metrics,
 )
 from products.data_catalog.backend.logic.usage_adjusted import AgentQuery
-from products.data_catalog.backend.logic.usage_snapshots import UsageWindow
+from products.data_catalog.backend.logic.usage_snapshots import STORED_SAMPLE_SQL_CHARS, UsageWindow
 from products.data_catalog.backend.logic.usage_uncovered import DRAFT_MODEL, HumanShape, ProposalDraft
 from products.data_catalog.backend.models import MetricSuggestion
 from products.data_catalog.backend.temporal.proposed_metrics.types import ProposedMetricsInput
@@ -296,6 +296,26 @@ class TestSuggestMetricsForTeam(BaseTest):
 
         assert (first.skipped, second[0].skipped, next_week.skipped) == (False, second_skipped, False)
 
+    def test_a_refresh_while_the_weekly_run_holds_the_project_starts_nothing_and_keeps_no_cooldown(self) -> None:
+        self.client.force_login(self.user)
+        url = f"/api/projects/{self.team.id}/data_catalog/metric_suggestions/refresh/"
+        temporal = MagicMock(start_workflow=AsyncMock())
+        statuses: list[int] = []
+
+        def refresh() -> None:
+            statuses.append(self.client.post(url).status_code)
+
+        with (
+            patch(_UI_FLAG, return_value=True),
+            _compute_list({"organization_ids": [str(self.organization.id)]}),
+            patch(f"{_SUGGESTIONS}.sync_connect", return_value=temporal),
+        ):
+            self._run(_Drafter(), [self._shape(1, REVENUE)], during={"agent_runs": refresh})
+            refresh()
+
+        assert statuses == [status.HTTP_409_CONFLICT, status.HTTP_202_ACCEPTED]
+        assert temporal.start_workflow.await_count == 1
+
     def test_an_attempt_that_ends_after_its_retry_took_over_leaves_the_reservation_to_the_retry(self) -> None:
         def retry_takes_over() -> None:
             # A retry after a heartbeat timeout reserves the project while the first attempt still runs.
@@ -312,11 +332,16 @@ _UI_FLAG = f"{_SUGGESTIONS}.posthoganalytics.feature_enabled"
 _COMPUTE_FLAGS = "products.data_catalog.backend.logic.proposed_metrics_gate.posthoganalytics.evaluate_flags"
 
 
-def _proposal(name: str, charts: list[ChartSource] | None = None) -> ProposedMetric:
+def _proposal(
+    name: str,
+    charts: list[ChartSource] | None = None,
+    digests: list[str] | None = None,
+    definition: str = "select count() from events",
+) -> ProposedMetric:
     return ProposedMetric(
         name=name,
         description="d",
-        definition="select count() from events",
+        definition=definition,
         measures=1,
         people=2,
         built=1,
@@ -324,7 +349,7 @@ def _proposal(name: str, charts: list[ChartSource] | None = None) -> ProposedMet
         other_charts=0,
         surfaces=[],
         agents=None,
-        fingerprint_digests=[f"digest-{name}"],
+        fingerprint_digests=digests or [f"digest-{name}"],
     )
 
 
@@ -362,17 +387,16 @@ class TestMetricSuggestionAPI(APIBaseTest):
         self.organization.save(update_fields=["available_product_features"])
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save(update_fields=["level"])
-        AccessControl.objects.create(
-            team=self.team,
+        create_access_control(
+            team_id=self.team.id,
             resource="query",
-            resource_id=None,
-            organization_member=self.organization_membership,
             access_level="none",
+            organization_member_id=self.organization_membership.id,
         )
         cache.clear()
 
-    def _flags(self, *, ui: bool = True, listed: bool = True) -> Any:
-        payload = {"organization_ids": [str(self.organization.id)] if listed else []}
+    def _flags(self, *, ui: bool = True, listed: bool = True, readable_list: bool = True) -> Any:
+        payload = {"organization_ids": [str(self.organization.id)] if listed else []} if readable_list else None
         return (
             patch(_UI_FLAG, return_value=ui),
             _compute_list(payload),
@@ -430,6 +454,60 @@ class TestMetricSuggestionAPI(APIBaseTest):
 
     @parameterized.expand(
         [
+            ("every_part_readable", ["a"], {"a": "select count() from events"}, "select count() from events", True),
+            ("an_empty_definition", ["a"], {"a": "select count() from events"}, "", True),
+            (
+                "a_later_measure_reads_a_denied_table",
+                ["a", "b"],
+                {"a": "select count() from events", "b": "select sum(amount) from billing"},
+                "select count() from events",
+                False,
+            ),
+            (
+                "a_cut_sample",
+                ["a"],
+                {"a": "select count() from events where " + "x" * STORED_SAMPLE_SQL_CHARS},
+                "select count() from events",
+                False,
+            ),
+            ("a_measure_with_no_stored_row", ["a", "b"], {"a": "select count() from events"}, "", False),
+        ]
+    )
+    @patch("products.data_catalog.backend.logic.usage_snapshots.Database.create_for")
+    def test_a_reader_with_a_denied_table_sees_a_proposal_only_when_each_measure_is_readable(
+        self,
+        _name: str,
+        digests: list[str],
+        samples: dict[str, str],
+        definition: str,
+        shown: bool,
+        create_database: MagicMock,
+    ) -> None:
+        create_database.return_value = MagicMock(_denied_tables={"billing"}, get_view_names=MagicMock(return_value=[]))
+        proposal = _proposal("paidRevenue", digests=digests, definition=definition)
+        drafts = {
+            digest: ProposalDraft(name="paidRevenue", description="d", definition=definition, merge_key="paid revenue")
+            for digest in samples
+        }
+        store_suggestions(self.team.id, drafts, [proposal], samples)
+
+        with patch(_UI_FLAG, return_value=True):
+            response = self.client.get(self.url)
+
+        assert [item["proposal"]["name"] for item in response.json()["results"]] == (["paidRevenue"] if shown else [])
+
+    @patch("products.data_catalog.backend.logic.usage_snapshots.Database.create_for")
+    def test_a_project_without_suggestions_lists_none_without_building_the_database(
+        self, create_database: MagicMock
+    ) -> None:
+        with patch(_UI_FLAG, return_value=True):
+            response = self.client.get(self.url)
+
+        assert response.json() == {"enabled": True, "results": []}
+        create_database.assert_not_called()
+
+    @parameterized.expand(
+        [
             ("catalog_scope_only", ["data_catalog:read"], status.HTTP_403_FORBIDDEN),
             ("catalog_and_query_scopes", ["data_catalog:read", "query:read"], status.HTTP_200_OK),
         ]
@@ -449,24 +527,31 @@ class TestMetricSuggestionAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("no_ai_consent", False, True, False),
-            ("not_in_the_rollout", True, False, False),
-            ("no_query_access", True, True, True),
+            ("no_ai_consent", False, True, False, True, status.HTTP_403_FORBIDDEN),
+            ("not_in_the_rollout", True, False, False, True, status.HTTP_403_FORBIDDEN),
+            ("no_query_access", True, True, True, True, status.HTTP_403_FORBIDDEN),
+            ("an_unreadable_rollout_list", True, True, False, False, status.HTTP_503_SERVICE_UNAVAILABLE),
         ]
     )
     def test_refresh_refuses_an_ineligible_project_and_starts_nothing(
-        self, _name: str, ai_approved: bool, listed: bool, query_denied: bool
+        self,
+        _name: str,
+        ai_approved: bool,
+        listed: bool,
+        query_denied: bool,
+        readable_list: bool,
+        expected_status: int,
     ) -> None:
         self.organization.is_ai_data_processing_approved = ai_approved
         if query_denied:
             self._deny_query_access()
         self.organization.save()
-        ui_flag, compute_flags, temporal = self._flags(listed=listed)
+        ui_flag, compute_flags, temporal = self._flags(listed=listed, readable_list=readable_list)
 
         with ui_flag, compute_flags, temporal:
             response = self.client.post(f"{self.url}refresh/")
 
-        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        assert response.status_code == expected_status, response.json()
         assert self.temporal.start_workflow.await_count == 0
 
     @parameterized.expand([("from_the_project", False), ("from_an_environment", True)])
