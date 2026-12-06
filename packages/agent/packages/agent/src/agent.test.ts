@@ -78,6 +78,12 @@ describe("Agent", () => {
     ],
     ["an older version its plan locks", "gpt-6-sol", false, "gpt-6.2-sol"],
     ["a model the gateway no longer lists", "gpt-9-gone", true, "gpt-6.2-sol"],
+    [
+      "a model only another project's listing serves",
+      "gpt-5.5",
+      true,
+      "gpt-6.2-sol",
+    ],
   ])(
     "starts a saved Codex session on %s",
     async (_case, savedModel, olderAllowed, expectedModel) => {
