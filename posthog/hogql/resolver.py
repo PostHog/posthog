@@ -53,7 +53,7 @@ from posthog.hogql.errors import (
     ResolutionDepthExceededError,
     ResolutionError,
 )
-from posthog.hogql.escape_sql import quote_hogql_identifier, safe_identifier
+from posthog.hogql.escape_sql import quote_hogql_identifier
 from posthog.hogql.functions import find_hogql_posthog_function
 from posthog.hogql.functions.action import matches_action
 from posthog.hogql.functions.cohort import cohort_query_node
@@ -1196,6 +1196,7 @@ class Resolver(CloningVisitor):
 
         columns_with_visible_alias: dict[str, bool] = {}
         for new_expr in select_nodes:
+            alias: str | None
             if isinstance(new_expr.type, ast.FieldAliasType):
                 alias = new_expr.type.alias
             elif isinstance(new_expr.type, ast.FieldType):
@@ -1204,19 +1205,14 @@ class Resolver(CloningVisitor):
                 alias = new_expr.type.name
             elif isinstance(new_expr, ast.Alias):
                 alias = new_expr.alias
-            elif isinstance(new_expr.type, ast.CallType):
-                from posthog.hogql.printer import print_prepared_ast
-
-                if self.dialect == "trino":
-                    from posthog.hogql.printer.trino_hogql import (  # noqa: PLC0415 -- breaks printer/resolver import cycle
-                        TrinoHogQLPrinter,
-                    )
-
-                    alias = safe_identifier(TrinoHogQLPrinter(context=self.context).visit(new_expr))
-                else:
-                    alias = safe_identifier(print_prepared_ast(node=new_expr, context=self.context, dialect="hogql"))
             else:
-                alias = None
+                from posthog.hogql.printer import HogQLPrinter  # noqa: PLC0415 -- breaks printer/resolver import cycle
+                from posthog.hogql.printer.trino_hogql import (  # noqa: PLC0415 -- breaks printer/resolver import cycle
+                    TrinoHogQLPrinter,
+                )
+
+                printer_class = TrinoHogQLPrinter if self.dialect == "trino" else HogQLPrinter
+                alias = printer_class(context=self.context).generated_column_name(new_expr)
 
             if alias:
                 # Make a reference of the first visible or last hidden expr for each unique alias name.

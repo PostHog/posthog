@@ -20,3 +20,7 @@ class TrinoHogQLPrinter(HogQLPrinter):
         )
         filter_part = f" FILTER (WHERE {self.visit(node.filter_expr)})" if node.filter_expr else ""
         return f"{node.name}{params}{args}{within_group}{filter_part}"
+
+    def visit_type_cast(self, node: ast.TypeCast) -> str:
+        # Trino casts to types the HogQL printer has no ClickHouse function for, such as Int32.
+        return f"CAST({self.visit(node.expr)} AS {node.type_name})"

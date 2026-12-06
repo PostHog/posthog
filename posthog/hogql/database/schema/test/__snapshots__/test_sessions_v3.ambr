@@ -449,7 +449,7 @@
 # name: TestSessionsV3.test_entry_ad_id_value_0_property
   '''
   SELECT sessions.`$entry_msclkid` AS `$entry_msclkid`,
-         isNotNull(sessions.`$entry_msclkid`)
+         isNotNull(sessions.`$entry_msclkid`) AS `notEquals($entry_msclkid, NULL)`
   FROM
     (SELECT nullIf(replaceOne(arrayFirst(x -> startsWith(x, 'msclkid='), argMinMerge(raw_sessions_v3.entry_ad_ids_set)), 'msclkid=', ''), '') AS `$entry_msclkid`,
             toString(reinterpretAsUUID(bitOr(bitShiftLeft(raw_sessions_v3.session_id_v7, 64), bitShiftRight(raw_sessions_v3.session_id_v7, 64)))) AS session_id,
@@ -475,7 +475,7 @@
 # name: TestSessionsV3.test_entry_ad_id_value_1_url_only
   '''
   SELECT sessions.`$entry_irclickid` AS `$entry_irclickid`,
-         isNotNull(sessions.`$entry_irclickid`)
+         isNotNull(sessions.`$entry_irclickid`) AS `notEquals($entry_irclickid, NULL)`
   FROM
     (SELECT nullIf(replaceOne(arrayFirst(x -> startsWith(x, 'irclickid='), argMinMerge(raw_sessions_v3.entry_ad_ids_set)), 'irclickid=', ''), '') AS `$entry_irclickid`,
             toString(reinterpretAsUUID(bitOr(bitShiftLeft(raw_sessions_v3.session_id_v7, 64), bitShiftRight(raw_sessions_v3.session_id_v7, 64)))) AS session_id,
@@ -501,7 +501,7 @@
 # name: TestSessionsV3.test_entry_ad_id_value_2_missing
   '''
   SELECT sessions.`$entry_msclkid` AS `$entry_msclkid`,
-         isNotNull(sessions.`$entry_msclkid`)
+         isNotNull(sessions.`$entry_msclkid`) AS `notEquals($entry_msclkid, NULL)`
   FROM
     (SELECT nullIf(replaceOne(arrayFirst(x -> startsWith(x, 'msclkid='), argMinMerge(raw_sessions_v3.entry_ad_ids_set)), 'msclkid=', ''), '') AS `$entry_msclkid`,
             toString(reinterpretAsUUID(bitOr(bitShiftLeft(raw_sessions_v3.session_id_v7, 64), bitShiftRight(raw_sessions_v3.session_id_v7, 64)))) AS session_id,
