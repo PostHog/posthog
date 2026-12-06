@@ -787,6 +787,15 @@ class InvalidDateRangeError(Exception):
         self.field = field
 
 
+class CoverageReadRefused(Exception):
+    """A prompt coverage read can't start yet. `unavailable` is set when the limits can't be checked at all."""
+
+    def __init__(self, retry_after: int, *, unavailable: bool = False) -> None:
+        super().__init__(retry_after)
+        self.retry_after = retry_after
+        self.unavailable = unavailable
+
+
 class BrandCreateError(Exception):
     """The brand cannot be added. The message is safe to show the user."""
 

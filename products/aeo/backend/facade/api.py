@@ -578,9 +578,9 @@ def _window(
     )
 
 
-def admit_coverage_read(team_id: int, user_id: int) -> int | None:
-    """Charges one prompt coverage read to the reader's and the project's budgets. Returns the seconds to wait
-    when either is spent, or None when the read may run."""
+def admit_coverage_read(team_id: int, user_id: int) -> contextlib.AbstractContextManager[None]:
+    """Holds one prompt coverage read's place in the reader's and the project's limits while the block runs.
+    Raises CoverageReadRefused when the read can't start."""
     return coverage_budget.admit_coverage_read(team_id, user_id)
 
 
