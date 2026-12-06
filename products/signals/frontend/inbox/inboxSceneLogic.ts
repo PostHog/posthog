@@ -1819,18 +1819,43 @@ export const inboxSceneLogic = kea<inboxSceneLogicType>([
                 }
             })
         }
+        // Returns true when spaces are disabled or flags have not loaded yet, so the caller stops.
+        const handleUnavailableSpacesRoute = (
+            searchParams: Record<string, any>,
+            hashParams: Record<string, any>
+        ): boolean => {
+            if (!values.receivedFeatureFlags) {
+                restoreReportsFallback()
+                return true
+            }
+            if (!values.spacesEnabled) {
+                router.actions.replace(urls.inbox('reports'), searchParams, hashParams)
+                return true
+            }
+            return false
+        }
+        // Returns true when the tab is disabled or waiting on flags, so the caller stops.
+        const leaveUnavailableTab = (
+            tab: string | undefined,
+            searchParams: Record<string, any>,
+            hashParams: Record<string, any>
+        ): boolean => {
+            if (tab === 'monitoring' && !values.featureFlags[FEATURE_FLAGS.SIGNALS_REPORT_MONITORING]) {
+                router.actions.replace(urls.inbox('reports'), searchParams, hashParams)
+                return true
+            }
+            if (tab === 'spaces') {
+                return handleUnavailableSpacesRoute(searchParams, hashParams)
+            }
+            return false
+        }
         const handleSpaceRoute = (
             spaceId: string | undefined,
             section: string | undefined,
             searchParams: Record<string, any>,
             hashParams: Record<string, any>
         ): void => {
-            if (!values.receivedFeatureFlags) {
-                restoreReportsFallback()
-                return
-            }
-            if (!values.spacesEnabled) {
-                router.actions.replace(urls.inbox('reports'), searchParams, hashParams)
+            if (handleUnavailableSpacesRoute(searchParams, hashParams)) {
                 return
             }
             const target = resolveSpaceRouteTarget(spaceId, section)
@@ -1893,19 +1918,8 @@ export const inboxSceneLogic = kea<inboxSceneLogicType>([
                     )
                     return
                 }
-                if (tab === 'monitoring' && !values.featureFlags[FEATURE_FLAGS.SIGNALS_REPORT_MONITORING]) {
-                    router.actions.replace(urls.inbox('reports'), searchParams, hashParams)
+                if (leaveUnavailableTab(tab, searchParams, hashParams)) {
                     return
-                }
-                if (tab === 'spaces') {
-                    if (!values.receivedFeatureFlags) {
-                        restoreReportsFallback()
-                        return
-                    }
-                    if (!values.spacesEnabled) {
-                        router.actions.replace(urls.inbox('reports'), searchParams, hashParams)
-                        return
-                    }
                 }
                 // A bare report deep-link `/inbox/<reportId>` is redirected to report form. Mark the list
                 // as visited only when we're actually staying on a list view — otherwise the redirected
