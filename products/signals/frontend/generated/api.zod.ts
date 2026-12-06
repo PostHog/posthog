@@ -169,6 +169,12 @@ export const SignalsConfigCreateBody = /* @__PURE__ */ zod.object({
         .describe(
             "Daily cap on new reports surfacing to the inbox, counted per calendar day in the project's timezone. Once reached, signal ingestion, scout runs, and report research pause until local midnight. Null means unlimited."
         ),
+    pace_daily_spend: zod
+        .boolean()
+        .optional()
+        .describe(
+            "Spread the organization's monthly self-driving spending limit across the billing period. Each day gets an equal share of what is left. Once the organization's spend today reaches it, new report research waits for the next day and scout runs skip. Signals are still collected, and work already underway finishes."
+        ),
     default_open_pull_request_ready: zod
         .boolean()
         .optional()

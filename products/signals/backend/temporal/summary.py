@@ -535,7 +535,8 @@ class SignalReportSummaryWorkflow:
         if workflow.patched("self-driving-quota-gates") and await self._quota_gate_pauses(
             inputs, stage="summary_entry"
         ):
-            log.info("Report run paused: daily report limit reached", stage="summary_entry")
+            log.info("Report research deferred: daily spend allowance used", stage="summary_entry")
+            metrics.increment_report_run_deferred("daily_spend_pacing")
             return False
         # Pending signals and the implementation buffer may cause more research passes in
         # this same pipeline. Admission covers all of them through the final implementation.
@@ -997,8 +998,13 @@ class CheckReportQuotaGateInput:
 @scoped_temporal()
 @close_db_connections
 async def check_report_quota_gate_activity(input: CheckReportQuotaGateInput) -> bool:
-    """Recorded histories still call this activity; report-pass admission owns the limits."""
-    return False
+    """Report-pass admission owns the billing and daily report limits. Only daily spend pacing answers
+    here, and only before the first pass claims the report, so work already underway finishes."""
+    if input.stage != "summary_entry" or input.admitted or input.operator_rerun:
+        return False
+    from products.signals.backend.pacing import defer_report_research  # noqa: PLC0415 -- pacing imports billing
+
+    return await database_sync_to_async(defer_report_research, thread_sensitive=False)(input.team_id, input.report_id)
 
 
 @frozen

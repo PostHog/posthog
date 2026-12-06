@@ -1,5 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react'
 
+import { FEATURE_FLAGS } from 'lib/constants'
+
 import { useStorybookMocks } from '~/mocks/browser'
 
 import { SelfDrivingSection } from './SelfDrivingSection'
@@ -21,6 +23,10 @@ interface CardState {
     implementationRepositories?: string[]
     dailyLimit?: number | null
     reportsToday?: number
+    /** Daily spend pacing: whether it is on, today's share in credits, and whether today's share is used. */
+    paceDailySpend?: boolean
+    dailyAllowanceCredits?: number | null
+    dailyPacingLimited?: boolean
     /** Personal opt-in to being added as a GitHub assignee on the implementation PR. */
     githubAssign?: boolean
     /** Whether the project opens self-driving PRs ready for review instead of draft. */
@@ -47,6 +53,9 @@ function useAutonomyMocks({
     implementationRepositories = [],
     dailyLimit = null,
     reportsToday = 0,
+    paceDailySpend = false,
+    dailyAllowanceCredits = null,
+    dailyPacingLimited = false,
     githubAssign = false,
     projectPrReady = false,
     myPrReady = null,
@@ -69,6 +78,9 @@ function useAutonomyMocks({
                 max_reports_per_day: dailyLimit,
                 reports_generated_today: reportsToday,
                 daily_report_limit_reached: dailyLimit != null && reportsToday >= dailyLimit,
+                pace_daily_spend: paceDailySpend,
+                daily_spend_allowance_credits: dailyAllowanceCredits,
+                daily_spend_pacing_limited: dailyPacingLimited,
                 default_open_pull_request_ready: projectPrReady,
                 pull_request_label_enabled: prLabelEnabled,
                 pull_request_label: prLabel,
@@ -191,6 +203,11 @@ export const DailyLimitSet: Story = {
 
 export const DailyLimitReached: Story = {
     render: () => <Card dailyLimit={10} reportsToday={10} />,
+}
+
+export const DailySpendPacingUsed: Story = {
+    render: () => <Card paceDailySpend dailyAllowanceCredits={1250} dailyPacingLimited />,
+    parameters: { featureFlags: [FEATURE_FLAGS.SELF_DRIVING_DAILY_PACING] },
 }
 
 // Personal override set below the project default: the personal threshold reads P1+ while the project stays P2+.

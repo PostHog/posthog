@@ -23,6 +23,7 @@ from posthog.test.cascade_delete import delete_skipping_empty_tables
 
 from products.signals.backend.daily_limit import DailyReportLimitGate
 from products.signals.backend.models import SignalReport
+from products.signals.backend.pacing import DailyPacingGate
 from products.signals.backend.report_generation.research import ActionabilityChoice
 from products.signals.backend.report_generation.select_repo import RepoSelectionResult
 from products.signals.backend.startup_failure import RESEARCH_STARTUP_FAILURE, ResearchStartupFailure
@@ -114,7 +115,7 @@ def test_legacy_quota_gate_payload_remains_decodable() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "stage,admitted",
-    [("summary_entry", False), ("pre_repo_selection", False), ("pre_research", False), ("summary_entry", True)],
+    [("pre_repo_selection", False), ("pre_research", False), ("summary_entry", True)],
 )
 async def test_summary_does_not_recheck_limits(stage, admitted):
     with (
@@ -129,6 +130,42 @@ async def test_summary_does_not_recheck_limits(stage, admitted):
         )
     billing.assert_not_called()
     daily.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "status,admitted,operator_rerun,deferred",
+    [
+        (SignalReport.Status.CANDIDATE, False, False, True),
+        (SignalReport.Status.CANDIDATE, True, False, False),
+        (SignalReport.Status.CANDIDATE, False, True, False),
+        (SignalReport.Status.READY, False, False, False),
+    ],
+)
+async def test_summary_entry_defers_unclaimed_research_when_pacing_binds(
+    ateam, status, admitted, operator_rerun, deferred
+):
+    report = await database_sync_to_async(SignalReport.objects.create)(team=ateam, status=status)
+
+    with patch(
+        "products.signals.backend.pacing.daily_pacing_gate",
+        return_value=DailyPacingGate(limited=True, allowance_credits=100, spent_today_credits=100),
+    ):
+        paused = await check_report_quota_gate_activity(
+            CheckReportQuotaGateInput(
+                team_id=ateam.id,
+                report_id=str(report.id),
+                stage="summary_entry",
+                admitted=admitted,
+                operator_rerun=operator_rerun,
+            )
+        )
+
+    refreshed = await database_sync_to_async(SignalReport.objects.get)(id=report.id)
+    assert paused is deferred
+    assert (refreshed.research_deferred_at is not None) is deferred
+    assert refreshed.status == status
 
 
 @pytest.mark.asyncio

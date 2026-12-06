@@ -286,6 +286,7 @@ const InboxProjectSettingsUpdateSchema = () => {
         scout_custom_image_id: true,
         research_custom_image_id: true,
         implementation_custom_image_id: true,
+        pace_daily_spend: true,
     })
 }
 
@@ -1796,6 +1797,7 @@ const InboxSteeringInstructionsUpdateSchema = () => {
         issue_tracking_integration: true,
         issue_tracking_config: true,
         max_reports_per_day: true,
+        pace_daily_spend: true,
         default_open_pull_request_ready: true,
         github_issue_writeback_enabled: true,
         pull_request_label_enabled: true,
