@@ -231,9 +231,6 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_INTAKE_WORKFLOW_WEBHOOK_TOPIC: string
     CDP_INTAKE_DLQ_TOPIC: string
     CDP_INTAKE_DLQ_DRAIN: boolean
-    // Clears `client.rack` on the live intake consumer only. With rack-aware replica selection, a rack-aware
-    // consumer reads from a follower in its own rack, which exposes a record only after the leader's next
-    // replication fetch. An empty env var can't clear it, because empty KAFKA_CONSUMER_* values are skipped.
     CDP_INTAKE_PREFER_LEADER_READS: boolean
     // An intake consumer's dead letters, on the cluster it reads from.
     CDP_INTAKE_DLQ_PRODUCER: CdpProducerName
