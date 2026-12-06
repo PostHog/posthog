@@ -436,6 +436,7 @@ export const sourceFieldToElement = (
                 fieldLabel={field.label}
                 credentialFields={field.credentialFields}
                 integrationField={field.integrationField ?? undefined}
+                itemLabel={field.itemLabel ?? undefined}
                 sourceType={sourceConfig.name}
                 placeholder={field.placeholder ?? undefined}
                 caption={field.caption ?? undefined}

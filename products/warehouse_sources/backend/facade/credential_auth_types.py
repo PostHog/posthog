@@ -466,6 +466,7 @@ CREDENTIAL_AUTH_TYPES: Mapping[str, str] = {
     "feishu": "credentials",
     "fieldpulse": "token",
     "fieldwire": "credentials",
+    "file-maker": "credentials",
     "file-upload": "credentials",
     "filevine": "credentials",
     "fillout": "credentials",

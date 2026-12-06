@@ -2465,6 +2465,8 @@ export interface SourceFieldCredentialAccountSelectConfigApi {
     credentialFields: string[]
     /** Name of an OAuth integration id field that lists the same accounts, for a source offering both a typed-in credential and a connected account. The form sends this instead of `credentialFields` when it holds a value, and the listing endpoint accepts it on the same allowlist. */
     integrationField?: string | null
+    /** Plural noun for what the picker lists, used in its search and status text, for example `databases`. Defaults to `accounts`. */
+    itemLabel?: string | null
     label: string
     name: string
     placeholder?: string | null
