@@ -317,9 +317,8 @@ describe('EmailService', () => {
                 )
             ),
     })
-    let limiterRedis: RedisV2 | undefined
-    const limiterValkey = (): RedisV2 => {
-        limiterRedis ??= createRedisV2PoolFromConfig({
+    const limiterValkeyPool = (poolMaxSize: number): RedisV2 =>
+        createRedisV2PoolFromConfig({
             connection: hub.CDP_REDIS_HOST
                 ? {
                       url: hub.CDP_REDIS_HOST,
@@ -327,12 +326,13 @@ describe('EmailService', () => {
                   }
                 : { url: hub.REDIS_URL },
             poolMinSize: hub.REDIS_POOL_MIN_SIZE,
-            poolMaxSize: hub.REDIS_POOL_MAX_SIZE,
+            poolMaxSize,
         })
-        return limiterRedis
+    let limiterRedis: RedisV2 | undefined
+    const createRateLimiter = (name: string): RateLimiterService => {
+        limiterRedis ??= limiterValkeyPool(hub.REDIS_POOL_MAX_SIZE)
+        return new RateLimiterService(onTestClock(limiterRedis), { name })
     }
-    const createRateLimiter = (name: string): RateLimiterService =>
-        new RateLimiterService(onTestClock(limiterValkey()), { name })
     const unreachableValkey: RedisV2 = {
         useClient: () => Promise.reject(new Error('connect ECONNREFUSED')),
         usePipeline: () => Promise.reject(new Error('connect ECONNREFUSED')),
@@ -1762,24 +1762,21 @@ describe('EmailService', () => {
 
         describe('global SES bucket', () => {
             let bucket: SesBucket
-            let charges: jest.SpyInstance<Promise<boolean>, Parameters<RateLimiterService['chargeWithDebt']>>
+            let chargesBeforeReadsValkey: RedisV2 | undefined
 
-            const bucketOn = (valkey: RedisV2): SesBucket => {
-                const limiter = new RateLimiterService(valkey, { name: 'ses-copies-test' })
-                charges = jest.spyOn(limiter, 'chargeWithDebt')
-                return { limiter, key: `@posthog-test/ses/global/${randomUUID()}`, capacity: 10, refillPerSecond: 0 }
-            }
+            const bucketOn = (valkey: RedisV2): SesBucket => ({
+                limiter: new RateLimiterService(valkey, { name: 'ses-copies-test' }),
+                key: `@posthog-test/ses/global/${randomUUID()}`,
+                capacity: 10,
+                refillPerSecond: 0,
+            })
 
-            const settledCharges = (): Promise<boolean[]> =>
-                Promise.all(charges.mock.results.map((result) => result.value as Promise<boolean>))
-
-            const tokensLeft = async (capacity = 10): Promise<number> => {
-                await settledCharges()
-                return bucket.limiter.claimUpTo({ ...bucket, capacity, requested: capacity })
-            }
+            const tokensLeft = (capacity = 10): Promise<number> =>
+                bucket.limiter.claimUpTo({ ...bucket, capacity, requested: capacity })
 
             beforeEach(() => {
-                bucket = bucketOn(limiterValkey())
+                chargesBeforeReadsValkey ??= limiterValkeyPool(1)
+                bucket = bucketOn(chargesBeforeReadsValkey)
             })
 
             it.each([
