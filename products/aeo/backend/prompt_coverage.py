@@ -116,7 +116,9 @@ def tracked_brands(team_id: int, window: CheckWindow, scope: CheckScope) -> Trac
     own_domains = catalog.own_domains(team_id)
     # The competitors the rankings and the brand menu show for the same window and scope, so a prompt that
     # names only competitors names the brands the person sees ranked.
-    named = ranked_competitors(team_id, own_domains, window=window, scope=scope)
+    # Without catalog competitors this aggregates the window's citations, so it gets the coverage statements' cap.
+    with execute_with_timeout(COVERAGE_STATEMENT_TIMEOUT_MS):
+        named = ranked_competitors(team_id, own_domains, window=window, scope=scope)
     ids = dict(AEOBrand.objects.for_team(team_id).filter(domain__in=named).values_list("domain", "id"))
     return TrackedBrands(
         own_domain=registrable_domain(own_domains[0].lower()) if own_domains else None,

@@ -33,6 +33,8 @@ from posthog.rate_limit import (
     AEOLastRunSustainedRateThrottle,
     AEOPromptCoverageBurstRateThrottle,
     AEOPromptCoverageSustainedRateThrottle,
+    AEOPromptCoverageUserBurstRateThrottle,
+    AEOPromptCoverageUserSustainedRateThrottle,
     AEOPromptSuggestionsBurstRateThrottle,
     AEOPromptSuggestionsSustainedRateThrottle,
     AEORankingsBurstRateThrottle,
@@ -2104,7 +2106,13 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
             # A range the reads refuse costs nothing, so it is rejected before it spends the project's budget.
             with date_range_errors():
                 validate_date_range(self.team.timezone, query["date_from"], query["date_to"])
-            for throttle in (AEOPromptCoverageBurstRateThrottle(), AEOPromptCoverageSustainedRateThrottle()):
+            # The per-person limits run first, so a person over theirs doesn't spend the project's budget.
+            for throttle in (
+                AEOPromptCoverageUserBurstRateThrottle(),
+                AEOPromptCoverageUserSustainedRateThrottle(),
+                AEOPromptCoverageBurstRateThrottle(),
+                AEOPromptCoverageSustainedRateThrottle(),
+            ):
                 if not throttle.allow_request(request, self):
                     raise Throttled(wait=throttle.wait())
         paginator = cast(PrecountedLimitOffsetPagination, self.paginator)
