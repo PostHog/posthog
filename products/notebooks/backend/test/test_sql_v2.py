@@ -1813,6 +1813,10 @@ class TestSQLV2RunResult(APIBaseTest):
             ("markdown_denied", "markdown", "none", True, False),
             ("markdown_allowed", "markdown", "viewer", True, True),
             ("markdown_missing_run", "markdown", "viewer", False, False),
+            ("blockquoted_denied", "blockquoted", "none", True, False),
+            ("blockquoted_allowed", "blockquoted", "viewer", True, True),
+            ("duplicate_result_denied", "duplicate_result", "none", True, False),
+            ("after_longer_fence_denied", "after_longer_fence", "none", True, False),
             ("rich_text_denied", "rich_text", "none", True, False),
             ("rich_text_allowed", "rich_text", "viewer", True, True),
         ]
@@ -1830,14 +1834,20 @@ class TestSQLV2RunResult(APIBaseTest):
         if not run_exists:
             run.delete()
         preview = {"columns": ["name"], "first_page": [["GET /api"]], "stdout": "GET /api"}
-        if document == "markdown":
+        if document != "rich_text":
+            extra_result = ' result={{"stdout": "ok"}}' if document == "duplicate_result" else ""
             markdown = (
                 f'<PythonV2 nodeId="n1" code="spans" runId="{run_id}" '
-                f'result={{{json.dumps(preview)}}} returnVariable="spans" />'
+                f'result={{{json.dumps(preview)}}}{extra_result} returnVariable="spans" />'
             )
+            if document == "blockquoted":
+                markdown = f"> {markdown}"
+            elif document == "after_longer_fence":
+                markdown = f"````\n```python\n````\n\n{markdown}"
             nodes = [
                 {"type": "ph-markdown-notebook", "attrs": {"nodeId": "markdown-notebook-v2", "markdown": markdown}}
             ]
+            self.notebook.text_content = markdown
         else:
             nodes = [
                 {"type": "paragraph"},
@@ -1850,21 +1860,32 @@ class TestSQLV2RunResult(APIBaseTest):
         self.notebook.save()
         base = f"/api/projects/{self.team.id}/notebooks/{self.notebook.short_id}"
 
-        documents = [self.client.get(f"{base}/").json()["content"], self.client.get(f"{base}/sql_v2/state/").json()]
-        if document == "markdown":
+        detail = self.client.get(f"{base}/").json()
+        documents = [detail["content"], detail["text_content"], self.client.get(f"{base}/sql_v2/state/").json()]
+        if document != "rich_text":
             documents.append(self.client.get(f"{base}/markdown/").json()["markdown"])
         for served in documents:
             text = json.dumps(served)
             self.assertEqual("GET /api" in text, expected_preview, text)
             # The rest of the node, its run id included, still reaches the reader.
-            self.assertIn(run_id, text)
+            if served is not detail["text_content"] or document != "rich_text":
+                self.assertIn(run_id, text)
 
         self.notebook.refresh_from_db()
         self.assertIn("GET /api", json.dumps(self.notebook.content))
 
-    @parameterized.expand([("denied", "none", False), ("allowed", "viewer", True)])
+    @parameterized.expand(
+        [
+            ("denied", "plain", "none", False),
+            ("allowed", "plain", "viewer", True),
+            ("spaced_assignment_denied", "spaced", "none", False),
+            ("spaced_assignment_allowed", "spaced", "viewer", True),
+            # A readable run id inside the code must not vouch for the cell's own run.
+            ("readable_run_id_in_code_denied", "decoy", "none", False),
+        ]
+    )
     def test_saved_result_preview_in_a_component_too_large_to_parse_is_still_gated(
-        self, _name, access_level, expected_preview
+        self, _name, shape, access_level, expected_preview
     ):
         _set_tracing_access(self, access_level)
         run = self._create_run(
@@ -1872,9 +1893,19 @@ class TestSQLV2RunResult(APIBaseTest):
             envelope={"status": "ok", "read_scopes": ["tracing"], "first_page": [["GET /api"]]},
             node_type=NotebookNodeRun.NodeType.PYTHON,
         )
+        readable_run = self._create_run(
+            NotebookNodeRun.Status.DONE,
+            envelope={"status": "ok", "read_scopes": []},
+            node_type=NotebookNodeRun.NodeType.PYTHON,
+        )
         preview = {"first_page": [["GET /api"]], "stdout": "x" * (300 * 1024)}
+        code = f'runId=\\"{readable_run.id}\\"' if shape == "decoy" else "spans"
+        assignment = "result = " if shape == "spaced" else "result="
         # Multi-line, so past the parser's size limit it has no single-line fallback either.
-        markdown = f'<PythonV2\n  nodeId="n1"\n  runId="{run.id}"\n  result={{{json.dumps(preview)}}}\n/>'
+        markdown = (
+            f'<PythonV2\n  nodeId="n1"\n  code="{code}"\n  runId="{run.id}"\n'
+            f"  {assignment}{{{json.dumps(preview)}}}\n/>"
+        )
         self.notebook.content = {
             "type": "doc",
             "content": [

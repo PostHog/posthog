@@ -1,3 +1,4 @@
+import copy
 import math
 import hashlib
 from collections import Counter
@@ -497,10 +498,15 @@ class NotebookSerializer(NotebookMinimalSerializer):
         if not self.app_builder_enabled:
             for field in ("app_draft", "app_published", "app_revision"):
                 data.pop(field, None)
+        request = self.context.get("request")
+        principal = request.user if request is not None and isinstance(request.user, User) else None
         if "content" in data:
-            request = self.context.get("request")
-            principal = request.user if request is not None and isinstance(request.user, User) else None
             data["content"] = gate_content_result_previews(data["content"], instance.team, principal, request)
+        if isinstance(data.get("text_content"), str):
+            # A markdown save stores the whole markdown here too, previews included.
+            data["text_content"] = gate_markdown_result_previews(
+                data["text_content"], instance.team, principal, request
+            )
         return data
 
     def validate_variables(self, value: list[dict]) -> list[dict]:
@@ -2287,7 +2293,11 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         # gate as run results applies.
         self._require_query_access()
 
-        cells = build_notebook_cell_state(self.team_id, notebook)
+        content = gate_content_result_previews(notebook.content, self.team, user, self.request)
+        # Prose cells carry their raw source, so they are built from the gated document.
+        gated_notebook = copy.copy(notebook)
+        gated_notebook.content = content
+        cells = build_notebook_cell_state(self.team_id, gated_notebook)
         for cell in cells:
             if cell.last_run and not read_scopes_readable(
                 cell.last_run.get("read_scopes") or [], self.team, user, self.request
@@ -2303,7 +2313,6 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
             .first()
         )
         sandbox_config = build_notebook_sandbox_config(notebook)
-        content = gate_content_result_previews(notebook.content, self.team, user, self.request)
         markdown = markdown_collab.get_markdown_notebook_markdown(content)
         payload = {
             "notebook_id": notebook.short_id,
