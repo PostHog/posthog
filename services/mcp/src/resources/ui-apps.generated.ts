@@ -17,6 +17,7 @@ export const FEATURE_FLAG_RESOURCE_URI = 'ui://posthog/feature-flag.html'
 export const FEATURE_FLAG_LIST_RESOURCE_URI = 'ui://posthog/feature-flag-list.html'
 export const FEATURE_FLAG_TESTING_RESOURCE_URI = 'ui://posthog/feature-flag-testing.html'
 export const GET_STARTED_RESOURCE_URI = 'ui://posthog/get-started.html'
+export const HOME_RESOURCE_URI = 'ui://posthog/home.html'
 export const INLINE_SCAN_RESOURCE_URI = 'ui://posthog/inline-scan.html'
 export const INSIGHT_ACTORS_RESOURCE_URI = 'ui://posthog/insight-actors.html'
 export const LLM_COSTS_RESOURCE_URI = 'ui://posthog/llm-costs.html'
@@ -55,6 +56,7 @@ export type UiAppKey =
     | 'feature-flag-list'
     | 'feature-flag-testing'
     | 'get-started'
+    | 'home'
     | 'inline-scan'
     | 'insight-actors'
     | 'llm-costs'
@@ -93,6 +95,7 @@ export const URI_MAP: Record<UiAppKey, string> = {
     'feature-flag-list': FEATURE_FLAG_LIST_RESOURCE_URI,
     'feature-flag-testing': FEATURE_FLAG_TESTING_RESOURCE_URI,
     'get-started': GET_STARTED_RESOURCE_URI,
+    home: HOME_RESOURCE_URI,
     'inline-scan': INLINE_SCAN_RESOURCE_URI,
     'insight-actors': INSIGHT_ACTORS_RESOURCE_URI,
     'llm-costs': LLM_COSTS_RESOURCE_URI,
@@ -269,6 +272,14 @@ export const UI_APPS: Array<{
         uri: GET_STARTED_RESOURCE_URI,
         description: 'Ways to install PostHog in a project with no events, and a live check for its first event',
         appDir: 'get-started',
+        clipboardWrite: true,
+    },
+    {
+        name: 'PostHog Home',
+        uri: HOME_RESOURCE_URI,
+        description:
+            'Full-page PostHog home with live metrics, recent changes and activity, and a dashboard, or ways to set up a project with no events',
+        appDir: 'home',
         clipboardWrite: true,
     },
     {

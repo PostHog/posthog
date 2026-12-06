@@ -147,6 +147,13 @@ export const ANTHROPIC_CHAT_HOST_VENDOR_FRAGMENTS = ['claudeai'] as const
 export const ANTHROPIC_SHELL_VENDOR_FRAGMENTS = ['claudecode'] as const
 export const ANTHROPIC_MAYBE_SHELL_VENDOR_FRAGMENTS = ['cowork'] as const
 
+// Codex shares the ChatGPT app's OAuth client and sends no vendor header, so only its User-Agent
+// product tells it apart from ChatGPT.
+const SHELL_USER_AGENT_PRODUCTS = ['codex-mcp-client'] as const
+
+const CLAUDE_CODE_VENDOR_FRAGMENTS = ['claudecode'] as const
+const CLAUDE_CODE_USER_AGENT_PRODUCTS = ['claude-code'] as const
+
 // Anthropic surfaces that render MCP UI apps on the `exec` response itself, so they
 // get the same treatment as the PostHog Desktop consumer. `Cowork` is not one: Claude
 // desktop chat reports `Cowork` and mounts an iframe only for a tool that declares
@@ -329,6 +336,13 @@ export class MCPClientProfile {
         )
     }
 
+    isClaudeCode(): boolean {
+        return (
+            matchesAnyFragment(this.vendorClient, CLAUDE_CODE_VENDOR_FRAGMENTS) ||
+            matchesProductName(this.userAgent, CLAUDE_CODE_USER_AGENT_PRODUCTS)
+        )
+    }
+
     isInlineExecUiHost(): boolean {
         // Claude Code renders MCP UI apps inline on the single-exec `exec` tool, while
         // Claude.ai and Cowork render through the separate `render-ui` tool.
@@ -384,8 +398,11 @@ export function isLegacyDialectOnlyClient(clientName: string | undefined): boole
 
 export type ShellAccess = 'yes' | 'maybe' | 'no'
 
-export function vendorShellAccess(vendorClient: string | undefined): ShellAccess {
-    if (matchesAnyFragment(vendorClient, ANTHROPIC_SHELL_VENDOR_FRAGMENTS)) {
+export function vendorShellAccess(vendorClient: string | undefined, userAgent?: string | undefined): ShellAccess {
+    if (
+        matchesAnyFragment(vendorClient, ANTHROPIC_SHELL_VENDOR_FRAGMENTS) ||
+        matchesProductName(userAgent, SHELL_USER_AGENT_PRODUCTS)
+    ) {
         return 'yes'
     }
     return matchesAnyFragment(vendorClient, ANTHROPIC_MAYBE_SHELL_VENDOR_FRAGMENTS) ? 'maybe' : 'no'

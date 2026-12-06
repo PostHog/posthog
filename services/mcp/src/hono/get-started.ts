@@ -8,6 +8,7 @@ import { buildJsSnippet } from '@/lib/js-snippet'
 import { buildMCPAnalyticsGroups } from '@/lib/posthog/analytics'
 import type { FlagValue } from '@/lib/posthog/flags'
 import { MCP_SCOPE_PRESET, resolveScopePreset } from '@/lib/scope-preset'
+import { installPrompt, type SetupCloud } from '@/lib/setup-prompt'
 import { formatPrompt } from '@/lib/utils'
 import { withUiApp } from '@/resources/ui-apps'
 import { GET_STARTED_RESOURCE_URI } from '@/resources/ui-apps.generated'
@@ -49,9 +50,6 @@ const CLOUDS = [
     { region: 'eu', label: 'EU Cloud', apiHost: 'https://eu.i.posthog.com' },
 ] as const
 
-const SETUP_PROMPT = 'Set up PostHog with https://posthog.com/install.sh'
-const EU_SETUP_PROMPT = `${SETUP_PROMPT}. My PostHog account is on the EU cloud.`
-
 const NO_EVENTS = 'PostHog project {project_id} has no events yet.'
 const FIRST_EVENT = 'PostHog project {project_id} received its first event, so event queries can return rows.'
 const DATA_CHECK_UNAVAILABLE =
@@ -79,7 +77,7 @@ function isGetStartedVariant(flag: FlagValue): flag is GetStartedVariant {
     return flag === 'control' || flag === 'text' || flag === 'card'
 }
 
-type GetStartedCaller = Pick<
+export type ExperimentCaller = Pick<
     ResolvedState,
     | 'isImpersonated'
     | 'suppressAnalytics'
@@ -91,9 +89,8 @@ type GetStartedCaller = Pick<
     | 'requestContext'
 >
 
-// The experiment measures signups through the Claude connector, so every other client stays out of every arm.
 // A connection that narrows its tool list gets no extra tool.
-function isExperimentCaller(caller: GetStartedCaller): boolean {
+export function isExperimentAudience(caller: ExperimentCaller, toolName: string): boolean {
     const { requestContext } = caller
     return (
         !caller.isImpersonated &&
@@ -101,11 +98,9 @@ function isExperimentCaller(caller: GetStartedCaller): boolean {
         !caller.isTaskBound &&
         !caller.sandboxTaskId &&
         resolveScopePreset(caller.apiKeyScopes) === MCP_SCOPE_PRESET.USER &&
-        caller.clientProfile.isAnthropicConnector() &&
-        !caller.clientProfile.isArtifactRuntime() &&
         !requestContext.tools?.length &&
         !requestContext.features?.length &&
-        !requestContext.excludeTools?.includes(GET_STARTED_TOOL_NAME) &&
+        !requestContext.excludeTools?.includes(toolName) &&
         isCustomerAgentCaller({
             mcpConsumer: caller.clientProfile.consumer,
             clientUserAgent: requestContext.clientUserAgent,
@@ -115,10 +110,19 @@ function isExperimentCaller(caller: GetStartedCaller): boolean {
     )
 }
 
+export function isClaudeConnector(clientProfile: ExperimentCaller['clientProfile']): boolean {
+    return clientProfile.isAnthropicConnector() && !clientProfile.isArtifactRuntime()
+}
+
+// The experiment measures signups through the Claude connector, so every other client stays out of every arm.
+function isExperimentCaller(caller: ExperimentCaller): boolean {
+    return isClaudeConnector(caller.clientProfile) && isExperimentAudience(caller, GET_STARTED_TOOL_NAME)
+}
+
 export async function resolveGetStartedExperiment(
     context: Context,
     flag: FlagValue,
-    caller: GetStartedCaller
+    caller: ExperimentCaller
 ): Promise<GetStartedExperiment | undefined> {
     if (!isGetStartedVariant(flag) || !isExperimentCaller(caller)) {
         return undefined
@@ -129,7 +133,7 @@ export async function resolveGetStartedExperiment(
 // The experiment is for organizations new to PostHog, so data of any kind in any of their projects counts.
 // LLM analytics and error tracking data never set `ingested_event`, and the data freshness lookup sees them.
 // A read that fails counts as data, so it neither lists the tool nor reports an exposure.
-async function organizationHasData(context: Context): Promise<boolean> {
+export async function organizationHasData(context: Context): Promise<boolean> {
     const project = await context.stateManager.getCachedOrFetchProject().catch(() => undefined)
     if (project?.ingested_event !== false) {
         return true
@@ -138,7 +142,7 @@ async function organizationHasData(context: Context): Promise<boolean> {
     return !projects?.length || projects.some(hasData)
 }
 
-async function projectHasData(context: Context, project: CachedProject): Promise<boolean | undefined> {
+export async function projectHasData(context: Context, project: CachedProject): Promise<boolean | undefined> {
     if (project.ingested_event) {
         return true
     }
@@ -206,13 +210,13 @@ export function createGetStartedTool(state: ResolvedState): GetStartedToolDefini
     })
 }
 
-interface ProjectRead {
+export interface ProjectRead {
     project: CachedProject
     receivedData: boolean | undefined
 }
 
 // The steps carry the project token, so the read goes to the API, which checks that the user still has access.
-async function readProject(context: Context): Promise<ProjectRead> {
+export async function readProject(context: Context): Promise<ProjectRead> {
     const project = await context.stateManager.fetchProject()
     return { project, receivedData: await projectHasData(context, project) }
 }
@@ -229,7 +233,7 @@ async function getStartedCard(context: Context, state: ResolvedState): Promise<G
         has_events: read.receivedData === true,
         issued_at: new Date().toISOString(),
         shell_access: vendorShellAccess(mcpVendorClient),
-        hog_prompt: setupPrompt(project),
+        hog_prompt: installPrompt(setupCloud(project)),
         github_connect_url: await cardGitHubConnectUrl(context, state, projectId),
         snippet: buildJsSnippet({ projectToken: project.api_token, apiHost: project.api_host }),
         conversation_id: cardConversationId(state.requestContext),
@@ -241,7 +245,7 @@ async function getStartedCard(context: Context, state: ResolvedState): Promise<G
 
 // The card sends this back as `conversation_id` on each check. That argument selects the project only when the call
 // carries no MCP session and no client conversation id.
-function cardConversationId({
+export function cardConversationId({
     mcpSessionId,
     clientConversation,
     mcpConversationId,
@@ -292,8 +296,8 @@ function hogSteps(project: CachedProject): string {
     })
 }
 
-function setupPrompt(project: CachedProject): string {
-    return projectCloud(project)?.region === 'eu' ? EU_SETUP_PROMPT : SETUP_PROMPT
+export function setupCloud(project: CachedProject): SetupCloud | null {
+    return projectCloud(project)?.region ?? null
 }
 
 function projectCloud(project: CachedProject): (typeof CLOUDS)[number] | undefined {
@@ -314,7 +318,9 @@ async function chatSteps(context: Context, state: ResolvedState, project: Cached
     return formatPrompt(CHAT_STEPS, {
         setup_agent: await setupAgentStep(context, state, String(project.id)),
         by_hand: byHand(context, project),
-        setup_prompt: showsCard(state) ? formatPrompt(SETUP_PROMPT_STEP, { setup_prompt: setupPrompt(project) }) : '',
+        setup_prompt: showsCard(state)
+            ? formatPrompt(SETUP_PROMPT_STEP, { setup_prompt: installPrompt(setupCloud(project)) })
+            : '',
     }).replace(/\n{3,}/g, '\n\n')
 }
 
@@ -343,7 +349,7 @@ async function setupAgentStep(context: Context, state: ResolvedState, projectId:
     return formatPrompt(SETUP_AGENT, { github_step: githubStep })
 }
 
-async function setupAgentGitHub(
+export async function setupAgentGitHub(
     context: Context,
     state: ResolvedState,
     projectId: string

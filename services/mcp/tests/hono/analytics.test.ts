@@ -220,6 +220,18 @@ describe('Hono MCP analytics contexts', () => {
     })
 
     it.each([
+        { toolName: 'home', recorded: true },
+        { toolName: 'home-data', recorded: false },
+    ])(
+        'records calls to $toolName as tool calls: $recorded, because only the home page calls home-data',
+        async ({ toolName, recorded }) => {
+            await trackToolCall(toolName, 12, false, makeState({ suppressAnalytics: false }))
+
+            expect(mockCaptureToolCall).toHaveBeenCalledTimes(recorded ? 1 : 0)
+        }
+    )
+
+    it.each([
         { impersonated: true, isError: false },
         { impersonated: true, isError: true },
         { impersonated: false, isError: false },
@@ -813,6 +825,13 @@ describe('Hono MCP analytics contexts', () => {
             ],
             ['the skill-store install command', 'skill-store-install-command', { rotate: false }, false],
             ['the get-started setup steps', 'get-started', {}, false],
+            ['PostHog home', 'home', {}, false],
+            [
+                'an exec command that mentions home',
+                'exec',
+                { command: 'call insights-list {"search":"homepage"}' },
+                true,
+            ],
             [
                 'a destination connect link',
                 'external-data-destinations-connect-link',

@@ -1,4 +1,4 @@
-import type { App } from '@modelcontextprotocol/ext-apps'
+import type { App, McpUiDisplayMode } from '@modelcontextprotocol/ext-apps'
 import { Maximize2, Minimize2 } from 'lucide-react'
 import { type ReactElement, type ReactNode, useCallback, useEffect, useState } from 'react'
 
@@ -7,31 +7,25 @@ import { Button } from '@posthog/quill'
 import { useToolResult, type UseToolResultOptions, type UseToolResultReturn } from '../hooks/useToolResult'
 import { PostHogLogo } from './PostHogLogo'
 
+export type AppLayout = 'card' | 'page'
+
 export interface AppWrapperProps<T> extends UseToolResultOptions {
     children: (result: UseToolResultReturn<T>) => ReactNode
+    layout?: AppLayout
 }
 
 function ExpandButton({
     app,
+    displayMode,
     onDisplayModeChanged,
 }: {
     app: App | null
+    displayMode: McpUiDisplayMode | null
     onDisplayModeChanged?: () => void
-}): ReactElement | null {
-    const [supportsFullscreen, setSupportsFullscreen] = useState(false)
-    const [isFullscreen, setIsFullscreen] = useState(false)
+}): ReactElement {
+    const [isFullscreen, setIsFullscreen] = useState(displayMode === 'fullscreen')
 
-    useEffect(() => {
-        if (!app) {
-            return
-        }
-        const ctx = app.getHostContext()
-        const available = ctx?.availableDisplayModes ?? []
-        if (available.includes('fullscreen')) {
-            setSupportsFullscreen(true)
-            setIsFullscreen(ctx?.displayMode === 'fullscreen')
-        }
-    }, [app])
+    useEffect(() => setIsFullscreen(displayMode === 'fullscreen'), [displayMode])
 
     const handleToggle = useCallback(() => {
         if (!app) {
@@ -47,10 +41,6 @@ function ExpandButton({
         })
     }, [app, isFullscreen, onDisplayModeChanged])
 
-    if (!supportsFullscreen) {
-        return null
-    }
-
     return (
         <Button
             variant="default"
@@ -64,10 +54,20 @@ function ExpandButton({
     )
 }
 
-export function AppWrapper<T>({ children, ...options }: AppWrapperProps<T>): ReactElement {
+export function AppWrapper<T>({ children, layout = 'card', ...options }: AppWrapperProps<T>): ReactElement {
     const toolResult = useToolResult<T>(options)
-    const { data, isConnected, error, isCancelled, openLink, app, containerDimensions, refreshContainerDimensions } =
-        toolResult
+    const {
+        data,
+        isConnected,
+        error,
+        isCancelled,
+        openLink,
+        app,
+        containerDimensions,
+        refreshContainerDimensions,
+        displayMode,
+    } = toolResult
+    const frameClassName = layout === 'page' ? 'w-full' : 'mx-auto w-full max-w-[960px]'
 
     const posthogUrl =
         data && typeof data === 'object' && '_posthogUrl' in data
@@ -94,7 +94,7 @@ export function AppWrapper<T>({ children, ...options }: AppWrapperProps<T>): Rea
 
         return (
             <div
-                className="mx-auto flex w-full max-w-[960px] flex-col items-center justify-center gap-3 px-4"
+                className={`${frameClassName} flex flex-col items-center justify-center gap-3 px-4`}
                 style={{
                     ...rootStyle,
                     ...(containerDimensions?.height == null ? { minHeight: 200 } : {}),
@@ -113,31 +113,58 @@ export function AppWrapper<T>({ children, ...options }: AppWrapperProps<T>): Rea
         )
     }
 
+    const hostContext = app?.getHostContext()
+    const canExpand = hostContext?.availableDisplayModes?.includes('fullscreen') === true
+    // A page draws its own header with the link to PostHog, so its footer only holds the expand button.
+    const showsLink = layout === 'card'
+    // Hosts draw their own controls over the view, such as Claude's message box at the bottom of a full-screen
+    // view, and report the space those controls cover as safe area insets.
+    const insets = hostContext?.safeAreaInsets
+
     return (
-        <div className="mx-auto flex w-full max-w-[960px] flex-col" style={rootStyle}>
+        <div
+            className={`${frameClassName} flex flex-col`}
+            style={{
+                ...rootStyle,
+                paddingTop: insets?.top,
+                paddingRight: insets?.right,
+                paddingBottom: insets?.bottom,
+                paddingLeft: insets?.left,
+            }}
+        >
             <div className="overflow-auto">{children(toolResult)}</div>
-            <footer className="mt-auto flex items-center justify-between border-t px-3 py-1.5">
-                <ExpandButton app={app} onDisplayModeChanged={refreshContainerDimensions} />
-                <span className="ml-auto">
-                    {posthogUrl ? (
-                        <a
-                            href={posthogUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            onClick={(e) => {
-                                e.preventDefault()
-                                openLink(posthogUrl)
-                            }}
-                            className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-                        >
-                            <PostHogLogo size={16} />
-                            <span>View in PostHog</span>
-                        </a>
-                    ) : (
-                        <PostHogLogo size={16} />
-                    )}
-                </span>
-            </footer>
+            {canExpand || showsLink ? (
+                <footer className="mt-auto flex items-center justify-between border-t px-3 py-1.5">
+                    {canExpand ? (
+                        <ExpandButton
+                            app={app}
+                            displayMode={displayMode}
+                            onDisplayModeChanged={refreshContainerDimensions}
+                        />
+                    ) : null}
+                    {showsLink ? (
+                        <span className="ml-auto">
+                            {posthogUrl ? (
+                                <a
+                                    href={posthogUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    onClick={(e) => {
+                                        e.preventDefault()
+                                        openLink(posthogUrl)
+                                    }}
+                                    className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+                                >
+                                    <PostHogLogo size={16} />
+                                    <span>View in PostHog</span>
+                                </a>
+                            ) : (
+                                <PostHogLogo size={16} />
+                            )}
+                        </span>
+                    ) : null}
+                </footer>
+            ) : null}
         </div>
     )
 }
