@@ -3007,11 +3007,17 @@ class TestTransactionalEmail(APIBaseTest):
 
         with (
             patch("products.messaging.backend.services.transactional_email.publish_resource_edited") as published,
+            patch("products.workflows.backend.models.hog_flow.hog_flow.reload_hog_flows_on_workers") as reloaded,
             self.captureOnCommitCallbacks(execute=True),
         ):
             verified = self.client.post(f"/api/projects/{self.team.id}/integrations/{sender.id}/email/verify/")
 
         assert verified.status_code == status.HTTP_200_OK, verified.json()
+        moved_flows = sorted(
+            str(MessageTemplate.objects.get(id=templates[name].id).transactional_hog_flow_id)
+            for name in ("welcome", "billing", "no_address")
+        )
+        reloaded.assert_called_once_with(team_id=self.team.id, hog_flow_ids=moved_flows)
         # An editor open on a moved template is told to refresh, so it doesn't save the old sender over the move.
         assert {call.kwargs["resource_id"] for call in published.call_args_list} == {
             str(templates[name].id) for name in ("welcome", "billing", "no_address")

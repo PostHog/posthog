@@ -121,6 +121,7 @@ from products.workflows.backend.facade.transactional_push import (
     create_transactional_push_workflow,
     update_transactional_push_workflow,
 )
+from products.workflows.backend.facade.writes import defer_hog_flow_reloads
 
 logger = structlog.get_logger(__name__)
 
@@ -718,24 +719,25 @@ def move_test_sender_emails(team_id: int) -> int:
         team_id=team_id, deleted=False, transactional_hog_flow_id__in=flow_ids
     ).values_list("id", "content")
     moved = 0
-    for template_id, content in templates:
-        address = _template_sender((content or {}).get("email") or {}).get("email") or ""
-        # Only an email that can move is saved, so a verification doesn't write a version for every other one.
-        if _sender_id_for(team_id, address) is None:
-            continue
-        try:
-            with transaction.atomic():
-                # The lock orders the move with a save of the same template, so neither writes over the other.
-                lock_transactional_workflow_id(team_id, template_id)
-                if sync_transactional_workflow(team_id, template_id, user_id=None) is not None:
-                    moved += 1
-        except Exception as e:
-            logger.warning(
-                "transactional_email_test_sender_move_failed",
-                team_id=team_id,
-                template_id=str(template_id),
-                error=type(e).__name__,
-            )
+    with defer_hog_flow_reloads():
+        for template_id, content in templates:
+            address = _template_sender((content or {}).get("email") or {}).get("email") or ""
+            # Only an email that can move is saved, so a verification doesn't write a version for every other one.
+            if _sender_id_for(team_id, address) is None:
+                continue
+            try:
+                with transaction.atomic():
+                    # The lock orders the move with a save of the same template, so neither writes over the other.
+                    lock_transactional_workflow_id(team_id, template_id)
+                    if sync_transactional_workflow(team_id, template_id, user_id=None) is not None:
+                        moved += 1
+            except Exception as e:
+                logger.warning(
+                    "transactional_email_test_sender_move_failed",
+                    team_id=team_id,
+                    template_id=str(template_id),
+                    error=type(e).__name__,
+                )
     if moved:
         logger.info("transactional_emails_moved_off_test_sender", team_id=team_id, moved=moved)
     return moved
