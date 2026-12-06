@@ -2755,6 +2755,9 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             raise ValidationError({"population_mode": ["population_mode cannot be used with CSV uploads."]})
 
         if not attrs.get("query"):
+            # The property-access check drops a resent stored query for a restricted member.
+            if "query" not in attrs and self.initial_data.get("query"):
+                raise ValidationError(detail=QUERY_COHORT_REFUSAL, code="restricted_property")
             raise ValidationError({"population_mode": ["population_mode requires query in the same request."]})
 
     def _validate_warehouse_access(self, attrs: dict) -> None:
