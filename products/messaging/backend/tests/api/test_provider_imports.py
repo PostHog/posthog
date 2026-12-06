@@ -7,6 +7,9 @@ from rest_framework import status
 from posthog.constants import AvailableFeature
 from posthog.models.integration import Integration
 from posthog.models.organization import OrganizationMembership
+from posthog.rate_limit import BurstRateThrottle
+from posthog.redis import TEST_clear_clients
+from posthog.token_bucket import Budget
 
 from products.access_control.backend.facade.testing import PropertyAccess, set_member_property_access
 from products.access_control.backend.models.access_control import AccessControl
@@ -316,6 +319,60 @@ class TestProviderImportsAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
         assert "can't add sending domains" in response.json()["detail"]
+
+    @patch(
+        "products.messaging.backend.presentation.views.provider_imports.DOMAIN_CHECK_BUDGET",
+        Budget(burst=2, per_hour=1),
+    )
+    def test_domain_checks_share_a_project_budget_that_is_on_by_default(
+        self, _mock_client_class: MagicMock, _start_workflow: MagicMock
+    ) -> None:
+        TEST_clear_clients()
+        body = {"provider": "customerio", "api_key": "app-key"}
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        viewer_only = AccessControl.objects.create(
+            team=self.team, resource="hog_flow", resource_id=None, access_level="viewer"
+        )
+
+        # Calls the check refuses don't spend the project's budget.
+        for _ in range(3):
+            assert self.client.post(f"{self._url()}domain_setup_check/", body).status_code == 403
+        viewer_only.delete()
+        for _ in range(2):
+            assert self.client.post(f"{self._url()}domain_setup_check/", body).status_code == 400
+        throttled = self.client.post(f"{self._url()}domain_setup_check/", body)
+        other_actions = self.client.get(f"{self._url()}providers/")
+
+        assert throttled.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert throttled.json()["detail"].startswith(
+            "This project checked its sending domains too many times. Try again in"
+        )
+        assert throttled.headers["Retry-After"]
+        assert other_actions.status_code == status.HTTP_200_OK
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    @patch(
+        "products.messaging.backend.presentation.views.provider_imports.DOMAIN_CHECK_BUDGET",
+        Budget(burst=1, per_hour=1),
+    )
+    def test_a_per_key_limit_on_the_domain_check_does_not_spend_the_project_budget(
+        self, _enabled: MagicMock, _mock_client_class: MagicMock, _start_workflow: MagicMock
+    ) -> None:
+        TEST_clear_clients()
+        key = self.create_personal_api_key_with_scopes(["hog_flow:read"])
+        self.client.logout()
+        body = {"provider": "customerio", "api_key": "app-key"}
+
+        with patch.object(BurstRateThrottle, "rate", "0/minute"):
+            per_key = self.client.post(f"{self._url()}domain_setup_check/", body, HTTP_AUTHORIZATION=f"Bearer {key}")
+        allowed = self.client.post(f"{self._url()}domain_setup_check/", body, HTTP_AUTHORIZATION=f"Bearer {key}")
+
+        assert per_key.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert per_key.json()["detail"].startswith("Request was throttled.")
+        assert allowed.status_code == status.HTTP_400_BAD_REQUEST
 
     def test_starting_an_import_with_a_key_needs_person_read(
         self, _mock_client_class: MagicMock, start_workflow: MagicMock
