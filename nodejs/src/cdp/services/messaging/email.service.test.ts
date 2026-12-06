@@ -1821,38 +1821,67 @@ describe('EmailService', () => {
                     ['bounced@example.com']
                 )
                 invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc, bcc })
+                const chargedBefore = await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'charged' })
 
                 const result = await createService({}, { sesCopyBucket: bucket }).executeSendEmail(invocation, isTest)
 
                 expect(result.error).toBeUndefined()
                 expect(ses.sent.map((message) => ({ cc: message.cc, bcc: message.bcc }))).toEqual([delivered])
                 expect(await tokensLeft()).toBe(left)
+                expect(await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'charged' })).toBe(
+                    chargedBefore + 10 - left
+                )
             })
 
             const copies = (count: number): string =>
                 Array.from({ length: count }, (_, copy) => `copy-${copy}@example.com`).join(', ')
 
-            it.each<[string, FakeSesFault, string, number]>([
-                ['SES refuses the send', { status: 400, type: 'MessageRejected', message: 'Rejected' }, copies(2), 60],
+            const sesAnswers = (fault: FakeSesFault) => (): void => ses.failWith(fault)
+
+            it.each<[string, (sender: EmailService) => void, string, number]>([
                 [
-                    'SES throttles the send',
-                    { status: 429, type: 'ThrottlingException', message: 'Rate exceeded' },
+                    'SES refuses the send',
+                    sesAnswers({ status: 400, type: 'MessageRejected', message: 'Rejected' }),
                     copies(2),
                     60,
                 ],
-                ['the connection drops after SES accepted the send', 'accept-then-drop-connection', copies(2), 58],
+                [
+                    'SES throttles the send',
+                    sesAnswers({ status: 429, type: 'ThrottlingException', message: 'Rate exceeded' }),
+                    copies(2),
+                    60,
+                ],
+                [
+                    'the request never leaves the worker',
+                    (sender) =>
+                        (sender.sesTransport = sesTransportFor({ endpoint: ENDPOINT_THAT_REFUSES_CONNECTIONS })),
+                    copies(2),
+                    60,
+                ],
+                [
+                    'the connection drops after SES accepted the send',
+                    sesAnswers('accept-then-drop-connection'),
+                    copies(2),
+                    58,
+                ],
                 [
                     'the connection drops on a send to as many recipients as SES takes',
-                    'drop-connection',
+                    sesAnswers('drop-connection'),
                     copies(49),
                     11,
                 ],
-                ['the connection drops on a send to more recipients than SES takes', 'drop-connection', copies(50), 60],
-            ])('charges the copies only when SES may have sent them: %s', async (_name, fault, cc, leftOfSixty) => {
-                ses.failWith(fault)
+                [
+                    'the connection drops on a send to more recipients than SES takes',
+                    sesAnswers('drop-connection'),
+                    copies(50),
+                    60,
+                ],
+            ])('charges the copies only when SES may have sent them: %s', async (_name, arrange, cc, leftOfSixty) => {
+                const sender = createService({}, { sesCopyBucket: bucket })
+                arrange(sender)
                 invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc })
 
-                await createService({}, { sesCopyBucket: bucket }).executeSendEmail(invocation)
+                await sender.executeSendEmail(invocation)
 
                 expect(await tokensLeft(60)).toBe(leftOfSixty)
             })
