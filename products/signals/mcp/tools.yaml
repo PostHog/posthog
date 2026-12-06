@@ -1305,6 +1305,8 @@ tools:
             Registering puts the skill's body on the schedule as the scout's prompt, so the call needs `llm_skill:write`
             and editor access to skills on top of `signal_scout:write`, the same bar as `scout-create`. Creating an
             enabled config is activity-logged, since running a scout drives spend.
+        exclude_params:
+            - combine_messages
     scout-config-delete:
         operation: signals_scout_config_destroy
         enabled: true
@@ -1436,6 +1438,7 @@ tools:
             Enabling records who flipped it on and is activity-logged, since running a scout drives spend.
         exclude_params:
             - max_messages_per_day
+            - combine_messages
         param_overrides:
             spend_limit_usd:
                 description:
@@ -1472,6 +1475,7 @@ tools:
             fields. Reusing an explicit `name` for a different definition returns a conflict.
         exclude_params:
             - suggestion_id
+            - config.combine_messages
     scout-edit-report:
         operation: signals_scout_edit_report
         enabled: true
@@ -2352,6 +2356,8 @@ tools:
         description:
             'DEPRECATED: renamed to scout-config-create. This alias forwards to the same endpoint and will be removed.
             Call scout-config-create directly with the same arguments.'
+        exclude_params:
+            - combine_messages
     signals-scout-config-delete:
         operation: signals_scout_config_destroy
         enabled: true
@@ -2409,6 +2415,7 @@ tools:
             Call scout-config-update directly with the same arguments.'
         exclude_params:
             - max_messages_per_day
+            - combine_messages
         param_overrides:
             spend_limit_usd:
                 description:
