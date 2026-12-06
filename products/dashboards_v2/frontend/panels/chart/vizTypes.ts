@@ -73,7 +73,7 @@ export type VizDefinition<Options = unknown> = VizSpec<Options> &
         Component: ComponentType<VizProps<Options>>
         /** The made-up frames sample data draws, for a kind that draws something other than a series over time. */
         sampleFrames?: DataFrame[]
-        /** Forms in the chart options menu for options a checkbox or a list of choices cannot set, by option name. */
+        /** Forms for options no built-in control can set, by option. They show in the chart menu and the Edit panel. */
         optionEditors?: OptionEditors<Options>
     }
 

@@ -6,46 +6,52 @@ import type { MenuAction } from '../../menu/menuAction'
 import type { PanelMenuContext } from '../core/panelDefinition'
 import { CLICK_MENU, CLICK_NONE, type ChartClickAction } from './chartClick'
 import { changeVizOption, changeVizType, vizOptionsOf } from './chartConfigEdits'
-import { chartOptionFields, choiceLabel } from './chartOptionFields'
+import { chartOptionFields, choiceLabel, optionAt, optionSlug } from './chartOptionFields'
 import type { ChartConfig } from './chartSpec'
 import { VIZ_SECTIONS, type VizDefinition, type VizSpec } from './vizTypes'
 
 type MenuViz = VizSpec & Pick<VizDefinition, 'optionEditors'>
 
-/** A menu entry for each option a kind of chart declares: the chart's own form when it has one, else a checkbox for a
- * boolean and a submenu of choices for an enum. */
+/** A menu entry for each option a menu can set: the chart's own form when it has one, a checkbox for a boolean and a
+ * submenu of choices for an enum. A number or text option is set in the Edit panel only. */
 function optionActions(
     viz: MenuViz,
     { panel, setConfig, disabledReason }: PanelMenuContext<ChartConfig>
 ): MenuAction[] {
     const options = vizOptionsOf(panel.config)
-    return chartOptionFields(viz).map(({ key, label, ...field }): MenuAction => {
-        const dataAttr = `dashboard-v2-chart-option-${key}`
-        const setOption = (value: unknown): void => changeVizOption(panel.config, key, value, 'menu', setConfig)
+    return chartOptionFields(viz).flatMap(({ key, label, ...field }): MenuAction[] => {
+        const dataAttr = `dashboard-v2-chart-option-${optionSlug(key)}`
+        const value = optionAt(options, key)
+        const setOption = (next: unknown): void => changeVizOption(panel.config, key, next, 'menu', setConfig)
         if (field.control === 'switch') {
-            const checked = options[key] === true
-            return { key, label, dataAttr, disabledReason, checked, onSelect: () => setOption(!checked) }
+            const checked = value === true
+            return [{ key, label, dataAttr, disabledReason, checked, onSelect: () => setOption(!checked) }]
         }
         if (field.control === 'choice') {
-            return {
-                key,
-                label,
-                dataAttr,
-                disabledReason,
-                choice: true,
-                submenu: field.choices.map((value) => ({
-                    key: value,
-                    label: choiceLabel(value),
-                    dataAttr: `${dataAttr}-${value}`,
+            return [
+                {
+                    key,
+                    label,
+                    dataAttr,
                     disabledReason,
-                    checked: options[key] === value,
-                    onSelect: () => setOption(value),
-                })),
-            }
+                    choice: true,
+                    submenu: field.choices.map((choice) => ({
+                        key: choice,
+                        label: choiceLabel(choice),
+                        dataAttr: `${dataAttr}-${choice}`,
+                        disabledReason,
+                        checked: value === choice,
+                        onSelect: () => setOption(choice),
+                    })),
+                },
+            ]
         }
         const Editor = viz.optionEditors?.[key]
-        const inlineForm = Editor && createElement(Editor, { value: options[key], onChange: setOption, disabledReason })
-        return { key, label, dataAttr, disabledReason, inlineForm }
+        if (!Editor) {
+            return []
+        }
+        const inlineForm = createElement(Editor, { value, onChange: setOption, disabledReason })
+        return [{ key, label, dataAttr, disabledReason, inlineForm }]
     })
 }
 
