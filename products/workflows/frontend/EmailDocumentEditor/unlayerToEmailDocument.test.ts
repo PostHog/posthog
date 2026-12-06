@@ -7,6 +7,7 @@ import { unlayerToEmailDocument } from './unlayerToEmailDocument'
 jest.mock('./components/EmailHtmlBlockView', () => ({ EmailHtmlBlockView: () => null }))
 jest.mock('./components/EmailImageBlockView', () => ({ EmailImageBlockView: () => null }))
 jest.mock('./components/EmailMenuBlockView', () => ({ EmailMenuBlockView: () => null }))
+jest.mock('./components/EmailVideoBlockView', () => ({ EmailVideoBlockView: () => null }))
 jest.mock('./components/EmailVariableChip', () => ({ EmailVariableChip: () => null }))
 
 const content = (type: string, values: Record<string, any>, extra: Record<string, any> = {}): Record<string, any> => ({
@@ -32,7 +33,7 @@ function design(
 describe('unlayerToEmailDocument', () => {
     it.each([
         { type: 'timer', reason: 'countdown timers' },
-        { type: 'video', reason: 'videos' },
+        { type: 'carousel', reason: 'carousels' },
         { type: 'somethingNew', reason: 'somethingNew blocks' },
     ])('reports a $type block instead of dropping it', ({ type, reason }) => {
         expect(unlayerToEmailDocument(design([content(type, {})]))).toEqual({
@@ -356,6 +357,94 @@ describe('unlayerToEmailDocument', () => {
         })
     })
 
+    it('converts videos to the native video block, keeping the thumbnail with its play button already drawn on', () => {
+        const video = (values: Record<string, any>): Record<string, any> =>
+            content('video', { containerPadding: '10px', ...values })
+        const uploaded = 'https://us.example.com/uploaded_media/thumb-1'
+        const cell = (inner: string): string =>
+            `<div class="u-row-container"><div class="u-row"><table><tbody><tr><td style="overflow-wrap:break-word;word-break:break-word;padding:10px;" align="left">${inner}</td></tr></tbody></table></div></div>`
+        // The old editor's export, cut down: an empty video still shows its own placeholder image, with no link.
+        const exported = `<body class="u_body">${cell(
+            `<a href="https://youtu.be/aqz-KE-bpKQ" target="_blank"><img src="${uploaded}" alt="Video" width="480" /></a>`
+        )}${cell('<img src="https://cdn.tools.unlayer.com/video/placeholder.png" alt="Video" width="480" />')}</body>`
+        const twoRows = design([
+            video({
+                videoUrl: { url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ' },
+                video: {
+                    url: 'https://youtu.be/aqz-KE-bpKQ',
+                    type: 'youtube',
+                    videoId: 'aqz-KE-bpKQ',
+                    thumbnail: uploaded,
+                },
+            }),
+        ])
+        twoRows.body.rows.push({
+            id: 'r2',
+            cells: [1],
+            values: {},
+            columns: [{ id: 'c2', values: {}, contents: [video({})] }],
+        })
+
+        const conversion = unlayerToEmailDocument(twoRows, exported)
+
+        expect(conversion.keptAsHtml).toEqual([])
+        expect(conversion.document?.doc.content).toEqual([
+            {
+                type: 'emailVideo',
+                attrs: {
+                    url: 'https://youtu.be/aqz-KE-bpKQ',
+                    thumbnail: uploaded,
+                    playButton: false,
+                    alt: 'Video',
+                    emailStyle: { textAlign: 'center', padding: { top: 10, right: 10, bottom: 10, left: 10 } },
+                },
+            },
+            expect.objectContaining({ type: 'emailVideo', attrs: expect.objectContaining({ url: '', thumbnail: '' }) }),
+        ])
+        expect(renderEmailHtml(conversion.document!.doc)).not.toContain('unlayer')
+    })
+
+    it("links a video where the old editor's own link setting points, over the video's address", () => {
+        const values = {
+            href: { name: 'web', values: { href: 'https://example.com/watch', target: '_blank' } },
+            video: { url: 'https://youtu.be/aqz-KE-bpKQ', type: 'youtube', videoId: 'aqz-KE-bpKQ' },
+        }
+
+        const doc = unlayerToEmailDocument(design([content('video', values)])).document?.doc
+
+        expect(doc?.content?.[0]).toMatchObject({ type: 'emailVideo', attrs: { url: 'https://example.com/watch' } })
+        const html = renderEmailHtml(doc ?? {})
+        expect(html).toContain('<a href="https://example.com/watch"')
+        expect(html).toContain('https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg')
+        expect(html).toContain('play.png')
+    })
+
+    it("hands a video to the old editor as its own video and gets YouTube's preview back as following the link", () => {
+        const old = emailDocumentToUnlayer({
+            type: 'doc',
+            attrs: { page: {} },
+            content: [{ type: 'emailVideo', attrs: { url: 'https://youtu.be/aqz-KE-bpKQ', thumbnail: '' } }],
+        })
+        const oldVideo = old.body.rows[0].columns[0].contents[0]
+
+        expect(oldVideo).toMatchObject({
+            type: 'video',
+            values: {
+                videoUrl: { url: 'https://youtu.be/aqz-KE-bpKQ' },
+                video: {
+                    type: 'youtube',
+                    videoId: 'aqz-KE-bpKQ',
+                    thumbnail: 'https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg',
+                },
+            },
+        })
+        expect(unlayerToEmailDocument(old).document?.doc.content?.[0].attrs).toMatchObject({
+            url: 'https://youtu.be/aqz-KE-bpKQ',
+            thumbnail: '',
+            playButton: true,
+        })
+    })
+
     it('expands the unsubscribe block', () => {
         const { document } = unlayerToEmailDocument(
             design([
@@ -620,7 +709,6 @@ describe('unlayerToEmailDocument', () => {
     })
 
     it.each([
-        { name: 'a video', block: content('video', { videoUrl: { url: 'https://example.com/v' } }), reason: 'videos' },
         { name: 'a table', block: content('table', {}), reason: 'tables' },
         { name: 'a block type it has never seen', block: content('somethingNew', {}), reason: 'somethingNew blocks' },
     ])("keeps a row with $name as the old editor's own html, and rebuilds the rest", ({ block, reason }) => {
@@ -662,9 +750,9 @@ describe('unlayerToEmailDocument', () => {
     it.each([
         {
             name: "its rows can't be matched to the design",
-            block: content('video', {}),
+            block: content('timer', {}),
             body: '<table><tr><td>Only one export</td></tr></table>',
-            reason: 'videos',
+            reason: 'countdown timers',
         },
         {
             // The html was changed after the design, for example through the API, so the design shows older words.

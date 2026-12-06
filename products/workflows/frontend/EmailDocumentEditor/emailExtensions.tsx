@@ -13,6 +13,7 @@ import { EmailImageBlockView } from './components/EmailImageBlockView'
 import { EmailMenuBlockView } from './components/EmailMenuBlockView'
 import { EmailSocialBlockView } from './components/EmailSocialBlockView'
 import { EmailVariableChip } from './components/EmailVariableChip'
+import { EmailVideoBlockView } from './components/EmailVideoBlockView'
 import { EmailBlockStyle, SECTION_PADDING } from './emailDocument'
 import { safeMenuAttrs } from './emailMenu'
 import { DEFAULT_SOCIAL_ICON_SIZE, DEFAULT_SOCIAL_SPACING, safeSocialAttrs } from './emailSocialIcons'
@@ -20,7 +21,7 @@ import { parseLiquidOutput } from './emailVariables'
 import { lineHeightCss, safeColor, safeEmailLink, safeEmailStyle, safeEmailVisibility } from './renderEmailHtml'
 
 const COLUMN_BLOCKS =
-    'paragraph | heading | bulletList | orderedList | blockquote | horizontalRule | emailImage | emailButton | emailSpacer | emailHtml | emailSocial | emailMenu'
+    'paragraph | heading | bulletList | orderedList | blockquote | horizontalRule | emailImage | emailButton | emailSpacer | emailHtml | emailSocial | emailMenu | emailVideo'
 const STYLED_BLOCKS = [
     'paragraph',
     'bulletList',
@@ -35,6 +36,7 @@ const STYLED_BLOCKS = [
     'emailHtml',
     'emailSocial',
     'emailMenu',
+    'emailVideo',
 ]
 
 function sidesCss(sides: EmailBlockStyle['padding']): string | undefined {
@@ -428,6 +430,48 @@ export const EmailMenu = Node.create({
     },
 })
 
+export const EmailVideo = Node.create({
+    name: 'emailVideo',
+    group: 'block',
+    atom: true,
+    draggable: true,
+    selectable: true,
+    addAttributes() {
+        // Kept as data attributes so a copied video pastes with its link and thumbnail.
+        return {
+            url: {
+                default: '',
+                parseHTML: (element) => element.getAttribute('data-url') ?? '',
+                renderHTML: (attributes) => ({ 'data-url': attributes.url }),
+            },
+            thumbnail: {
+                default: '',
+                parseHTML: (element) => element.getAttribute('data-thumbnail') ?? '',
+                renderHTML: (attributes) => ({ 'data-thumbnail': attributes.thumbnail }),
+            },
+            playButton: {
+                default: true,
+                parseHTML: (element) => element.getAttribute('data-play-button') !== 'false',
+                renderHTML: (attributes) => ({ 'data-play-button': String(attributes.playButton !== false) }),
+            },
+            alt: {
+                default: '',
+                parseHTML: (element) => element.getAttribute('data-alt') ?? '',
+                renderHTML: (attributes) => ({ 'data-alt': attributes.alt }),
+            },
+        }
+    },
+    parseHTML() {
+        return [{ tag: 'div[data-email-video]' }]
+    },
+    renderHTML({ HTMLAttributes }) {
+        return ['div', mergeAttributes(HTMLAttributes, { 'data-email-video': '' })]
+    },
+    addNodeView() {
+        return ReactNodeViewRenderer(EmailVideoBlockView)
+    },
+})
+
 export const EmailColumn = Node.create({
     name: 'emailColumn',
     content: `(${COLUMN_BLOCKS})+`,
@@ -649,6 +693,7 @@ export const emailSchemaExtensions = [
     EmailHtmlBlock,
     EmailSocial,
     EmailMenu,
+    EmailVideo,
     EmailColumn,
     withCanvasStyle(EmailColumns),
     withCanvasStyle(EmailSection),

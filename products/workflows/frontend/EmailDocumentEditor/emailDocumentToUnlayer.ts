@@ -3,6 +3,7 @@ import type { JSONContent } from '@tiptap/core'
 import { EmailBlockStyle, EmailPageStyle, EmailSides, SECTION_PADDING, resolvePageStyle } from './emailDocument'
 import { DEFAULT_MENU_PADDING_X, DEFAULT_MENU_PADDING_Y, safeMenuAttrs } from './emailMenu'
 import { safeSocialAttrs, socialNetwork } from './emailSocialIcons'
+import { safeVideoAttrs, videoSource, videoThumbnail } from './emailVideo'
 import {
     isEmptyCondition,
     oldEditorBlockHtml,
@@ -250,6 +251,25 @@ function socialContent(node: JSONContent, outer: EmailSides): Content | null {
     }
 }
 
+/** The old editor's own video, so "Use old editor" keeps it editable there. */
+function videoContent(node: JSONContent, outer: EmailSides): Content {
+    const attrs = safeVideoAttrs(node.attrs)
+    const url = safeEmailLink(attrs.url)
+    const source = videoSource(url)
+    return {
+        type: 'video',
+        values: {
+            videoUrl: { url },
+            video: {
+                url,
+                ...(source ? { type: source.provider, videoId: source.id } : {}),
+                thumbnail: videoThumbnail(attrs),
+            },
+            containerPadding: sidesCss(addSides(styleOf(node).padding ?? DEFAULT_BLOCK_SIDES, outer)),
+        },
+    }
+}
+
 /** The old editor's own menu, so "Use old editor" keeps the links editable there. */
 function menuContent(node: JSONContent, page: EmailPageStyle, outer: EmailSides): Content | null {
     const { items, layout, separator } = safeMenuAttrs(node.attrs)
@@ -333,6 +353,8 @@ function blockContentOf(
             return dividerContent(node, outer)
         case 'emailMenu':
             return menuContent(node, page, outer)
+        case 'emailVideo':
+            return videoContent(node, outer)
         case 'emailSocial':
             return socialContent(node, outer)
         case 'emailHtml':

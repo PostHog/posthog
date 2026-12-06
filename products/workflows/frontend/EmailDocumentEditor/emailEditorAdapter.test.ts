@@ -10,6 +10,7 @@ import { unlayerToEmailDocument } from './unlayerToEmailDocument'
 jest.mock('./components/EmailHtmlBlockView', () => ({ EmailHtmlBlockView: () => null }))
 jest.mock('./components/EmailImageBlockView', () => ({ EmailImageBlockView: () => null }))
 jest.mock('./components/EmailMenuBlockView', () => ({ EmailMenuBlockView: () => null }))
+jest.mock('./components/EmailVideoBlockView', () => ({ EmailVideoBlockView: () => null }))
 jest.mock('./components/EmailVariableChip', () => ({ EmailVariableChip: () => null }))
 
 describe('emailEditorAdapter', () => {
@@ -40,6 +41,22 @@ describe('emailEditorAdapter', () => {
                 ],
             },
             4,
+        ],
+        [
+            'with a video is not read by an editor from before videos, which would drop it',
+            { type: 'emailVideo', attrs: { url: 'https://youtu.be/aqz-KE-bpKQ' } },
+            5,
+        ],
+        [
+            'with a video and a menu takes the newer version, so an editor without videos skips it',
+            {
+                type: 'emailSection',
+                content: [
+                    { type: 'emailMenu', attrs: { items: [{ text: 'Home', url: 'https://example.com' }] } },
+                    { type: 'emailVideo', attrs: { url: 'https://youtu.be/aqz-KE-bpKQ' } },
+                ],
+            },
+            5,
         ],
     ])('a document %s', (_, block, version) => {
         const doc = { type: 'doc', content: [{ type: 'horizontalRule' }, block] }

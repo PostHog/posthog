@@ -17,11 +17,11 @@ import { buildEmailExtensions } from './emailExtensions'
 import { MENU_SEPARATOR_MAX_LENGTH } from './emailMenu'
 import { safeSocialStyle, socialNetworkFromOldEditorName } from './emailSocialIcons'
 import { parseLiquidOutput } from './emailVariables'
+import { providerThumbnail } from './emailVideo'
 import { isTextOfHtml } from './htmlToEmailText'
 import { renderEmailHtml, safeEmailLink } from './renderEmailHtml'
 
 const UNSUPPORTED_CONTENT: Record<string, string> = {
-    video: 'videos',
     timer: 'countdown timers',
     table: 'tables',
     carousel: 'carousels',
@@ -696,6 +696,30 @@ function nativeSocialIcons(values: Record<string, any>): JSONContent | null {
     }
 }
 
+/**
+ * The old editor's video as this editor's own. Its thumbnail already has a play button drawn on it, so this editor
+ * doesn't add another. YouTube's own preview, which "Use old editor" hands over, goes back to following the link.
+ */
+function videoBlock(values: Record<string, any>): JSONContent {
+    const address = String(values.video?.url || values.videoUrl?.url || '')
+    const url = linkUrl(values.href) || linkUrl(values.action) || address
+    const stored = String(values.video?.thumbnail ?? '')
+    const preview = providerThumbnail(address)
+    // A link that points away from the video can't give YouTube's preview, so the video's own preview is kept.
+    const own = providerThumbnail(url)
+    const thumbnail = stored ? (stored === own ? '' : stored) : own ? '' : preview
+    return {
+        type: 'emailVideo',
+        attrs: {
+            url,
+            thumbnail,
+            playButton: !stored || stored === preview,
+            alt: 'Video',
+            emailStyle: compact({ textAlign: 'center', padding: containerPadding(values) }),
+        },
+    }
+}
+
 function hexColor(value: unknown, fallback: string): string {
     return /^#[0-9a-f]{3,8}$/i.test(String(value ?? '')) ? String(value) : fallback
 }
@@ -1256,6 +1280,8 @@ function convertContentBlocksWithoutPhone(
         }
         case 'menu':
             return menuBlocks(values, unsupported, rowExported)
+        case 'video':
+            return [videoBlock(values)]
         case 'custom':
             if (content.slug === 'unsubscribe_link') {
                 // The block exports its content bare, so it takes the email app's size and line height.
