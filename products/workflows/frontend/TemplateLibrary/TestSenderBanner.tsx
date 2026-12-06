@@ -15,8 +15,8 @@ export function TestSenderBanner({ fromAddress }: { fromAddress?: string }): JSX
                     'data-attr': 'transactional-test-sender-verify-domain',
                 }}
             >
-                Using the PostHog test sender. Emails only reach members of your organization until you verify a sending
-                domain. <span>{testSenderMoveNote(fromAddress)}</span>
+                Using the PostHog test sender. Emails only reach members of your organization with a verified email
+                address until you verify a sending domain. <span>{testSenderMoveNote(fromAddress)}</span>
             </LemonBanner>
         </div>
     )

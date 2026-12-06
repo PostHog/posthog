@@ -564,15 +564,15 @@ class EmailIntegration:
             on_domain_verified()
         self._reload_senders_on_workers(senders.records)
 
-    # A failed move leaves those emails on the PostHog test sender, and their next save moves them. Failing the
-    # request instead would hide a verification that is already saved.
+    # The move runs in the background and retries. Failing the request instead would hide a verification that is
+    # already saved.
     def _move_test_sender_emails(self) -> None:
-        from products.messaging.backend.facade.transactional_email import (
-            move_test_sender_emails,  # noqa: PLC0415 — keeps the messaging facade off the model import path
+        from products.messaging.backend.facade.tasks import (
+            move_test_sender_emails_task,  # noqa: PLC0415 — keeps the messaging facade off the model import path
         )
 
         try:
-            move_test_sender_emails(self.integration.team_id)
+            move_test_sender_emails_task.delay(self.integration.team_id, self.integration.config.get("domain"))
         except Exception as error:
             capture_exception(error, {"team_id": self.integration.team_id})
 
