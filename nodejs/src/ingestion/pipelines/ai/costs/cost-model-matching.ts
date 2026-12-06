@@ -223,6 +223,35 @@ const indexRows = (costsDict: Record<string, ModelCostRow>): IndexedRow[] => {
     return rows
 }
 
+const isWordCharacter = (character: string | undefined): boolean =>
+    character !== undefined && /[a-z0-9]/.test(character)
+
+// True when `needle` occurs in `haystack` at a position that does not start inside a word.
+// For example, `o1` must not match inside `sao10k`.
+const containsAtWordStart = (haystack: string, needle: string): boolean => {
+    for (let index = haystack.indexOf(needle); index !== -1; index = haystack.indexOf(needle, index + 1)) {
+        if (!isWordCharacter(haystack[index - 1])) {
+            return true
+        }
+    }
+
+    return false
+}
+
+// Price-variant rows such as `openai/o4-mini:batch` only take part in fuzzy matching when the input
+// names the same variant, so standard traffic is never priced from a batch or free row.
+const isFuzzyCandidate =
+    (lowerCaseModel: string) =>
+    ({ row }: IndexedRow): boolean => {
+        const separatorIndex = row.model.lastIndexOf(':')
+
+        if (separatorIndex === -1) {
+            return true
+        }
+
+        return lowerCaseModel.includes(row.model.slice(separatorIndex).toLowerCase())
+    }
+
 const searchModelInCosts = (
     model: string,
     costsDict: Record<string, ModelCostRow>,
@@ -253,12 +282,12 @@ const searchModelInCosts = (
     let longestMatchLength: number = 0
 
     const modelVariants: string[] = getModelMatchVariants(model)
-    const indexedRows = indexRows(costsDict)
+    const fuzzyRows = indexRows(costsDict).filter(isFuzzyCandidate(lowerCaseModel))
 
-    for (const { row: entry, variants: entryVariants } of indexedRows) {
+    for (const { row: entry, variants: entryVariants } of fuzzyRows) {
         for (const entryVariant of entryVariants) {
             for (const modelVariant of modelVariants) {
-                if (modelVariant.includes(entryVariant)) {
+                if (containsAtWordStart(modelVariant, entryVariant)) {
                     if (
                         entryVariant.length > longestMatchLength ||
                         (entryVariant.length === longestMatchLength &&
@@ -283,8 +312,10 @@ const searchModelInCosts = (
 
     // 3. Model inside a known name covers shortened inputs (for example, `gpt-4` matches `gpt-4-turbo`).
     // The first match in name order wins, unless a row with the same bare name carries the event's provider key.
-    const superMatches = indexedRows.filter(({ variants }) =>
-        variants.some((entryVariant) => modelVariants.some((modelVariant) => entryVariant.includes(modelVariant)))
+    const superMatches = fuzzyRows.filter(({ variants }) =>
+        variants.some((entryVariant) =>
+            modelVariants.some((modelVariant) => containsAtWordStart(entryVariant, modelVariant))
+        )
     )
     let firstSuperMatch: IndexedRow | undefined = undefined
     for (const entry of superMatches) {
