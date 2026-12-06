@@ -416,6 +416,31 @@ describe('emailTemplaterLogic', () => {
             return { editor }
         }
 
+        it("escapes a destination email's css once when an email it can only keep as html is saved", async () => {
+            const onChange = jest.fn()
+            const stored =
+                '<html><head><style>p \\{ margin: 0; }</style></head><body><p>Hi {person.properties.name}</p></body></html>'
+            const { editor } = await mountDocumentEditor(
+                { html: stored, text: 'Hi', design: null },
+                onChange,
+                'inline',
+                'email'
+            )
+
+            editor.commands.setContent({
+                type: 'doc',
+                content: [
+                    { type: 'emailHtml', attrs: { html: editor.getJSON().content?.[0].attrs?.html + '<p>More</p>' } },
+                ],
+            })
+            await logic.asyncActions.flushPendingDesignEdit()
+
+            const saved = onChange.mock.lastCall[0].html
+            expect(saved).toContain('p \\{ margin: 0; }')
+            expect(saved).not.toContain('\\\\{')
+            editor.destroy()
+        })
+
         it("saves a destination email's variables as Hog, which its template engine reads", async () => {
             const onChange = jest.fn()
             const { editor } = await mountDocumentEditor(

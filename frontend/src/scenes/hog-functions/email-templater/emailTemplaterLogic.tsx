@@ -352,18 +352,30 @@ function sentHtmlAndDesign(
     type: EmailTemplaterType,
     { html, design }: { html: string; design: JSONTemplate }
 ): { html: string; design: JSONTemplate } {
-    if (type !== 'email') {
+    if (type !== 'email' || !html) {
         return { html, design }
     }
     const sentHtml = escapeHTMLStringCurlies(html)
     const document = (design as Record<string, any> | null)?.[EMAIL_DOCUMENT_DESIGN_KEY]
-    // The document keeps the html it was saved with, and an html that differs marks the document as out of date.
+    // The document keeps the html it was saved with, and an html that differs marks the document as out of date. Only
+    // the new editor's own export carries a document with this html; the old editor can hand back a stale one.
     return {
         html: sentHtml,
-        design: document
-            ? ({ ...design, [EMAIL_DOCUMENT_DESIGN_KEY]: { ...document, html: sentHtml } } as JSONTemplate)
-            : design,
+        design:
+            document?.html === html
+                ? ({ ...design, [EMAIL_DOCUMENT_DESIGN_KEY]: { ...document, html: sentHtml } } as JSONTemplate)
+                : design,
     }
+}
+
+export function htmlAsSent(type: EmailTemplaterType, html: string): string {
+    if (type !== 'email') {
+        return html
+    }
+    return html.replace(
+        /(<style[^>]*>|<script[^>]*>|<!--)([\s\S]*?)(<\/style>|<\/script>|-->)/gi,
+        (_, open, body, close) => `${open}${body.replace(/\\\{/g, '{')}${close}`
+    )
 }
 
 function emailWithEdit(
@@ -1115,7 +1127,7 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
             if (props.layout !== 'inline' && !values.isModalOpen) {
                 return
             }
-            const html = value.html ?? ''
+            const html = htmlAsSent(props.type, value.html ?? '')
             if (values.emailConversion && cache.lastConvertedHtml === html) {
                 return
             }
@@ -1125,7 +1137,11 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
             try {
                 const { unlayerToEmailDocument } =
                     await import('products/workflows/frontend/EmailDocumentEditor/unlayerToEmailDocument')
-                conversion = unlayerToEmailDocument(editorDesignForEmail(value), html, plainTextFromOutside(value))
+                conversion = unlayerToEmailDocument(
+                    editorDesignForEmail({ ...value, html }),
+                    html,
+                    plainTextFromOutside(value)
+                )
             } catch (error) {
                 posthog.captureException(error)
                 conversion = { document: null, unsupported: ['a design this editor can’t read'], notKept: [] }
