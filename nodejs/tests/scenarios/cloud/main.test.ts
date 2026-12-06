@@ -1338,6 +1338,19 @@ describe('cloud controller', () => {
 
     it.each<[string, string, (fake: FakeCloud) => void, (fake: FakeCloud) => void]>([
         ['AWS::EC2::Volume', '', () => undefined, () => undefined],
+        [
+            'AWS::EC2::Volume',
+            ', even when the run could not record its host volumes when the stack was created',
+            (fake) => {
+                let failed = false
+                fake.failWhen('put-object', (args) => {
+                    const recording = !failed && args.some((arg) => arg.includes('/host-volumes'))
+                    failed ||= recording
+                    return recording
+                })
+            },
+            () => undefined,
+        ],
         ['AWS::SecretsManager::Secret', '', () => undefined, () => undefined],
         [
             'AWS::SecretsManager::Secret',
@@ -1383,12 +1396,71 @@ describe('cloud controller', () => {
         expect(cloud.schedules.size).toBe(2)
     })
 
-    it.each([
-        ['AWS Backup', { 'aws:backup:source-resource': 'vol-0' }],
-        ['Data Lifecycle Manager', { 'aws:dlm:lifecycle-policy-id': 'policy-0', 'dlm:managed': 'true' }],
-    ])('judges a run whose host volume %s snapshotted, and names the snapshot', async (maker, tags) => {
+    it('names a host volume that outlives the stack in a cleanup after a teardown that saved no receipt', async () => {
+        const { controller } = prepare({ cloud: { outlives: ['AWS::EC2::Volume'] } })
+        cloud.failWhen('put-object', (args) => args.some((arg) => arg.includes('/receipts/')))
+        await expect(main(['run', profilePath(), FAILOVER_CARD], controller)).resolves.toBe(2)
+        cloud.heal()
+        err.length = 0
+
+        await expect(main(['cleanup', profilePath(), leasedRunId()], controller)).resolves.toBe(2)
+
+        const [volume] = cloud.billable()
+        expect(volume).toMatch(/^AWS::EC2::Volume /)
+        expect(err.join('\n')).toContain(`- ${volume}`)
+        expect(cloud.schedules.size).toBe(2)
+    })
+
+    it('tears a run down clean when it cannot record its host volumes but they go with the stack', async () => {
         const { controller } = prepare({ env: api.credentials })
-        cloud.hostVolumeSnapshots.push(tags)
+        cloud.failWhen('put-object', (args) => args.some((arg) => arg.includes('/host-volumes')))
+
+        await expect(main(['run', profilePath(), FAILOVER_CARD], controller)).resolves.toBe(2)
+
+        expect(cloud.billable()).toEqual([])
+        expect(cloud.schedules.size).toBe(0)
+        expect(published()).toMatchObject({ teardown_clean: true, teardown_leftovers: [] })
+    })
+
+    it('tears a run down clean when EC2 forgets its host once the stack is deleted', async () => {
+        const { controller } = prepare({ env: api.credentials })
+        cloud.failWhen('describe-instances', () => cloud.stacks.size === 0, 'InvalidInstanceID.NotFound')
+
+        await expect(main(['run', profilePath(), FAILOVER_CARD], controller)).resolves.toBe(0)
+
+        expect(cloud.schedules.size).toBe(0)
+        expect(published()).toMatchObject({ teardown_clean: true, teardown_leftovers: [] })
+    })
+
+    it('keeps the schedules when EC2 cannot find a host whose volumes the run never recorded', async () => {
+        const { controller } = prepare({ cloud: { outlives: ['AWS::EC2::Volume'] } })
+        cloud.failWhen('put-object', (args) => args.some((arg) => arg.includes('/host-volumes')))
+        cloud.failWhen('describe-instances', () => cloud.stacks.size > 0, 'InvalidInstanceID.NotFound')
+
+        await expect(main(['run', profilePath(), FAILOVER_CARD], controller)).resolves.toBe(2)
+
+        expect(cloud.billable()).toEqual([expect.stringMatching(/^AWS::EC2::Volume /)])
+        expect(cloud.schedules.size).toBe(2)
+    })
+
+    it('judges a run whose host volume an outside schedule snapshotted, without counting the snapshot as left behind', async () => {
+        const { controller } = prepare({ env: api.credentials })
+        cloud.hostVolumeSnapshots.push({})
+
+        await expect(main(['run', profilePath(), FAILOVER_CARD], controller)).resolves.toBe(0)
+
+        expect(cloud.billable()).toEqual([expect.stringMatching(/^AWS::EC2::Snapshot snap-/)])
+        expect(cloud.schedules.size).toBe(0)
+        expect(released(leasedRunId())).toBe(1)
+        expect(published()).toMatchObject({ status: 'passed', teardown_clean: true, teardown_leftovers: [] })
+    })
+
+    it.each([
+        ['AWS Backup', { 'aws:backup:source-resource': 'i-0' }],
+        ['Data Lifecycle Manager', { 'aws:dlm:lifecycle-policy-id': 'policy-0', 'dlm:managed': 'true' }],
+    ])('judges a run whose host %s snapshotted with the run tag, and names the snapshot', async (maker, tags) => {
+        const { controller } = prepare({ env: api.credentials })
+        cloud.hostInstanceSnapshots.push(tags)
 
         await expect(main(['run', profilePath(), FAILOVER_CARD], controller)).resolves.toBe(0)
 
@@ -1424,7 +1496,7 @@ describe('cloud controller', () => {
 
     it('keeps the schedules while a snapshot with a tag anyone can set stays, and cleanup releases the run once it is gone', async () => {
         const { controller } = prepare({ env: api.credentials })
-        cloud.hostVolumeSnapshots.push({ 'aws:backup:source-resource': 'vol-0' }, { 'dlm:managed': 'true' })
+        cloud.hostInstanceSnapshots.push({ 'aws:backup:source-resource': 'i-0' }, { 'dlm:managed': 'true' })
 
         await expect(main(['run', profilePath(), FAILOVER_CARD], controller)).resolves.toBe(2)
 

@@ -8,7 +8,15 @@ import { Aws, AwsError } from './aws'
 import { stopCard } from './host'
 import { Manifest, evidenceOf, keyOf, release } from './lease'
 import { CloudProfile } from './profile'
-import { POLL_MS, RUN_TAG, settledStatus, stackStatus } from './stack'
+import {
+    POLL_MS,
+    RUN_TAG,
+    hostVolumesOf,
+    recordHostVolumes,
+    recordedHostVolumesOf,
+    settledStatus,
+    stackStatus,
+} from './stack'
 
 type Resource = { type: string; id: string; madeBy?: string }
 
@@ -27,6 +35,8 @@ const CLUSTER = 'AWS::RDS::DBCluster'
 const RDS_CLUSTER_TAG = 'aws:rds:primaryDBClusterArn'
 const STACK = 'AWS::CloudFormation::Stack'
 const EC2_SNAPSHOT = 'AWS::EC2::Snapshot'
+const INSTANCE = 'AWS::EC2::Instance'
+const VOLUME = 'AWS::EC2::Volume'
 const UNKNOWN = 'unknown'
 const AWS_RESERVED_MAKER_PREFIXES: [string, string][] = [
     ['aws:backup:', 'AWS Backup'],
@@ -38,8 +48,8 @@ const ARN_TYPES: [RegExp, string][] = [
     [/^arn:aws:rds:[^:]*:[^:]*:cluster:(.+)$/, CLUSTER],
     [/^arn:aws:rds:[^:]*:[^:]*:db:(.+)$/, 'AWS::RDS::DBInstance'],
     [/^arn:aws:rds:[^:]*:[^:]*:cluster-snapshot:(.+)$/, 'AWS::RDS::DBClusterSnapshot'],
-    [/^arn:aws:ec2:[^:]*:[^:]*:instance\/(.+)$/, 'AWS::EC2::Instance'],
-    [/^arn:aws:ec2:[^:]*:[^:]*:volume\/(.+)$/, 'AWS::EC2::Volume'],
+    [/^arn:aws:ec2:[^:]*:[^:]*:instance\/(.+)$/, INSTANCE],
+    [/^arn:aws:ec2:[^:]*:[^:]*:volume\/(.+)$/, VOLUME],
     [/^arn:aws:ec2:[^:]*:[^:]*:snapshot\/(.+)$/, EC2_SNAPSHOT],
     [/^(arn:aws:secretsmanager:.+)$/, 'AWS::SecretsManager::Secret'],
 ]
@@ -114,7 +124,7 @@ async function stateOf(controller: Controller, { type, id }: Resource): Promise<
                 ({ DBClusterAutomatedBackups }) => DBClusterAutomatedBackups[0]?.Status ?? GONE,
                 'DBClusterAutomatedBackupNotFoundFault'
             )
-        case 'AWS::EC2::Instance':
+        case INSTANCE:
             return orGone(
                 aws.call(['ec2', 'describe-instances', '--instance-ids', id]),
                 ({ Reservations }) => {
@@ -123,7 +133,7 @@ async function stateOf(controller: Controller, { type, id }: Resource): Promise<
                 },
                 'InvalidInstanceID.NotFound'
             )
-        case 'AWS::EC2::Volume':
+        case VOLUME:
             return orGone(
                 aws.call(['ec2', 'describe-volumes', '--volume-ids', id]),
                 ({ Volumes }) => Volumes[0]?.State ?? GONE,
@@ -161,11 +171,13 @@ async function listInto(
 }
 
 async function discover(
-    { aws }: Controller,
-    { region, account }: CloudProfile,
+    controller: Controller,
+    profile: CloudProfile,
     manifest: Manifest,
     inventory: Inventory
 ): Promise<{ failures: string[]; tagged: Set<string> }> {
+    const { aws } = controller
+    const { region, account } = profile
     const failures: string[] = []
     const list = (source: string, read: () => Promise<Resource[]>): Promise<Resource[]> =>
         listInto(inventory, failures, source, read)
@@ -190,6 +202,7 @@ async function discover(
         ])) as { ResourceTagMappingList: { ResourceARN: string; Tags?: { Key: string }[] }[] }
         return ResourceTagMappingList.map(resourceOfTagMapping)
     })
+    await discoverHostVolumes(controller, profile, manifest, inventory, list)
     for (const { id } of [...inventory.values()].filter(({ type }) => type === CLUSTER)) {
         await list(`the secret and backups of cluster ${id}`, async () => {
             const copies = await liveClusterCopiesOf(aws, id)
@@ -214,6 +227,36 @@ export async function receiptsOf(evidence: ReturnType<typeof evidenceOf>, manife
 
 const SECRET = 'AWS::SecretsManager::Secret'
 const BACKUP = 'AWS::RDS::DBClusterAutomatedBackup'
+
+const volumeOf = (id: string): Resource => ({ type: VOLUME, id })
+
+async function discoverHostVolumes(
+    controller: Controller,
+    profile: CloudProfile,
+    manifest: Manifest,
+    inventory: Inventory,
+    list: (source: string, read: () => Promise<Resource[]>) => Promise<Resource[]>
+): Promise<void> {
+    const recorded = await list('the host volumes recorded for this run', async () =>
+        (await recordedHostVolumesOf(controller, profile, manifest)).map(volumeOf)
+    )
+    const hosts = [...inventory.values()].filter(({ type }) => type === INSTANCE)
+    // EC2 can answer NotFound for a host that still runs, so only the recorded ids may stand in for its volumes.
+    const volumesOf = (id: string): Promise<string[]> =>
+        hostVolumesOf(controller, id).catch((error) => {
+            if (recorded.length > 0 && notFound(error, 'InvalidInstanceID.NotFound')) {
+                return []
+            }
+            throw error
+        })
+    const live = await list('the volumes of the run host', async () =>
+        (await Promise.all(hosts.map(({ id }) => volumesOf(id)))).flat().map(volumeOf)
+    )
+    const unrecorded = live.map(({ id }) => id).filter((id) => !recorded.some((volume) => volume.id === id))
+    await recordHostVolumes(controller, profile, manifest, unrecorded).catch((error: Error) =>
+        controller.warn(`Could not record the volumes of the host of run ${manifest.runId}: ${error.message}`)
+    )
+}
 
 async function liveClusterCopiesOf(aws: Aws, clusterId: string): Promise<Resource[] | typeof GONE> {
     const cluster = await orGone(

@@ -29,6 +29,7 @@ type Resource = {
     seeded?: boolean
     writer?: string
     monitoringInterval?: string
+    volumeId?: string
 }
 
 type Command = {
@@ -191,6 +192,7 @@ export class FakeCloud implements Aws {
     readonly parameterStore = new Map<string, string>()
     readonly untyped: string[] = []
     readonly hostVolumeSnapshots: Record<string, string>[] = []
+    readonly hostInstanceSnapshots: Record<string, string>[] = []
     private readonly commands: Command[] = []
     private card: Card | undefined
     private metricReads = 0
@@ -464,6 +466,7 @@ export class FakeCloud implements Aws {
                         state: this.options.host === 'halted' ? 'terminated' : 'running',
                         runTag,
                         image: stack.parameters.HostImage,
+                        volumeId,
                     },
                     {
                         logicalId: `${logicalId}Volume`,
@@ -489,10 +492,11 @@ export class FakeCloud implements Aws {
     }
 
     private snapshotsOf({ type, logicalId, runTag }: Resource): Resource[] {
-        if (type !== 'AWS::EC2::Volume' || runTag === undefined) {
-            return []
+        const copiedFrom: Record<string, Record<string, string>[]> = {
+            'AWS::EC2::Volume': this.hostVolumeSnapshots,
+            'AWS::EC2::Instance': this.hostInstanceSnapshots,
         }
-        return this.hostVolumeSnapshots.map((tags, n) => {
+        return (copiedFrom[type] ?? []).map((tags, n) => {
             const snapshotId = `snap-${randomUUID().replace(/-/g, '').slice(0, 17)}`
             return {
                 logicalId: `${logicalId}Snapshot${n}`,
@@ -1115,7 +1119,19 @@ export class FakeCloud implements Aws {
                     operation,
                     'InvalidInstanceID.NotFound'
                 )
-                return { Reservations: [{ Instances: [{ State: { Name: instance.state } }] }] }
+                const volumes = instance.state === 'terminated' || !instance.volumeId ? [] : [instance.volumeId]
+                return {
+                    Reservations: [
+                        {
+                            Instances: [
+                                {
+                                    State: { Name: instance.state },
+                                    BlockDeviceMappings: volumes.map((VolumeId) => ({ Ebs: { VolumeId } })),
+                                },
+                            ],
+                        },
+                    ],
+                }
             }
             case 'ec2 describe-volumes':
                 return {

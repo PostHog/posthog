@@ -159,7 +159,6 @@ Resources:
             MetadataOptions:
                 HttpTokens: required
                 HttpPutResponseHopLimit: 1
-            PropagateTagsToVolumeOnCreation: true
             UserData:
                 Fn::Base64:
                     Fn::Sub: |
