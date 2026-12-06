@@ -646,8 +646,7 @@ async def observe_and_project_table(
     non-enabled ones, so a pinned selection never hides a column from the picker. `log_message`
     is logged with the dropped column names appended, letting each pipeline keep its own wording.
     """
-    for observed_column in observed_schema_metadata_columns(table.schema):
-        observed_columns[observed_column["name"]] = observed_column
+    record_observed_columns(observed_columns, table.schema)
 
     table, dropped_names = apply_enabled_columns_projection(
         table, enabled_columns, primary_keys, incremental_field, partition_keys
@@ -655,6 +654,35 @@ async def observe_and_project_table(
     if dropped_names:
         await logger.adebug(f"{log_message}: {dropped_names}")
     return table
+
+
+def record_observed_columns(observed_columns: dict[str, dict[str, Any]], schema: pa.Schema) -> None:
+    """Merge batch columns into `observed_columns`, preserving non-null types across all-null batches."""
+    for observed_column in observed_schema_metadata_columns(schema):
+        name = observed_column["name"]
+        existing = observed_columns.get(name)
+        if existing is not None and observed_column["data_type"] == "null" and existing.get("data_type") != "null":
+            existing["is_nullable"] = True
+            continue
+        observed_columns[name] = observed_column
+
+
+def source_observes_schema_columns(source_type: str) -> bool:
+    """True when the pipeline should capture observed Arrow columns into `schema_metadata`.
+
+    SQL sources populate `schema_metadata["columns"]` from upstream introspection. Non-SQL sources
+    (including managed-schema sources) capture observed raw columns on sync so row filters and
+    column selection have a column catalog.
+    """
+    from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import (
+        SourceRegistry,  # noqa: PLC0415
+    )
+
+    try:
+        source = SourceRegistry.get_source(source_type)
+    except Exception:
+        return False
+    return not source.supports_column_selection
 
 
 def source_uses_delta_write_column_selection(source_type: str) -> bool:
@@ -718,8 +746,9 @@ def merge_observed_columns_into_schema_metadata(config: dict[str, Any], observed
         if existing is None:
             columns.append(observed)
         else:
-            existing["data_type"] = observed["data_type"]
-            existing["is_nullable"] = observed["is_nullable"]
+            if observed.get("data_type") != "null" or existing.get("data_type") in (None, "", "null"):
+                existing["data_type"] = observed["data_type"]
+            existing["is_nullable"] = observed["is_nullable"] or observed.get("data_type") == "null"
 
 
 BINARY_ID_COLUMN_NAMES = {"id", "uuid", "guid"}
