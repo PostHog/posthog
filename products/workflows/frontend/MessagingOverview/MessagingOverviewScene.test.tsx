@@ -652,15 +652,16 @@ describe('MessagingOverviewScene', () => {
         await waitFor(() => expect(rowNames()).toHaveLength(count))
     })
 
-    it('shows a spotlight message from another page and tab in the table, keeping the range', async () => {
+    it('names a spotlight message from another page and tab without an action to open it', async () => {
         options = optionsFor(Array.from({ length: 30 }, (_, index) => flow(index + 1)))
         open('/messaging?date_from=30d&tab=live&page=2')
-        const showInTable = await waitFor(() => screen.getByText('Show in table'))
+        const card = (): HTMLElement => element('messaging-overview-spotlight-card-top-volume')
+        await waitFor(() => expect(card()).toHaveTextContent('Message 30'))
 
-        fireEvent.click(showInTable)
-
-        await waitFor(() => expect(rowNames()).toEqual(['Message 30']))
-        expect(requests.at(-1)).toMatchObject({ date_from: '30d', workflow_ids: flow(30), tab: 'all', offset: '0' })
+        expect([
+            rowNames().includes('Message 30'),
+            card().querySelector('[data-attr="messaging-overview-spotlight-top-volume"]'),
+        ]).toEqual([false, null])
     })
 
     it('keeps a spotlight message from opening while a picker click settles', async () => {

@@ -96,7 +96,6 @@ function spotlightCards(overview: MessagingOverviewApi): SpotlightCard[] {
 
 export function MessagingSpotlight({ overview }: { overview: MessagingOverviewApi }): JSX.Element {
     const { openPeek } = useActions(messagingPeekLogic)
-    const { showMessageInTable } = useActions(messagingOverviewLogic)
     const { overviewLoading, selectionPending } = useValues(messagingOverviewLogic)
 
     return (
@@ -124,7 +123,7 @@ export function MessagingSpotlight({ overview }: { overview: MessagingOverviewAp
                         <span className="truncate text-xs text-secondary" title={card.caption}>
                             {card.caption}
                         </span>
-                        {highlight && (
+                        {highlight && message && (
                             <LemonButton
                                 size="xsmall"
                                 type="tertiary"
@@ -132,12 +131,10 @@ export function MessagingSpotlight({ overview }: { overview: MessagingOverviewAp
                                 disabledReason={
                                     overviewLoading || selectionPending ? 'The overview is still loading.' : undefined
                                 }
-                                onClick={() =>
-                                    message ? openPeek(message) : showMessageInTable(highlight.workflow_id)
-                                }
+                                onClick={() => openPeek(message)}
                                 data-attr={`messaging-overview-spotlight-${card.key}`}
                             >
-                                {message ? `Open ${KIND_LABELS[highlight.kind].toLowerCase()}` : 'Show in table'}
+                                Open {KIND_LABELS[highlight.kind].toLowerCase()}
                             </LemonButton>
                         )}
                     </div>
