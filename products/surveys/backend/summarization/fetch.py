@@ -15,7 +15,7 @@ from products.surveys.backend.responses.fetch_rows import SUBMISSION_GROUPING_KE
 def fetch_responses(
     survey_id: str,
     question_index: int | None,
-    question_id: str | None,
+    question_id: str,
     start_date: datetime,
     end_date: datetime,
     team: Team,

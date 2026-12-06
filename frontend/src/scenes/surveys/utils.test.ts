@@ -24,7 +24,9 @@ import {
     buildOpenEndedQuery,
     buildSurveyExampleInvocationGlobals,
     buildSurveyRespondentsQuery,
+    buildSurveyResponseSQLQuery,
     buildSurveyResponsesExportQuery,
+    buildSurveyResponsesQuery,
     buildSurveyOptionalBooleanPropertyFilter,
     buildSurveyTimestampFilter,
     calculateNpsBreakdown,
@@ -106,9 +108,10 @@ describe('survey utils', () => {
         expect(sql).toContain("HAVING uuid NOT IN ('archived-response')")
         expect(sql).not.toMatch(/AS response\b|AS actions\b|AS answer_\d|LIMIT 100/)
         expect(sql).toContain(
-            "coalesce(nullIf(JSONExtractString(person_properties, '$email'), ''), nullIf(JSONExtractString(person_properties, 'email'), ''), '') AS Email"
+            "coalesce(nullIf(JSONExtract(person.properties, '$email', 'String'), ''), nullIf(JSONExtract(person.properties, 'email', 'String'), ''), '') AS respondent_email"
         )
-        expect(sql.split(' FROM (')[0]).not.toMatch(/person_properties AS|event_properties/)
+        expect(sql).toContain('respondent_email AS Email')
+        expect(sql).not.toMatch(/person_properties|event_properties/)
     })
 
     it.each([
@@ -1316,6 +1319,47 @@ describe('survey utils', () => {
                 expect(query).not.toContain("outcome != 'dismissed'")
             }
         )
+
+        it.each([
+            [
+                'responses table',
+                (survey: Survey, filters: SurveyQueryFilters) => buildSurveyResponsesQuery(survey, filters),
+            ],
+            [
+                'export',
+                (survey: Survey, filters: SurveyQueryFilters) =>
+                    (buildSurveyResponsesExportQuery(survey, filters).source as { query: string }).query,
+            ],
+            [
+                'SQL helper',
+                (survey: Survey, filters: SurveyQueryFilters) => buildSurveyResponseSQLQuery(survey, filters),
+            ],
+            [
+                'open-ended',
+                (survey: Survey, filters: SurveyQueryFilters) => buildOpenEndedQuery(survey, filters)!.query,
+            ],
+        ])('keeps whole properties columns out of aggregates in the %s query', (_name, build) => {
+            const survey = buildSurvey(true)
+
+            const query = build(survey, buildFilters(survey))
+
+            const aggregateCalls = Array.from(query.matchAll(/\b(?:argMax|any|groupArray)\w*\(/g), (match) => {
+                let depth = 1
+                let end = match.index + match[0].length
+                while (depth > 0 && end < query.length) {
+                    depth += query[end] === '(' ? 1 : query[end] === ')' ? -1 : 0
+                    end++
+                }
+                return query.slice(match.index, end)
+            })
+            expect(
+                aggregateCalls.filter((call) =>
+                    /(?<![\w.`$])(event_properties|person_properties|(person\.)?properties)(?![\w.[`]|\s*,\s*')/.test(
+                        call
+                    )
+                )
+            ).toEqual([])
+        })
 
         it('counts respondents with an email from the email alone, not the whole person properties', () => {
             const survey = buildSurvey(true)
