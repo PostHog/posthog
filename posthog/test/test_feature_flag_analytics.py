@@ -29,6 +29,7 @@ from posthog.helpers.feature_flag_usage_insights import (
     FEATURE_FLAG_ENRICHED_INTERACTION_INSIGHT_NAME,
     FEATURE_FLAG_ENRICHED_VIEW_INSIGHT_NAME,
 )
+from posthog.models.instance_setting import override_instance_config
 from posthog.models.team.team import Team
 from posthog.tasks.tasks import (
     calculate_decide_usage,
@@ -1342,12 +1343,54 @@ class TestCrossProjectEvaluations(ClickhouseTestMixin, APIBaseTest):
 
         assert counts == {self.team.id: team_count, other_team.id: other_team_count}
 
+    @parameterized.expand(
+        [
+            ("native_events_switch_on", True, True, "flag_evaluations_json"),
+            ("native_events_switch_off", True, False, "flag_evaluations"),
+            ("legacy_events_switch_on", False, True, "flag_evaluations"),
+        ]
+    )
+    def test_reads_the_flag_calls_table_that_follows_the_teams_events_table(
+        self, _name, native_events, reads_json, expected_table
+    ):
+        with (
+            override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=native_events),
+            override_instance_config("FLAG_EVALUATIONS_READS_JSON", reads_json),
+            patch("products.feature_flags.backend.flag_analytics.sync_execute", return_value=[]) as mock_execute,
+        ):
+            get_evaluations_7d_by_team("my_flag", [self.team.id], from_flag_evaluations=True)
+
+        assert f"FROM {expected_table}\n" in mock_execute.call_args.args[0]
+
+    def test_queries_each_source_table_for_only_its_own_teams(self):
+        with (
+            override_instance_config("FLAG_EVALUATIONS_READS_JSON", True),
+            patch(
+                "products.feature_flags.backend.flag_analytics.use_new_events_schema",
+                side_effect=lambda team_id: team_id == 2,
+            ),
+            patch(
+                "products.feature_flags.backend.flag_analytics.sync_execute", return_value=[(1, 2), (2, 5)]
+            ) as mock_execute,
+        ):
+            counts = get_evaluations_7d_by_team("my_flag", [1, 2], from_flag_evaluations=True)
+
+        query, params = mock_execute.call_args.args
+        legacy_part, json_part = query.split("UNION ALL")
+        assert "FROM flag_evaluations\n" in legacy_part and "%(team_ids_0)s" in legacy_part
+        assert "FROM flag_evaluations_json\n" in json_part and "%(team_ids_1)s" in json_part
+        assert (params["team_ids_0"], params["team_ids_1"]) == ((1,), (2,))
+        assert counts == {1: 2, 2: 5}
+
     def test_returns_empty_dict_when_no_team_ids(self):
         assert get_evaluations_7d_by_team("any_flag", [], from_flag_evaluations=False) == {}
 
-    def test_returns_none_when_clickhouse_fails(self):
+    @parameterized.expand(
+        [("count_query", "sync_execute"), ("column_metadata", "get_materialized_column_for_property")]
+    )
+    def test_returns_none_when_clickhouse_fails(self, _name, failing_call):
         with patch(
-            "products.feature_flags.backend.flag_analytics.sync_execute",
+            f"products.feature_flags.backend.flag_analytics.{failing_call}",
             side_effect=RuntimeError("boom"),
         ):
             assert get_evaluations_7d_by_team("my_flag", [self.team.id, 99], from_flag_evaluations=False) is None
@@ -1360,8 +1403,8 @@ class TestCachedCrossProjectEvaluations(ClickhouseTestMixin, APIBaseTest):
 
     def test_cached_returns_same_result_on_second_call(self):
         with patch(
-            "products.feature_flags.backend.flag_analytics.get_evaluations_7d_by_team",
-            return_value={self.team.id: 5},
+            "products.feature_flags.backend.flag_analytics.sync_execute",
+            return_value=[(self.team.id, 5)],
         ) as spy:
             first = get_cached_evaluations_7d_by_team("my_flag", [self.team.id], self.organization.id)
             second = get_cached_evaluations_7d_by_team("my_flag", [self.team.id], self.organization.id)
@@ -1372,8 +1415,8 @@ class TestCachedCrossProjectEvaluations(ClickhouseTestMixin, APIBaseTest):
 
     def test_failure_results_are_not_cached(self):
         with patch(
-            "products.feature_flags.backend.flag_analytics.get_evaluations_7d_by_team",
-            side_effect=[None, {self.team.id: 7}],
+            "products.feature_flags.backend.flag_analytics.sync_execute",
+            side_effect=[RuntimeError("boom"), [(self.team.id, 7)]],
         ) as spy:
             first = get_cached_evaluations_7d_by_team("my_flag", [self.team.id], self.organization.id)
             second = get_cached_evaluations_7d_by_team("my_flag", [self.team.id], self.organization.id)
@@ -1381,6 +1424,31 @@ class TestCachedCrossProjectEvaluations(ClickhouseTestMixin, APIBaseTest):
         assert first is None
         assert second == {self.team.id: 7}
         assert spy.call_count == 2
+
+    def test_moving_a_team_between_tables_already_in_use_misses_the_cache(self):
+        OrganizationFeatureFlagsConfig.objects.update_or_create(
+            organization=self.organization,
+            defaults={"flag_evaluations_mode": FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY},
+        )
+        team_ids = [self.team.id, self.team.id + 1, self.team.id + 2]
+        native_teams = {self.team.id}
+        with (
+            override_instance_config("FLAG_EVALUATIONS_READS_JSON", True),
+            patch(
+                "products.feature_flags.backend.flag_analytics.use_new_events_schema",
+                side_effect=lambda team_id: team_id in native_teams,
+            ),
+            patch(
+                "products.feature_flags.backend.flag_analytics.sync_execute",
+                side_effect=[[(team_ids[1], 9)], [(team_ids[1], 7)]],
+            ),
+        ):
+            first = get_cached_evaluations_7d_by_team("my_flag", team_ids, self.organization.id)
+            native_teams.add(team_ids[1])
+            second = get_cached_evaluations_7d_by_team("my_flag", team_ids, self.organization.id)
+
+        assert first == {team_ids[0]: 0, team_ids[1]: 9, team_ids[2]: 0}
+        assert second == {team_ids[0]: 0, team_ids[1]: 7, team_ids[2]: 0}
 
     def test_cached_returns_empty_dict_when_no_team_ids(self):
         assert get_cached_evaluations_7d_by_team("any_flag", [], self.organization.id) == {}
