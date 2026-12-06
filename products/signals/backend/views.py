@@ -139,6 +139,7 @@ from products.signals.backend.briefing_reports import reports_for_person, report
 from products.signals.backend.contracts import alert_patterns_problem
 from products.signals.backend.dismissal_notes import forward_dismissal_note, principal_may_steer_scouts
 from products.signals.backend.enums import ReportPriority, ReportTaskActionKind, ReviewerRemovalReason
+from products.signals.backend.error_tracking_reports import inbox_report_ids_for_error_tracking_issue
 from products.signals.backend.facade.api import emit_signal
 from products.signals.backend.facade.source_configs import AlertNamePatterns, evaluate_alert_filter
 from products.signals.backend.feedback_notes import forward_feedback_note
@@ -164,6 +165,7 @@ from products.signals.backend.models import (
     SignalReportCheck,
     SignalReportMonitoringAttempt,
     SignalReportRefund,
+    SignalReportSuggestedReviewer,
     SignalScoutConfig,
     SignalSourceConfig,
     SignalTeamConfig,
@@ -274,6 +276,7 @@ from products.signals.backend.report_read_state import (
 )
 from products.signals.backend.report_repository import update_report_repository
 from products.signals.backend.report_search import (
+    DEFAULT_CREATED_AFTER_DAYS as REPORT_SEARCH_DEFAULT_CREATED_AFTER_DAYS,
     search_enabled as report_search_enabled,
     search_reports,
 )
@@ -360,6 +363,8 @@ from products.signals.backend.serializers import (
     SignalReportCheckReplacementSerializer,
     SignalReportCheckSerializer,
     SignalReportClaimSerializer,
+    SignalReportErrorTrackingIssueQuerySerializer,
+    SignalReportErrorTrackingIssueResponseSerializer,
     SignalReportFilterQuerySerializer,
     SignalReportForYouCountSerializer,
     SignalReportLeaveReviewersSerializer,
@@ -440,6 +445,7 @@ from products.signals.backend.temporal.types import (
     SignalReportReingestionWorkflowInputs,
 )
 from products.signals.backend.throttles import (
+    ReportErrorTrackingIssueThrottle,
     ReportMetricRefreshThrottle,
     ReportSearchThrottle,
     ReportTaskActionRunBurstThrottle,
@@ -2329,9 +2335,10 @@ class SignalReportViewSet(
         summary="Search inbox reports",
         description=(
             "Rank the project's inbox reports by how well they match a query, best match first. A hybrid search "
-            "merges keyword matches on the title and summary with semantic matches on the report's meaning. Reports "
-            "older than 3 months can match on keywords only. Returns at most 25 results, with no total count and no "
-            "pages: rephrase the query for different results."
+            "merges keyword matches on the title and summary with semantic matches on the report's meaning. Covers "
+            "reports created in the last 30 days unless `created_after` sets an earlier start. Reports older than 3 "
+            "months can match on keywords only. Returns at most 25 results, with no total count and no pages: "
+            "rephrase the query for different results."
         ),
         operation_id="signals_reports_search",
     )
@@ -2350,9 +2357,10 @@ class SignalReportViewSet(
         if trial_store_for_request(request, self.team_id) is not None:
             raise exceptions.PermissionDenied("Private scout trials cannot search inbox reports.")
         query = request.validated_query_data
-        reports = self.get_queryset()
-        if query.get("created_after") is not None:
-            reports = reports.filter(created_at__gte=query["created_after"])
+        created_after = query.get("created_after") or timezone.now() - timedelta(
+            days=REPORT_SEARCH_DEFAULT_CREATED_AFTER_DAYS
+        )
+        reports = self.get_queryset().filter(created_at__gte=created_after)
         try:
             result = search_reports(
                 self.team,
@@ -2364,6 +2372,35 @@ class SignalReportViewSet(
         except SemanticSearchUnavailable:
             raise _SemanticSearchUnavailable()
         return Response(SignalReportSearchResponseSerializer(result).data)
+
+    @validated_request(
+        query_serializer=SignalReportErrorTrackingIssueQuerySerializer,
+        responses={
+            200: OpenApiResponse(response=SignalReportErrorTrackingIssueResponseSerializer),
+            504: OpenApiResponse(description="The lookup did not finish in time."),
+        },
+        summary="List the inbox reports that reference an error tracking issue",
+        description=(
+            "Ids of the inbox reports that reference an error tracking issue, most recently updated first, at "
+            "most 10. Suppressed reports, deleted reports, and reports kept out of the inbox are left out."
+        ),
+        operation_id="signals_reports_for_error_tracking_issue",
+    )
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="for_error_tracking_issue",
+        required_scopes=["inbox:read"],
+        pagination_class=None,
+        throttle_classes=[ReportErrorTrackingIssueThrottle],
+    )
+    def for_error_tracking_issue(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        if trial_store_for_request(request, self.team_id) is not None:
+            raise exceptions.PermissionDenied("Private scout trials cannot read inbox reports by error tracking issue.")
+        report_ids = inbox_report_ids_for_error_tracking_issue(
+            team=self.team, issue_id=request.validated_query_data["issue_id"]
+        )
+        return Response(SignalReportErrorTrackingIssueResponseSerializer({"report_ids": report_ids}).data)
 
     @extend_schema(
         responses={200: RankingOutcomesResponseSerializer},
@@ -3555,6 +3592,16 @@ class SignalReportViewSet(
             clauses = [*clauses, "id"]
         ranking_annotations = {self._SIGNAL_REPORT_ORDERING_FIELDS[field] for field in self._RANKING_ORDERING_HEADS}
         order_by: list[str | OrderBy] = []
+        if self.action == "list" and self._bool_query_param("for_you_first") is True:
+            for_person = reports_for_person(self.team_id, cast(User, self.request.user))
+            queryset = queryset.annotate(
+                for_you_rank=Case(
+                    When(id__in=for_person.values("id"), then=Value(0)),
+                    default=Value(1),
+                    output_field=IntegerField(),
+                )
+            )
+            order_by.append(F("for_you_rank").asc())
         plan_step_order = self._plan_step_order
         if plan_step_order is not None:
             queryset = queryset.annotate(
@@ -4166,10 +4213,12 @@ class SignalReportViewSet(
                 report_ids, monitoring_enabled=self._report_monitoring_enabled
             )
             live_channel_ids = SignalReportArtefact.live_channel_ids_by_report(report_ids)
+            reviewer_counts = SignalReportSuggestedReviewer.counts_by_report(report_ids, team_id=self.team_id)
             for report in reports:
                 report.__dict__.update(
                     artefact_count=artefact_counts.get(str(report.id), 0),
                     channel_id=live_channel_ids.get(str(report.id)),
+                    suggested_reviewer_count=reviewer_counts.get(str(report.id), 0),
                 )
         claims = get_active_claims(team_id=self.team_id, report_ids=report_ids)
         monitoring_summaries_map: dict[str, ReportMonitoringSummary] = {}

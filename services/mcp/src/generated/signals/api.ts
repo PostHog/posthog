@@ -581,6 +581,7 @@ export const SignalsReportsListParams = () => zod.object({
 export const signalsReportsListQueryCountOnlyDefault = false
 export const signalsReportsListQueryExcludeMax = 100
 
+export const signalsReportsListQueryForYouFirstDefault = false
 export const signalsReportsListQueryIncludeSourceMetadataDefault = true
 export const signalsReportsListQueryIncludeUnlistedDefault = false
 export const signalsReportsListQueryLimitMax = 1000
@@ -640,6 +641,12 @@ export const SignalsReportsListQueryParams = () => zod.object({
         .optional()
         .describe(
             'Report ids to leave out of the results and counts, for example the reports a client already shows, as repeated parameters or comma-separated. The other reports keep their order. At most 100.'
+        ),
+    for_you_first: zod
+        .boolean()
+        .default(signalsReportsListQueryForYouFirstDefault)
+        .describe(
+            'Put the reports `view=for_you` returns before every other report, each part in the requested order. Lets a client that shows a For you group page through it before the rest. Defaults to false.'
         ),
     has_implementation_pr: zod
         .boolean()
@@ -2223,7 +2230,7 @@ export const SignalsReportsRankingOutcomesListParams = () => zod.object({
 })
 
 /**
- * Rank the project's inbox reports by how well they match a query, best match first. A hybrid search merges keyword matches on the title and summary with semantic matches on the report's meaning. Reports older than 3 months can match on keywords only. Returns at most 25 results, with no total count and no pages: rephrase the query for different results.
+ * Rank the project's inbox reports by how well they match a query, best match first. A hybrid search merges keyword matches on the title and summary with semantic matches on the report's meaning. Covers reports created in the last 30 days unless `created_after` sets an earlier start. Reports older than 3 months can match on keywords only. Returns at most 25 results, with no total count and no pages: rephrase the query for different results.
  * @summary Search inbox reports
  */
 export const SignalsReportsSearchParams = () => zod.object({
@@ -2246,7 +2253,9 @@ export const SignalsReportsSearchQueryParams = () => zod.object({
     created_after: zod.iso
         .datetime({ offset: true })
         .optional()
-        .describe('ISO 8601 datetime. Keeps reports created at or after this time.'),
+        .describe(
+            'ISO 8601 datetime. Keeps reports created at or after this time. Defaults to 30 days ago. Pass an earlier time to search older reports.'
+        ),
     include_unlisted: zod
         .boolean()
         .default(signalsReportsSearchQueryIncludeUnlistedDefault)
@@ -3158,6 +3167,9 @@ export const signalsScoutConfigUpdateBodyReportActionsMax = 2
 export const signalsScoutConfigUpdateBodyMaxReportActionsPerDayMin = 0
 export const signalsScoutConfigUpdateBodyMaxReportActionsPerDayMax = 20
 
+export const signalsScoutConfigUpdateBodySpendLimitUsdMin = 0.01
+export const signalsScoutConfigUpdateBodySpendLimitUsdExclusiveMax = 100000000
+
 export const signalsScoutConfigUpdateBodyPrecheckQueryMax = 10000
 
 export const signalsScoutConfigUpdateBodySuggestionIdMax = 64
@@ -3388,6 +3400,23 @@ export const SignalsScoutConfigUpdateBody = () => zod
             .optional()
             .describe(
                 "Report actions this scout may start per rolling 24 hours, across all its runs. Defaults to 3. Only the person the scout's runs act as can raise it. A project admin can lower it."
+            ),
+        spend_limit_usd: zod
+            .number()
+            .min(signalsScoutConfigUpdateBodySpendLimitUsdMin)
+            .lt(signalsScoutConfigUpdateBodySpendLimitUsdExclusiveMax)
+            .nullish()
+            .describe(
+                'The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.'
+            ),
+        spend_limit_window: zod
+            .union([
+                zod.enum(['day', 'week', 'month']).describe('\* `day` - Day\n\* `week` - Week\n\* `month` - Month'),
+                zod.null(),
+            ])
+            .optional()
+            .describe(
+                'The rolling window `spend_limit_usd` covers: `day` (the last 24 hours), `week` (the last 7 days), or `month` (the last 30 days). Set it together with `spend_limit_usd`, or set both to null.\n\n\* `day` - Day\n\* `week` - Week\n\* `month` - Month'
             ),
         precheck_query: zod
             .string()

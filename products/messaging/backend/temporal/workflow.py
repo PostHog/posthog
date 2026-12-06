@@ -39,6 +39,8 @@ STEP_RETRY_POLICY = RetryPolicy(
     initial_interval=timedelta(seconds=10),
     backoff_coefficient=2.0,
     maximum_interval=timedelta(minutes=5),
+    # UnknownImportStep stays retryable: the API rejects unknown steps up front, so a worker only raises it while it
+    # runs older code than the web process that started the run, and a retry lands on an updated worker.
     non_retryable_error_types=[
         "ImportCredentialsMissing",
         "ImportCredentialsInvalid",
@@ -47,7 +49,6 @@ STEP_RETRY_POLICY = RetryPolicy(
         "ImportStepBlocked",
         "ImportRunClosed",
         "StaleImportAttempt",
-        "UnknownImportStep",
         "UnknownImportProvider",
     ],
 )
@@ -69,6 +70,8 @@ CHUNK_RETRY_POLICY = RetryPolicy(
     initial_interval=timedelta(seconds=10),
     backoff_coefficient=2.0,
     maximum_interval=timedelta(minutes=5),
+    # UnknownImportStep stays retryable: the API rejects unknown steps up front, so a worker only raises it while it
+    # runs older code than the web process that started the run, and a retry lands on an updated worker.
     non_retryable_error_types=["ContactsImportAccessLost", "ContactsCohortGone", "ContactsPartMissing"],
 )
 

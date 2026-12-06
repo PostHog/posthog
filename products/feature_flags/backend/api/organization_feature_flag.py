@@ -1,4 +1,3 @@
-import re
 import copy
 from dataclasses import dataclass
 from typing import Any, NamedTuple, cast
@@ -10,7 +9,12 @@ import structlog
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse
 from rest_framework import mixins, serializers, status, viewsets
-from rest_framework.exceptions import ValidationError as DRFValidationError
+from rest_framework.exceptions import (
+    APIException,
+    NotFound,
+    PermissionDenied,
+    ValidationError as DRFValidationError,
+)
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.utils.urls import replace_query_param
@@ -21,9 +25,17 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
 from posthog.api.utils import ErrorResponseSerializer, action
 from posthog.constants import AvailableFeature
+from posthog.event_usage import report_user_action
+from posthog.exceptions import first_error_message
+from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
 from posthog.models.property.parse import parse_property_group_data
-from posthog.rate_limit import CopyFlagsBurstRateThrottle, CopyFlagsSustainedRateThrottle
+from posthog.rate_limit import (
+    CopyFlagsBurstRateThrottle,
+    CopyFlagsSustainedRateThrottle,
+    DeleteFlagInProjectsBurstRateThrottle,
+    DeleteFlagInProjectsSustainedRateThrottle,
+)
 from posthog.user_permissions import UserPermissions
 from posthog.utils import safe_int
 
@@ -34,8 +46,19 @@ from products.access_control.backend.facade.user_access_control import (
 from products.approvals.backend.exceptions import ApprovalDetectionFailed, ApprovalRequired, PolicyConflict
 from products.approvals.backend.scheduled_changes import gate_scheduled_change
 from products.approvals.backend.transactions import gated_atomic
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.cohorts.backend.models.cohort import Cohort, CohortOrEmpty
 from products.cohorts.backend.models.util import get_all_cohort_dependencies, sort_cohorts_topologically
+from products.feature_flags.backend.api.feature_flag import (
+    FlagLifecycleWriteRequest,
+    _describe_runtime,
+    _runtime,
+    _runtime_supports_dependency,
+)
+from products.feature_flags.backend.dependency_formats import parse_flag_reference
 from products.feature_flags.backend.encrypted_flag_payloads import (
     get_decrypted_flag_payloads,
     get_decrypted_flag_payloads_protected,
@@ -43,6 +66,7 @@ from products.feature_flags.backend.encrypted_flag_payloads import (
 from products.feature_flags.backend.facade.api import create_flag, serialize_flags, update_flag
 from products.feature_flags.backend.facade.config import ConfigFormatError, require_v1_config
 from products.feature_flags.backend.flag_analytics import get_cached_evaluations_7d_by_team
+from products.feature_flags.backend.flag_deletion import delete_flag
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.scheduled_change import ScheduledChange
 
@@ -67,6 +91,7 @@ class DependencyCopyGraph:
     dependency_flags: list[FeatureFlag]
     root_dependency_flag_ids: list[int]
     dependency_edges: dict[int, set[int]]
+    source_runtime: str | None = None
 
 
 @dataclass(frozen=True)
@@ -112,6 +137,10 @@ class FeatureFlagCopySourceContext:
 # (checked via serializer.is_valid()); shared with the frontend's BULK_COPY_MAX_TARGET_PROJECTS
 # in frontend/src/scenes/feature-flags/flagSelectionLogic.ts so the two can't drift apart.
 MAX_COPY_FLAGS_TARGET_PROJECTS = 50
+
+MAX_DELETE_FLAG_PROJECTS = 50
+DELETE_PERMISSION_ERROR = "You do not have permission to delete this flag."
+DELETE_UNEXPECTED_ERROR = "Something went wrong while deleting the flag. Try again."
 
 
 class CopyFlagsRequestSerializer(serializers.Serializer):
@@ -217,6 +246,32 @@ class CopyFlagsDependencyRequirementsResponseSerializer(serializers.Serializer):
         help_text="Reasons dependency copying is unavailable or needs user attention",
     )
     reason = serializers.CharField(allow_blank=True, help_text="Primary human-readable eligibility result")
+
+
+class DeleteFlagInProjectsRequestSerializer(serializers.Serializer):
+    feature_flag_key = serializers.CharField(required=True, help_text="Key of the feature flag to delete")
+    project_ids = serializers.ListField(
+        child=serializers.IntegerField(),
+        required=True,
+        max_length=MAX_DELETE_FLAG_PROJECTS,
+        min_length=1,
+        help_text="IDs of the projects to delete the flag from. All of them must belong to this organization.",
+    )
+
+
+class DeletedFlagInProjectSerializer(serializers.Serializer):
+    project_id = serializers.IntegerField(help_text="Project the flag was deleted from")
+    flag_id = serializers.IntegerField(help_text="ID of the deleted feature flag")
+
+
+class FailedFlagDeleteInProjectSerializer(serializers.Serializer):
+    project_id = serializers.IntegerField(help_text="Project where the flag was not deleted")
+    error_message = serializers.CharField(help_text="Why the flag was not deleted from this project")
+
+
+class DeleteFlagInProjectsResponseSerializer(serializers.Serializer):
+    deleted = DeletedFlagInProjectSerializer(many=True, help_text="Projects the flag was deleted from")
+    failed = FailedFlagDeleteInProjectSerializer(many=True, help_text="Projects where the flag was not deleted")
 
 
 class OrganizationFeatureFlagRowSerializer(serializers.Serializer):
@@ -585,6 +640,78 @@ class OrganizationFeatureFlagView(
             status=status.HTTP_200_OK,
         )
 
+    @extend_schema(
+        operation_id="org_feature_flags_delete_in_projects",
+        request=DeleteFlagInProjectsRequestSerializer,
+        responses={200: DeleteFlagInProjectsResponseSerializer},
+    )
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="delete_in_projects",
+        required_scopes=["feature_flag:write"],
+        throttle_classes=[
+            DeleteFlagInProjectsBurstRateThrottle,
+            DeleteFlagInProjectsSustainedRateThrottle,
+        ],
+    )
+    def delete_in_projects(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """Delete the flag with a given key from several projects.
+
+        Each project is independent: a failure in one does not stop or undo the others.
+        """
+        serializer = DeleteFlagInProjectsRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        feature_flag_key = serializer.validated_data["feature_flag_key"]
+        project_ids = list(dict.fromkeys(serializer.validated_data["project_ids"]))
+
+        deleted: list[dict[str, Any]] = []
+        failed: list[dict[str, Any]] = []
+        for project_id in project_ids:
+            try:
+                flag = self._delete_flag_in_project(request, feature_flag_key, project_id)
+            except APIException as e:
+                failed.append({"project_id": project_id, "error_message": first_error_message(e.detail)})
+            except Exception as e:
+                # Earlier projects are already deleted, so the response must still report them.
+                capture_exception(e)
+                failed.append({"project_id": project_id, "error_message": DELETE_UNEXPECTED_ERROR})
+            else:
+                deleted.append({"project_id": project_id, "flag_id": flag.id})
+
+        report_user_action(
+            request.user,
+            "feature flag deleted in projects",
+            {"project_count": len(project_ids), "deleted_count": len(deleted), "failed_count": len(failed)},
+            organization=self.organization,
+            request=request,
+        )
+        return Response(DeleteFlagInProjectsResponseSerializer({"deleted": deleted, "failed": failed}).data)
+
+    def _delete_flag_in_project(self, request: Request, feature_flag_key: str, project_id: int) -> FeatureFlag:
+        # A flag lives on the project's main team, the one whose id is the project id.
+        team = Team.objects.filter(pk=project_id, project_id=project_id, organization_id=self.organization_id).first()
+        if team is None or not authorization.check(resource=Resource.project(team.pk), action=Action.VIEW):
+            raise NotFound("Project not found.")
+        flag = FeatureFlag.objects.filter(key=feature_flag_key, team=team).first()
+        # A flag that the user cannot view gets the same error as a missing flag, so that the response
+        # does not tell the user that the key exists in that project.
+        if flag is None or not authorization.check(resource=resource_for_object(flag, team=team), action=Action.VIEW):
+            raise NotFound("Feature flag not found.")
+        if not authorization.check(resource=resource_for_object(flag, team=team), action=Action.DELETE):
+            raise PermissionDenied(DELETE_PERMISSION_ERROR)
+        user = cast(User, request.user)
+        try:
+            return delete_flag(flag, team=team, user=user, request=FlagLifecycleWriteRequest(request))
+        except Exception as e:
+            # The flag write commits the deletion and then builds its response, which decrypts payloads
+            # when a personal API key calls it. An error after the commit must not report a saved
+            # deletion as a failure, because a retry then finds no flag.
+            if FeatureFlag.objects_including_soft_deleted.filter(pk=flag.pk, team=team, deleted=True).exists():
+                capture_exception(e)
+                return flag
+            raise
+
     def _copy_dependency_flags_to_target(
         self,
         request: Request,
@@ -796,10 +923,11 @@ class OrganizationFeatureFlagView(
 
             can_create_feature_flags = self._user_can_create_feature_flags(cast(User, self.request.user), target_team)
             target_reused_dependency_keys: set[str] = set()
-            dependency_copy_requirements_by_id: dict[int, _DependencyCopyDecision] = {}
+            dependency_copy_requirements_by_id: dict[tuple[int, str], _DependencyCopyDecision] = {}
             for root_dependency_flag_id in root_dependency_flag_ids:
                 decision = self._collect_dependency_copy_requirements(
                     root_dependency_flag_id,
+                    dependency_graph.source_runtime,
                     dependency_flags_by_id,
                     dependency_ids_by_flag_id,
                     dependency_order_by_id,
@@ -854,16 +982,18 @@ class OrganizationFeatureFlagView(
     def _collect_dependency_copy_requirements(
         self,
         dependency_flag_id: int,
+        dependent_runtime: str | None,
         dependency_flags_by_id: dict[int, FeatureFlag],
         dependency_ids_by_flag_id: dict[int, set[int]],
         dependency_order_by_id: dict[int, int],
         target_flags_by_key: dict[str, FeatureFlag],
         restricted_target_dependency_keys: set[str],
         can_create_feature_flags: bool,
-        dependency_copy_requirements_by_id: dict[int, _DependencyCopyDecision],
+        dependency_copy_requirements_by_id: dict[tuple[int, str], _DependencyCopyDecision],
         warnings: list[str],
     ) -> _DependencyCopyDecision:
-        cached_result = dependency_copy_requirements_by_id.get(dependency_flag_id)
+        cache_key = (dependency_flag_id, _runtime(dependent_runtime))
+        cached_result = dependency_copy_requirements_by_id.get(cache_key)
         if cached_result is not None:
             return cached_result
         source_dependency = dependency_flags_by_id.get(dependency_flag_id)
@@ -872,7 +1002,7 @@ class OrganizationFeatureFlagView(
 
         if not source_dependency.active:
             return self._deny_dependency_copy(
-                dependency_flag_id,
+                cache_key,
                 dependency_copy_requirements_by_id,
                 warnings,
                 f"Cannot automatically copy dependency flag '{source_dependency.key}' because it is disabled in the source project.",
@@ -880,29 +1010,48 @@ class OrganizationFeatureFlagView(
 
         target_flag = target_flags_by_key.get(source_dependency.key)
         if target_flag and target_flag.active:
+            if not _runtime_supports_dependency(dependent_runtime, target_flag.evaluation_runtime):
+                return self._deny_dependency_copy(
+                    cache_key,
+                    dependency_copy_requirements_by_id,
+                    warnings,
+                    f"Dependency copying isn't available because flag '{source_dependency.key}' evaluates "
+                    f"{_describe_runtime(target_flag.evaluation_runtime)} in the target project, and a flag that depends "
+                    "on it evaluates elsewhere. Change that flag's runtime or copy without dependencies.",
+                )
             decision = _DependencyCopyDecision(True, set(), {source_dependency.key})
-            dependency_copy_requirements_by_id[dependency_flag_id] = decision
+            dependency_copy_requirements_by_id[cache_key] = decision
             return decision
         if target_flag and not target_flag.active:
             return self._deny_dependency_copy(
-                dependency_flag_id,
+                cache_key,
                 dependency_copy_requirements_by_id,
                 warnings,
                 f"Dependency copying isn't available because flag '{source_dependency.key}' is disabled in the target project. Copy this flag without dependencies to leave that target flag unchanged.",
             )
         if source_dependency.key in restricted_target_dependency_keys:
             return self._deny_dependency_copy(
-                dependency_flag_id,
+                cache_key,
                 dependency_copy_requirements_by_id,
                 warnings,
                 RESTRICTED_TARGET_DEPENDENCY_WARNING,
             )
         if not can_create_feature_flags:
             return self._deny_dependency_copy(
-                dependency_flag_id,
+                cache_key,
                 dependency_copy_requirements_by_id,
                 warnings,
                 TARGET_DEPENDENCY_CREATE_PERMISSION_WARNING,
+            )
+
+        if not _runtime_supports_dependency(dependent_runtime, source_dependency.evaluation_runtime):
+            return self._deny_dependency_copy(
+                cache_key,
+                dependency_copy_requirements_by_id,
+                warnings,
+                f"Dependency copying isn't available because flag '{source_dependency.key}' evaluates "
+                f"{_describe_runtime(source_dependency.evaluation_runtime)}, and a flag that depends on it evaluates "
+                "elsewhere. Change that flag's runtime or copy without dependencies.",
             )
 
         dependency_keys_to_copy = set()
@@ -914,6 +1063,7 @@ class OrganizationFeatureFlagView(
         ):
             child_decision = self._collect_dependency_copy_requirements(
                 child_dependency_id,
+                source_dependency.evaluation_runtime,
                 dependency_flags_by_id,
                 dependency_ids_by_flag_id,
                 dependency_order_by_id,
@@ -928,17 +1078,17 @@ class OrganizationFeatureFlagView(
             dependency_keys_to_reuse.update(child_decision.keys_to_reuse)
 
         if not can_copy_dependency:
-            return self._deny_dependency_copy(dependency_flag_id, dependency_copy_requirements_by_id, warnings)
+            return self._deny_dependency_copy(cache_key, dependency_copy_requirements_by_id, warnings)
 
         dependency_keys_to_copy.add(source_dependency.key)
         decision = _DependencyCopyDecision(True, dependency_keys_to_copy, dependency_keys_to_reuse)
-        dependency_copy_requirements_by_id[dependency_flag_id] = decision
+        dependency_copy_requirements_by_id[cache_key] = decision
         return decision
 
     def _deny_dependency_copy(
         self,
-        flag_id: int,
-        cache: dict[int, _DependencyCopyDecision],
+        flag_id: tuple[int, str],
+        cache: dict[tuple[int, str], _DependencyCopyDecision],
         warnings: list[str],
         warning: str | None = None,
     ) -> _DependencyCopyDecision:
@@ -1007,6 +1157,7 @@ class OrganizationFeatureFlagView(
             dependency_flags=dependency_flags,
             root_dependency_flag_ids=root_dependency_flag_ids,
             dependency_edges=dependency_edges,
+            source_runtime=source_flag.evaluation_runtime,
         )
 
     def _extract_direct_flag_dependency_references_from_filters(self, filters: dict[str, Any]) -> list[str]:
@@ -1032,9 +1183,7 @@ class OrganizationFeatureFlagView(
         return None
 
     def _parse_flag_dependency_id_reference(self, dependency_reference: str) -> int | None:
-        if not re.fullmatch(r"\d+", dependency_reference):
-            return None
-        return int(dependency_reference)
+        return parse_flag_reference(dependency_reference)
 
     def _get_direct_flag_dependencies(self, flag: FeatureFlag) -> dict[str, FeatureFlag]:
         return self._get_source_dependency_flags_by_reference(

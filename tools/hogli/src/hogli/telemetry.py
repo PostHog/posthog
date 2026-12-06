@@ -173,8 +173,8 @@ class TelemetryClient:
         click.echo(
             "\n"
             "hogli collects anonymous usage data to help improve the developer experience.\n"
-            "No personal information is collected -- only command names, timing, and\n"
-            "environment context (OS, tool versions, dev-environment type).\n"
+            "No personal information is collected -- only command names, timing, check\n"
+            "results, and environment context (OS, tool versions, dev-environment type).\n"
             "\n"
             "You can opt out at any time:\n"
             "  hogli telemetry:off          (persistent)\n"

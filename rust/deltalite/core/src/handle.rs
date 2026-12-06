@@ -585,6 +585,17 @@ impl TableHandle {
         Ok(stats)
     }
 
+    /// Delete the PK index segments that no live file names and that are older than
+    /// `min_age` (see [`crate::pkindex::gc`]), against a refreshed snapshot.
+    pub async fn pk_index_gc(
+        &mut self,
+        min_age: std::time::Duration,
+        dry_run: bool,
+    ) -> Result<crate::pkindex::gc::GcStats> {
+        self.refresh().await?;
+        crate::pkindex::gc::pk_index_gc(&self.table, min_age, dry_run).await
+    }
+
     /// Fails when a vacuum deleted a file of `version`.
     pub async fn restore(
         &mut self,

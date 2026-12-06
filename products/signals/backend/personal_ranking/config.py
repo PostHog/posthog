@@ -201,6 +201,8 @@ class PersonalRankingConfig:
     inbox_activity_min_strength: InboxStrength = InboxStrength.RATED
     # The most standing reviewer exclusions of the person under the activity lines.
     inbox_activity_exclusion_lines: int = 5
+    # Read the conflict and CI state of the candidates' open pull requests from GitHub when the candidates are gathered.
+    read_pull_request_checks: bool = True
     tick: PersonalRankingTickConfig = TICK_DISABLED
     model_arms: tuple[ModelArm, ...] = ()
     # A new salt draws a new split of people for the next comparison.
@@ -545,6 +547,7 @@ def parse_config(payload: Any) -> PersonalRankingConfig:
         on_demand_service_tier=_service_tier(payload.get("on_demand_service_tier"), "on_demand_service_tier"),
         reason_limits=_reason_limits(payload.get("reason_max_chars")),
         inbox_activity_min_strength=_min_strength(payload.get("inbox_activity_min_strength")),
+        read_pull_request_checks=payload.get("read_pull_request_checks") is not False,
         pools=_pools(payload.get("pools")),
         tick=tick,
         model_arms=model_arms,
@@ -580,6 +583,7 @@ def effective_config(config: PersonalRankingConfig) -> dict[str, Any]:
         "service_tier": config.service_tier,
         "on_demand_service_tier": config.on_demand_service_tier,
         "inbox_activity_lines": config.inbox_activity_lines,
+        "read_pull_request_checks": config.read_pull_request_checks,
         "model_arm": config.model_arm,
     }
 

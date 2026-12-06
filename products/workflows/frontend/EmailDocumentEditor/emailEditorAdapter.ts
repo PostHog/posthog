@@ -3,11 +3,9 @@ import posthog from 'posthog-js'
 
 import {
     EMAIL_DOCUMENT_DESIGN_KEY,
-    EMAIL_DOCUMENT_SECTION_VERSION,
-    EMAIL_DOCUMENT_VERSION,
     EmailDocument,
     emailDocumentFromValue,
-    hasSection,
+    emailDocumentVersion,
     isEmailDocEmpty,
 } from './emailDocument'
 import { emailDocumentToUnlayer } from './emailDocumentToUnlayer'
@@ -26,7 +24,7 @@ export function designForDocument(doc: Record<string, any>, html: string): Recor
         return null
     }
     const document: EmailDocument = {
-        version: hasSection(doc) ? EMAIL_DOCUMENT_SECTION_VERSION : EMAIL_DOCUMENT_VERSION,
+        version: emailDocumentVersion(doc),
         doc,
         html,
     }

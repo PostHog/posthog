@@ -80,15 +80,17 @@ def test_resume_starts_at_saved_page_without_a_timestamp_filter() -> None:
 
 
 @pytest.mark.parametrize(
-    ("schema", "path", "sort", "page_size"),
+    ("schema", "path", "sort", "page_size", "site_id"),
     [
-        ("products", "products", "title", "100"),
-        ("transactions", "transactions", None, "100"),
-        ("payouts", "kajabi_payments_payouts", None, None),
+        ("products", "products", "title", "100", "123"),
+        ("transactions", "transactions", None, "100", "123"),
+        ("payouts", "kajabi_payments_payouts", None, None, "123"),
+        ("contact_notes", "contact_notes", "created_at", "100", "123"),
+        ("sites", "sites", "title", "100", None),
     ],
 )
 def test_full_refresh_uses_only_the_endpoint_list_parameters(
-    schema: str, path: str, sort: str | None, page_size: str | None
+    schema: str, path: str, sort: str | None, page_size: str | None, site_id: str | None
 ) -> None:
     result = driver().run(
         schema,
@@ -99,7 +101,7 @@ def test_full_refresh_uses_only_the_endpoint_list_parameters(
     )
     assert result.raised is None
     assert result.requests[1].path == f"/v1/{path}"
-    assert result.requests[1].param("filter[site_id]") == "123"
+    assert result.requests[1].param("filter[site_id]") == site_id
     assert result.requests[1].param("sort") == sort
     assert result.requests[1].param("page[size]") == page_size
     assert result.requests[1].param("filter[updated_at_gte]") is None
@@ -134,6 +136,7 @@ def test_payouts_stop_at_the_last_page_from_pagination_meta() -> None:
     [
         ("contact_offers", "contacts", "contact_id", "created_at", "offers", "offers"),
         ("contact_taggings", "contacts", "contact_id", "created_at", "tags", "contact_tags"),
+        ("customer_offers", "customers", "customer_id", "created_at", "offers", "offers"),
         ("offer_products", "offers", "offer_id", "title", "products", "products"),
     ],
 )

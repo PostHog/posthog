@@ -47,6 +47,7 @@ from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.async_deletion.async_deletion import AsyncDeletion, DeletionType
 from posthog.models.event.new_events_schema import use_new_events_schema
 from posthog.models.file_system.file_system import FileSystem
+from posthog.models.instance_setting import override_instance_config
 from posthog.models.person.util import get_person_by_id
 from posthog.models.property import BehavioralPropertyType, Property
 from posthog.models.team.team import Team
@@ -162,7 +163,7 @@ _FLAG_CALL_KEY_REFUSAL = '"Feature flag" equals'
 _FLAG_CALL_COMPILE_REFUSAL = "can't calculate this criterion"
 _FLAG_CALL_FILTER_REFUSAL = "instead of a SQL expression"
 _FLAG_CALL_SQL_EXPRESSION_REFUSAL = "on another criterion"
-_REALTIME_CRITERIA_REFUSAL = "Realtime is on for this cohort"
+_REALTIME_CRITERIA_REFUSAL = "Real-time is on for this cohort"
 
 
 class TestCohort(TestExportMixin, ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
@@ -4015,6 +4016,7 @@ email@example.org,
             ("delete_that_adds_reference", "delete", False, None),
             ("static_cohort_turned_dynamic", "reactivate_static", False, None),
             ("static_cohort_turned_dynamic_with_dynamic_cohort_leaf", "reactivate_static_dynamic_leaf", False, None),
+            ("static_cohort_turned_dynamic_by_a_multipart_put", "reactivate_static_multipart", False, None),
             ("restore", "restore", False, None),
             ("rename_resending_unchanged_criteria", "rename", False, 200),
             ("rename_resending_unchanged_legacy_groups", "rename_groups", False, 200),
@@ -4110,6 +4112,14 @@ email@example.org,
                 team=self.team, name="cohort A", is_static=True, filters=filters, created_by=self.user
             )
             response = self.client.patch(f"{cohorts_url}/{cohort_a.pk}", data={"is_static": False}, format="json")
+        elif save == "reactivate_static_multipart":
+            cohort_a = Cohort.objects.create(team=self.team, name="cohort A", is_static=True, created_by=self.user)
+            # DRF reads the is_static that this form leaves out as false.
+            response = self.client.put(
+                f"{cohorts_url}/{cohort_a.pk}",
+                data={"name": "cohort A", "filters": json.dumps(filters)},
+                format="multipart",
+            )
         elif save == "reactivate_static_dynamic_leaf":
             groups = [{"properties": [{"type": "dynamic-cohort", "key": "id", "value": private.pk}]}]
             cohort_a = Cohort.objects.create(
@@ -9444,7 +9454,13 @@ class TestCohortTypeIntegration(APIBaseTest):
             (
                 "rename_resending_the_same_criteria_regrouped",
                 "active",
-                {"name": "Renamed", "value": "@posthog.com", "regrouped": True},
+                {"name": "Renamed", "value": "@posthog.com", "regrouped": "AND"},
+                200,
+            ),
+            (
+                "rename_resending_the_same_criteria_in_an_or_group",
+                "active",
+                {"name": "Renamed", "value": "@posthog.com", "regrouped": "OR"},
                 200,
             ),
             (
@@ -9474,7 +9490,7 @@ class TestCohortTypeIntegration(APIBaseTest):
         if "value" in change:
             condition = {"type": "person", "key": "email", "operator": "icontains", "value": change["value"]}
             if change.get("regrouped"):
-                condition = {"type": "AND", "values": [condition]}
+                condition = {"type": change["regrouped"], "values": [condition]}
             payload["filters"] = {"properties": {"type": "AND", "values": [condition]}}
 
         response = self.client.patch(f"/api/projects/{self.team.id}/cohorts/{cohort_id}", payload, format="json")
@@ -10212,6 +10228,7 @@ _REALTIME_PAGEVIEW_LEAF = {
     "conditionHash": "pageview00000000",
     "bytecode": _REALTIME_BYTECODE,
 }
+_NEGATED_PAGEVIEW_LEAF = {**_REALTIME_PAGEVIEW_LEAF, "negation": True}
 _HOURS_RANGE = {
     "value": "performed_event_multiple",
     "operator": "gte",
@@ -10242,13 +10259,13 @@ class TestCohortRealtimeSwitch(APIBaseTest):
             save_triggers_backfill=True,
         )
 
-    def _cohort(self, *leaves: dict, enabled: bool = False) -> Cohort:
+    def _cohort(self, *leaves: dict, enabled: bool = False, root: str = "AND") -> Cohort:
         return Cohort.objects.create(
             team=self.team,
             name="Realtime",
             cohort_type=CohortType.REALTIME,
             realtime_enabled_at=timezone.now() if enabled else None,
-            filters={"properties": {"type": "AND", "values": list(leaves)}},
+            filters={"properties": {"type": root, "values": list(leaves)}},
         )
 
     def _switch(self, cohort: Cohort, enabled: bool) -> Any:
@@ -10596,25 +10613,35 @@ class TestCohortRealtimeSwitch(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("window_in_days", {}, None, 200),
+            ("window_in_days", [_REALTIME_PAGEVIEW_LEAF], "AND", None, 200),
             (
                 "counted_since_a_date",
-                {"value": "performed_event_multiple", "explicit_datetime": "2026-11-01"},
+                [{**_REALTIME_PAGEVIEW_LEAF, "value": "performed_event_multiple", "explicit_datetime": "2026-11-01"}],
+                "AND",
                 "unsupported_time_range",
                 400,
             ),
             (
                 "counted_in_hours",
-                {"value": "performed_event_multiple", "explicit_datetime": "-24h"},
+                [{**_REALTIME_PAGEVIEW_LEAF, "value": "performed_event_multiple", "explicit_datetime": "-24h"}],
+                "AND",
                 "unsupported_time_range",
+                400,
+            ),
+            ("negated_only", [_NEGATED_PAGEVIEW_LEAF], "AND", "negated_criteria", 400),
+            (
+                "or_with_a_negated_alternative",
+                [_REALTIME_PAGEVIEW_LEAF, _NEGATED_PAGEVIEW_LEAF],
+                "OR",
+                "negated_criteria",
                 400,
             ),
         ]
     )
-    def test_an_off_cohort_names_the_time_range_a_turn_on_refuses(
-        self, _name: str, overrides: dict, reason: str | None, turn_on_status: int
+    def test_an_off_cohort_names_the_criteria_a_turn_on_refuses(
+        self, _name: str, leaves: list[dict], root: str, reason: str | None, turn_on_status: int
     ) -> None:
-        cohort = self._cohort({**_REALTIME_PAGEVIEW_LEAF, **overrides})
+        cohort = self._cohort(*leaves, root=root)
 
         realtime = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort.id}/").json()["realtime"]
         turned_on = self._switch(cohort, True)
@@ -10627,15 +10654,24 @@ class TestCohortRealtimeSwitch(APIBaseTest):
             refusal_code,
         )
 
-    def test_a_cohort_that_is_on_names_the_time_range_nothing_can_prepare(self) -> None:
-        cohort = self._cohort(
-            {**_REALTIME_PAGEVIEW_LEAF, "value": "performed_event_multiple", "explicit_datetime": "2026-11-01"},
-            enabled=True,
-        )
+    @parameterized.expand(
+        [
+            (
+                "counted_since_a_date",
+                {"value": "performed_event_multiple", "explicit_datetime": "2026-11-01"},
+                "unsupported_time_range",
+            ),
+            ("negated_only", {"negation": True}, "negated_criteria"),
+        ]
+    )
+    def test_a_cohort_that_is_on_names_the_criteria_nothing_can_prepare(
+        self, _name: str, overrides: dict, reason: str
+    ) -> None:
+        cohort = self._cohort({**_REALTIME_PAGEVIEW_LEAF, **overrides}, enabled=True)
 
         realtime = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort.id}/").json()["realtime"]
 
-        assert (realtime["state"], realtime["reason"]) == ("needs_attention", "unsupported_time_range")
+        assert (realtime["state"], realtime["reason"]) == ("needs_attention", reason)
 
     @parameterized.expand(
         [
@@ -10710,6 +10746,50 @@ class TestCohortRealtimeSwitch(APIBaseTest):
         assert (response.status_code, response.json()["code"]) == (400, code)
         assert set(enabled.values_list("id", flat=True)) == enabled_before
         assert self._limit_events(report_user_action) == ([limit_event] if limit_event else [])
+
+    @parameterized.expand(
+        [
+            (
+                "never_joined",
+                True,
+                "This project hasn't joined the real-time cohorts beta. A project member can join from Feature "
+                "previews in PostHog, or with a personal API key or OAuth token that has the cohort:write scope.",
+            ),
+            (
+                "join_running",
+                True,
+                "Real-time cohorts are being set up for this project. Try again in a few minutes.",
+            ),
+            ("turning_on_while_the_join_is_closed", True, "Real-time cohorts aren't available for this project."),
+            (
+                "turning_off_in_a_project_that_never_joined",
+                False,
+                "Real-time cohorts aren't available for this project.",
+            ),
+        ]
+    )
+    @override_settings(
+        REALTIME_COHORT_TEAM_ALLOWLIST="none",
+        BEHAVIORAL_BACKFILL_MERGE_GATE_ATTESTED=True,
+        BEHAVIORAL_BACKFILL_DURABILITY_ATTESTED=True,
+        BEHAVIORAL_BACKFILL_PERSON_SIZING_ATTESTED=True,
+        BEHAVIORAL_BACKFILL_PERSON_TTL_ATTESTED=True,
+        BEHAVIORAL_BACKFILL_PERSON_TOPIC_BYTES_BUDGET=1_000_000,
+    )
+    def test_switching_in_a_project_that_has_not_joined_says_what_to_do(
+        self, name: str, enabled: bool, detail: str
+    ) -> None:
+        self.enterContext(
+            override_instance_config("REALTIME_COHORT_JOIN_OPEN", name != "turning_on_while_the_join_is_closed")
+        )
+        RealtimeCohortTeamAccess.objects.filter(team=self.team).delete()
+        if name == "join_running":
+            assert self.client.post(f"/api/projects/{self.team.id}/realtime_cohorts/join/").status_code == 200
+
+        response = self._switch(self._cohort(_REALTIME_PAGEVIEW_LEAF, enabled=not enabled), enabled)
+
+        assert (response.status_code, response.json()["code"]) == (400, "realtime_unavailable")
+        assert response.json()["detail"] == detail
 
     @parameterized.expand(
         [
@@ -10828,12 +10908,8 @@ class TestCohortRealtimeSwitch(APIBaseTest):
             param(
                 "negated_only_criterion_the_backfill_refuses",
                 edit="negation",
-                expected=(
-                    400,
-                    "realtime_criteria_unsupported",
-                    "has a shape the realtime catalog will not compose (excluded_top_level_negation)",
-                ),
-                sentence="Change that criterion, or turn realtime off first.",
+                expected=(400, "realtime_criteria_unsupported", "negated_criteria"),
+                sentence="Put each negated criterion in a group that matches all criteria",
             ),
             param("test_account_filter_outside_the_realtime_gate", edit="test_account_filter", inside_gate=False),
             param("time_range_outside_the_realtime_gate", edit="time_range", inside_gate=False, saved_type="realtime"),

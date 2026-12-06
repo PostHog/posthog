@@ -510,6 +510,13 @@ def test_allowlists_name_only_extracting_sources(allowlist: dict[str, Any]) -> N
             "Squarespace",
             "402 Client Error: Payment Required for url: https://api.squarespace.com/v2/commerce/products",
         ),
+        # Sleekplan's `/v1` plan-gated endpoints (e.g. Promoter) answer a raw 402, unlike the `/v2`
+        # `upgrade_required` JSON body (observed in production, mid-pagination).
+        (
+            "Sleekplan",
+            "402 Client Error: Payment Required for url: "
+            "https://api.sleekplan.com/v1/promoter?per_page=100&date_start=1970-01-01&page=2",
+        ),
         (
             "Persona",
             "Persona API not enabled for this account: Workflows API is not enabled, url=https://api.withpersona.com/api/v1/workflow-runs",

@@ -33,6 +33,8 @@ from posthog.models.user import User
 from products.ai_gateway.backend.facade import api
 from products.ai_gateway.backend.facade.contracts import (
     OrganizationWalletUnavailable,
+    ProductPricingRule,
+    ProductUsageUnavailable,
     TeamCreditRefused,
     TeamWallet,
     TeamWalletUnavailable,
@@ -43,6 +45,7 @@ AI_GATEWAY = Owner(name="AI gateway", crest="ai-gateway")
 RECENT_TOP_UPS = 3
 WALLET_TOOL_KEY = "ai-gateway-wallet"
 ORGANIZATION_WALLET_TOOL_KEY = "ai-gateway-organization-wallet"
+PRODUCTS_TOOL_KEY = "ai-gateway-products"
 LAST_30_DAYS = "last-30-days"
 THIS_MONTH = "this-month"
 LAST_MONTH = "last-month"
@@ -296,6 +299,22 @@ def _period_days(period: str, today: date) -> WalletDays:
     return WalletDays(start=today - timedelta(days=29), end=tomorrow)
 
 
+def _period_filter(request: HttpRequest) -> tuple[Filters, str | None]:
+    """The period filter and its period, which is None when the request names one the filter does not offer."""
+    form = WalletPeriodForm(request.GET if "period" in request.GET else None)
+    filters = Filters(
+        form=form,
+        groups=(FieldGroup(title="Period", field_names=("period",)),),
+        submit_label="Show period",
+        compact=True,
+    )
+    if not form.is_bound:
+        return filters, LAST_30_DAYS
+    if not form.is_valid():
+        return filters, None
+    return filters, form.cleaned_data["period"] or LAST_30_DAYS
+
+
 def _usd(amount: Decimal) -> str:
     sign = "-" if amount < 0 else ""
     if 0 < abs(amount) < Decimal("0.01"):
@@ -333,18 +352,9 @@ class AIGatewayOrganizationWalletTool(ConsoleTool):
                     ),
                 )
             )
-        form = WalletPeriodForm(request.GET if "period" in request.GET else None)
-        filters = Filters(
-            form=form,
-            groups=(FieldGroup(title="Period", field_names=("period",)),),
-            submit_label="Show period",
-            compact=True,
-        )
-        period = LAST_30_DAYS
-        if form.is_bound:
-            if not form.is_valid():
-                return Page(blocks=(filters,))
-            period = form.cleaned_data["period"] or LAST_30_DAYS
+        filters, period = _period_filter(request)
+        if period is None:
+            return Page(blocks=(filters,))
         days = _period_days(period, datetime.now(UTC).date())
         organization_url = RECORD_TYPES["organization"].url(organization)
         try:
@@ -400,6 +410,77 @@ class AIGatewayOrganizationWalletTool(ConsoleTool):
                 )
             )
         return Page(blocks=tuple(blocks))
+
+
+def _pricing_rule(rule: ProductPricingRule | None) -> str:
+    if rule is None:
+        return "None"
+    if rule.kind == "percentage" and rule.rate_bps is not None:
+        # normalize() writes a whole rate such as 10 as 1E+1, so "f" is needed to print it as 10.
+        return f"Cost + {(Decimal(rule.rate_bps) / 100).normalize():f}%"
+    return rule.kind
+
+
+@console.register_tool
+class AIGatewayProductsTool(ConsoleTool):
+    key = PRODUCTS_TOOL_KEY
+    title = "AI gateway products"
+    owner = AI_GATEWAY
+    group = "Billing"
+    description = "The pricing rule, price and cost of each AI product."
+
+    def page(self, request: HttpRequest) -> Page:
+        if not api.control_plane_enabled(cast(User, request.user)):
+            return Page(
+                blocks=(
+                    Notice(
+                        text="The products report is not turned on for your account. "
+                        "Ask the AI gateway team for access."
+                    ),
+                )
+            )
+        filters, period = _period_filter(request)
+        if period is None:
+            return Page(blocks=(filters,))
+        days = _period_days(period, datetime.now(UTC).date())
+        try:
+            products = api.product_usage(days.start, days.end)
+        except ProductUsageUnavailable as unavailable:
+            return Page(blocks=(filters, Notice(text=unavailable.detail)))
+        last_day = days.end - timedelta(days=1)
+        return Page(
+            blocks=(
+                filters,
+                Notice(
+                    text=f"{WALLET_PERIODS[period]}: {days.start.strftime('%b %-d, %Y')} to "
+                    f"{last_day.strftime('%b %-d, %Y')}, in UTC days. Price is what customers were charged. "
+                    "Cost is the usage at list price. Usage that a free allocation covered has a price of $0.00 "
+                    "and still has a cost."
+                ),
+                Stats(
+                    items=(
+                        Stat(label="Price", value=_usd(sum((p.price_usd for p in products), Decimal(0)))),
+                        Stat(label="Cost", value=_usd(sum((p.cost_usd for p in products), Decimal(0)))),
+                    )
+                ),
+                Table(
+                    columns=("Product", "Pricing rule", "Price", "Cost"),
+                    rows=tuple(
+                        Row(
+                            cells=(
+                                Cell(text=product.product or "unattributed"),
+                                Cell(text=_pricing_rule(product.pricing_rule)),
+                                Cell(text=_usd(product.price_usd)),
+                                Cell(text=_usd(product.cost_usd)),
+                            )
+                        )
+                        for product in products
+                    ),
+                    numeric_columns=(2, 3),
+                    empty_text="No usage in this period, and no product has a pricing rule.",
+                ),
+            )
+        )
 
 
 # Old Django admin URLs of team actions that moved. Staff keep bookmarks to them, query parameters included.

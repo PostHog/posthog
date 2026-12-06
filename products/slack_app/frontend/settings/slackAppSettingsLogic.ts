@@ -34,13 +34,15 @@ const EMPTY_DRAFT: ChannelDraft = {
     default_integration_id: null,
     default_repository: null,
     untagged_question_mode: null,
+    task_instructions: null,
 }
 
 export function hasChannelSetting(channel: SlackAppChannelSettingsUpdateApi): boolean {
     return (
         channel.default_integration_id !== null ||
         channel.default_repository !== null ||
-        channel.untagged_question_mode !== null
+        channel.untagged_question_mode !== null ||
+        !!channel.task_instructions?.trim()
     )
 }
 
@@ -264,6 +266,7 @@ export const slackAppSettingsLogic = kea<slackAppSettingsLogicType>([
                               default_integration_id: channel.default_integration_id,
                               default_repository: channel.default_repository,
                               untagged_question_mode: channel.untagged_question_mode,
+                              task_instructions: channel.task_instructions,
                           }
                         : EMPTY_DRAFT,
                 setChannelDraft: (state, { change }) => (state ? { ...state, ...change } : state),
@@ -483,6 +486,7 @@ export const slackAppSettingsLogic = kea<slackAppSettingsLogicType>([
                         default_integration_id: draft.default_integration_id,
                         default_repository: draft.default_repository,
                         untagged_question_mode: draft.untagged_question_mode,
+                        task_instructions: draft.task_instructions,
                     })
                     actions.closeChannelModal()
                 } catch (error: any) {
@@ -500,6 +504,7 @@ export const slackAppSettingsLogic = kea<slackAppSettingsLogicType>([
                         default_integration_id: null,
                         default_repository: null,
                         untagged_question_mode: null,
+                        task_instructions: null,
                     })
                 } catch (error: any) {
                     lemonToast.error(error?.detail ?? "Couldn't remove the channel settings. Try again.")

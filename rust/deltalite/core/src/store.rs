@@ -321,7 +321,7 @@ fn short_read(location: &Path, range: &Range<u64>, got: usize) -> object_store::
 
 /// `ranges` merged where they overlap or lie within [`RANGE_COALESCE_BYTES`] of each
 /// other, sorted by start.
-fn merge_ranges(ranges: &[Range<u64>]) -> Vec<Range<u64>> {
+pub(crate) fn merge_ranges(ranges: &[Range<u64>]) -> Vec<Range<u64>> {
     let mut sorted: Vec<Range<u64>> = ranges.to_vec();
     sorted.sort_unstable_by_key(|r| r.start);
     let mut merged: Vec<Range<u64>> = Vec::with_capacity(sorted.len());

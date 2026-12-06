@@ -7,12 +7,13 @@ import { LemonRadio } from 'lib/lemon-ui/LemonRadio'
 
 import { SurveyQuestionType } from '~/types'
 
-import { disableSurveyLogic } from './disableSurveyLogic'
+import { DisableSurveyLogicProps, disableSurveyLogic } from './disableSurveyLogic'
 import { QuillDisableSurvey } from './QuillDisableSurvey'
 
-export function DisableSurvey(): JSX.Element | null {
-    const { visible, surveyQuestions, selectedChoice, openResponse, submitted } = useValues(disableSurveyLogic)
-    const { setSelectedChoice, setOpenResponse, submitResponse } = useActions(disableSurveyLogic)
+export function DisableSurvey({ source }: DisableSurveyLogicProps): JSX.Element | null {
+    const logic = disableSurveyLogic({ source })
+    const { visible, surveyQuestions, selectedChoice, openResponse, submitted } = useValues(logic)
+    const { setSelectedChoice, setOpenResponse, submitResponse } = useActions(logic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     const submitDisabledReason =
@@ -23,7 +24,7 @@ export function DisableSurvey(): JSX.Element | null {
     }
 
     if (todayRailNav) {
-        return <QuillDisableSurvey submitDisabledReason={submitDisabledReason} />
+        return <QuillDisableSurvey source={source} submitDisabledReason={submitDisabledReason} />
     }
 
     return (

@@ -5,11 +5,13 @@ import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '
 
 import type { MenuAction } from '../../menu/menuAction'
 import { DROPDOWN_PARTS, MenuActionList } from '../../menu/MenuActionList'
-import { showAction } from '../../tiles/menu/appearanceActions'
+import { useAppearance } from '../../panels/core/appearance'
+import { colorThemeAction, showAction } from '../../tiles/menu/appearanceActions'
 import { useDashboard } from '../core/dashboardContext'
 import { gridTabs } from '../document/dashboardTypes'
 import { contentTilesInOrder, everyTile } from '../document/tileTree'
-import { imageActions } from './dashboardImage'
+import { exportActions } from './dashboardImage'
+import { exportDocument, jsonEntries } from './dashboardJson'
 
 /**
  * The dashboard's own actions, after the host's `dashboardActions`.
@@ -30,13 +32,14 @@ function useDashboardActions(): MenuAction[] {
         showSlideshow,
         showLockFilters,
     } = useDashboard()
+    const colorThemes = useAppearance().themes
     const hasFilterKinds = !!filters && filters.kinds.length > 0
     const showFilterBar = !!dashboard.showFilterBar
     const hasFilters = (dashboard.filters ?? []).length > 0
     // The image shows only the tab on screen, so with several tabs the menu says it is the tab.
     const severalTabs = gridTabs(dashboard).length > 1
     const downloadLabel = severalTabs ? 'Download tab as' : 'Download as'
-    const copyLabel = severalTabs ? 'Copy tab as image' : 'Copy as image'
+    const copyLabel = severalTabs ? 'Copy tab as' : 'Copy as'
     const firstSlide = contentTilesInOrder(activeTab.tiles)[0]?.id
     return useMemo(() => {
         const actions: MenuAction[] = []
@@ -51,7 +54,7 @@ function useDashboardActions(): MenuAction[] {
             })
         }
         actions.push(
-            ...imageActions({
+            ...exportActions({
                 downloadLabel,
                 copyLabel,
                 dataAttrPrefix: 'dashboard-v2',
@@ -59,6 +62,12 @@ function useDashboardActions(): MenuAction[] {
                 download: (format) => downloadImage(format),
                 copy: () => copyImage(),
                 downloadAll: gridTabs(dashboard).length > 1 ? downloadAllTabsImage : undefined,
+                // The image is the tab on screen, but the JSON is always the whole dashboard.
+                data: jsonEntries({
+                    dataAttrPrefix: 'dashboard-v2',
+                    section: severalTabs ? 'Whole dashboard' : 'Data',
+                    document: () => exportDocument(dashboard),
+                }),
             })
         )
         const appearance = showAction(
@@ -71,6 +80,41 @@ function useDashboardActions(): MenuAction[] {
         if (appearance) {
             actions.push(appearance)
         }
+        const colorTheme = colorThemeAction({
+            menu: { key: 'color-theme', label: 'Color theme', dataAttr: 'dashboard-v2-color-theme' },
+            themes: colorThemes,
+            current: dashboard.colorTheme,
+            defaultLabel: 'Default',
+            disabledReason: disabledReasonFor('setColorTheme'),
+            onPick: (themeId) => onEdit({ edit: 'setColorTheme', themeId }),
+        })
+        if (colorTheme) {
+            actions.push(colorTheme)
+        }
+        const tooltipsReason = disabledReasonFor('setHoverTooltips')
+        const hoverTooltips = dashboard.hoverTooltips ?? 'single'
+        actions.push({
+            key: 'hover-tooltips',
+            label: 'Hover tooltips',
+            dataAttr: 'dashboard-v2-hover-tooltips',
+            group: 'display',
+            disabledReason: tooltipsReason,
+            choice: true,
+            submenu: (
+                [
+                    ['single', 'Hovered chart only'],
+                    ['all', 'Every chart at that time'],
+                ] as const
+            ).map(([tooltips, label]) => ({
+                key: tooltips,
+                label,
+                dataAttr: 'dashboard-v2-hover-tooltips-item',
+                disabledReason: tooltipsReason,
+                checked: hoverTooltips === tooltips,
+                keepOpen: true,
+                onSelect: () => onEdit({ edit: 'setHoverTooltips', tooltips }),
+            })),
+        })
         if (hasFilterKinds) {
             actions.push({
                 key: 'allow-filters',
@@ -96,9 +140,11 @@ function useDashboardActions(): MenuAction[] {
         return dashboardActions ? dashboardActions(actions) : actions
     }, [
         firstSlide,
+        dashboard,
         showSlideshow,
         downloadLabel,
         copyLabel,
+        severalTabs,
         downloadImage,
         downloadAllTabsImage,
         copyImage,
@@ -112,6 +158,8 @@ function useDashboardActions(): MenuAction[] {
         showFilterBar,
         hasFilters,
         showLockFilters,
+        colorThemes,
+        dashboard.colorTheme,
     ])
 }
 

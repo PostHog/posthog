@@ -17,5 +17,5 @@ Read [`products/warehouse_sources/AGENTS.md`](../warehouse_sources/AGENTS.md) fo
 - **Each query bounds `created_at`, so Postgres prunes dropped partitions.** `[review]`
 - **Retention drops whole partitions.** `[review]` Do not delete rows from the batch tables.
 - **A new `sourcebatch` index is built per partition.** `[review]` Create the parent index `ON ONLY`, build each partition index `CONCURRENTLY`, then attach it. Migration `0008_sourcebatch_superseded` is the reference.
-- **Plan-shape tests pin the hot queries.** `[review]` A change to the claim or a sweep updates the plan-shape tests in `products/warehouse_sources/backend/temporal/data_imports/pipelines/pipeline_v3/postgres_queue/test_jobs_db.py`.
+- **Plan-shape tests pin the hot queries.** `[review]` A change to the claim or a sweep updates the plan-shape tests in `products/warehouse_sources/backend/temporal/data_imports/pipelines/pipeline_v3/postgres_queue/tests/test_jobs_db.py`.
 - **Claim eligibility stays shorter than retention.** `[review]` `CLAIM_ELIGIBILITY_INTERVAL` must stay below the partition retention, or a partition drop can delete a claimed batch. `TestClaimEligibilityWindow` checks it.

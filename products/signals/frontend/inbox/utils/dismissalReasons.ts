@@ -1,5 +1,7 @@
 import type { SignalReportSuppressionSourceEnumApi } from 'products/signals/frontend/generated/api.schemas'
 
+import { SignalReport, SignalReportStatus } from '../types'
+
 // Port of `packages/agent/packages/agent-contracts/src/dismissal-reasons.ts`. Canonical reason codes recorded when a
 // report is dismissed or resolved. Values are persisted on dismissal artefacts by the backend `state`
 // action – add or reorder options here only, and keep the values in sync with desktop and with
@@ -131,4 +133,26 @@ export function dismissalReasonLabel(value: string | null | undefined): string |
         EXTRA_DISMISSAL_REASON_LABELS[value] ??
         value
     )
+}
+
+/**
+ * Why the report left the inbox, for its row: the dismiss reason on a dismissed report, and a resolve
+ * reason on a report resolved by hand. A report that was dismissed, restored, then resolved by a merged
+ * PR keeps its old dismissal artefact, so a resolved report only shows a reason that describes a resolve.
+ * A refund badge already marks a refunded report, so it gets no reason. A dismissed report that nobody
+ * dismissed was held back by a judge, so it shows that verdict.
+ */
+export function reportOutcomeLabel(report: SignalReport): string | null {
+    const isDismissed = report.status === SignalReportStatus.SUPPRESSED
+    const isResolved = report.status === SignalReportStatus.RESOLVED
+    if (report.refund || !(isDismissed || (isResolved && isResolveReason(report.dismissal_reason)))) {
+        return null
+    }
+    return (
+        dismissalReasonLabel(report.dismissal_reason) ?? (isDismissed ? heldBackLabel(report.suppression_source) : null)
+    )
+}
+
+export function reportOutcomeNote(report: SignalReport): string | undefined {
+    return report.dismissal_note || report.suppression_explanation || undefined
 }
