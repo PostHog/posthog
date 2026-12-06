@@ -1,3 +1,4 @@
+import json
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -12,9 +13,17 @@ import responses
 from parameterized import parameterized
 
 from posthog.egress.dataforseo.transport import DATAFORSEO_API_URL, DataForSEOEgressBudgetExhausted
+from posthog.models.organization import Organization
+from posthog.models.team import Team
 
-from products.aeo.backend.dataforseo import LiveResult, post_live
-from products.aeo.backend.engines import _ThreadSessions
+from products.aeo.backend.dataforseo import ENDPOINTS, LiveResult, build_engine, post_live
+from products.aeo.backend.engine_settings import list_engine_settings, update_engine_setting
+from products.aeo.backend.engines import CHATGPT_APP, GEMINI_APP, _ThreadSessions
+from products.aeo.backend.facade.contracts import EngineNotFoundError, EngineSettingUpdate
+from products.aeo.backend.models import AEOCitationCheck
+from products.aeo.backend.runner import revoke_closed_engines, run_citation_checks
+from products.aeo.backend.seeding import PromptCandidate, upsert_prompts
+from products.aeo.backend.test.factories import create_own_brand
 
 PATH = "/v3/ai_optimization/chat_gpt/llm_scraper/live/advanced"
 URL = f"{DATAFORSEO_API_URL}{PATH}"
@@ -161,3 +170,166 @@ def test_a_project_past_its_daily_dataforseo_budget_makes_no_call() -> None:
         assert len(dataforseo.calls) == 2
     assert first.error is None and other.error is None
     assert second == LiveResult(error="team_budget_exhausted: the project's daily DataForSEO budget is spent")
+
+
+def test_a_dataforseo_check_without_a_project_makes_no_call() -> None:
+    with responses.RequestsMock() as dataforseo:
+        check = build_engine(CHATGPT_APP).run("q?", trace_id="trace-1", custom_properties={})
+
+        assert len(dataforseo.calls) == 0
+    assert check.error is not None and check.error.startswith("no_team")
+
+
+# A prompt with the characters DataForSEO would otherwise decode, `%` and `+`.
+PRIVACY_PROMPT = "Is 100% uptime + backups worth it for a design studio?"
+ENCODED_PRIVACY_PROMPT = "Is 100%25 uptime %2B backups worth it for a design studio?"
+KEYWORD_TASK = {"keyword": ENCODED_PRIVACY_PROMPT, "location_code": 2840, "language_code": "en"}
+
+
+@parameterized.expand(
+    [
+        (
+            CHATGPT_APP,
+            "/v3/ai_optimization/chat_gpt/llm_scraper/live/advanced",
+            {**KEYWORD_TASK, "force_web_search": True},
+        ),
+        (GEMINI_APP, "/v3/ai_optimization/gemini/llm_scraper/live/advanced", KEYWORD_TASK),
+    ]
+)
+def test_a_dataforseo_engine_sends_only_the_prompt_and_the_market(engine: str, path: str, task: dict[str, Any]) -> None:
+    with responses.RequestsMock() as dataforseo:
+        dataforseo.add(responses.POST, f"{DATAFORSEO_API_URL}{path}", json=envelope(result=[RESULT]))
+
+        build_engine(engine).run(
+            PRIVACY_PROMPT,
+            trace_id="trace-1",
+            custom_properties={"team_id": "4242", "aeo_prompt_id": "prompt-1", "aeo_run_id": "run-1"},
+        )
+
+        sent = dataforseo.calls[0].request
+    assert json.loads(sent.body) == [task]
+    assert not [header for header in sent.headers if header.lower().startswith("x-")]
+
+
+@parameterized.expand(
+    [
+        (
+            "dataforseo_error_keeps_its_cost",
+            CHATGPT_APP,
+            "q?",
+            envelope(40203, "The cost limit has been exceeded.", cost=0),
+            "dataforseo_40203: The cost limit has been exceeded.",
+            1,
+            0.0,
+        ),
+        (
+            "result_without_an_answer_keeps_its_cost",
+            CHATGPT_APP,
+            "q?",
+            envelope(result=[{"markdown": "", "sources": None}]),
+            "no_answer",
+            1,
+            0.004,
+        ),
+        ("prompt_longer_than_the_engine_takes", CHATGPT_APP, "q" * 2001, None, "prompt_too_long", 0, None),
+    ]
+)
+def test_a_dataforseo_check_that_did_not_answer_is_a_failed_check(
+    _name: str, engine: str, prompt: str, body: dict[str, Any] | None, error: str, calls: int, cost: float | None
+) -> None:
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as dataforseo:
+        dataforseo.add(responses.POST, f"{DATAFORSEO_API_URL}{ENDPOINTS[engine].path}", json=body or {})
+
+        check = build_engine(engine).run(prompt, trace_id="trace-1", custom_properties={"team_id": str(uuid.uuid4())})
+
+        assert len(dataforseo.calls) == calls
+    assert check.error is not None and check.error.startswith(error)
+    assert check.cost_usd == cost
+
+
+@pytest.fixture
+def team(db: None) -> Team:
+    team = Team.objects.create(organization=Organization.objects.create(name="aeo dataforseo org"), name="aeo team")
+    create_own_brand(team, "example.com")
+    upsert_prompts(team, [PromptCandidate(text="best cloud storage?", source="manual")])
+    return team
+
+
+def _in_flag(on: bool):
+    return patch("products.aeo.backend.engine_settings.feature_enabled_or_false", return_value=on)
+
+
+@pytest.mark.parametrize(
+    "flag_on, engine_on, calls",
+    [
+        pytest.param(False, True, 0, id="flag_off_with_the_engine_turned_on_before"),
+        pytest.param(True, None, 0, id="flag_on_with_the_engine_left_at_its_default"),
+        pytest.param(True, False, 0, id="flag_on_with_the_engine_turned_off"),
+        pytest.param(True, True, 1, id="flag_on_with_the_engine_turned_on"),
+    ],
+)
+def test_a_run_calls_dataforseo_only_for_an_engine_turned_on_inside_the_flag(
+    team: Team, flag_on: bool, engine_on: bool | None, calls: int
+) -> None:
+    if engine_on is not None:
+        with _in_flag(True):
+            update_engine_setting(team.id, CHATGPT_APP, EngineSettingUpdate(enabled=engine_on))
+    with (
+        patch("products.aeo.backend.engines.resolve_ai_gateway_config", return_value=None),
+        _in_flag(flag_on),
+        responses.RequestsMock(assert_all_requests_are_fired=False) as dataforseo,
+    ):
+        dataforseo.add(
+            responses.POST, f"{DATAFORSEO_API_URL}{ENDPOINTS[CHATGPT_APP].path}", json=envelope(result=[RESULT])
+        )
+
+        run_citation_checks(team)
+
+        sent = [json.loads(call.request.body) for call in dataforseo.calls]
+    assert len(sent) == calls
+    assert list(AEOCitationCheck.objects.for_team(team.id).values_list("engine", flat=True)) == [CHATGPT_APP] * calls
+    identifiers = {str(team.id), str(team.uuid), str(team.organization_id), "example.com"}
+    assert not [value for task in sent for value in task[0].values() if str(value) in identifiers]
+
+
+def test_outside_the_flag_a_dataforseo_engine_is_not_listed_and_cannot_be_turned_on(team: Team) -> None:
+    with _in_flag(False):
+        listed = {setting.engine for setting in list_engine_settings(team.id)}
+        with pytest.raises(EngineNotFoundError):
+            update_engine_setting(team.id, CHATGPT_APP, EngineSettingUpdate(enabled=True))
+    with _in_flag(True):
+        inside = {setting.engine: setting.enabled for setting in list_engine_settings(team.id)}
+
+    alpha_engines = set(ENDPOINTS)
+    assert not listed & alpha_engines
+    assert {engine: inside[engine] for engine in alpha_engines} == dict.fromkeys(alpha_engines, False)
+
+
+@pytest.mark.parametrize(
+    "flag_on, engine_on, calls",
+    [
+        pytest.param(True, True, 1, id="still_allowed"),
+        pytest.param(False, True, 0, id="flag_pulled_during_the_run"),
+        pytest.param(True, False, 0, id="engine_turned_off_during_the_run"),
+    ],
+)
+def test_a_run_stops_calling_an_engine_its_gate_closed_on(
+    team: Team, flag_on: bool, engine_on: bool, calls: int
+) -> None:
+    with _in_flag(True):
+        update_engine_setting(team.id, CHATGPT_APP, EngineSettingUpdate(enabled=True))
+    engine = build_engine(CHATGPT_APP)
+    with _in_flag(True):
+        update_engine_setting(team.id, CHATGPT_APP, EngineSettingUpdate(enabled=engine_on))
+
+    with _in_flag(flag_on):
+        revoke_closed_engines(team, [engine])
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as dataforseo:
+        dataforseo.add(
+            responses.POST, f"{DATAFORSEO_API_URL}{ENDPOINTS[CHATGPT_APP].path}", json=envelope(result=[RESULT])
+        )
+
+        check = engine.run("q?", trace_id="trace-1", custom_properties={"team_id": str(team.id)})
+
+        assert len(dataforseo.calls) == calls
+    assert (check.error is None) is bool(calls)
