@@ -379,6 +379,12 @@ def _send_shortening_markdown(
         return send(shortened)
 
 
+def _scout_post_context_block(kind: str, scout_name: str, *details: str) -> dict:
+    """The first line of a scout post: what kind of post it is, in bold, then the scout that sent it."""
+    parts = [f"*{kind}*", f"Scout · {escape_slack_mrkdwn(scout_name)}", *(escape_slack_mrkdwn(d) for d in details)]
+    return {"type": "context", "elements": [{"type": "mrkdwn", "text": " · ".join(parts)}]}
+
+
 def _report_header(report: SignalReport) -> str:
     title = " ".join((report.title or "").split()) or "New scout report"
     return title if len(title) <= 150 else title[:147].rstrip() + "..."
@@ -408,10 +414,7 @@ def build_scout_report_slack_message(
     scout_name = _scout_name(run)
     header = _report_header(report)
     blocks: list[dict] = [
-        {
-            "type": "context",
-            "elements": [{"type": "mrkdwn", "text": f"*Scout · {escape_slack_mrkdwn(scout_name)}*"}],
-        },
+        _scout_post_context_block("New report", scout_name),
         {"type": "header", "text": {"type": "plain_text", "text": header}},
     ]
 
@@ -540,10 +543,7 @@ def build_scout_report_thread_slack_messages(
     scout_name = _scout_name(run)
     header = _report_header(report)
     lead_blocks: list[dict] = [
-        {
-            "type": "context",
-            "elements": [{"type": "mrkdwn", "text": f"*Scout · {escape_slack_mrkdwn(scout_name)}*"}],
-        },
+        _scout_post_context_block("New report", scout_name),
         {"type": "header", "text": {"type": "plain_text", "text": header}},
     ]
 
@@ -571,15 +571,7 @@ def build_scout_report_note_slack_message(
     scout_name = _scout_name(run)
     header = _report_header(report)
     blocks: list[dict] = [
-        {
-            "type": "context",
-            "elements": [
-                {
-                    "type": "mrkdwn",
-                    "text": f"*Scout · {escape_slack_mrkdwn(scout_name)}* posted an update on an existing report",
-                }
-            ],
-        },
+        _scout_post_context_block("Update to a report", scout_name),
         {"type": "header", "text": {"type": "plain_text", "text": header}},
     ]
 
@@ -979,10 +971,7 @@ def build_scout_message_slack_message(message: SignalScoutMessage) -> tuple[list
     scout_name = _scout_name(message.run)
     title = " ".join(message.title.split())[:150] or "Scout message"
     blocks: list[dict] = [
-        {
-            "type": "context",
-            "elements": [{"type": "mrkdwn", "text": f"*Scout · {escape_slack_mrkdwn(scout_name)}*"}],
-        },
+        _scout_post_context_block("Message", scout_name, message.route_key),
         {"type": "header", "text": {"type": "plain_text", "text": title}},
     ]
     rendered_body = prepare_slack_markdown(bare_misleading_link_labels(message.body.strip()))
