@@ -3,7 +3,7 @@ from parameterized import parameterized
 from products.warehouse_sources.sources.meteostat._config import MeteostatSourceConfig
 from products.warehouse_sources.sources.meteostat.settings import MAX_STATIONS, POINT_ENDPOINTS
 from products.warehouse_sources.sources.meteostat.source import MeteostatSource
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, scripted_network
+from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, error_message_matches, scripted_network
 
 
 class TestMeteostatSource:
@@ -69,3 +69,11 @@ class TestMeteostatSource:
         assert network.requests_log[0].path == "/stations/meta"
         assert network.requests_log[0].param("id") == "10637"
         assert network.requests_log[0].headers["x-rapidapi-key"] == "key-123"
+
+    def test_exhausted_rate_limit_is_retryable_not_disabling(self):
+        observed_error = (
+            "429 Client Error: Too Many Requests for url: "
+            "https://meteostat.p.rapidapi.com/stations/normals?station=71368"
+        )
+        assert error_message_matches(observed_error, self.source.get_retryable_errors())
+        assert not error_message_matches(observed_error, self.source.get_non_retryable_errors())
