@@ -26,7 +26,13 @@ from products.alerts_platform.backend.facade.contracts import (
     SourceCorrespondence,
     SourceKind,
 )
-from products.alerts_platform.backend.facade.enums import HoldRelease, HoldReleasedBy, PlatformAlertOwner
+from products.alerts_platform.backend.facade.enums import (
+    HoldRelease,
+    HoldReleasedBy,
+    OnMissingData,
+    PlatformAlertOwner,
+    PlatformAlertState,
+)
 from products.alerts_platform.backend.logic.platform_alert_events import PlatformAlertEventRow, insert_events
 from products.alerts_platform.backend.logic.platform_reads import instance_view
 from products.alerts_platform.backend.models import (
@@ -156,9 +162,11 @@ def start_firing(
     delivered_via: DeliveryPath | None = None,
     sent_natively: bool = False,
     grouping_key: str = "",
+    state: PlatformAlertState = PlatformAlertState.FIRING,
     notified_at: datetime | None = None,
 ) -> None:
-    """Put a configuration's instance inside a firing, as live delivery can leave one.
+    """Put a configuration's instance inside a firing, as live delivery can leave one. A `no_data`
+    state is a firing group that lost its data, whose incident is still open.
 
     With `notified_at`, the firing was already announced then. Without it, the firing is still owed an
     announcement.
@@ -171,7 +179,7 @@ def start_firing(
         team_id=team_id,
         configuration_id=configuration_id,
         grouping_key=grouping_key,
-        defaults={"state": "firing", "firing_started_at": at, "last_notified_at": notified_at},
+        defaults={"state": state.value, "firing_started_at": at, "last_notified_at": notified_at},
     )
     if delivered_via is not None:
         PlatformAlertDeliveryPath.objects.for_team(team_id).create(
@@ -230,6 +238,12 @@ def set_evaluation_window(configuration_id: UUID, *, periods: int, datapoints: i
     PlatformAlertConfiguration.objects.filter(id=configuration_id).update(
         evaluation_periods=periods, datapoints_to_alarm=datapoints
     )
+
+
+def set_on_missing_data(configuration_id: UUID, on_missing_data: OnMissingData) -> None:
+    """Set what a missing group means, without the source's validation. The caller holds the team scope."""
+    # nosemgrep: idor-lookup-without-team — fail-closed model; the caller holds the team scope
+    PlatformAlertConfiguration.objects.filter(id=configuration_id).update(on_missing_data=on_missing_data.value)
 
 
 def set_source_config(configuration_id: UUID, source_config: dict[str, Any]) -> None:
