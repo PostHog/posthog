@@ -138,7 +138,7 @@ def test_login_the_driver_cannot_send_correctly_is_refused_before_the_connect(us
 
 def test_packet_size_from_the_server_cannot_exceed_the_protocol_limit():
     # The server names the size, and the writer allocates a buffer of that size at once.
-    writer = _BoundedWriter(None, 4096, None)  # type: ignore[arg-type]
+    writer = _BoundedWriter(None, 4096, None)
     writer.bufsize = 32767
     with pytest.raises(pytds.InterfaceError):
         writer.bufsize = 2_000_000_000

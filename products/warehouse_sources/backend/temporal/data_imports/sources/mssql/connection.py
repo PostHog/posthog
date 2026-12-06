@@ -124,7 +124,7 @@ class _BoundedWriter(_TdsWriter):
     def bufsize(self, bufsize: int) -> None:
         if bufsize > _MAX_PACKET_SIZE:
             raise pytds.InterfaceError(f"The server asked for a packet size of {bufsize} bytes")
-        _TdsWriter.bufsize.fset(self, bufsize)  # type: ignore[attr-defined]
+        _TdsWriter.bufsize.fset(self, bufsize)
 
 
 _deadline_sockets: weakref.WeakKeyDictionary[pytds.Connection, _DeadlineSocket] = weakref.WeakKeyDictionary()
@@ -273,7 +273,7 @@ def open_connection(
         if route is not None:
             raise MSSQLRedirectError(route["server"], route["port"])
         transport.restart(work_timeout_seconds)
-        connection = NonMarsConnection(pooling=False, key=(), tds_socket=tds_socket)  # type: ignore[arg-type]
+        connection = NonMarsConnection(pooling=False, key=(), tds_socket=tds_socket)
         _deadline_sockets[connection] = transport
         return connection
     except BaseException:
