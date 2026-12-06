@@ -148,6 +148,11 @@ export interface CodeSnippetProps {
      * the copy fails, so it is safe to treat as a successful copy.
      */
     onCopy?: () => void
+    /**
+     * Copied instead of the displayed text. Lets a snippet show a masked secret while the copy
+     * button still copies the full value.
+     */
+    copyValue?: string
 }
 
 export const CodeSnippet = React.memo(function CodeSnippet({
@@ -160,6 +165,7 @@ export const CodeSnippet = React.memo(function CodeSnippet({
     thing = 'snippet',
     maxLinesWithoutExpansion,
     onCopy,
+    copyValue,
 }: CodeSnippetProps): JSX.Element | null {
     const [expanded, setExpanded] = useState(false)
     const quillSurface = useQuillSurface()
@@ -175,13 +181,14 @@ export const CodeSnippet = React.memo(function CodeSnippet({
     }
 
     const copyText = (e: React.MouseEvent): void => {
-        if (text) {
+        const valueToCopy = copyValue ?? text
+        if (valueToCopy) {
             e.stopPropagation()
             // Only report a copy the user actually got: copyToClipboard resolves
             // false when the clipboard is unavailable (no navigator.clipboard over
             // plain HTTP) or the write is denied, and callers treat onCopy as
             // evidence of a successful copy.
-            void copyToClipboard(text, thing).then((copied) => {
+            void copyToClipboard(valueToCopy, thing).then((copied) => {
                 if (copied) {
                     onCopy?.()
                 }

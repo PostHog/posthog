@@ -37,6 +37,21 @@ describe('CodeSnippet', () => {
         expect(onCopy).toHaveBeenCalledTimes(expectedCalls)
     })
 
+    it('copies copyValue instead of the displayed text when given', async () => {
+        jest.mocked(copyToClipboard).mockResolvedValue(true)
+        const { container } = render(
+            <CodeSnippet copyValue="full-secret-value" thing="secret">
+                ••••••••alue
+            </CodeSnippet>
+        )
+
+        fireEvent.click(container.querySelector('[data-attr="copy-code-button"]')!)
+        await act(async () => {})
+
+        expect(copyToClipboard).toHaveBeenCalledWith('full-secret-value', 'secret')
+        expect(container.textContent).not.toContain('full-secret-value')
+    })
+
     it('keeps the plain code when the highlighter fails to load', async () => {
         const { container } = render(<CodeSnippet language={Language.JavaScript}>const a = 1</CodeSnippet>)
 

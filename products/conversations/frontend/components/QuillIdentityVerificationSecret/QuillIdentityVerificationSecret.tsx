@@ -1,9 +1,10 @@
-import { IconRefresh } from '@posthog/icons'
+import { IconEye, IconHide, IconRefresh } from '@posthog/icons'
 import { Button, Card, CardContent, Item, ItemActions, ItemContent, ItemDescription, Skeleton } from '@posthog/quill'
 
 import { CodeSnippet } from 'lib/components/CodeSnippet'
 import { TZLabel } from 'lib/components/TZLabel'
 
+import { useRevealableSecret } from '../../useRevealableSecret'
 import { QuillSettingsSubsection } from '../QuillSettingsSubsection/QuillSettingsSubsection'
 
 export function QuillIdentityVerificationSecret({
@@ -27,6 +28,8 @@ export function QuillIdentityVerificationSecret({
     onRotate: () => void
     onExpirePrevious: () => void
 }): JSX.Element {
+    const { displayedSecret, copyValue, revealed, toggleRevealed, toggleLabel } = useRevealableSecret(secret)
+
     return (
         <QuillSettingsSubsection
             title="Identity verification secret"
@@ -54,26 +57,40 @@ export function QuillIdentityVerificationSecret({
                         <>
                             <CodeSnippet
                                 actions={
-                                    <Button
-                                        size="icon"
-                                        data-attr="conversations-rotate-signing-secret"
-                                        onClick={onRotate}
-                                        loading={loading}
-                                        disabledReason={
-                                            !canManageSecret
-                                                ? 'You do not have permission to rotate this secret'
-                                                : undefined
-                                        }
-                                        aria-label={secret ? 'Rotate secret' : 'Generate secret'}
-                                        tooltip={secret ? 'Rotate secret' : 'Generate secret'}
-                                    >
-                                        <IconRefresh />
-                                    </Button>
+                                    <>
+                                        {secret ? (
+                                            <Button
+                                                size="icon"
+                                                data-attr="conversations-toggle-signing-secret-visibility"
+                                                onClick={toggleRevealed}
+                                                aria-label={toggleLabel}
+                                                tooltip={toggleLabel}
+                                            >
+                                                {revealed ? <IconHide /> : <IconEye />}
+                                            </Button>
+                                        ) : null}
+                                        <Button
+                                            size="icon"
+                                            data-attr="conversations-rotate-signing-secret"
+                                            onClick={onRotate}
+                                            loading={loading}
+                                            disabledReason={
+                                                !canManageSecret
+                                                    ? 'You do not have permission to rotate this secret'
+                                                    : undefined
+                                            }
+                                            aria-label={secret ? 'Rotate secret' : 'Generate secret'}
+                                            tooltip={secret ? 'Rotate secret' : 'Generate secret'}
+                                        >
+                                            <IconRefresh />
+                                        </Button>
+                                    </>
                                 }
                                 className={secret ? '' : 'text-muted-foreground'}
                                 thing="Identity verification secret"
+                                copyValue={copyValue}
                             >
-                                {secret ||
+                                {displayedSecret ||
                                     'No secret yet. Generate one with the button on the right to enable identity verification.'}
                             </CodeSnippet>
 

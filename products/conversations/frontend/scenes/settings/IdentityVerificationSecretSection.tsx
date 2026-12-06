@@ -1,6 +1,6 @@
 import { useActions, useValues } from 'kea'
 
-import { IconRefresh } from '@posthog/icons'
+import { IconEye, IconHide, IconRefresh } from '@posthog/icons'
 import { LemonBanner, LemonCard, LemonSkeleton } from '@posthog/lemon-ui'
 
 import { CodeSnippet } from 'lib/components/CodeSnippet'
@@ -13,6 +13,7 @@ import { teamLogic } from 'scenes/teamLogic'
 import { SceneSection } from '~/layout/scenes/components/SceneSection'
 
 import { QuillIdentityVerificationSecret } from '../../components/QuillIdentityVerificationSecret/QuillIdentityVerificationSecret'
+import { useRevealableSecret } from '../../useRevealableSecret'
 import { signingSecretLogic } from './signingSecretLogic'
 
 export function IdentityVerificationSecretSection(): JSX.Element {
@@ -20,8 +21,8 @@ export function IdentityVerificationSecretSection(): JSX.Element {
     const { rotateSigningSecret, loadSigningSecret, expirePreviousSecret } = useActions(signingSecretLogic)
     const { isTeamTokenResetAvailable } = useValues(teamLogic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
-
     const secret = signingSecret?.secret ?? null
+    const { displayedSecret, copyValue, revealed, toggleRevealed, toggleLabel } = useRevealableSecret(secret)
     // Null once the window lapses: the API only reports an active grace window.
     const previousSecretValidUntil = signingSecret?.previous_secret_valid_until ?? null
 
@@ -90,24 +91,36 @@ export function IdentityVerificationSecretSection(): JSX.Element {
                     <>
                         <CodeSnippet
                             actions={
-                                <LemonButton
-                                    icon={<IconRefresh />}
-                                    size="xsmall"
-                                    data-attr="conversations-rotate-signing-secret"
-                                    onClick={openRotateDialog}
-                                    loading={signingSecretLoading}
-                                    disabledReason={
-                                        !isTeamTokenResetAvailable
-                                            ? 'You do not have permission to rotate this secret'
-                                            : undefined
-                                    }
-                                    tooltip={secret ? 'Rotate secret' : 'Generate secret'}
-                                />
+                                <>
+                                    {secret ? (
+                                        <LemonButton
+                                            icon={revealed ? <IconHide /> : <IconEye />}
+                                            size="xsmall"
+                                            data-attr="conversations-toggle-signing-secret-visibility"
+                                            onClick={toggleRevealed}
+                                            tooltip={toggleLabel}
+                                        />
+                                    ) : null}
+                                    <LemonButton
+                                        icon={<IconRefresh />}
+                                        size="xsmall"
+                                        data-attr="conversations-rotate-signing-secret"
+                                        onClick={openRotateDialog}
+                                        loading={signingSecretLoading}
+                                        disabledReason={
+                                            !isTeamTokenResetAvailable
+                                                ? 'You do not have permission to rotate this secret'
+                                                : undefined
+                                        }
+                                        tooltip={secret ? 'Rotate secret' : 'Generate secret'}
+                                    />
+                                </>
                             }
                             className={secret ? '' : 'text-muted'}
                             thing="Identity verification secret"
+                            copyValue={copyValue}
                         >
-                            {secret ||
+                            {displayedSecret ||
                                 'No secret yet. Generate one with the button on the right to enable identity verification.'}
                         </CodeSnippet>
 
