@@ -283,3 +283,15 @@ In production it is driven by `SignalsScoutCoordinatorWorkflow` (periodic tick e
 ### Narrowed scout API writes
 
 `tool_policy.py` checks held tools at the API boundary, including soft-delete payloads on shared PATCH endpoints. Harness and scout run writes must target the token-bound task’s current run; report artefacts are not a harness bypass. `test_scout_tool_policy.py` covers these boundaries and nested skill file paths.
+
+### Adding a scout experiment
+
+`../scout_experiments.py` holds the registry (`SCOUT_EXPERIMENTS`) and the resolver for experiments on harness changes.
+The Experiments product owns each experiment: its flag, rollout, metrics and stop decision. A person creates them there. Code never creates them.
+
+- Use one multivariate flag per experiment, with a `control` variant. The resolver evaluates it on the project group, so each project stays in one arm.
+- Add one `ScoutExperiment` entry with the flag key, the variant names, the unit, what it varies, and `scouts` when only named scouts take part. An entry with no `control`, one variant, or a flag key that another entry uses fails at import.
+- `resolve_scout_experiments(team, skill_name=...)` returns one frozen `ScoutExperimentResolution` for a run. It never raises. A flag it cannot read, a project outside the rollout, and an undeclared variant all resolve to `control` with `exposed=False`, and no exposure goes out for them.
+- The resolver sends no `$feature_flag_called` and no `$experiment_exposure`. The caller sends the exposure only when a run really starts, because the Experiments product counts an exposed unit with no metric events as 0.
+- Only the project unit exists. A run-level experiment needs a run-id mode first.
+- The withheld scout release experiments (`withheld_release_exposure.py`) assign by hash bucket and stay outside this registry.
