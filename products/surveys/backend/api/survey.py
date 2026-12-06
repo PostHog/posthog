@@ -13,7 +13,6 @@ from django.core.cache import cache
 from django.db import models, router, transaction
 from django.db.models import QuerySet
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
-from django.http.request import split_domain_port
 from django.shortcuts import render
 from django.utils.text import slugify
 from django.views.decorators.csrf import csrf_exempt
@@ -138,6 +137,7 @@ from products.surveys.backend.responses import (
 )
 from products.surveys.backend.site_snapshot import SnapshotDevice, get_site_snapshot
 from products.surveys.backend.summarization import fetch_responses, format_as_markdown, summarize_responses
+from products.surveys.backend.survey_domain import POSTHOG_SURVEY_DOMAIN, is_posthog_survey_domain, request_domain
 from products.surveys.backend.translation import generate_survey_translation
 from products.surveys.backend.util import get_archived_response_uuids
 
@@ -4101,9 +4101,16 @@ def _public_survey_csp(request: HttpRequest) -> str:
     else:
         script_sources.extend(["https://*.posthog.com", "https://*.i.posthog.com"])
 
+    sandbox = "sandbox allow-scripts allow-forms allow-popups"
+    # The survey domain serves no app route, so a same-origin page there reaches no session.
+    # posthog-js needs that origin for localStorage, where it keeps a respondent's progress across reloads.
+    # Every other host that serves this page also serves the app or a customer's site, so it keeps an opaque origin.
+    if is_posthog_survey_domain(request_domain(request)):
+        sandbox += " allow-same-origin"
+
     return "; ".join(
         [
-            "sandbox allow-scripts allow-forms allow-popups",
+            sandbox,
             f"script-src {' '.join(script_sources)}",
             "script-src-attr 'none'",
             "object-src 'none'",
@@ -4113,7 +4120,6 @@ def _public_survey_csp(request: HttpRequest) -> str:
 
 
 def _isolate_public_survey_response(request: HttpRequest, response: HttpResponse) -> HttpResponse:
-    # This must omit allow-same-origin because hosted survey content shares a host with authenticated app sessions.
     response["Content-Security-Policy"] = _public_survey_csp(request)
     response["Referrer-Policy"] = "no-referrer"
     return response
@@ -4146,15 +4152,8 @@ def _survey_not_available_response(request: HttpRequest) -> HttpResponse:
     )
 
 
-_POSTHOG_SURVEY_DOMAIN = "posthogsurveys.com"
 # US serves the bare domain, so a survey US doesn't have can only be in EU.
-_SURVEY_DOMAIN_FOR_MISSING_SURVEY = {_POSTHOG_SURVEY_DOMAIN: f"eu.{_POSTHOG_SURVEY_DOMAIN}"}
-
-
-def _request_domain(request: HttpRequest) -> str:
-    # get_host() prefers X-Forwarded-Host, which a client can set. The managed proxy keeps the visitor's Host header.
-    domain, _ = split_domain_port(request.META.get("HTTP_HOST", ""))
-    return domain
+_SURVEY_DOMAIN_FOR_MISSING_SURVEY = {POSTHOG_SURVEY_DOMAIN: f"eu.{POSTHOG_SURVEY_DOMAIN}"}
 
 
 def _redirect_to_survey_domain(request: HttpRequest, domain: str, survey_id: str) -> HttpResponse:
@@ -4162,14 +4161,10 @@ def _redirect_to_survey_domain(request: HttpRequest, domain: str, survey_id: str
     return HttpResponseRedirect(f"https://{domain}/{survey_id}" + (f"?{query}" if query else ""))
 
 
-def _is_posthog_survey_domain(domain: str) -> bool:
-    return domain == _POSTHOG_SURVEY_DOMAIN or domain.endswith(f".{_POSTHOG_SURVEY_DOMAIN}")
-
-
 def _is_another_organizations_proxy_domain(request: HttpRequest, survey: Survey) -> bool:
-    domain = _request_domain(request)
+    domain = request_domain(request)
     # Every organization's surveys live on PostHog's survey domain. A row registered before it was reserved can't own it.
-    if _is_posthog_survey_domain(domain):
+    if is_posthog_survey_domain(domain):
         return False
     return (
         ProxyRecord.objects.filter(domain__iexact=domain).exclude(organization_id=survey.team.organization_id).exists()
@@ -4202,7 +4197,7 @@ def public_survey_page(request: HttpRequest, survey_id: str) -> HttpResponse:
         survey = Survey.objects.select_related("team").get(id=survey_id)
         is_another_organizations_proxy_domain = _is_another_organizations_proxy_domain(request, survey)
     except Survey.DoesNotExist:
-        if survey_domain := _SURVEY_DOMAIN_FOR_MISSING_SURVEY.get(_request_domain(request)):
+        if survey_domain := _SURVEY_DOMAIN_FOR_MISSING_SURVEY.get(request_domain(request)):
             return _redirect_to_survey_domain(request, survey_domain, survey_id)
         logger.info("survey_page_not_found", survey_id=survey_id)
         return _survey_not_available_response(request)
