@@ -710,9 +710,10 @@ export class TransactionalSends {
         if (send) {
             const { attachments: _references, ...queuedSend } = send
             invocation.state.send = queuedSend
-        }
-        if (senderKind) {
-            invocation.state.senderKind = senderKind
+            // Only a code send routes by this. A template run routes by its step's type, which can change before it runs.
+            if (senderKind) {
+                invocation.state.senderKind = senderKind
+            }
         }
         // The run skips the trigger pipeline that counts runs for event-triggered workflows, so the email
         // worker counts it instead.

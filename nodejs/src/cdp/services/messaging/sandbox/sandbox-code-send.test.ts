@@ -878,6 +878,22 @@ describe('a transactional email sent from code on the sandbox sender', () => {
             expect(deliveryStatuses(res.body.invocation_id)).toEqual([{ status: 'sent', reason: 'untracked' }])
         })
 
+        it('does not send from the sandbox address once the step moved to the own sender before delivery', async () => {
+            const res = await sendTemplate(member)
+            expect(res.status).toEqual(202)
+            await world.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                `UPDATE posthog_hogflow SET actions = jsonb_set(actions, '{1}', $2::jsonb) WHERE id = $1`,
+                [hogFlow.id, JSON.stringify({ ...hogFlow.actions[1], ...codeSendEmail })],
+                'test:move-template-step-to-own-sender'
+            )
+
+            const results = await deliver()
+
+            expect(world.ses.delivered).toEqual([])
+            expect(metricNames(results).filter((name) => name.startsWith('email_sandbox'))).toEqual([])
+        })
+
         it('refuses a recipient outside the organization and records why', async () => {
             const recipient = `other-${new UUIDT().toString()}@example.com`
 
