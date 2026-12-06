@@ -16,10 +16,10 @@ from posthog.egress.dataforseo.transport import DATAFORSEO_API_URL, DataForSEOEg
 from posthog.models.organization import Organization
 from posthog.models.team import Team
 
-from products.aeo.backend.dataforseo import ENDPOINTS, LiveResult, build_engine, post_live
+from products.aeo.backend.dataforseo import ENDPOINTS, LiveResult, answer_markdown, build_engine, post_live
 from products.aeo.backend.engine_settings import list_engine_settings, update_engine_setting
-from products.aeo.backend.engines import CHATGPT_APP, GEMINI_APP, _ThreadSessions
-from products.aeo.backend.facade.contracts import EngineNotFoundError, EngineSettingUpdate
+from products.aeo.backend.engines import CHATGPT_APP, GEMINI_APP, MAX_ANSWER_TEXT_LENGTH, _ThreadSessions
+from products.aeo.backend.facade.contracts import CheckFrequency, EngineNotFoundError, EngineSettingUpdate
 from products.aeo.backend.models import AEOCitationCheck
 from products.aeo.backend.runner import revoke_closed_engines, run_citation_checks
 from products.aeo.backend.seeding import PromptCandidate, upsert_prompts
@@ -81,13 +81,13 @@ def dataforseo_account() -> Iterator[None]:
         (
             "task_error_keeps_its_cost",
             [{"json": envelope(40210, "Insufficient funds.", cost=0)}],
-            LiveResult(cost_usd=0.0, error="dataforseo_40210: Insufficient funds."),
+            LiveResult(cost_usd=0.0, error="dataforseo_40210"),
             1,
         ),
         (
             "envelope_error",
             [{"json": envelope(top_status_code=40100, cost=0)}],
-            LiveResult(cost_usd=0.0, error="dataforseo_40100: Authentication failed."),
+            LiveResult(cost_usd=0.0, error="dataforseo_40100"),
             1,
         ),
         (
@@ -99,7 +99,7 @@ def dataforseo_account() -> Iterator[None]:
         (
             "rate_limit_until_the_attempts_run_out",
             [{"json": envelope(40202, "The rate-limit per minute has been exceeded.", cost=0)}] * 3,
-            LiveResult(cost_usd=0.0, error="dataforseo_40202: The rate-limit per minute has been exceeded."),
+            LiveResult(cost_usd=0.0, error="dataforseo_40202"),
             3,
         ),
         (
@@ -138,7 +138,7 @@ def test_post_live_reads_dataforseo_statuses(
     # Every worker waits out each throttled answer, longer on each attempt, before the next one goes out.
     assert [call.args[0] for call in backoff.pause.call_args_list] == [10 * 2**attempt for attempt in range(calls - 1)]
     if expected is None:
-        assert live.result is None and live.error is not None and live.error.startswith("ReadTimeout")
+        assert live == LiveResult(error="ReadTimeout")
     else:
         assert live == expected
 
@@ -279,7 +279,7 @@ def test_a_dataforseo_engine_sends_only_the_prompt_and_the_market(engine: str, p
             CHATGPT_APP,
             "q?",
             envelope(40203, "The cost limit has been exceeded.", cost=0),
-            "dataforseo_40203: The cost limit has been exceeded.",
+            "dataforseo_40203",
             1,
             0.0,
         ),
@@ -306,6 +306,34 @@ def test_a_dataforseo_check_that_did_not_answer_is_a_failed_check(
         assert len(dataforseo.calls) == calls
     assert check.error is not None and check.error.startswith(error)
     assert check.cost_usd == cost
+
+
+def test_a_dataforseo_engine_revoked_while_it_waits_to_retry_sends_nothing_more() -> None:
+    engine = build_engine(CHATGPT_APP)
+    with (
+        responses.RequestsMock(assert_all_requests_are_fired=False) as dataforseo,
+        patch("products.aeo.backend.dataforseo.DATAFORSEO_BACKOFF") as backoff,
+    ):
+        backoff.pause.side_effect = lambda _seconds: engine.revoke()
+        dataforseo.add(responses.POST, URL, json=envelope(40209, "Too many simultaneous queries.", cost=0))
+
+        check = engine.run("q?", trace_id="trace-1", custom_properties={"team_id": str(uuid.uuid4())})
+
+        assert len(dataforseo.calls) == 1
+    assert check.error == "engine_turned_off: the engine was turned off during the run"
+
+
+def test_a_dataforseo_model_name_is_cleaned_and_fits_the_model_column() -> None:
+    with responses.RequestsMock() as dataforseo:
+        dataforseo.add(responses.POST, URL, json=envelope(result=[{**RESULT, "model": "gpt" + "-x" * 200}]))
+
+        check = build_engine(CHATGPT_APP).run("q?", trace_id="trace-1", custom_properties={"team_id": "4242"})
+
+    assert check.error is None and check.model.startswith("gpt-x") and len(check.model) <= 128
+
+
+def test_an_answer_of_unclosed_image_markers_is_cut_before_its_images_are_removed() -> None:
+    assert len(answer_markdown("![" * 200_000)) <= 2 * MAX_ANSWER_TEXT_LENGTH
 
 
 @pytest.fixture
@@ -366,22 +394,38 @@ def test_outside_the_flag_a_dataforseo_engine_is_not_listed_and_cannot_be_turned
     assert {engine: inside[engine] for engine in alpha_engines} == dict.fromkeys(alpha_engines, False)
 
 
+def test_a_frequency_change_keeps_an_opt_out_saved_after_it_read_the_setting(team: Team) -> None:
+    with _in_flag(True):
+        update_engine_setting(team.id, CHATGPT_APP, EngineSettingUpdate(enabled=True))
+        stale = list_engine_settings(team.id)
+        update_engine_setting(team.id, CHATGPT_APP, EngineSettingUpdate(enabled=False))
+        with patch("products.aeo.backend.engine_settings.list_engine_settings", return_value=stale):
+            update_engine_setting(team.id, CHATGPT_APP, EngineSettingUpdate(frequency=CheckFrequency.WEEKLY))
+
+        saved = {setting.engine: setting for setting in list_engine_settings(team.id)}[CHATGPT_APP]
+
+    assert (saved.enabled, saved.frequency) == (False, CheckFrequency.WEEKLY)
+
+
 @pytest.mark.parametrize(
-    "flag_on, engine_on, calls",
+    "flag_on, engine_on, ai_approved, calls",
     [
-        pytest.param(True, True, 1, id="still_allowed"),
-        pytest.param(False, True, 0, id="flag_pulled_during_the_run"),
-        pytest.param(True, False, 0, id="engine_turned_off_during_the_run"),
+        pytest.param(True, True, True, 1, id="still_allowed"),
+        pytest.param(False, True, True, 0, id="flag_pulled_during_the_run"),
+        pytest.param(True, False, True, 0, id="engine_turned_off_during_the_run"),
+        pytest.param(True, True, False, 0, id="ai_processing_approval_withdrawn_during_the_run"),
     ],
 )
 def test_a_run_stops_calling_an_engine_its_gate_closed_on(
-    team: Team, flag_on: bool, engine_on: bool, calls: int
+    team: Team, flag_on: bool, engine_on: bool, ai_approved: bool, calls: int
 ) -> None:
     with _in_flag(True):
         update_engine_setting(team.id, CHATGPT_APP, EngineSettingUpdate(enabled=True))
     engine = build_engine(CHATGPT_APP)
     with _in_flag(True):
         update_engine_setting(team.id, CHATGPT_APP, EngineSettingUpdate(enabled=engine_on))
+    team.organization.is_ai_data_processing_approved = ai_approved
+    team.organization.save(update_fields=["is_ai_data_processing_approved"])
 
     with _in_flag(flag_on):
         revoke_closed_engines(team, [engine])

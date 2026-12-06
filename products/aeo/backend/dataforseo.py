@@ -36,14 +36,15 @@ from posthog.egress.dataforseo.transport import (
     dataforseo_request,
 )
 from posthog.egress.limiter.policies import Priority
+from posthog.security.llm_prompt_sanitization import sanitize_user_text
 
 from products.aeo.backend.engines import (
     CHATGPT_APP,
     GEMINI_APP,
+    MAX_ANSWER_TEXT_LENGTH,
     CitationCheck,
     ParsedAnswer,
     _dedupe_urls,
-    _request_error,
     _SharedBackoff,
     _ThreadSessions,
 )
@@ -63,11 +64,13 @@ RETRYABLE_HTTP_STATUS_CODES = frozenset({429})
 MAX_ATTEMPTS = 3
 RETRY_BASE_SECONDS = 10
 MAX_PACE_SECONDS = 60.0
-MAX_ERROR_MESSAGE_LENGTH = 200
+# The width of the check row's model column, because the model name is DataForSEO's, not ours.
+MAX_MODEL_LENGTH = 128
 
 DATAFORSEO_BACKOFF = _SharedBackoff()
 
-_MARKDOWN_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+# Bounded so a marker without its closing bracket costs a fixed scan, not a scan to the end of the answer.
+_MARKDOWN_IMAGE = re.compile(r"!\[[^\]\n]{0,1000}\]\([^)\s]{0,4000}\)")
 _BLANK_LINES = re.compile(r"\n{3,}")
 
 
@@ -91,7 +94,8 @@ def answer_markdown(markdown: object) -> str:
     brand or citation and would only crowd out answer text under the storage cap."""
     if not isinstance(markdown, str):
         return ""
-    return _BLANK_LINES.sub("\n\n", _MARKDOWN_IMAGE.sub("", markdown)).strip()
+    # Twice the storage cap, so an answer whose images are dropped still fills the cap.
+    return _BLANK_LINES.sub("\n\n", _MARKDOWN_IMAGE.sub("", markdown[: 2 * MAX_ANSWER_TEXT_LENGTH])).strip()
 
 
 def source_urls(entries: object) -> list[str]:
@@ -113,7 +117,6 @@ class LiveResult:
 @frozen
 class _CallStatus:
     code: int | None
-    message: str
     task: dict[str, Any]
 
 
@@ -126,7 +129,6 @@ def _status(body: dict[str, Any]) -> _CallStatus:
     code = source.get("status_code")
     return _CallStatus(
         code=code if isinstance(code, int) and not isinstance(code, bool) else None,
-        message=str(source.get("status_message") or ""),
         task=task,
     )
 
@@ -195,7 +197,8 @@ def post_live(
             time.sleep(RETRY_BASE_SECONDS * 2**attempt)
             continue
         except requests.RequestException as e:
-            return LiveResult(error=_request_error(e))
+            # The exception class alone, because the exception text can carry the response body.
+            return LiveResult(error=type(e).__name__)
         if response.status_code in RETRYABLE_HTTP_STATUS_CODES and not last:
             _pause_before_retry(attempt)
             continue
@@ -214,9 +217,8 @@ def post_live(
             continue
         cost = _cost(body, status.task)
         if status.code != STATUS_OK:
-            return LiveResult(
-                cost_usd=cost, error=f"dataforseo_{status.code}: {status.message[:MAX_ERROR_MESSAGE_LENGTH]}"
-            )
+            # The code alone: DataForSEO's message can quote the request, which holds the project's prompt.
+            return LiveResult(cost_usd=cost, error=f"dataforseo_{status.code}")
         results = status.task.get("result")
         first = results[0] if isinstance(results, list) and results and isinstance(results[0], dict) else None
         return LiveResult(result=first, cost_usd=cost)
@@ -268,7 +270,7 @@ class DataForSEOEngine:
             )
         if self._revoked.is_set():
             return self._failed("engine_turned_off: the engine was turned off during the run")
-        live = post_live(endpoint.path, task, self._sessions, team_id=team_id)
+        live = post_live(endpoint.path, task, self._sessions, team_id=team_id, turned_off=self._revoked.is_set)
         if live.error is not None:
             logger.warning("aeo_dataforseo_check_failed", engine=self.name, error=live.error)
             return self._failed(live.error, cost_usd=live.cost_usd)
@@ -278,7 +280,7 @@ class DataForSEOEngine:
         model = (live.result or {}).get("model") or (live.result or {}).get("model_name")
         return CitationCheck(
             engine=self.name,
-            model=model if isinstance(model, str) and model else self.model,
+            model=(sanitize_user_text(model, MAX_MODEL_LENGTH) if isinstance(model, str) else "") or self.model,
             mode=self.mode,
             cited_urls=parsed.cited_urls,
             retrieved_urls=parsed.retrieved_urls,
