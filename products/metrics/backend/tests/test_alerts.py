@@ -15,6 +15,7 @@ from django.utils import timezone
 import requests
 from parameterized import parameterized
 from pydantic import ValidationError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from rest_framework import status
 
 from posthog import redis
@@ -637,6 +638,14 @@ class TestMetricsAlertEvaluation(APIBaseTest):
 
         assert (deferred.outcomes, deferred.omitted, self.snuffle.call_count) == ((), 1, 0)
         assert self._kinds(self._evaluate()) == {"a": AlertEventKind.FIRING}
+        assert self._kinds(self._evaluate()) == {"a": AlertEventKind.FIRING}
+
+    def test_a_batch_whose_batch_pool_redis_fails_stays_due_for_a_later_tick(self) -> None:
+        self.snuffle.return_value = _response(200, _vector(({"group": "a"}, "2000")))
+        with patch("products.metrics.backend.alerts.evaluation.take_token", side_effect=RedisTimeoutError()):
+            deferred = self._evaluate_batch()
+
+        assert (deferred.outcomes, deferred.omitted, self.snuffle.call_count) == ((), 1, 0)
         assert self._kinds(self._evaluate()) == {"a": AlertEventKind.FIRING}
 
     @parameterized.expand(
