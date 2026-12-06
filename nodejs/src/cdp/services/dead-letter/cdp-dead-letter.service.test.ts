@@ -1,6 +1,7 @@
 import { Message } from 'node-rdkafka'
 
 import { parseJSON } from '~/common/utils/json-parse'
+import { RecordingIngestionOutputs, createRecordingIngestionOutputs } from '~/tests/helpers/recording-ingestion-outputs'
 
 import { CdpOutputs } from '../../cdp-services'
 import { CDP_EVENTS_DLQ_OUTPUT, CDP_INTAKE_DLQ_OUTPUT } from '../../outputs/outputs'
@@ -11,6 +12,7 @@ describe('CdpDeadLetterService', () => {
     let produce: jest.Mock
     let outputs: CdpOutputs
     let messagesByGlobals: Map<HogFunctionInvocationGlobals, Message>
+    let recording: RecordingIngestionOutputs<typeof CDP_EVENTS_DLQ_OUTPUT | typeof CDP_INTAKE_DLQ_OUTPUT>
 
     const message = (uuid: string, offset = 10): Message =>
         ({
@@ -72,8 +74,9 @@ describe('CdpDeadLetterService', () => {
     })
 
     beforeEach(() => {
-        produce = jest.fn().mockResolvedValue(undefined)
-        outputs = { produce } as unknown as CdpOutputs
+        recording = createRecordingIngestionOutputs([CDP_EVENTS_DLQ_OUTPUT, CDP_INTAKE_DLQ_OUTPUT])
+        produce = jest.spyOn(recording.outputs, 'produce') as unknown as jest.Mock
+        outputs = recording.outputs as unknown as CdpOutputs
         messagesByGlobals = new Map()
         messagesByGlobals.set(defaultGlobals, message('event-1'))
     })
@@ -241,10 +244,8 @@ describe('CdpDeadLetterService', () => {
     const on = (topic: string, from: number, size: number): Message[] =>
         Array.from({ length: size }, (_, index) => ({ ...message(`${topic}-${from + index}`, from + index), topic }))
 
-    const parkedRuns = (output: string): string[] =>
-        produce.mock.calls
-            .filter(([destination]) => destination === output)
-            .map(([, record]) => parseJSON(record.value.toString()).uuid)
+    const parkedRuns = (output: typeof CDP_EVENTS_DLQ_OUTPUT | typeof CDP_INTAKE_DLQ_OUTPUT): string[] =>
+        recording.produced(output).map((record) => record.uuid)
 
     const runIds = (messages: Message[]): string[] => messages.map((source) => parseJSON(source.value!.toString()).uuid)
 
@@ -305,7 +306,7 @@ describe('CdpDeadLetterService', () => {
         await expect(produceIntakeBatch(service, last)).rejects.toThrow(error)
         const parked = runIds(runs.flatMap(({ failing }) => failing))
         expect(parkedRuns(CDP_INTAKE_DLQ_OUTPUT)).toEqual(parked)
-        expect(produce).toHaveBeenCalledTimes(parked.length)
+        expect(parkedRuns(CDP_EVENTS_DLQ_OUTPUT)).toEqual([])
     })
 
     it.each<{ name: string; batches: IntakeBatch[]; ratio?: number }>([
