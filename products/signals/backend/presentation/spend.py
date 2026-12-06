@@ -52,6 +52,12 @@ class SpendOverviewSerializer(serializers.Serializer):
     period_end = serializers.DateTimeField(help_text="Exclusive end of the rolling 30-day run window.")
     scouts = ScoutSpendSerializer(many=True, help_text="Usage for each scout with runs in the period.")
     scout_spend = SpendAmountSerializer(help_text="Total scout run usage in the period.")
+    implementation_spend = SpendAmountSerializer(
+        help_text="Total usage for implementation tasks started in the period, triggered by reviewers or scouts."
+    )
+    report_count = serializers.IntegerField(
+        help_text="Reports now in the inbox that entered it in the period, counted across the project's environments. A report that new signals reopened counts from its latest promotion."
+    )
 
 
 class SourceSpendSerializer(serializers.Serializer):
