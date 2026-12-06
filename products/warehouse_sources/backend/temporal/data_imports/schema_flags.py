@@ -61,7 +61,8 @@ def is_source_flag_enabled(source: ExternalDataSource, flag: str) -> bool:
     )
 
 
-# Stops every run and schema discovery for the source types it is released to.
+# Stops sync runs and schema discovery for the source types it is released to. CDC capture and
+# runs that already passed the lock are not stopped, and an evaluation outage lets runs through.
 WAREHOUSE_SOURCES_PAUSED_FLAG = "warehouse-sources-paused"
 
 
