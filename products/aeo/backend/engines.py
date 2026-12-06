@@ -643,7 +643,7 @@ def _answered_check(engine: CitationEngine, trace_id: str, parsed: ParsedAnswer)
 class EngineSpec:
     """An engine a project can run. `default_enabled` applies until someone changes the project's setting.
 
-    An engine with a `feature_flag` exists only for the projects in that flag: elsewhere it is not listed and
+    `feature_flag` limits an engine to the projects the flag lets in: for any other project it is not listed and
     never runs."""
 
     engine: str
@@ -688,4 +688,8 @@ ENGINE_SPECS_BY_ID: dict[str, EngineSpec] = {spec.engine: spec for spec in ENGIN
 
 def available_engines() -> list[CitationEngine]:
     """The engines a project with default settings runs, among the ones this deployment can run."""
-    return [spec.build() for spec in ENGINE_SPECS if spec.default_enabled and spec.is_configured()]
+    return [
+        spec.build()
+        for spec in ENGINE_SPECS
+        if spec.default_enabled and spec.is_configured() and spec.feature_flag is None
+    ]

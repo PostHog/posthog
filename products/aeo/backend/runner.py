@@ -72,6 +72,10 @@ def run_citation_checks(
     `period_day`), inside the same per-prompt claim: `periods` gives each one's days between checks, 7 when left
     out. All default to the project's engine settings.
     """
+    # Checked here, not only by the scheduler, so a run started by hand obeys the organization too.
+    if not ai_processing_allowed(team):
+        logger.warning("aeo_citation_run_ai_processing_not_allowed", team_id=team.id)
+        return _empty_summary(team, "AI data processing is not approved for this organization"), []
     if engines is None and weekly_engines is None:
         schedule = engine_schedule(team.id)
         engines, weekly_engines, periods = list(schedule.daily), list(schedule.weekly), schedule.periods
@@ -135,15 +139,17 @@ def run_citation_checks(
     superseded = 0
     pending: set[Future[PromptCheckResult]] = set(futures)
     revocable: list[RevocableEngine] = [
-        engine for engine in {*engines, *weekly_engines} if isinstance(engine, RevocableEngine)
+        engine for engine in (*engines, *weekly_engines) if isinstance(engine, RevocableEngine)
     ]
     gate_checked_at = time.monotonic()
     try:
         while pending:
             finished, pending = wait(
-                pending, timeout=GATE_RECHECK_SECONDS if revocable else None, return_when=FIRST_COMPLETED
+                pending,
+                timeout=seconds_until_gate_check(gate_checked_at) if revocable else None,
+                return_when=FIRST_COMPLETED,
             )
-            if revocable and time.monotonic() - gate_checked_at >= GATE_RECHECK_SECONDS:
+            if revocable and seconds_until_gate_check(gate_checked_at) == 0:
                 revoke_closed_engines(team, revocable)
                 gate_checked_at = time.monotonic()
             for future in finished:
@@ -196,6 +202,9 @@ def run_citation_checks(
                     out_of_credits=out_of_credits,
                 )
                 pending = _drop_queued(pool, pending)
+                # A worker still running may be waiting to send. Revoking its engines makes that send not happen.
+                for engine in revocable:
+                    engine.revoke()
     except BaseException:
         # A Celery time limit or a worker shutdown lands here. Drop the queued prompts so they
         # make no more paid calls whose results nobody records.
@@ -238,10 +247,34 @@ def run_citation_checks(
 GATE_RECHECK_SECONDS = 30
 
 
+def seconds_until_gate_check(gate_checked_at: float) -> float:
+    """How long the run may wait for a prompt before it reads the gate again, so no wait runs past the interval."""
+    return max(0.0, GATE_RECHECK_SECONDS - (time.monotonic() - gate_checked_at))
+
+
+def ai_processing_allowed(team: Team) -> bool:
+    """The organization approves AI processing, is active and is not being deleted."""
+    return Team.objects.filter(
+        id=team.id,
+        organization__is_active=True,
+        organization__is_pending_deletion=False,
+        organization__is_ai_data_processing_approved=True,
+    ).exists()
+
+
 def revoke_closed_engines(team: Team, engines: list[RevocableEngine]) -> None:
-    """Revoke the engines the project's flag or settings no longer allow, so a run in progress stops paying for them.
-    An engine that can be revoked makes no call once it is."""
-    allowed = {setting.engine for setting in list_engine_settings(team.id) if setting.enabled and setting.available}
+    """Revoke the engines the project's flag, settings or organization no longer allow, so a run in progress stops
+    paying for them. An engine that can be revoked makes no call once it is. When the gate cannot be read, every
+    engine is revoked: the run keeps draining the checks already paid for, and the next dispatch picks up the rest."""
+    try:
+        allowed = (
+            {setting.engine for setting in list_engine_settings(team.id) if setting.enabled and setting.available}
+            if ai_processing_allowed(team)
+            else set()
+        )
+    except Exception:
+        logger.exception("aeo_citation_engine_gate_unreadable", team_id=team.id)
+        allowed = set()
     for engine in engines:
         if engine.name not in allowed:
             logger.info("aeo_citation_engine_revoked", team_id=team.id, engine=engine.name)
