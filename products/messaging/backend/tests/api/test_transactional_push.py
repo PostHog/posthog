@@ -31,6 +31,7 @@ from posthog.plugins.plugin_server_api import (
     WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE,
     TransactionalPushDeadlineExceeded,
     send_transactional_push,
+    transactional_push_body_mac,
 )
 from posthog.redis import get_client
 from posthog.token_bucket import Budget
@@ -507,11 +508,13 @@ class TestTransactionalPushSend(APIBaseTest):
         }
         token = mock_post.call_args.kwargs["headers"]["Authorization"].removeprefix("Bearer ")
         claims = WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE.verify(token)
-        assert (claims["team_id"], claims["hog_flow_id"], claims["distinct_id_sha256"], claims["body_sha256"]) == (
+        assert (claims["team_id"], claims["hog_flow_id"], claims["distinct_id_sha256"], claims["body_mac"]) == (
             self.team.id,
             str(self.hog_flow_id),
             hashlib.sha256(b"user-1").hexdigest(),
-            hashlib.sha256(mock_post.call_args.kwargs["data"]).hexdigest(),
+            transactional_push_body_mac(
+                WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE.signing_keys()[0], mock_post.call_args.kwargs["data"]
+            ),
         )
         properties = capture.call_args.kwargs["properties"]
         assert (properties["outcome"], properties["authorized_by"]) == ("queued", "messaging")
@@ -654,6 +657,16 @@ class _DrippingCdpService(BaseHTTPRequestHandler):
 
     def log_message(self, *args: Any) -> None:
         pass
+
+
+class TestTransactionalPushBodyMac(SimpleTestCase):
+    def test_matches_the_mac_the_cdp_service_checks(self) -> None:
+        # The same vector is pinned in nodejs/src/cdp/services/hogflows/transactional-push.test.ts.
+        body = b'{"distinct_id": "ada", "variables": {}}'
+
+        assert transactional_push_body_mac("test-push-key", body) == (
+            "1f97f1302ce3e854cde2f9b495dc7d583497ae0c481518cd99c1f9330180b3d3"
+        )
 
 
 class TestTransactionalPushDeadline(SimpleTestCase):

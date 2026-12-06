@@ -1,4 +1,5 @@
 import re
+import hmac
 import json
 import uuid
 import hashlib
@@ -466,6 +467,17 @@ WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE = ScopedServiceJwtPurpose(
 )
 
 
+# Mirrors BODY_MAC_PURPOSE in nodejs/src/cdp/services/hogflows/transactional-push.ts.
+TRANSACTIONAL_PUSH_BODY_MAC_PURPOSE = b"posthog:workflows:send_transactional_push:body"
+
+
+def transactional_push_body_mac(signing_key: str, body: bytes) -> str:
+    """Keyed, because anyone holding a token reads its claims and could guess a short login code in the body from a
+    plain hash. The key is derived from the push signing key, so it signs nothing else and rotates with it."""
+    body_key = hmac.new(signing_key.encode(), TRANSACTIONAL_PUSH_BODY_MAC_PURPOSE, hashlib.sha256).digest()
+    return hmac.new(body_key, body, hashlib.sha256).hexdigest()
+
+
 def _mint_transactional_push_jwt(team_id: int, hog_flow_id: str, distinct_id: str, body: bytes) -> str:
     """A token for one push request to one person. The CDP service accepts each `jti` once, so a retry needs a new
     token."""
@@ -478,7 +490,7 @@ def _mint_transactional_push_jwt(team_id: int, hog_flow_id: str, distinct_id: st
             # A hash, because a long non-ASCII distinct ID makes the token too large for the CDP service's headers.
             "distinct_id_sha256": hashlib.sha256(distinct_id.encode()).hexdigest(),
             # So whoever holds the token can't send another message with it.
-            "body_sha256": hashlib.sha256(body).hexdigest(),
+            "body_mac": transactional_push_body_mac(WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE.signing_keys()[0], body),
             "jti": uuid.uuid4().hex,
         }
     )
