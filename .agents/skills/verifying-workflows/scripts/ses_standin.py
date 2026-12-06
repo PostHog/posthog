@@ -64,12 +64,13 @@ class StandIn:
         simple = request["Content"]["Simple"]
         to = list(request.get("Destination", {}).get("ToAddresses", []))
         message_id = f"standin-{uuid.uuid4()}"
+        received_at = datetime.now(UTC).isoformat()
         with self.lock:
             mode = self.mode
         if mode == "relay":
             self._relay(request["FromEmailAddress"], to, simple, message_id)
         record = Accepted(
-            received_at=datetime.now(UTC).isoformat(),
+            received_at=received_at,
             message_id=message_id,
             mode=mode,
             relayed=mode == "relay",

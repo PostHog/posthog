@@ -576,8 +576,10 @@ def cmd_send(args: argparse.Namespace) -> int:
         raise ControlError("Not seeded: run `control seed` first.")
     require_own_stack(run_dir())
     subject = (args.subject or "").strip() or f"verify-workflows {state['run_id']} send {len(state['sends']) + 1}"
-    if any(ord(char) < 32 or ord(char) == 127 or char in "{}" for char in subject):
-        raise ControlError("--subject takes one line of plain text, without braces or control characters")
+    if any(ord(char) < 32 or ord(char) == 127 or char in "{}\ufeff" for char in subject):
+        raise ControlError(
+            "--subject takes one line of plain text, without braces, control characters or a byte order mark"
+        )
     if any(sent["subject"] == subject for sent in state["sends"]):
         raise ControlError(f"send {subject!r} exists in this run: give each send a unique subject")
     team = state["team_id"]
