@@ -6,7 +6,7 @@ import { urls } from 'scenes/urls'
 
 import type { ImportProviderOptionApi, ProviderImportRunApi } from 'products/messaging/frontend/generated/api.schemas'
 
-import { importedTestSenderTemplateId, importTestSenderLogic } from './importTestSenderLogic'
+import { importedTestSenderTemplateIds, importTestSenderLogic } from './importTestSenderLogic'
 
 export function ImportTestSenderNextStep({
     run,
@@ -15,11 +15,10 @@ export function ImportTestSenderNextStep({
     run: ProviderImportRunApi
     provider: ImportProviderOptionApi
 }): JSX.Element | null {
-    const templateId = importedTestSenderTemplateId(run)
-    const logic = importTestSenderLogic({ templateId })
-    const { isSending, result, onTestSender } = useValues(logic)
+    const logic = importTestSenderLogic({ templateIds: importedTestSenderTemplateIds(run) })
+    const { isSending, result, testSenderTemplateId } = useValues(logic)
     const { sendTest } = useActions(logic)
-    if (!templateId || !onTestSender) {
+    if (!testSenderTemplateId) {
         return null
     }
     return (
