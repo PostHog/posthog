@@ -106,7 +106,7 @@ impl ReconnectingRedis {
             return result;
         };
         self.on_error(e).await;
-        if !cached || e.is_timeout() || !e.is_connection_dropped() {
+        if !cached || !connection_was_dropped(e) {
             return result;
         }
         counter!("logs_redis_reconnect_retries_total").increment(1);
@@ -117,6 +117,10 @@ impl ReconnectingRedis {
         }
         result
     }
+}
+
+fn connection_was_dropped(error: &redis::RedisError) -> bool {
+    !error.is_timeout() && error.is_connection_dropped()
 }
 
 impl ConnectionLike for ReconnectingRedis {
@@ -212,7 +216,8 @@ struct CopyReadFailure {
     message: String,
 }
 
-/// The quota limits copy. Unlike `ReconnectingRedis`, it never retries, and any error drops the connection, as Node destroys the client.
+/// The quota limits copy. Any error drops the connection, as Node destroys the client.
+/// Like an ioredis client, it replaces a connection the server closed and sends the read once more. It retries no other error.
 pub struct QuotaCopyRedis<C> {
     connect: Connect<C>,
     conn: Arc<Mutex<Option<C>>>,
@@ -252,36 +257,68 @@ impl<C: ConnectionLike + Clone + Send + 'static> QuotaCopyRedis<C> {
         }
     }
 
-    async fn connection(&self) -> redis::RedisResult<C> {
+    /// The flag is true when the connection was cached, so a dropped one is worth one retry.
+    async fn connection(&self) -> redis::RedisResult<(C, bool)> {
         let mut cached = self.conn.lock().await;
         if let Some(conn) = cached.as_ref() {
-            return Ok(conn.clone());
+            return Ok((conn.clone(), true));
         }
         let conn = (self.connect)().await?;
         *cached = Some(conn.clone());
-        Ok(conn)
+        Ok((conn, false))
     }
 
-    /// The bound on the connect also covers the wait for another read's connect, as Node's pool acquire timeout does.
+    /// Both attempts share one bound, Node's pool acquire timeout plus its command timeout.
     async fn read(
         &self,
         resource: &str,
         now_seconds: f64,
     ) -> Result<HashMap<String, f64>, CopyReadFailure> {
-        let mut conn =
+        let attempts = async {
+            match self.read_once(resource, now_seconds).await {
+                Err((_, true)) => self.read_once(resource, now_seconds).await,
+                result => result,
+            }
+            .map_err(|(failure, _)| failure)
+        };
+        let Ok(result) = tokio::time::timeout(QUOTA_LIMITING_COPY_TIMEOUT * 2, attempts).await
+        else {
+            *self.conn.lock().await = None;
+            return Err(CopyReadFailure {
+                kind: CopyReadError::Timeout,
+                message: "Command timed out".to_string(),
+            });
+        };
+        result
+    }
+
+    /// The bound on the connect also covers the wait for another read's connect, as Node's pool acquire timeout does.
+    /// The flag on a failure is true when the server closed a cached connection, so the read is worth sending once more.
+    async fn read_once(
+        &self,
+        resource: &str,
+        now_seconds: f64,
+    ) -> Result<HashMap<String, f64>, (CopyReadFailure, bool)> {
+        let (mut conn, cached) =
             match tokio::time::timeout(QUOTA_LIMITING_COPY_TIMEOUT, self.connection()).await {
-                Ok(Ok(conn)) => conn,
+                Ok(Ok(connection)) => connection,
                 Ok(Err(error)) => {
-                    return Err(CopyReadFailure {
-                        kind: CopyReadError::NotConnected,
-                        message: error.to_string(),
-                    })
+                    return Err((
+                        CopyReadFailure {
+                            kind: CopyReadError::NotConnected,
+                            message: error.to_string(),
+                        },
+                        false,
+                    ))
                 }
                 Err(_) => {
-                    return Err(CopyReadFailure {
-                        kind: CopyReadError::NotConnected,
-                        message: "Connect timed out".to_string(),
-                    })
+                    return Err((
+                        CopyReadFailure {
+                            kind: CopyReadError::NotConnected,
+                            message: "Connect timed out".to_string(),
+                        },
+                        false,
+                    ))
                 }
             };
         let reply = tokio::time::timeout(
@@ -289,19 +326,25 @@ impl<C: ConnectionLike + Clone + Send + 'static> QuotaCopyRedis<C> {
             read_limited_tokens(&mut conn, resource, now_seconds),
         )
         .await;
-        let failure = match reply {
+        let (failure, retry) = match reply {
             Ok(Ok(tokens)) => return Ok(tokens),
-            Ok(Err(error)) => CopyReadFailure {
-                kind: CopyReadError::of_command(&error),
-                message: error.to_string(),
-            },
-            Err(_) => CopyReadFailure {
-                kind: CopyReadError::Timeout,
-                message: "Command timed out".to_string(),
-            },
+            Ok(Err(error)) => (
+                CopyReadFailure {
+                    kind: CopyReadError::of_command(&error),
+                    message: error.to_string(),
+                },
+                cached && connection_was_dropped(&error),
+            ),
+            Err(_) => (
+                CopyReadFailure {
+                    kind: CopyReadError::Timeout,
+                    message: "Command timed out".to_string(),
+                },
+                false,
+            ),
         };
         *self.conn.lock().await = None;
-        Err(failure)
+        Err((failure, retry))
     }
 }
 
@@ -513,6 +556,9 @@ mod tests {
     use std::future::Future;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{TcpListener, TcpStream};
+
     use super::*;
     use crate::service::consumer_telemetry::render_metrics_of;
 
@@ -530,14 +576,17 @@ mod tests {
         reads: AtomicUsize,
         connects: AtomicUsize,
         never_connects: AtomicBool,
+        connect_delay: std::sync::Mutex<Duration>,
         held_reads: Arc<tokio::sync::RwLock<()>>,
         open_connections: Arc<()>,
+        connection_generation: tokio::sync::watch::Sender<usize>,
     }
 
     #[derive(Clone)]
     struct FakeConnection {
         store: Arc<FakeQuotaStore>,
         _open: Arc<()>,
+        generation: usize,
     }
 
     fn connection_closed() -> redis::RedisResult<Value> {
@@ -548,6 +597,10 @@ mod tests {
         redis::parse_redis_value(
             b"-WRONGTYPE Operation against a key holding the wrong kind of value\r\n",
         )
+    }
+
+    fn timed_out() -> redis::RedisResult<Value> {
+        Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into())
     }
 
     impl FakeQuotaStore {
@@ -566,10 +619,16 @@ mod tests {
             *self.failed_reply.lock().unwrap() = Some(reply);
         }
 
+        fn close_connections(&self) {
+            self.connection_generation
+                .send_modify(|generation| *generation += 1);
+        }
+
         fn connection(self: &Arc<Self>) -> FakeConnection {
             FakeConnection {
                 store: self.clone(),
                 _open: self.open_connections.clone(),
+                generation: *self.connection_generation.borrow(),
             }
         }
 
@@ -581,6 +640,10 @@ mod tests {
                     store.connects.fetch_add(1, Ordering::SeqCst);
                     if store.never_connects.load(Ordering::SeqCst) {
                         futures::future::pending::<()>().await;
+                    }
+                    let delay = *store.connect_delay.lock().unwrap();
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
                     }
                     Ok(store.connection())
                 }
@@ -625,7 +688,15 @@ mod tests {
 
     impl ConnectionLike for FakeConnection {
         fn req_packed_command<'a>(&'a mut self, cmd: &'a Cmd) -> RedisFuture<'a, Value> {
-            async move { self.store.zrangebyscore(cmd).await }.boxed()
+            async move {
+                let mut generation = self.store.connection_generation.subscribe();
+                tokio::select! {
+                    biased;
+                    _ = generation.wait_for(|current| *current != self.generation) => connection_closed(),
+                    reply = self.store.zrangebyscore(cmd) => reply,
+                }
+            }
+            .boxed()
         }
 
         fn req_packed_commands<'a>(
@@ -665,11 +736,18 @@ mod tests {
         )
     }
 
-    /// Runs `test` on a paused clock, and returns its output with the metrics it recorded.
-    fn run_paused<T>(test: impl Future<Output = T>) -> (T, String) {
+    /// A paused clock jumps ahead while a real socket waits, so a test on a real socket runs on the real clock.
+    #[derive(PartialEq)]
+    enum RuntimeClock {
+        Paused,
+        Real,
+    }
+
+    /// Runs `test` and returns its output with the metrics it recorded.
+    fn run_recording_metrics<T>(clock: RuntimeClock, test: impl Future<Output = T>) -> (T, String) {
         let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .start_paused(true)
+            .enable_all()
+            .start_paused(clock == RuntimeClock::Paused)
             .build()
             .unwrap();
         let mut output = None;
@@ -694,19 +772,20 @@ mod tests {
     }
 
     #[test]
-    fn live_keeps_the_last_good_copy_set_and_drops_the_connection_after_a_failure() {
+    fn live_keeps_the_last_good_copy_set_and_replaces_only_a_connection_the_copy_closed() {
         struct Case {
             first_read: Option<Reply>,
-            refresh: Reply,
+            before_refresh: fn(&FakeQuotaStore),
             limited: bool,
             copy_reads: Vec<&'static str>,
             last_success: Vec<&'static str>,
             connects: usize,
+            open_connections: usize,
         }
         let cases = [
             Case {
                 first_read: None,
-                refresh: wrong_type,
+                before_refresh: |copy| copy.fail_reads(wrong_type),
                 limited: true,
                 copy_reads: vec![
                     r#"quota_limiting_copy_reads_total{resource="logs_mb_ingested",result="failure",error="other"} 1"#,
@@ -716,37 +795,67 @@ mod tests {
                     r#"quota_limiting_copy_last_success_timestamp_seconds{resource="logs_mb_ingested"} 1800000000"#,
                 ],
                 connects: 1,
+                open_connections: 0,
+            },
+            Case {
+                first_read: None,
+                before_refresh: |copy| copy.fail_reads(timed_out),
+                limited: true,
+                copy_reads: vec![
+                    r#"quota_limiting_copy_reads_total{resource="logs_mb_ingested",result="failure",error="timeout"} 1"#,
+                    r#"quota_limiting_copy_reads_total{resource="logs_mb_ingested",result="success",error="none"} 1"#,
+                ],
+                last_success: vec![
+                    r#"quota_limiting_copy_last_success_timestamp_seconds{resource="logs_mb_ingested"} 1800000000"#,
+                ],
+                connects: 1,
+                open_connections: 0,
             },
             Case {
                 first_read: Some(connection_closed),
-                refresh: connection_closed,
+                before_refresh: |copy| copy.fail_reads(connection_closed),
                 limited: false,
                 copy_reads: vec![
                     r#"quota_limiting_copy_reads_total{resource="logs_mb_ingested",result="failure",error="not_connected"} 2"#,
                 ],
                 last_success: vec![],
                 connects: 2,
+                open_connections: 0,
+            },
+            Case {
+                first_read: None,
+                before_refresh: FakeQuotaStore::close_connections,
+                limited: true,
+                copy_reads: vec![
+                    r#"quota_limiting_copy_reads_total{resource="logs_mb_ingested",result="success",error="none"} 2"#,
+                ],
+                last_success: vec![
+                    r#"quota_limiting_copy_last_success_timestamp_seconds{resource="logs_mb_ingested"} 1800000000"#,
+                ],
+                connects: 2,
+                open_connections: 1,
             },
         ];
         for case in cases {
             let (shared, copy) = stores();
-            let ((limited, open_connections), rendered) = run_paused(async {
-                let quota = quota_limiting(&shared, &copy, QuotaCopyReadMode::Live);
-                if let Some(reply) = case.first_read {
-                    copy.fail_reads(reply);
-                }
-                quota
-                    .is_team_token_quota_limited(LIMITED_TOKEN, RESOURCE)
-                    .await
-                    .unwrap();
-                copy.fail_reads(case.refresh);
-                quota.loader.mark_for_refresh(&[RESOURCE.to_string()]);
-                let limited = quota
-                    .is_team_token_quota_limited(LIMITED_TOKEN, RESOURCE)
-                    .await
-                    .unwrap();
-                (limited, copy.open_connections())
-            });
+            let ((limited, open_connections), rendered) =
+                run_recording_metrics(RuntimeClock::Paused, async {
+                    let quota = quota_limiting(&shared, &copy, QuotaCopyReadMode::Live);
+                    if let Some(reply) = case.first_read {
+                        copy.fail_reads(reply);
+                    }
+                    quota
+                        .is_team_token_quota_limited(LIMITED_TOKEN, RESOURCE)
+                        .await
+                        .unwrap();
+                    (case.before_refresh)(&copy);
+                    quota.loader.mark_for_refresh(&[RESOURCE.to_string()]);
+                    let limited = quota
+                        .is_team_token_quota_limited(LIMITED_TOKEN, RESOURCE)
+                        .await
+                        .unwrap();
+                    (limited, copy.open_connections())
+                });
             assert_eq!(
                 (
                     limited,
@@ -765,7 +874,7 @@ mod tests {
                     case.copy_reads,
                     case.last_success,
                     case.connects,
-                    0
+                    case.open_connections,
                 )
             );
         }
@@ -787,16 +896,17 @@ mod tests {
         ] {
             let (shared, copy) = stores();
             copy.never_connects.store(never_connects, Ordering::SeqCst);
-            let ((limited, elapsed), rendered) = run_paused(async {
-                let _held = copy.held_reads.clone().write_owned().await;
-                let quota = quota_limiting(&shared, &copy, QuotaCopyReadMode::Live);
-                let started = tokio::time::Instant::now();
-                let limited = quota
-                    .is_team_token_quota_limited(LIMITED_TOKEN, RESOURCE)
-                    .await
-                    .unwrap();
-                (limited, started.elapsed())
-            });
+            let ((limited, elapsed), rendered) =
+                run_recording_metrics(RuntimeClock::Paused, async {
+                    let _held = copy.held_reads.clone().write_owned().await;
+                    let quota = quota_limiting(&shared, &copy, QuotaCopyReadMode::Live);
+                    let started = tokio::time::Instant::now();
+                    let limited = quota
+                        .is_team_token_quota_limited(LIMITED_TOKEN, RESOURCE)
+                        .await
+                        .unwrap();
+                    (limited, started.elapsed())
+                });
             assert_eq!(
                 (
                     limited,
@@ -808,6 +918,41 @@ mod tests {
                 "copy {copy_state}, answered after {elapsed:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_copy_read_and_its_retry_share_one_bound() {
+        let (_, copy) = stores();
+        let ((failure, elapsed, open_connections), _) =
+            run_recording_metrics(RuntimeClock::Paused, async {
+                let redis = copy.copy_redis();
+                let now_seconds = NOW_MS / 1000.0;
+                assert!(redis.read(RESOURCE, now_seconds).await.is_ok());
+                // The copy closes the connection halfway through the read and the reconnect takes 200 ms,
+                // so a separate bound per attempt answers after 575 ms.
+                *copy.connect_delay.lock().unwrap() = Duration::from_millis(200);
+                let _held = copy.held_reads.clone().write_owned().await;
+                let started = tokio::time::Instant::now();
+                let (result, ()) = tokio::join!(redis.read(RESOURCE, now_seconds), async {
+                    tokio::time::sleep(QUOTA_LIMITING_COPY_TIMEOUT / 2).await;
+                    copy.close_connections();
+                });
+                (
+                    result.err().map(|failure| failure.kind.label()),
+                    started.elapsed(),
+                    copy.open_connections(),
+                )
+            });
+        assert_eq!(
+            (
+                failure,
+                elapsed <= QUOTA_LIMITING_COPY_TIMEOUT * 2,
+                copy.connects.load(Ordering::SeqCst),
+                open_connections,
+            ),
+            (Some("timeout"), true, 2, 0),
+            "answered after {elapsed:?}"
+        );
     }
 
     #[test]
@@ -824,7 +969,7 @@ mod tests {
             if copy_fails {
                 copy.fail_reads(connection_closed);
             }
-            let (answers, rendered) = run_paused(async {
+            let (answers, rendered) = run_recording_metrics(RuntimeClock::Paused, async {
                 let held = copy.held_reads.clone().write_owned().await;
                 let quota = quota_limiting(&shared, &copy, QuotaCopyReadMode::Shadow);
                 let refresh = || quota.loader.mark_for_refresh(&[RESOURCE.to_string()]);
@@ -859,6 +1004,137 @@ mod tests {
                 ),
                 ((true, false), 3, 2, vec![comparisons.as_str()]),
                 "{result}"
+            );
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum CopyServer {
+        Refused,
+        AcceptsAndNeverAnswers,
+        AnswersSetupThenHangs,
+        ClosesAfterEachRead,
+    }
+
+    async fn read_command_name(socket: &mut BufReader<TcpStream>) -> Option<String> {
+        let mut line = String::new();
+        socket.read_line(&mut line).await.ok()?;
+        let count: usize = line.trim_end().strip_prefix('*')?.parse().ok()?;
+        let mut args = Vec::with_capacity(count);
+        for _ in 0..count {
+            line.clear();
+            socket.read_line(&mut line).await.ok()?;
+            let len: usize = line.trim_end().strip_prefix('$')?.parse().ok()?;
+            let mut arg = vec![0; len + 2];
+            socket.read_exact(&mut arg).await.ok()?;
+            arg.truncate(len);
+            args.push(String::from_utf8(arg).ok()?);
+        }
+        args.into_iter().next()
+    }
+
+    /// The first connection answers the quota read with an empty set, and later ones with `LIMITED_TOKEN`.
+    async fn serve_copy(listener: TcpListener, server: CopyServer) {
+        let until_seconds = ((NOW_MS + 3_600_000.0) / 1000.0).floor().to_string();
+        let limited_reply = format!(
+            "*2\r\n${}\r\n{LIMITED_TOKEN}\r\n${}\r\n{until_seconds}\r\n",
+            LIMITED_TOKEN.len(),
+            until_seconds.len()
+        );
+        let mut silent_connections = Vec::new();
+        for accepted in 1.. {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            if server == CopyServer::AcceptsAndNeverAnswers {
+                silent_connections.push(socket);
+                continue;
+            }
+            let reply = if accepted == 1 {
+                "*0\r\n".to_string()
+            } else {
+                limited_reply.clone()
+            };
+            tokio::spawn(async move {
+                let mut socket = BufReader::new(socket);
+                while let Some(command) = read_command_name(&mut socket).await {
+                    if command != "ZRANGEBYSCORE" {
+                        socket.write_all(b"+OK\r\n").await.unwrap();
+                    } else if server == CopyServer::AnswersSetupThenHangs {
+                        futures::future::pending::<()>().await;
+                    } else {
+                        socket.write_all(reply.as_bytes()).await.unwrap();
+                        return;
+                    }
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn live_labels_real_client_failures_and_replaces_a_connection_the_copy_closed() {
+        // Node's BOUND_MARGIN_MS, for a runner that is slow to wake on the real clock.
+        let bound = QUOTA_LIMITING_COPY_TIMEOUT * 2 + Duration::from_millis(750);
+        for (server, expect_limited, copy_read) in [
+            (
+                CopyServer::Refused,
+                false,
+                r#"quota_limiting_copy_reads_total{resource="logs_mb_ingested",result="failure",error="not_connected"} 2"#,
+            ),
+            (
+                CopyServer::AcceptsAndNeverAnswers,
+                false,
+                r#"quota_limiting_copy_reads_total{resource="logs_mb_ingested",result="failure",error="not_connected"} 2"#,
+            ),
+            (
+                CopyServer::AnswersSetupThenHangs,
+                false,
+                r#"quota_limiting_copy_reads_total{resource="logs_mb_ingested",result="failure",error="timeout"} 2"#,
+            ),
+            (
+                CopyServer::ClosesAfterEachRead,
+                true,
+                r#"quota_limiting_copy_reads_total{resource="logs_mb_ingested",result="success",error="none"} 2"#,
+            ),
+        ] {
+            let ((limited, slowest), rendered) = run_recording_metrics(RuntimeClock::Real, async {
+                let url = if server == CopyServer::Refused {
+                    "redis://127.0.0.1:1".to_string()
+                } else {
+                    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let url = format!("redis://{}", listener.local_addr().unwrap());
+                    tokio::spawn(serve_copy(listener, server));
+                    url
+                };
+                let quota = RedisQuotaLimiting::new(
+                    Arc::new(FakeQuotaStore::default()).connection(),
+                    Some(QuotaLimitingCopy {
+                        mode: QuotaCopyReadMode::Live,
+                        redis: QuotaCopyRedis::new(Client::open(url).unwrap()),
+                    }),
+                    Arc::new(|| NOW_MS),
+                );
+                let mut limited = false;
+                let mut slowest = Duration::ZERO;
+                for _ in 0..2 {
+                    quota.loader.mark_for_refresh(&[RESOURCE.to_string()]);
+                    let started = tokio::time::Instant::now();
+                    limited = quota
+                        .is_team_token_quota_limited(LIMITED_TOKEN, RESOURCE)
+                        .await
+                        .unwrap();
+                    slowest = slowest.max(started.elapsed());
+                }
+                (limited, slowest)
+            });
+            assert_eq!(
+                (
+                    limited,
+                    slowest < bound,
+                    series(&rendered, "quota_limiting_copy_reads_total"),
+                ),
+                (expect_limited, true, vec![copy_read]),
+                "{server:?}, slowest answer after {slowest:?}"
             );
         }
     }
