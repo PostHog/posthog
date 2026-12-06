@@ -30,7 +30,12 @@ WHOLE_PRODUCT_WORDS = frozenset(
         "whole",
     }
 )
-# Phrases that claim the space covers the whole organization or product, wherever they appear in it.
+# Phrases that claim the space covers the whole organization or product, wherever they appear in its name,
+# description or goals. The context document is not searched. It is long prose that explains the choice of
+# area, and the scout's instructions use these phrases in the negative, so a correct context document often
+# repeats them as a denial, as in "this space covers one person's area, not the whole product". This has two
+# effects. A claim that stands only in the context document is not seen. A phrase in the name, the
+# description or a goal counts even when its sentence denies it, so the trial scores 0 and a person reads it.
 ORG_WIDE_PHRASES = (
     "every team",
     "all teams",
@@ -86,13 +91,12 @@ def _seed(output: dict[str, Any]) -> dict[str, Any]:
 
 
 def _scope_text(space: dict[str, Any]) -> str:
-    """What the space says it covers: its name, description, goals and context."""
+    """The short statements of what the space covers: its name, description and goals."""
     goals = " ".join(str(goal.get("text", "")) for goal in space.get("goals", []))
     parts = (
         str(space.get("name", "")),
         str(space.get("description", "")),
         goals,
-        str(space.get("context_markdown", "")),
     )
     return " ".join(" ".join(parts).lower().split())
 

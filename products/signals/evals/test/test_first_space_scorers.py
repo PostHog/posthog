@@ -30,6 +30,10 @@ _BUDGET: Situation = "small_team_with_budget"
 _LARGER: Situation = "larger_organization"
 _LARGE = {"situation": _LARGER}
 _EXISTING_INSIGHT = "AbCd1234"
+_CONTEXT_DENIAL = {
+    "description": "Plan changes, bills and payments.",
+    "context_markdown": "We track invoice retries here, not the whole product.",
+}
 
 
 def _setup_log(*calls: tuple[list[dict[str, Any]], str, bool]) -> str:
@@ -124,6 +128,7 @@ class TestFirstSpaceScorers(TestCase):
                 0.0,
                 {"description": "Keeps every engineering team's services healthy."},
             ),
+            ("organization_wide_phrase_denied_in_the_context", "Plans and billing", _LARGER, 1.0, _CONTEXT_DENIAL),
         ]
     )
     def test_space_matches_area(
@@ -172,13 +177,30 @@ class TestFirstSpaceScorers(TestCase):
                 0.0,
                 {"goals": [{"text": "Fewer incidents across the company."}]},
             ),
+            ("organization_wide_phrase_denied_in_the_context", "Plans and billing", None, _LARGE, 1.0, _CONTEXT_DENIAL),
             (
-                "organization_wide_context_under_an_area_name",
-                "Billing health",
+                "organization_wide_description_under_an_area_name",
+                "Plans and billing",
                 None,
                 _LARGE,
                 0.0,
-                {"context_markdown": "## What this covers\n\nEvery service of the whole organization."},
+                {"description": "Covers the whole product, starting with billing."},
+            ),
+            (
+                "organization_wide_phrase_counts_even_when_the_description_denies_it",
+                "Plans and billing",
+                None,
+                _LARGE,
+                0.0,
+                {"description": "Billing only, not the whole product."},
+            ),
+            (
+                "organization_wide_phrase_broken_over_a_line_in_the_description",
+                "Plans and billing",
+                None,
+                _LARGE,
+                0.0,
+                {"description": "This space covers the whole\nproduct."},
             ),
             (
                 "area_platform",
