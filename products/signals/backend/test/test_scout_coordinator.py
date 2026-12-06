@@ -83,6 +83,7 @@ from products.signals.backend.scout_harness.team_limits import (
     resolve_sync_seed_inputs,
     withheld_release_arms,
     withheld_release_bucket,
+    withheld_release_enrollment_bucket,
     withheld_skills_for_team,
 )
 from products.signals.backend.temporal.agentic.scout_coordinator import (
@@ -2748,18 +2749,21 @@ _RELEASE_FLAG = "signals-scout-dreaming-release"
 @pytest.mark.asyncio
 @pytest.mark.django_db
 @pytest.mark.parametrize("runs_another_scout", [True, False])
-async def test_withheld_release_experiment_exposes_each_project_once(ateam, runs_another_scout):
+async def test_withheld_release_experiment_exposes_each_project_once_as_enrollment_rises(ateam, runs_another_scout):
     if runs_another_scout:
         await database_sync_to_async(_create_skill)(ateam, "signals-scout-general")
     await database_sync_to_async(_create_skill)(ateam, _DREAMING)
+    bucket = withheld_release_enrollment_bucket(ateam.id, _RELEASE_FLAG)
+    enrollment = {"percent": bucket}
 
     def _payload(*_a, **_k):
         return {
             "guaranteed_team_ids": [int(t) for t in _FLAGGED_TEAM_IDS],
             "default_team_config": {
                 "withheld_skills": [_DREAMING],
-                "withheld_release_rollout": {_DREAMING: 50},
-                "withheld_release_experiments": {_DREAMING: _RELEASE_FLAG},
+                "withheld_release_experiments": {
+                    _DREAMING: {"flag_key": _RELEASE_FLAG, "enrollment_percent": enrollment["percent"]}
+                },
             },
         }
 
@@ -2772,14 +2776,16 @@ async def test_withheld_release_experiment_exposes_each_project_once(ateam, runs
         ),
     ):
         await _run_activity()
-        await _run_activity()
+        assert [e for e in sent if e["distinct_id"] == str(ateam.uuid)] == []
+        for percent in (bucket + 1, 100):
+            enrollment["percent"] = percent
+            await _run_activity()
 
     exposures = [e for e in sent if e["distinct_id"] == str(ateam.uuid)]
     if not runs_another_scout:
         assert exposures == []
         return
-    bucket = withheld_release_bucket(ateam.id, _DREAMING)
-    variant = "test" if bucket < 50 else "control"
+    variant = withheld_release_arms(ateam.id, {}, _payload()["default_team_config"])[0].variant
     assert len(exposures) == 1
     assert exposures[0]["event"] == "$experiment_exposure"
     assert exposures[0]["groups"]["project"] == str(ateam.uuid)
@@ -2788,52 +2794,100 @@ async def test_withheld_release_experiment_exposes_each_project_once(ateam, runs
         "$feature_flag_response": variant,
         f"$feature/{_RELEASE_FLAG}": variant,
         "skill_name": _DREAMING,
-        "rollout_bucket": bucket,
-        "rollout_percent": 50,
+        "enrollment_bucket": bucket,
+        "enrollment_percent": bucket + 1,
         "region": get_instance_region(),
     }
 
 
-_EXPERIMENT_CFG = {
-    "withheld_skills": [_DREAMING, "signals-scout-error-tracking"],
-    "withheld_release_rollout": {_DREAMING: 50, "signals-scout-error-tracking": 50},
-    "withheld_release_experiments": {_DREAMING: _RELEASE_FLAG},
-}
+_ET = "signals-scout-error-tracking"
+
+
+def _experiments(dreaming: object = 50, error_tracking: object = 50) -> dict:
+    return {
+        _DREAMING: {"flag_key": _RELEASE_FLAG, "enrollment_percent": dreaming},
+        _ET: {"flag_key": "et", "enrollment_percent": error_tracking},
+    }
+
+
+_EXPERIMENT_CFG = {"withheld_skills": [_DREAMING, _ET], "withheld_release_experiments": _experiments()}
 
 
 @pytest.mark.parametrize(
     "team_configs,default_cfg,expected",
     [
-        # team 7 buckets: 75 for dreaming, 17 for error tracking; only dreaming has an experiment
-        ({}, _EXPERIMENT_CFG, [(_DREAMING, "control", 75)]),
-        ({}, {**_EXPERIMENT_CFG, "withheld_release_rollout": {_DREAMING: 76}}, [(_DREAMING, "test", 75)]),
-        ({}, {**_EXPERIMENT_CFG, "withheld_release_rollout": {_DREAMING: 75}}, [(_DREAMING, "control", 75)]),
+        # team 7: enrollment bucket 29 and control for dreaming, 6 and test for error tracking
+        ({}, _EXPERIMENT_CFG, [(_DREAMING, "control", 29), (_ET, "test", 6)]),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": _experiments(29, 6)}, []),
         (
             {},
-            {
-                **_EXPERIMENT_CFG,
-                "withheld_release_experiments": {_DREAMING: _RELEASE_FLAG, "signals-scout-error-tracking": "et"},
-            },
-            [(_DREAMING, "control", 75), ("signals-scout-error-tracking", "test", 17)],
+            {**_EXPERIMENT_CFG, "withheld_release_experiments": _experiments(30, 7)},
+            [(_DREAMING, "control", 29), (_ET, "test", 6)],
         ),
-        # a release with one arm is no experiment
-        ({}, {**_EXPERIMENT_CFG, "withheld_release_rollout": {_DREAMING: 0}}, []),
-        ({}, {**_EXPERIMENT_CFG, "withheld_release_rollout": {_DREAMING: 100}}, []),
-        ({}, {**_EXPERIMENT_CFG, "withheld_release_rollout": {}}, []),
+        (
+            {},
+            {**_EXPERIMENT_CFG, "withheld_release_experiments": _experiments(100, 100)},
+            [(_DREAMING, "control", 29), (_ET, "test", 6)],
+        ),
+        # a project the rollout released before the experiment is outside it (error tracking bucket 17)
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_rollout": {_ET: 18}}, [(_DREAMING, "control", 29)]),
+        (
+            {},
+            {**_EXPERIMENT_CFG, "withheld_release_rollout": {_ET: 17}},
+            [(_DREAMING, "control", 29), (_ET, "test", 6)],
+        ),
         # a team's own list is a choice, not an assignment, in either direction
         ({7: {"withheld_skills": []}}, _EXPERIMENT_CFG, []),
         ({7: {"withheld_skills": [_DREAMING]}}, _EXPERIMENT_CFG, []),
         # not withheld by the fleet, or no usable experiment entry
-        ({}, {**_EXPERIMENT_CFG, "withheld_skills": ["signals-scout-error-tracking"]}, []),
+        ({}, {**_EXPERIMENT_CFG, "withheld_skills": [_ET]}, [(_ET, "test", 6)]),
         ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": {}}, []),
-        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": {_DREAMING: ""}}, []),
-        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": {_DREAMING: 1}}, []),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": {_DREAMING: _RELEASE_FLAG, _ET: "et"}}, []),
+        (
+            {},
+            {**_EXPERIMENT_CFG, "withheld_release_experiments": {_ET: {"flag_key": "", "enrollment_percent": 50}}},
+            [],
+        ),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": {_ET: {"enrollment_percent": 50}}}, []),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": {_ET: {"flag_key": "et"}}}, []),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": _experiments("50", 101)}, []),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": _experiments(True, 50.0)}, []),
         ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": [_DREAMING]}, []),
     ],
 )
 def test_withheld_release_arms(team_configs, default_cfg, expected):
     arms = withheld_release_arms(7, team_configs, default_cfg)
-    assert [(a.skill_name, a.variant, a.bucket) for a in arms] == expected
+    assert [(a.skill_name, a.variant, a.enrollment_bucket) for a in arms] == expected
+
+
+def test_withheld_release_enrollment_widens_without_moving_a_project_between_variants():
+    team_ids = range(1, 2001)
+    variants_by_percent: dict[int, dict[int, str]] = {}
+    for percent in (0, 10, 25, 50, 100):
+        default_cfg = {
+            "withheld_skills": [_DREAMING],
+            "withheld_release_rollout": {_DREAMING: 5},
+            "withheld_release_experiments": {_DREAMING: {"flag_key": _RELEASE_FLAG, "enrollment_percent": percent}},
+        }
+        variants: dict[int, str] = {}
+        for team_id in team_ids:
+            arms = withheld_release_arms(team_id, {}, default_cfg)
+            released_before = withheld_release_bucket(team_id, _DREAMING) < 5
+            released = _DREAMING not in _resolve_withheld_skills(team_id, {}, default_cfg)
+            assert released == (released_before or [a.variant for a in arms] == ["test"])
+            if released_before:
+                assert arms == []
+            if arms:
+                variants[team_id] = arms[0].variant
+        variants_by_percent[percent] = variants
+
+    assert variants_by_percent[0] == {}
+    percents = sorted(variants_by_percent)
+    for narrow, wide in zip(percents, percents[1:]):
+        assert variants_by_percent[narrow].items() < variants_by_percent[wide].items()
+    everyone = variants_by_percent[100]
+    assert len(everyone) == sum(withheld_release_bucket(t, _DREAMING) >= 5 for t in team_ids)
+    assert 0.45 < list(everyone.values()).count("test") / len(everyone) < 0.55
 
 
 # ── Per-team daily run budget (max_runs_per_day) ──────────────────────────────────
@@ -2898,6 +2952,12 @@ def test_resolve_max_runs_per_day(team_configs, default_cfg, expected):
             {_DREAMING},
         ),
         ({7: {"withheld_skills": []}}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": {}}, set()),
+        # an enrolled test project is released, an enrolled control project is not (see _EXPERIMENT_CFG)
+        ({}, _EXPERIMENT_CFG, {_DREAMING}),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": _experiments(100, 6)}, {_DREAMING, _ET}),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": _experiments(0, 0)}, {_DREAMING, _ET}),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": {_ET: "et"}}, {_DREAMING, _ET}),
+        ({7: {"withheld_skills": [_ET]}}, _EXPERIMENT_CFG, {_ET}),
         # malformed rollout reads as 0
         ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": "nope"}, {_DREAMING}),
         ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": [_DREAMING]}, {_DREAMING}),
