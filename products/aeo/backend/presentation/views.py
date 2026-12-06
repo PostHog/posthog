@@ -1615,6 +1615,12 @@ class AEOBrandCitedSiteSerializer(DataclassSerializer):
 
 
 class AEOBrandSentimentExampleSerializer(DataclassSerializer):
+    notice = serializers.SerializerMethodField(help_text=ENGINE_NOTICE_HELP)
+
+    @extend_schema_field(serializers.CharField(allow_null=True))
+    def get_notice(self, obj: BrandSentimentExample) -> str | None:
+        return engine_notice(obj.engine)
+
     class Meta:
         dataclass = BrandSentimentExample
         ref_name = "AEOBrandSentimentExample"

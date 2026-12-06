@@ -48,17 +48,6 @@ export const settingsEngines = <T extends { engine: string; enabled: boolean; av
     engines: readonly T[]
 ): T[] => engines.filter((setting) => !RETIRED_ENGINES.has(setting.engine) || (setting.enabled && setting.available))
 
-/** Engines whose answers PostHog gets from DataForSEO, which runs the prompt on the assistant's own app or page. */
-const DATAFORSEO_ENGINES = new Set([
-    'chatgpt-app',
-    'google-ai-mode',
-    'gemini-app',
-    'google-ai-overview',
-    'perplexity-api',
-])
-
-export const isDataForSeoEngine = (engine: string): boolean => DATAFORSEO_ENGINES.has(engine)
-
 const EMPTY_ANSWER_TEXT: Record<string, string> = {
     'google-ai-overview': 'Google showed no AI Overview for this search.',
 }
@@ -68,7 +57,6 @@ const EMPTY_ANSWER_TEXT: Record<string, string> = {
 export const emptyAnswerText = (engine: string): string =>
     EMPTY_ANSWER_TEXT[engine] ?? 'The engine returned an empty answer.'
 
-export const DATAFORSEO_ANSWERS_NOTE = 'Answers for this engine come from a third-party data provider.'
 export const PROMPT_PERSONAL_DATA_NOTE = "Prompts shouldn't contain personal data."
 
 /** What an engine answers from, where its label alone could be read as a different surface. */

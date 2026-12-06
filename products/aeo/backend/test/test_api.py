@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 from django.core.cache import cache, caches
 from django.core.management import call_command
 from django.db import connection, transaction
+from django.test import SimpleTestCase
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
@@ -49,7 +50,7 @@ from products.aeo.backend.facade.api import (
     get_prompt_set_overview,
     refresh_stored_results,
 )
-from products.aeo.backend.facade.contracts import BrandedSegment
+from products.aeo.backend.facade.contracts import BrandedSegment, BrandSentimentExample
 from products.aeo.backend.models import (
     AEOBrand,
     AEOCheckBrand,
@@ -59,6 +60,7 @@ from products.aeo.backend.models import (
     AEOPromptVersion,
     AEORun,
 )
+from products.aeo.backend.presentation.views import AEOBrandSentimentExampleSerializer
 from products.aeo.backend.stored_results import bump_data_version, bump_data_version_on_commit, stored_result
 from products.aeo.backend.suggestions import SUGGESTION_CACHE_ALIAS
 from products.aeo.backend.test.factories import create_citation_check, create_own_brand, store_what_the_runner_stores
@@ -3592,3 +3594,13 @@ class TestAEOKeywordAPI(APIBaseTest):
     def test_suggestion_get_returns_404_for_an_unknown_job(self) -> None:
         response = self.client.get(f"{self.url}suggest/{uuid.uuid4()}/")
         assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+class TestBrandSentimentExampleSerializer(SimpleTestCase):
+    @parameterized.expand([("chatgpt-app", DATAFORSEO_NOTICE), ("claude-web-search", None)])
+    def test_a_brand_sentiment_sentence_carries_its_engines_provider_notice(
+        self, engine: str, notice: str | None
+    ) -> None:
+        example = BrandSentimentExample(sentence="Acme is great.", sentiment="positive", engine=engine, prompt_id="p1")
+
+        assert AEOBrandSentimentExampleSerializer(example).data["notice"] == notice

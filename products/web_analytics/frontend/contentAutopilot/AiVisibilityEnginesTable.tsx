@@ -22,13 +22,7 @@ import {
 import type { AEOEngineSettingApi, CheckFrequencyEnumApi } from 'products/web_analytics/frontend/generated/api.schemas'
 
 import { ContentAutopilotEngineLabel } from './ContentAutopilotEngineLabel'
-import {
-    DATAFORSEO_ANSWERS_NOTE,
-    ENGINE_NOTES,
-    PROMPT_PERSONAL_DATA_NOTE,
-    engineLabel,
-    isDataForSeoEngine,
-} from './utils'
+import { ENGINE_NOTES, engineLabel } from './utils'
 
 export const AiVisibilityEnginesTable = ({
     engines,
@@ -91,9 +85,9 @@ export const AiVisibilityEnginesTable = ({
                                           {ENGINE_NOTES[setting.engine]}
                                       </Text>
                                   ) : null}
-                                  {isDataForSeoEngine(setting.engine) ? (
+                                  {setting.notice ? (
                                       <Text size="xs" variant="muted" render={<span />}>
-                                          {DATAFORSEO_ANSWERS_NOTE} {PROMPT_PERSONAL_DATA_NOTE}
+                                          {setting.notice}
                                       </Text>
                                   ) : null}
                               </div>

@@ -4,7 +4,6 @@ import { initKeaTests } from '~/test/init'
 
 import { ContentAutopilotCitationsTable } from './ContentAutopilotCitationsTable'
 import { EXAMPLE_PROMPT_CITATIONS } from './contentAutopilotStoryFixtures'
-import { DATAFORSEO_ANSWERS_NOTE } from './utils'
 
 describe('ContentAutopilotCitationsTable', () => {
     beforeEach(() => {
@@ -15,11 +14,19 @@ describe('ContentAutopilotCitationsTable', () => {
         cleanup()
     })
 
+    const NOTICE =
+        'This engine sends the full text of each checked prompt to a third-party data provider, which answers it.'
+
     it.each([
-        ['chatgpt-app', true],
-        ['claude-web-search', false],
-    ])('an expanded %s answer shows the third-party note: %s', (engine, shown) => {
-        const citation = { ...EXAMPLE_PROMPT_CITATIONS[0], engine, answer_snippet: 'Example records sessions.' }
+        ['an engine the frontend has never heard of', 'new-provider-engine', NOTICE],
+        ['an engine without a notice', 'claude-web-search', null],
+    ])('an expanded answer from %s shows the notice the API sent', (_name, engine, notice) => {
+        const citation = {
+            ...EXAMPLE_PROMPT_CITATIONS[0],
+            engine,
+            notice,
+            answer_snippet: 'Example records sessions.',
+        }
         const { container } = render(
             <ContentAutopilotCitationsTable
                 citations={[citation]}
@@ -32,6 +39,6 @@ describe('ContentAutopilotCitationsTable', () => {
 
         fireEvent.click(within(container).getByLabelText('Expand row'))
 
-        expect(within(container).queryByText(DATAFORSEO_ANSWERS_NOTE) !== null).toBe(shown)
+        expect(within(container).queryByText(NOTICE) !== null).toBe(notice !== null)
     })
 })

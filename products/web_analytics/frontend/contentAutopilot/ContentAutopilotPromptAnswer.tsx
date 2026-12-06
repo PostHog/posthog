@@ -16,7 +16,7 @@ import { ContentAutopilotCitationsLink } from './ContentAutopilotCitationsLink'
 import { CITATIONS_MAX_DATE_FROM } from './contentAutopilotCitationsModalLogic'
 import { ContentAutopilotEngineLabel } from './ContentAutopilotEngineLabel'
 import { contentAutopilotPromptDetailLogic } from './contentAutopilotPromptDetailLogic'
-import { DATAFORSEO_ANSWERS_NOTE, checkPromptVersion, engineLabel, isDataForSeoEngine } from './utils'
+import { checkPromptVersion, engineLabel } from './utils'
 
 // Engine output is third-party text: only plain http(s) URLs become links.
 const isWebUrl = (url: string): boolean => /^https?:\/\//i.test(url)
@@ -101,9 +101,9 @@ export const ContentAutopilotPromptAnswer = (): JSX.Element => {
                         <span>Version {checkPromptVersion(shownCheck)}</span>
                         <span className="min-w-0 break-all">Model: {shownCheck.model}</span>
                     </div>
-                    {isDataForSeoEngine(shownCheck.engine) ? (
+                    {shownCheck.notice ? (
                         <Text size="xs" variant="muted" className="m-0">
-                            {DATAFORSEO_ANSWERS_NOTE}
+                            {shownCheck.notice}
                         </Text>
                     ) : null}
 

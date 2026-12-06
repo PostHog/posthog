@@ -756,7 +756,8 @@ def dataforseo_configured() -> bool:
 
 
 DATAFORSEO_NOTICE = (
-    "Answers for this engine come from a third-party data provider. Prompts shouldn't contain personal data."
+    "This engine sends the full text of each checked prompt to a third-party data provider, which answers it. "
+    "Don't include personal data in prompts."
 )
 
 
