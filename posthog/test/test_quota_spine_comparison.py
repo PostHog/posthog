@@ -274,6 +274,7 @@ RUN = QuotaLimitingRunResult(
     orgs_with_usage={"events": {"used", "graced"}, "recordings": set()},
     discarded_orgs=set(),
     stats={"orgs_limited": 2},
+    ended_period_org_ids=[],
 )
 USED = QuotaLimitingRunResult(
     quota_limited_orgs={"events": {"used": 1}},
@@ -281,6 +282,7 @@ USED = QuotaLimitingRunResult(
     orgs_with_usage={"events": {"used"}},
     discarded_orgs=set(),
     stats={},
+    ended_period_org_ids=[],
 )
 
 
@@ -318,7 +320,12 @@ class TestCompareWithSpine:
 
     def test_still_asks_when_it_limits_nobody(self) -> None:
         nobody = QuotaLimitingRunResult(
-            quota_limited_orgs={}, quota_limiting_suspended_orgs={}, orgs_with_usage={}, discarded_orgs=set(), stats={}
+            quota_limited_orgs={},
+            quota_limiting_suspended_orgs={},
+            orgs_with_usage={},
+            discarded_orgs=set(),
+            stats={},
+            ended_period_org_ids=[],
         )
 
         compare_with_spine(nobody)
@@ -408,6 +415,7 @@ class TestCompareWithSpine:
             orgs_with_usage={},
             discarded_orgs={"discarded"},
             stats={},
+            ended_period_org_ids=[],
         )
 
         compare_with_spine(discarded)

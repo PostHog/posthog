@@ -56,7 +56,7 @@ from ee.billing.billing_manager import (
     http_session,
 )
 from ee.billing.billing_types import BillingLimits, BillingProvider, BillingStatus, Product
-from ee.billing.quota_limiting import QuotaLimitingCaches, QuotaResource, list_limited_team_attributes
+from ee.billing.quota_limiting import QuotaLimitingCaches, QuotaResource, is_team_limited, list_limited_team_attributes
 from ee.models.license import License, LicenseManager
 
 
@@ -634,17 +634,17 @@ class TestBillingManager(BaseTest):
 
     def test_update_org_details_ignores_empty_feature_list(self):
         """A partial or error-path billing response must not downgrade the org or reset retention."""
-        organization = self.organization
-        organization.available_product_features = [{"key": "logs_retention_30d", "name": "30-day logs retention"}]
-        organization.save()
-        self.team.logs_settings = {"retention_days": 30}
-        self.team.save()
-
+        # Saving a license rewrites every organization's features, so it comes before the features this test sets.
         license = super(LicenseManager, cast(LicenseManager, License.objects)).create(
             key="key123::key123",
             plan="enterprise",
             valid_until=datetime.datetime(2038, 1, 19, 3, 14, 7),
         )
+        organization = self.organization
+        organization.available_product_features = [{"key": "logs_retention_30d", "name": "30-day logs retention"}]
+        organization.save()
+        self.team.logs_settings = {"retention_days": 30}
+        self.team.save()
 
         billing_status: dict[str, Any] = {"customer": {"available_product_features": []}}
 
@@ -721,6 +721,48 @@ class TestBillingManager(BaseTest):
         assert organization.available_product_features == [{"key": "surveys", "name": "Surveys"}]
         assert organization.is_active is False
         assert organization.members_can_create_projects is False
+
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_get_billing_keeps_organization_changes_made_during_the_request(self, mock_get: MagicMock):
+        license = super(LicenseManager, cast(LicenseManager, License.objects)).create(
+            key="key123::key123",
+            plan="enterprise",
+            valid_until=timezone.now() + datetime.timedelta(days=1),
+        )
+        Organization.objects.filter(pk=self.organization.pk).update(
+            usage={
+                "events": {"usage": 500, "limit": None, "todays_usage": 0},
+                "recordings": {"usage": 0, "limit": None, "todays_usage": 0},
+                "period": ["2026-07-01T00:00:00Z", "2026-08-01T00:00:00Z"],
+            }
+        )
+        organization = Organization.objects.get(pk=self.organization.pk)
+        billing_status = cast(dict[str, Any], self._billing_status(None, events_usage=0))
+        billing_status["license"] = {"type": "enterprise"}
+        billing_status["customer"]["products"] = [{"type": "product_analytics", "usage_key": "events"}]
+
+        def deactivate_while_pending(*args: Any, **kwargs: Any) -> MagicMock:
+            concurrent = Organization.objects.get(pk=organization.pk)
+            concurrent.is_active = False
+            concurrent.enforce_2fa = True
+            with self.captureOnCommitCallbacks(execute=True):
+                concurrent.save(update_fields=["is_active", "enforce_2fa", "updated_at"])
+            response = MagicMock(status_code=200)
+            response.json.return_value = copy.deepcopy(billing_status)
+            return response
+
+        mock_get.side_effect = deactivate_while_pending
+
+        BillingManager(license).get_billing(organization)
+
+        organization.refresh_from_db()
+        assert organization.usage is not None
+        assert organization.usage["period"] == ["2026-08-01T00:00:00Z", "2026-09-01T00:00:00Z"]
+        assert organization.is_active is False
+        assert organization.enforce_2fa is True
+        assert is_team_limited(
+            self.team.api_token, QuotaResource.FEATURE_FLAG_REQUESTS, QuotaLimitingCaches.QUOTA_LIMITER_CACHE_KEY
+        )
 
     @parameterized.expand(
         [
