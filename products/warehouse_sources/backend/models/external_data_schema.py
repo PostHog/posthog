@@ -2664,10 +2664,17 @@ def get_undeleted_schemas_with_tables(source_id: str | uuid.UUID, team_id: int) 
 
 
 def source_has_column_restricted_schemas(source_id: str | uuid.UUID, team_id: int) -> bool:
-    """Whether the column picker hides columns on any table of this source."""
+    """Whether the column picker hides columns on any table of this source, or the source holds new columns back."""
+    # Checked apart from the pins: an `exclude` table with no known columns yet, or a source whose
+    # pinned tables are all gone, still holds back the columns raw SQL would read.
+    if ExternalDataSource.objects.filter(
+        id=source_id, team_id=team_id, new_column_policy=NewColumnPolicy.EXCLUDE
+    ).exists():
+        return True
     # `deleted` is nullable and the live catalog treats NULL as active, so exclude only True.
     return (
-        ExternalDataSchema.objects.filter(team_id=team_id, source_id=source_id, enabled_columns__isnull=False)
+        ExternalDataSchema.objects.filter(team_id=team_id, source_id=source_id)
+        .filter(models.Q(enabled_columns__isnull=False) | models.Q(new_column_policy=NewColumnPolicy.EXCLUDE))
         .exclude(deleted=True)
         .exists()
     )
