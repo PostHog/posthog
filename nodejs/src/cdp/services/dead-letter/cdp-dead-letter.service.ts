@@ -335,7 +335,8 @@ export class CdpDeadLetterService implements InvocationFailureSink {
     }
 
     private windowBreaks({ unexpected, messages }: FailureCount): boolean {
-        return unexpected >= MIN_UNEXPECTED_TO_BREAK && unexpected / messages >= this.config.CDP_DLQ_BATCH_FAIL_RATIO
+        const ratio = this.config.CDP_DLQ_BATCH_FAIL_RATIO
+        return ratio < 1 && unexpected >= MIN_UNEXPECTED_TO_BREAK && unexpected / messages >= ratio
     }
 
     private recentOutcomesWith(messages: Message[], unexpected: Set<Message>): Map<string, boolean[]> {
@@ -345,11 +346,12 @@ export class CdpDeadLetterService implements InvocationFailureSink {
                 ...(this.recentOutcomesByTopic.get(message.topic) ?? []),
             ]
             outcomes.push(unexpected.has(message))
+            if (outcomes.length > BREAKER_WINDOW_MESSAGES) {
+                outcomes.shift()
+            }
             outcomesByTopic.set(message.topic, outcomes)
         }
-        return new Map(
-            [...outcomesByTopic].map(([topic, outcomes]) => [topic, outcomes.slice(-BREAKER_WINDOW_MESSAGES)])
-        )
+        return outcomesByTopic
     }
 
     private remember(recentOutcomes: Map<string, boolean[]>): void {
