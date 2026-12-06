@@ -5,9 +5,11 @@ from datetime import timedelta
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from posthog.clickhouse.workload import Workload
 from posthog.dataclasses import frozen
 from posthog.models.activity_logging.activity_log import Trigger
 
+from products.access_control.backend.facade.api import get_restricted_properties_with_group_type_index_for_team
 from products.data_catalog.backend.facade.api import certifications_for_team, certify, deprecate, propose_certification
 from products.data_catalog.backend.facade.enums import CertificationStatus
 from products.data_modeling.backend.facade.api import (
@@ -17,6 +19,7 @@ from products.data_modeling.backend.facade.api import (
     MaterializationFailedError,
     MaterializationForbiddenError,
     MaterializationRefusedError,
+    RowCountOutcome,
     SavedQueryNotFoundError,
     definition_database,
     delete_saved_query_by_id,
@@ -27,6 +30,7 @@ from products.data_modeling.backend.facade.api import (
     get_saved_query_sql,
     get_saved_query_summary,
     propose_incremental_config,
+    repeated_keys_are_event_duplicates,
     saved_query_definitions,
     saved_query_still_materializes,
 )
@@ -67,6 +71,7 @@ from .analytics import SuggestionOutcome, report_outcomes
 from .candidates.base import inlining_could_deny_a_reader, reads_direct_source
 from .candidates.unmaterialize import effective_definition
 from .payloads import payload_from_json
+from .row_counts import count_and_remember_row_count, remembered_row_count
 from .rules import RULES
 from .suggestions import HUMAN_TRANSITIONS, DeprecateChoice, Transitions, deprecate_choice, transition_to
 
@@ -329,6 +334,16 @@ def _unmaterialize_blocker(team_id: int, definition: SavedQueryDefinition) -> st
 VIEW_CHANGED_SINCE_SUGGESTED = (
     "This view changed after the suggestion was made, so it can no longer refresh incrementally on the suggested keys."
 )
+TOO_MANY_ROWS_FOR_INCREMENTAL = (
+    "This view now returns too many rows to refresh incrementally. Accept the suggestion with a full refresh instead."
+)
+ROW_COUNT_NOT_FINISHED = (
+    "Couldn't check how many rows this view returns. Try again later, or accept the suggestion with a full refresh."
+)
+HIDDEN_DATA_BLOCKS_ROW_COUNT = (
+    "Some data in this view is hidden from you, so its size can't be checked for an incremental refresh. "
+    "Accept the suggestion with a full refresh, or ask an admin to accept it."
+)
 OPTION_NOT_APPLICABLE = "This option does not apply to a {kind} suggestion."
 KEYS_NEED_INCREMENTAL = (
     "incremental_key, unique_key and lookback_seconds only apply to an incremental refresh. "
@@ -360,12 +375,8 @@ class MaterializeAcceptor(Acceptor):
         options = request.options
         interval = timedelta(seconds=options.refresh_interval_seconds or payload.refresh_interval_seconds)
         incremental_config = _incremental_config(payload, options)
-        if (
-            incremental_config is not None
-            and not _chose_keys(options)
-            and not _still_proposed(suggestion, incremental_config, request.user)
-        ):
-            raise SuggestionOutdatedError(VIEW_CHANGED_SINCE_SUGGESTED)
+        if incremental_config is not None and not _chose_keys(options):
+            _check_the_suggested_keys(suggestion, incremental_config, request.user)
         try:
             enable_saved_query_materialization(
                 suggestion.team_id,
@@ -415,9 +426,33 @@ def _incremental_refusal(error: IncrementalConfigRefusedError, options: AcceptOp
     return AcceptOptionRefusedError(refused_key, str(error))
 
 
-def _still_proposed(suggestion: WarehouseSuggestion, config: IncrementalConfig, user: "User") -> bool:
+def _check_the_suggested_keys(suggestion: WarehouseSuggestion, config: IncrementalConfig, user: "User") -> None:
+    sql = get_saved_query_sql(suggestion.team_id, suggestion.subject_id) or ""
+    if not _still_proposed(suggestion, sql, config, user):
+        raise SuggestionOutdatedError(VIEW_CHANGED_SINCE_SUGGESTED)
+    if not repeated_keys_are_event_duplicates(sql, config.unique_key):
+        return
+    if get_restricted_properties_with_group_type_index_for_team(user=user, team_id=suggestion.team_id):
+        raise AcceptOptionRefusedError(REFRESH_MODE_FIELD, HIDDEN_DATA_BLOCKS_ROW_COUNT)
+    outcome = _current_row_count(suggestion, sql, user)
+    if outcome == RowCountOutcome.TOO_MANY_ROWS:
+        raise SuggestionOutdatedError(TOO_MANY_ROWS_FOR_INCREMENTAL)
+    if outcome == RowCountOutcome.NOT_FINISHED:
+        raise AcceptFailedError(ROW_COUNT_NOT_FINISHED)
+
+
+def _current_row_count(suggestion: WarehouseSuggestion, sql: str, user: "User") -> RowCountOutcome:
+    remembered = remembered_row_count(suggestion.team_id, suggestion.subject_id, sql)
+    if remembered is not None and remembered != RowCountOutcome.FITS:
+        return remembered
+    return count_and_remember_row_count(
+        suggestion.team_id, suggestion.subject_id, sql, RULES.materialize, workload=Workload.ONLINE, user=user
+    )
+
+
+def _still_proposed(suggestion: WarehouseSuggestion, sql: str, config: IncrementalConfig, user: "User") -> bool:
     proposed = propose_incremental_config(
-        get_saved_query_sql(suggestion.team_id, suggestion.subject_id) or "",
+        sql,
         get_saved_query_columns(suggestion.team_id, suggestion.subject_id),
         database=definition_database(suggestion.team_id, user=user),
     )

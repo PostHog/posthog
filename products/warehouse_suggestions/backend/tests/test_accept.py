@@ -3,19 +3,30 @@ from dataclasses import replace
 from datetime import timedelta
 from uuid import UUID
 
-from posthog.test.base import APIBaseTest, NonAtomicAPIBaseTest
+from posthog.test.base import (
+    APIBaseTest,
+    ClickhouseTestMixin,
+    NonAtomicAPIBaseTest,
+    _create_event,
+    flush_persons_and_events,
+)
 from unittest.mock import patch
 
 from parameterized import parameterized
 from rest_framework import status
 
 from posthog.constants import AvailableFeature
+from posthog.errors import ClickHouseQueryTimeOut
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
-from products.access_control.backend.facade.testing import create_access_control
+from products.access_control.backend.facade.testing import (
+    PropertyAccess,
+    create_access_control,
+    set_member_property_access,
+)
 from products.cdp.backend.models.hog_functions import HogFunction
 from products.data_catalog.backend.facade.api import certifications_for_team, propose_certification
 from products.data_catalog.backend.facade.enums import CertificationStatus
@@ -37,7 +48,7 @@ from products.warehouse_suggestions.backend.facade.enums import (
     WarehouseSuggestionRefreshMode,
     WarehouseSuggestionStatus,
 )
-from products.warehouse_suggestions.backend.logic.accept import CertificationAcceptor
+from products.warehouse_suggestions.backend.logic.accept import ROW_COUNT_NOT_FINISHED, CertificationAcceptor
 from products.warehouse_suggestions.backend.logic.candidates.unmaterialize import definition_fingerprint
 from products.warehouse_suggestions.backend.logic.rules import RULES
 from products.warehouse_suggestions.backend.logic.suggestions import HUMAN_TRANSITIONS, transition_to
@@ -75,6 +86,21 @@ INCREMENTAL_DAY_PAYLOAD = replace(
     incremental_key="day",
     unique_key=("day",),
 )
+EVENT_ROWS = "SELECT uuid, timestamp, event FROM events"
+EVENT_ROW_COLUMNS = {
+    "uuid": {"hogql": "UUIDDatabaseField", "clickhouse": "UUID"},
+    "timestamp": {"hogql": "DateTimeDatabaseField", "clickhouse": "DateTime64(6, 'UTC')"},
+    "event": {"hogql": "StringDatabaseField", "clickhouse": "String"},
+}
+EVENT_ROW_PAYLOAD = replace(
+    MATERIALIZE_PAYLOAD,
+    refresh_mode=WarehouseSuggestionRefreshMode.INCREMENTAL,
+    incremental_key="timestamp",
+    unique_key=("uuid",),
+)
+ROW_BUDGET = "products.data_modeling.backend.logic.unique_key_budget.MAX_ROW_LEVEL_INCREMENTAL_ROWS"
+COUNT_QUERY = "products.data_modeling.backend.logic.unique_key_budget.execute_hogql_query"
+ACCEPT_RULES = "products.warehouse_suggestions.backend.logic.accept.RULES"
 UNMATERIALIZE_PAYLOAD = UnmaterializePayload(
     subject_name="orders",
     refresh_seconds_per_month=3600,
@@ -959,3 +985,96 @@ class TestAcceptOutsideATransaction(NonAtomicAPIBaseTest):
             WarehouseSuggestionStatus.PROPOSED,
             NodeType.VIEW,
         )
+
+
+class TestAcceptRowLevelIncremental(ClickhouseTestMixin, APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(patch(FLAG, return_value=True))
+        self.enterContext(patch.object(DataWarehouseSavedQuery, "schedule_materialization"))
+        self.view = create_view_in_dag(self.team, self.user)
+        DataWarehouseSavedQuery.objects.filter(id=self.view.id).update(
+            query={"kind": "HogQLQuery", "query": EVENT_ROWS}, columns=EVENT_ROW_COLUMNS
+        )
+        for _ in range(2):
+            _create_event(team=self.team, event="$pageview", distinct_id="d1")
+        flush_persons_and_events()
+
+    @parameterized.expand(
+        [
+            ("still_under_the_row_budget", 2, status.HTTP_200_OK, True),
+            ("grew_past_the_row_budget", 1, status.HTTP_409_CONFLICT, False),
+        ]
+    )
+    def test_accepting_a_row_level_proposal_counts_the_rows_again(
+        self, _name: str, row_budget: int, expected_status: int, materialized_incrementally: bool
+    ) -> None:
+        suggestion = self._suggest_event_rows()
+
+        with patch(ROW_BUDGET, row_budget):
+            accepted = self._accept(suggestion.id)
+
+        self.view.refresh_from_db()
+        assert (accepted["http_status"], self.view.incremental_config is not None) == (
+            expected_status,
+            materialized_incrementally,
+        ), accepted
+
+    def test_a_failed_recount_rejects_the_next_accept_without_counting_again(self) -> None:
+        suggestion = self._suggest_event_rows()
+        with patch(ROW_BUDGET, 1):
+            self._accept(suggestion.id)
+
+        with patch(ROW_BUDGET, 2):
+            accepted = self._accept(suggestion.id)
+
+        assert accepted["http_status"] == status.HTTP_409_CONFLICT, accepted
+
+    @parameterized.expand(
+        [
+            ("member_with_a_hidden_property", "restricted", status.HTTP_400_BAD_REQUEST, "refresh_mode"),
+            ("admin_who_reads_every_property", "admin", status.HTTP_409_CONFLICT, None),
+        ]
+    )
+    def test_only_a_caller_who_reads_every_property_gets_a_row_count(
+        self, _name: str, access: PropertyAccess, expected_status: int, expected_attr: str | None
+    ) -> None:
+        set_member_property_access(team=self.team, membership=self.organization_membership, access=access)
+        DataWarehouseSavedQuery.objects.filter(id=self.view.id).update(
+            query={"kind": "HogQLQuery", "query": f"{EVENT_ROWS} WHERE properties.private_note = 'x'"}
+        )
+        for _ in range(2):
+            _create_event(team=self.team, event="$pageview", distinct_id="d1", properties={"private_note": "x"})
+        flush_persons_and_events()
+        suggestion = self._suggest_event_rows()
+
+        with patch(ROW_BUDGET, 1):
+            accepted = self._accept(suggestion.id)
+
+        assert (accepted["http_status"], accepted.get("attr")) == (expected_status, expected_attr), accepted
+
+    def test_a_count_that_did_not_finish_blocks_accepts_only_for_the_retry_window(self) -> None:
+        suggestion = self._suggest_event_rows()
+        no_retry_window = replace(
+            RULES, materialize=replace(RULES.materialize, incremental_row_count_retry_after_minutes=0)
+        )
+        with patch(ACCEPT_RULES, no_retry_window), patch(COUNT_QUERY, side_effect=ClickHouseQueryTimeOut()):
+            first = self._accept(suggestion.id)
+
+        second = self._accept(suggestion.id)
+
+        assert (first["http_status"], first.get("detail"), second["http_status"]) == (
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            ROW_COUNT_NOT_FINISHED,
+            status.HTTP_200_OK,
+        ), (first, second)
+
+    def _suggest_event_rows(self) -> WarehouseSuggestion:
+        draft = make_draft(fingerprint="materialize:orders", subject_id=self.view.id)
+        return ingest_surfaced(
+            self.team.id, replace(draft, kind=WarehouseSuggestionKind.MATERIALIZE, payload=EVENT_ROW_PAYLOAD)
+        )
+
+    def _accept(self, suggestion_id: UUID) -> dict:
+        response = self.client.post(f"/api/projects/{self.team.id}/warehouse_suggestions/{suggestion_id}/accept/", {})
+        return {**response.json(), "http_status": response.status_code}
