@@ -60,15 +60,18 @@ def validate_labels(labels: Mapping[str, str]) -> None:
             raise InvalidRuleMetadata(f"Label `{name}` cannot use a template. Only annotations can.")
 
 
-def validate_annotations(annotations: Mapping[str, str], known_labels: Collection[str]) -> None:
-    """`known_labels` are the names a template may reference: the grouping keys and the rule's labels."""
+def validate_annotations(annotations: Mapping[str, str], known_labels: Collection[str] | None) -> None:
+    """`known_labels` are the names a template may reference: the grouping keys and the rule's labels.
+
+    None lets a template reference any label, for a grouping whose groups carry every label of a result.
+    """
     if len(annotations) > _MAX_RULE_ANNOTATIONS:
         raise InvalidRuleMetadata(f"An alert can have at most {_MAX_RULE_ANNOTATIONS} annotations.")
     for name, value in annotations.items():
         _check_name(name, "annotation")
         _check_value(name, value, _MAX_ANNOTATION_VALUE_BYTES)
         for reference in _referenced_labels(name, value):
-            if reference not in known_labels:
+            if known_labels is not None and reference not in known_labels:
                 raise InvalidRuleMetadata(
                     f"Annotation `{name}` uses `$labels.{reference}`, which is not a grouping key or a label of this alert."
                 )

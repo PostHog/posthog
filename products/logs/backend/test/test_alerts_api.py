@@ -2789,24 +2789,25 @@ class TestLogsAlertAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("grouped", True, "severity_text", status.HTTP_201_CREATED),
-            ("flag_off", False, "severity_text", status.HTTP_400_BAD_REQUEST),
-            ("unknown_key", True, "host", status.HTTP_400_BAD_REQUEST),
+            ("grouped", True, {"mode": "by_result_labels", "keys": ["severity_text"]}, status.HTTP_201_CREATED),
+            ("flag_off", False, {"mode": "by_result_labels", "keys": ["severity_text"]}, status.HTTP_400_BAD_REQUEST),
+            ("unknown_key", True, {"mode": "by_result_labels", "keys": ["host"]}, status.HTTP_400_BAD_REQUEST),
+            ("all_labels", True, {"mode": "by_all_result_labels"}, status.HTTP_400_BAD_REQUEST),
         ]
     )
-    def test_creating_a_grouped_alert(self, _name: str, flag_on: bool, key: str, expected_status: int) -> None:
+    def test_creating_a_grouped_alert(self, _name: str, flag_on: bool, grouping: dict, expected_status: int) -> None:
         alerts_before = LogsAlertConfiguration.objects.filter(team=self.team).count()
 
         with patch(f"{_ALERTS_API}.posthog_feature_flag_enabled", return_value=flag_on):
             response = self.client.post(
                 self.base_url,
-                self._valid_payload(name="Grouped", grouping={"mode": "by_result_labels", "keys": [key]}),
+                self._valid_payload(name="Grouped", grouping=grouping),
                 format="json",
             )
 
         assert response.status_code == expected_status, response.json()
         if expected_status == status.HTTP_201_CREATED:
-            assert self._copy_grouping_keys(response.json()["id"]) == (key,)
+            assert self._copy_grouping_keys(response.json()["id"]) == tuple(grouping["keys"])
         else:
             assert response.json()["attr"] == "grouping"
             assert LogsAlertConfiguration.objects.filter(team=self.team).count() == alerts_before

@@ -412,6 +412,10 @@ Insight groups by breakdown value, with `keys` set to `["breakdown"]`.
 `check_alert_per_series` judges every series on its own, where production's `check_alert_for_insight` stops at the first series that breaches, and the adapter runs each value through the shared machine against its own instance.
 Only threshold alerts can group; a detector scores its series together.
 
+Metrics groups by named labels, or with mode `by_all_result_labels` by every label but `__name__`, so each series is its own group.
+A source opts into that mode through `SourceConfigSpec.grouping_modes`, and the platform API refuses it for any other source.
+A group under it keeps every label that fits in `MAX_GROUP_LABEL_BYTES`, where other modes keep four, and its annotations may reference any label.
+
 `alerts_platform_checks_skipped_total{source,reason}` counts these by reason.
 
 ### What a check leaves behind
