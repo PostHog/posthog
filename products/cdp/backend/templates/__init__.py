@@ -38,6 +38,10 @@ from products.cdp.backend.templates.intercom.template_intercom import (
     template_send_event as intercom_send_event,
 )
 from products.cdp.backend.templates.june.template_june import template as june
+from products.cdp.backend.templates.kirora.template_kirora import (
+    template as kirora,
+    template_send_event as kirora_send_event,
+)
 from products.cdp.backend.templates.klaviyo.template_klaviyo import (
     template_event as klaviyo_event,
     template_user as klaviyo_user,
@@ -110,6 +114,8 @@ HOG_FUNCTION_TEMPLATES = [
     intercom,
     intercom_send_event,
     june,
+    kirora,
+    kirora_send_event,
     klaviyo_event,
     klaviyo_user,
     knock,
