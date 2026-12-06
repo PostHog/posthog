@@ -4223,12 +4223,16 @@ _MAX_MESSAGES_PER_DAY_HELP = (
     "Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. "
     "At most the project ceiling. Changing it needs skill editor access."
 )
+_COMBINE_MESSAGES_HELP = (
+    "Whether a run's messages to the same Slack channel or member go out as one post, up to five messages "
+    "a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`."
+)
 
 
 _SPEND_LIMIT_USD_HELP = (
     "The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is "
-    "checked before each run starts, so one run can take the scout over it. Set it together with "
-    "`spend_limit_window`, or set both to null."
+    "checked before each run starts and never during a run, so the scout can go over it by the cost of one "
+    "run. Set it together with `spend_limit_window`, or set both to null."
 )
 _SPEND_LIMIT_WINDOW_HELP = (
     "The rolling window `spend_limit_usd` covers: `day` (the last 24 hours), `week` (the last 7 days), or "
@@ -4612,6 +4616,7 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
     max_messages_per_day = serializers.IntegerField(
         read_only=True, allow_null=True, help_text=_MAX_MESSAGES_PER_DAY_HELP
     )
+    combine_messages = serializers.BooleanField(read_only=True, allow_null=True, help_text=_COMBINE_MESSAGES_HELP)
     message_cap = serializers.SerializerMethodField(
         help_text=(
             "The message limit this scout's runs apply in any 24 hours: `max_messages_per_day`, or the project "
@@ -4798,6 +4803,7 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
             "report_actions",
             "max_report_actions_per_day",
             "max_messages_per_day",
+            "combine_messages",
             "message_cap",
             "message_cap_default",
             "message_cap_ceiling",
@@ -4904,6 +4910,7 @@ class _ScoutConfigCapabilityFieldsMixin(serializers.Serializer):
     max_messages_per_day = serializers.IntegerField(
         required=False, allow_null=True, min_value=0, max_value=32767, help_text=_MAX_MESSAGES_PER_DAY_HELP
     )
+    combine_messages = serializers.BooleanField(required=False, allow_null=True, help_text=_COMBINE_MESSAGES_HELP)
     lifecycle_locked = serializers.BooleanField(required=False, help_text=_LIFECYCLE_LOCKED_HELP)
     allowed_mcp_tools = _allowed_mcp_tools_field()
     tool_preset = serializers.ChoiceField(
@@ -5233,6 +5240,7 @@ class SignalScoutConfigUpdateSerializer(_ScoutConfigCapabilityFieldsMixin, seria
             "report_actions",
             "max_report_actions_per_day",
             "max_messages_per_day",
+            "combine_messages",
             "spend_limit_usd",
             "spend_limit_window",
             "precheck_query",

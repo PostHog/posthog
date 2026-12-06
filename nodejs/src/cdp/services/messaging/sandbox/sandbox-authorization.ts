@@ -39,6 +39,8 @@ export type SandboxAuthorization =
               | 'organization_blocked'
               | 'team_not_found'
               | 'authorization_unavailable'
+          // Read for a recipient who isn't a member too, so a paused sender answers the same for everyone.
+          tenant?: SandboxTenantMirror
       }
 
 type AuthorizationRow = {
@@ -114,19 +116,20 @@ function authorizationOf(row: AuthorizationRow | undefined, recipient: string): 
     if (row.organization_blocked) {
         return { ok: false, reason: 'organization_blocked' }
     }
+    const tenant = {
+        sendingStatus: row.sending_status,
+        syncedAt: row.synced_at === null ? null : new Date(row.synced_at),
+    }
     const storedAddress = pickStoredAddress(row.member_emails, recipient)
     if (typeof storedAddress !== 'string') {
-        return { ok: false, reason: storedAddress.reason }
+        return { ok: false, reason: storedAddress.reason, tenant }
     }
     return {
         ok: true,
         organizationId: row.organization_id,
         organizationName: row.organization_name,
         storedAddress,
-        tenant: {
-            sendingStatus: row.sending_status,
-            syncedAt: row.synced_at === null ? null : new Date(row.synced_at),
-        },
+        tenant,
     }
 }
 

@@ -4,7 +4,7 @@ import { PostgresRouter } from '~/common/utils/db/postgres'
 import { IntegrationType } from '../../../types'
 import { AcceptedSend } from '../../hogflows/transactional-email'
 import { SandboxAuthorization, readSandboxAuthorizations } from './sandbox-authorization'
-import { admitTenant } from './sandbox-tenant-admission'
+import { SandboxTenantMirror, admitTenant } from './sandbox-tenant-admission'
 
 export type SandboxCodeSendRefusal =
     | 'sandbox_recipient_not_member'
@@ -96,7 +96,9 @@ function refusalOf(authorization: SandboxAuthorization): SandboxCodeSendRefusal 
         switch (authorization.reason) {
             case 'not_member':
             case 'ambiguous_member':
-                return 'sandbox_recipient_not_member'
+                return authorization.tenant && tenantPaused(authorization.tenant)
+                    ? 'sandbox_sender_unavailable'
+                    : 'sandbox_recipient_not_member'
             case 'organization_blocked':
             case 'team_not_found':
                 return 'sandbox_sender_unavailable'
@@ -104,8 +106,12 @@ function refusalOf(authorization: SandboxAuthorization): SandboxCodeSendRefusal 
                 return null
         }
     }
-    const tenant = admitTenant(authorization.tenant, new Date())
-    return !tenant.ok && tenant.reason === 'tenant_paused' ? 'sandbox_sender_unavailable' : null
+    return tenantPaused(authorization.tenant) ? 'sandbox_sender_unavailable' : null
+}
+
+function tenantPaused(mirror: SandboxTenantMirror): boolean {
+    const tenant = admitTenant(mirror, new Date())
+    return !tenant.ok && tenant.reason === 'tenant_paused'
 }
 
 export type TestSenderMembership = 'member' | 'not_member' | 'unavailable'
@@ -114,7 +120,8 @@ export type TestSenderMembershipCheck = (teamId: number, recipients: string[]) =
 export function testSenderMembershipCheck(db: PostgresRouter, tenantName: string): TestSenderMembershipCheck {
     return async (teamId, recipients) => {
         const authorizations = await readSandboxAuthorizations(db, { teamId, recipients, tenantName })
-        if (authorizations.every((authorization) => authorization.ok)) {
+        // A member's stored address must be the exact delivered address, since a mail server can treat case as distinct.
+        if (authorizations.every((authorization, i) => authorization.ok && authorization.storedAddress === recipients[i])) {
             return 'member'
         }
         return authorizations.some(

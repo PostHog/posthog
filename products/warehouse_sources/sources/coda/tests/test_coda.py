@@ -212,6 +212,21 @@ class TestGetRows:
                 {"month": "2026-01-15", "activeAdminCount": 1, "activeEditorCount": 4},
                 ("_workspace_id", "ws-2"),
             ),
+            (
+                "pack_reviews",
+                [{"id": 1003, "name": "Public pack"}, {"id": 1004, "name": "Own pack"}],
+                403,
+                ["/apis/v1/packs", "/apis/v1/packs/1003/reviews", "/apis/v1/packs/1004/reviews"],
+                {
+                    "packReviewId": "00000000-0000-4000-8000-000000000001",
+                    "packId": 1004,
+                    "packVersion": "3",
+                    "packReviewStatus": "approved",
+                    "submittedByUserId": 77,
+                    "submissionTimestamp": "2026-01-02T00:00:00Z",
+                },
+                ("packId", 1004),
+            ),
         ],
     )
     def test_fan_out_skips_inaccessible_parent(

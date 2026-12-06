@@ -2384,7 +2384,8 @@ def _limit_source_field(limit: str) -> serializers.ChoiceField:
         choices=LIMIT_SOURCE_CHOICES,
         help_text=(
             f"Where {limit} comes from. project: an override for this project. default: the fleet-wide default. "
-            "code: the built-in default, because no override is set or no override was readable."
+            "code: the built-in default, because no override is set or no override was readable. "
+            "project_setting: the training spend cap this project chose, below the staff ceiling."
         ),
     )
 

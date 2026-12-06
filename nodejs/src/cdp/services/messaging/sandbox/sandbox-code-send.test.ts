@@ -909,6 +909,11 @@ describe('a transactional email sent from code on the sandbox sender', () => {
             ['a copy to a non-member', (outsider) => ({ to: member, cc: outsider }), 'function_email'],
             ['to a non-member from a generic step', (outsider) => ({ to: outsider, cc: '' }), 'function'],
             [
+                "to a member's address with a different case",
+                () => ({ to: member.replace(/^[^@]+/, (local) => local.toUpperCase()), cc: '' }),
+                'function_email',
+            ],
+            [
                 'a copy whose display name is a member address',
                 (outsider) => ({ to: member, cc: `"<${member}>" <${outsider}>` }),
                 'function_email',
@@ -959,6 +964,18 @@ describe('a transactional email sent from code on the sandbox sender', () => {
                 ])
             }
         )
+
+        it.each<[string, () => string]>([
+            ['a member', () => member],
+            ['a non-member', () => `other-${new UUIDT().toString()}@example.com`],
+        ])('answers a caller that cannot see members that the sender is paused, for %s', async (_, recipient) => {
+            await world.setTenant('PAUSED', new Date())
+
+            const res = await sendTemplate(recipient(), { 'x-posthog-member-check': 'at-send' })
+
+            expect(res.status).toEqual(403)
+            expect(res.body).toEqual({ error: 'sandbox_sender_unavailable' })
+        })
 
         it('answers a caller that cannot see members the same for a non-member, and the worker drops the email', async () => {
             const recipient = `other-${new UUIDT().toString()}@example.com`

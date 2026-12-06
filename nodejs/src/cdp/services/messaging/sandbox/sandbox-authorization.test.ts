@@ -107,7 +107,7 @@ describe('readSandboxAuthorization', () => {
     ])('refuses %s', async (_case, verified, change) => {
         await change(await createMember(memberEmail, organizationId, verified))
 
-        expect(await read(memberEmail)).toEqual({ ok: false, reason: 'not_member' })
+        expect(await read(memberEmail)).toMatchObject({ ok: false, reason: 'not_member' })
     })
 
     it('reads each recipient of a batch on its own, in order', async () => {
@@ -132,7 +132,7 @@ describe('readSandboxAuthorization', () => {
         const outsider = `outsider-${team.id}@example.com`
         await createMember(outsider, await createOrganization(postgres), true)
 
-        expect(await read(outsider)).toEqual({ ok: false, reason: 'not_member' })
+        expect(await read(outsider)).toMatchObject({ ok: false, reason: 'not_member' })
     })
 
     it.each([
