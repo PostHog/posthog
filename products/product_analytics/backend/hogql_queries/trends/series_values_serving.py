@@ -7,7 +7,7 @@ import structlog
 import posthoganalytics
 from temporalio.exceptions import CancelledError
 
-from posthog.schema import TrendsQuery
+from posthog.schema import ChartDisplayType, TrendsQuery
 
 from posthog.dataclasses import frozen
 from posthog.errors import QueryErrorCategory, classify_query_error
@@ -16,18 +16,22 @@ from posthog.hogql_queries.apply_dashboard_filters import apply_dashboard_filter
 from posthog.models.team import Team
 
 from products.product_analytics.backend.facade.contracts import (
+    PrecomputedSeriesValues,
     SeriesValuesBlocker as Blocker,
     SeriesValuesFeature as Feature,
     SeriesValuesMode,
     SeriesValuesOutcome,
+    SeriesValuesUnavailable,
 )
 from products.product_analytics.backend.hogql_queries.trends.series_values_rewrite import (
     SeriesValuesRewrite,
+    precomputed_series_values,
     rewriting_series_values,
     series_values_blocker,
 )
 from products.product_analytics.backend.hogql_queries.trends.trends_query_runner import (
     SeriesValuesProvenance,
+    TrendsQueryRunner,
     series_values_cache_variant,
     series_values_provenance,
 )
@@ -36,6 +40,7 @@ logger = structlog.get_logger(__name__)
 
 SERIES_VALUES_SERVE_FLAG = "series-values-serve"
 SERIES_VALUES_SHADOW_FLAG = "alerts-series-values-precompute"
+PROPOSED_SETTLED_HOURS = 6
 
 
 class _Cacheable(Protocol):
@@ -163,6 +168,25 @@ def _serve[R: _Cacheable](
 
 def series_values_shadow_enabled(team: Team) -> bool:
     return bool(_flag(team, SERIES_VALUES_SHADOW_FLAG, posthoganalytics.feature_enabled))
+
+
+def compared_series_values(
+    runner: TrendsQueryRunner, *, wait_timeout_seconds: float | None = None
+) -> PrecomputedSeriesValues | SeriesValuesUnavailable:
+    trust = _trust(runner.team)
+    settled_hours = trust.settled_hours if trust is not None else PROPOSED_SETTLED_HOURS
+    return precomputed_series_values(
+        runner,
+        wait_timeout_seconds=wait_timeout_seconds,
+        as_served_settled_hours=settled_hours if _served_bucket_by_bucket(runner.query) else None,
+    )
+
+
+def _served_bucket_by_bucket(query: TrendsQuery) -> bool:
+    trends_filter = query.trendsFilter
+    cumulative = bool(trends_filter and trends_filter.display == ChartDisplayType.ACTIONS_LINE_GRAPH_CUMULATIVE)
+    smoothed = bool(trends_filter and trends_filter.smoothingIntervals and trends_filter.smoothingIntervals > 1)
+    return not (query.modifiers or cumulative or smoothed)
 
 
 def calculate_with_series_values[R: _Cacheable](
