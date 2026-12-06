@@ -137,10 +137,11 @@ def _ch_time(value: datetime) -> str:
     return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
 
 
-def _execute(team_id: int, query: str, params: dict[str, Any]) -> list[tuple]:
+def _execute(team_id: int, query: str, params: dict[str, Any], workload: Workload = Workload.ONLINE) -> list[tuple]:
+    """The log and its numbers are read by a person on the page. A server polling a send's status reads OFFLINE, like
+    the email status, so it can't take query slots from dashboards."""
     tag_queries(product=Product.MESSAGING, feature=Feature.QUERY)
-    # The log is read by a person looking at the page.
-    return cast(list, sync_execute(query, {"team_id": team_id, **params}, workload=Workload.ONLINE, team_id=team_id))
+    return cast(list, sync_execute(query, {"team_id": team_id, **params}, workload=workload, team_id=team_id))
 
 
 def _push_templates(team_id: int, access: WorkflowViewAccess | None) -> dict[str, MessageTemplate]:
@@ -155,7 +156,11 @@ def _push_templates(team_id: int, access: WorkflowViewAccess | None) -> dict[str
 
 
 def _step_messages(
-    team_id: int, workflow_ids: Sequence[str], run_ids: Sequence[str], start: datetime
+    team_id: int,
+    workflow_ids: Sequence[str],
+    run_ids: Sequence[str],
+    start: datetime,
+    workload: Workload = Workload.ONLINE,
 ) -> dict[str, list[str]]:
     if not run_ids:
         return {}
@@ -183,6 +188,7 @@ def _step_messages(
             "start": _ch_time(start - _CLOCK_SKEW),
             "max_messages": _MAX_MESSAGES,
         },
+        workload,
     )
     return {run_id: [_ACTION_PREFIX.sub("", message) for message in messages] for run_id, messages in rows}
 
@@ -193,14 +199,20 @@ def _titles(team_id: int, workflow_ids: Sequence[str], run_ids: Sequence[str], s
     rows = _execute(
         team_id,
         """
-        SELECT invocation_id, argMax(subject, version)
-        FROM message_assets
-        WHERE team_id = %(team_id)s
-          AND function_kind = 'hog_flow'
-          AND kind = 'push'
-          AND function_id IN %(workflows)s
-          AND invocation_id IN %(runs)s
-          AND sent_at >= toDateTime64(%(start)s, 6)
+        SELECT invocation_id, any(subject)
+        FROM (
+            -- Each stored copy's latest version, so a copy deleted since doesn't show its title.
+            SELECT invocation_id, argMax(subject, version) AS subject, argMax(is_deleted, version) AS deleted
+            FROM message_assets
+            WHERE team_id = %(team_id)s
+              AND function_kind = 'hog_flow'
+              AND kind = 'push'
+              AND function_id IN %(workflows)s
+              AND invocation_id IN %(runs)s
+              AND sent_at >= toDateTime64(%(start)s, 6)
+            GROUP BY invocation_id, action_id
+        )
+        WHERE deleted = 0
         GROUP BY invocation_id
         """,
         {"workflows": list(workflow_ids), "runs": list(run_ids), "start": _ch_time(start)},
@@ -269,12 +281,15 @@ def get_push_status(team_id: int, run_id: UUID) -> TransactionalPushStatus | Non
             "retry_margin": int(_RETRY_MARGIN.total_seconds()),
             "accepted_line": _ACCEPTED_LINE,
         },
+        Workload.OFFLINE,
     )
     if not rows:
         return None
     queued_at, run_status, send_status, finished_at = rows[0]
     status = PushSendStatus(send_status)
-    step_messages = _step_messages(team_id, workflow_ids, [str(run_id)], period.start).get(str(run_id), [])
+    step_messages = _step_messages(team_id, workflow_ids, [str(run_id)], period.start, Workload.OFFLINE).get(
+        str(run_id), []
+    )
     if (
         (status == PushSendStatus.NOT_SENT or (status == PushSendStatus.FAILED and run_status != "canceled"))
         and not step_messages
