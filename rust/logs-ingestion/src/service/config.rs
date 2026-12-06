@@ -798,6 +798,9 @@ mod tests {
     }
 
     fn config_and_logs(extra: &[(&str, &str)]) -> (ServiceConfig, String) {
+        // With one live dispatcher, tracing caches `never` for a callsite that first fires on another test's thread, which
+        // hides the read mode line below. A second live dispatcher makes tracing ask every live subscriber instead.
+        let _second_dispatcher = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
         let logs = CapturedLogs::default();
         let writer = logs.clone();
         let subscriber = tracing_subscriber::fmt()
@@ -815,6 +818,12 @@ mod tests {
         logs.lines()
             .filter(|line| line.contains(r#""level":"ERROR""#))
             .count()
+    }
+
+    fn read_mode_lines(logs: &str) -> Vec<&str> {
+        logs.lines()
+            .filter(|line| line.contains("Quota limits read mode"))
+            .collect()
     }
 
     #[test]
@@ -843,15 +852,29 @@ mod tests {
                     config.quota_limiting_copy.map(|copy| copy.mode),
                     error_lines(&logs),
                     !url.is_empty() && logs.contains(url),
+                    read_mode_lines(&logs)
+                        .iter()
+                        .map(|line| line.contains(&format!(
+                            r#""mode":"{}""#,
+                            read_mode.map_or("disabled", QuotaCopyReadMode::name)
+                        )))
+                        .collect::<Vec<_>>(),
                 ),
-                (read_mode, errors, false),
+                (read_mode, errors, false, vec![true]),
                 "mode {mode:?} with url {url:?}"
             );
         }
         let (unset, logs) = config_and_logs(&[]);
         assert_eq!(
-            (unset.quota_limiting_copy.is_none(), error_lines(&logs)),
-            (true, 0)
+            (
+                unset.quota_limiting_copy.is_none(),
+                error_lines(&logs),
+                read_mode_lines(&logs)
+                    .iter()
+                    .map(|line| line.contains(r#""mode":"disabled""#))
+                    .collect::<Vec<_>>(),
+            ),
+            (true, 0, vec![true])
         );
     }
 }

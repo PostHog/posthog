@@ -276,7 +276,11 @@ impl<C: ConnectionLike + Clone + Send + 'static> QuotaCopyRedis<C> {
     ) -> Result<HashMap<String, f64>, CopyReadFailure> {
         let attempts = async {
             match self.read_once(resource, now_seconds).await {
-                Err((_, true)) => self.read_once(resource, now_seconds).await,
+                Err((_, true)) => {
+                    counter!("quota_limiting_copy_reconnect_retries_total", "resource" => Arc::<str>::from(resource))
+                        .increment(1);
+                    self.read_once(resource, now_seconds).await
+                }
                 result => result,
             }
             .map_err(|(failure, _)| failure)
@@ -779,6 +783,7 @@ mod tests {
             limited: bool,
             copy_reads: Vec<&'static str>,
             last_success: Vec<&'static str>,
+            retries: Vec<&'static str>,
             connects: usize,
             open_connections: usize,
         }
@@ -794,6 +799,7 @@ mod tests {
                 last_success: vec![
                     r#"quota_limiting_copy_last_success_timestamp_seconds{resource="logs_mb_ingested"} 1800000000"#,
                 ],
+                retries: vec![],
                 connects: 1,
                 open_connections: 0,
             },
@@ -808,6 +814,7 @@ mod tests {
                 last_success: vec![
                     r#"quota_limiting_copy_last_success_timestamp_seconds{resource="logs_mb_ingested"} 1800000000"#,
                 ],
+                retries: vec![],
                 connects: 1,
                 open_connections: 0,
             },
@@ -819,6 +826,7 @@ mod tests {
                     r#"quota_limiting_copy_reads_total{resource="logs_mb_ingested",result="failure",error="not_connected"} 2"#,
                 ],
                 last_success: vec![],
+                retries: vec![],
                 connects: 2,
                 open_connections: 0,
             },
@@ -831,6 +839,9 @@ mod tests {
                 ],
                 last_success: vec![
                     r#"quota_limiting_copy_last_success_timestamp_seconds{resource="logs_mb_ingested"} 1800000000"#,
+                ],
+                retries: vec![
+                    r#"quota_limiting_copy_reconnect_retries_total{resource="logs_mb_ingested"} 1"#,
                 ],
                 connects: 2,
                 open_connections: 1,
@@ -865,6 +876,7 @@ mod tests {
                         &rendered,
                         "quota_limiting_copy_last_success_timestamp_seconds"
                     ),
+                    series(&rendered, "quota_limiting_copy_reconnect_retries_total"),
                     copy.connects.load(Ordering::SeqCst),
                     open_connections,
                 ),
@@ -873,6 +885,7 @@ mod tests {
                     0,
                     case.copy_reads,
                     case.last_success,
+                    case.retries,
                     case.connects,
                     case.open_connections,
                 )
