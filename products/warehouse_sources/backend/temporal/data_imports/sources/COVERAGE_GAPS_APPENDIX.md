@@ -6064,16 +6064,18 @@ Note: Diffed collection GET operations in the official OpenAPI schema and checke
 
 ## Formbricks — gaps
 
-Today (7): `action_classes`, `contact_attribute_keys`, `contact_attributes`, `contacts`, `responses`, `surveys`, `webhooks`
+Today (10): `action_classes`, `contact_attribute_keys`, `contact_attributes`, `contacts`, `responses`, `surveys`, `teams`, `users`, `webhooks`, `workspace_teams`
 
 Diffed against: <https://formbricks.com/docs/api-reference/openapi.json>
 
-- [ ] `/api/v2/organizations/{organizationId}/users` — organization members - resolves the user IDs on surveys and responses (medium)
-- [ ] `/api/v2/organizations/{organizationId}/teams` — teams that own surveys/workspaces (medium)
-- [ ] `/api/v2/organizations/{organizationId}/workspace-teams` — team-to-workspace membership mapping, the join table between teams and surveys (medium)
-- [ ] `/api/v2/roles` — lookup resolving membership role values on org users (low)
+- [x] `/api/v2/organizations/{organizationId}/users` — organization members - resolves the user IDs on surveys and responses (medium)
+- [x] `/api/v2/organizations/{organizationId}/teams` — teams that own surveys/workspaces (medium)
+- [x] `/api/v2/organizations/{organizationId}/workspace-teams` — team-to-workspace membership mapping, the join table between teams and surveys (medium)
+- [ ] `/api/v2/roles` — lookup resolving membership role values on org users (low) — skipped: returns only the fixed role names `owner`, `manager`, `member`, `billing`, which `users.role` already carries
 
 Note: The v1 management API spec (openapi.json, 23 paths) is fully covered - every GET-listable v1 resource is already synced. The remaining gaps come from the v2 organizations API, enumerated from https://formbricks.com/docs/llms.txt (api-v2-reference/organizations-api--\* and api-v2-reference/roles/get-roles). Displays and storage have no list endpoint.
+
+Built 2026-12-06: `users`, `teams` and `workspace_teams` resolve the organization id from `GET /api/v2/me` (the API key needs organization read access) and sync as full refresh. Formbricks Cloud answers `users` with HTTP 400; only self-hosted instances serve it.
 
 ## Fourthwall — gaps
 
