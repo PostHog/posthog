@@ -9,6 +9,7 @@ import re
 from datetime import datetime, timedelta
 
 import verifiers.v1 as vf
+from verifiers.v1.judge import judge_verdict
 
 from scout_toy.servers.scout import EVENTS_COLUMNS, ScoutState, ScoutToolset, seeded_id
 from scout_toy.worlds import catalog, synthesizer
@@ -45,6 +46,8 @@ def system_prompt(now: str) -> str:
 class ScoutTaskConfig(vf.TaskConfig):
     tools: vf.ToolsetConfig = vf.ToolsetConfig()
     max_turns: int = 14
+    judge: vf.JudgeConfig | None = None
+    """Reads a filed report that names none of the answer key's terms. Unset, such a report counts as off the finding."""
 
 
 class ScoutTaskData(vf.TaskData):
@@ -61,8 +64,9 @@ class ScoutTaskData(vf.TaskData):
     covering_report_id: str
     """The seeded report that already covers the finding, when `edit_report` is acceptable."""
     subject: list[str]
-    """What a report on the finding names: any one of these, as a whole word of the report's subject."""
+    """What a report on the finding names: any one of these, as a whole word of the report's subject or title."""
     statement: str
+    cause: str = ""
     report_value: str = "fix"
     """`low` marks a real change with no defect behind it, where staying quiet beats a correct report."""
 
@@ -70,6 +74,44 @@ class ScoutTaskData(vf.TaskData):
 def names_subject(text: str, subject: list[str]) -> bool:
     """Whether `text` holds one of the subject's terms. A term matches as a whole word, so `DE` is not in `desktop`."""
     return any(re.search(rf"(?<![a-z0-9]){re.escape(term.lower())}(?![a-z0-9])", text.lower()) for term in subject)
+
+
+class FindingJudge(vf.Judge[bool]):
+    prompt = """A monitoring agent filed a report about a product's analytics project. Decide whether the report is about the problem below.
+
+The problem, as one way to measure it:
+```
+{statement}
+```
+
+Its known cause, when there is one:
+```
+{cause}
+```
+
+Report title:
+```
+{title}
+```
+
+Report subject:
+```
+{subject}
+```
+
+Report summary:
+```
+{summary}
+```
+
+Answer "yes" if a team that reads the report would be looking at this same problem. The report may measure it another way: through the same metric, through a direct symptom or downstream effect (an error shown as lost completions, a drop in a rate shown as a drop in a count), or through its cause. Different wording, numbers from a different window, and extra detail are all fine. When the problem is in one segment or one session, the report must point at that segment or session.
+
+Answer "no" if the report is about a different problem or a different segment, or if it is too vague to lead the team to this problem.
+
+Respond either "yes" or "no" only."""
+
+    def parse(self, response: vf.JudgeResponse[bool]) -> bool:
+        return judge_verdict(response.text, ("yes", "no")) == "yes"
 
 
 class ScoutTask(vf.Task[ScoutTaskData, ScoutState, ScoutTaskConfig]):
@@ -87,7 +129,7 @@ class ScoutTask(vf.Task[ScoutTaskData, ScoutState, ScoutTaskConfig]):
         prior = self.data.prior or {}
         reports = [*prior.get("reports", []), *trace.state.reports]
         edits = [*prior.get("edits", []), *trace.state.edits]
-        named = [r for r in reports if names_subject(r["subject"], self.data.subject)]
+        named = [r for r in reports if await self.on_finding(trace, r)]
         if self.data.report_value == "low" and "file_report" in self.data.acceptable_actions:
             # A real change with no defect behind it: one correct report earns half of what silence earns.
             if not reports:
@@ -104,6 +146,21 @@ class ScoutTask(vf.Task[ScoutTaskData, ScoutState, ScoutTaskConfig]):
             return 0.0
         allowed = {self.data.covering_report_id} if "edit_report" in self.data.acceptable_actions else set()
         return float(all(edit["report_id"] in allowed for edit in edits))
+
+    async def on_finding(self, trace: vf.Trace, report: dict[str, str]) -> bool:
+        if names_subject(f"{report['subject']} {report['title']}", self.data.subject):
+            return True
+        if self.config.judge is None:
+            return False
+        verdict = await FindingJudge(self.config.judge).evaluate(
+            trace=trace,
+            statement=self.data.statement,
+            cause=self.data.cause or "unknown",
+            title=report["title"],
+            subject=report["subject"],
+            summary=report["summary"],
+        )
+        return bool(verdict.parsed)
 
     @vf.metric
     async def queries(self, trace: vf.Trace) -> float:
@@ -150,6 +207,7 @@ class ScoutToyTaskset(vf.Taskset[ScoutTask, ScoutToyConfig]):
                         covering_report_id=seeded_id(spec.name, "report:covering"),
                         subject=list(key.subject),
                         statement=key.statement,
+                        cause=key.cause or "",
                         report_value=key.value,
                     ),
                     self.config.task,
