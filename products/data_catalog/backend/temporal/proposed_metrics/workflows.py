@@ -1,6 +1,7 @@
 import asyncio
 from collections import Counter
 from datetime import timedelta
+from typing import Literal
 
 from temporalio import common, workflow
 from temporalio.exceptions import ActivityError, ApplicationError
@@ -19,6 +20,11 @@ with workflow.unsafe.imports_passed_through():
     from .types import DeleteExpiredInput, ProposedMetricsInput, SuggestTeamInput
 
 PROPOSED_METRICS_WORKFLOW_NAME = "data-catalog-proposed-metrics"
+# Alert rules select these counters and label values by name, so a rename makes the alerts silent.
+RUN_FINISHED_METRIC = "data_catalog_proposed_metrics_run_finished"
+TEAMS_METRIC = "data_catalog_proposed_metrics_teams"
+TOOK_TEAMS = "true"
+TOOK_NO_TEAM = "false"
 # The weekly run ends long before the next one. A run for one team finishes far inside this limit.
 PROPOSED_METRICS_EXECUTION_TIMEOUT = timedelta(days=6)
 
@@ -53,6 +59,20 @@ def _error_type(error: ActivityError) -> str:
     if isinstance(cause, ApplicationError) and cause.type:
         return cause.type
     return type(cause or error).__name__
+
+
+def _count_run(started_by: RunStart, *, took_teams: bool) -> None:
+    """Count a finished run on the worker's Prometheus endpoint."""
+    workflow.metric_meter().create_counter(
+        RUN_FINISHED_METRIC, "Proposed metrics runs that finished, by who started them and whether they took a team."
+    ).add(1, {"started_by": started_by, "took_teams": TOOK_TEAMS if took_teams else TOOK_NO_TEAM})
+
+
+def _count_team(started_by: RunStart, outcome: Literal["suggested", "skipped", "failed"]) -> None:
+    """Count a team on the worker's Prometheus endpoint when its part of the run ends."""
+    workflow.metric_meter().create_counter(
+        TEAMS_METRIC, "Teams that a proposed metrics run finished, by who started the run and the team's outcome."
+    ).add(1, {"started_by": started_by, "outcome": outcome})
 
 
 @workflow.defn(name=PROPOSED_METRICS_WORKFLOW_NAME)
@@ -90,12 +110,13 @@ class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
         window_end = workflow.now()
         window_start = window_end - timedelta(days=input.lookback_days)
 
+        started_by = _started_by()
         semaphore = asyncio.Semaphore(_TEAM_CONCURRENCY)
 
         async def suggest(team_id: int) -> SuggestionRun | ActivityError:
             async with semaphore:
                 try:
-                    return await workflow.execute_activity(
+                    result = await workflow.execute_activity(
                         suggest_for_team,
                         SuggestTeamInput(team_id=team_id, window_start=window_start, window_end=window_end),
                         start_to_close_timeout=TEAM_RUN_TIMEOUT,
@@ -107,7 +128,10 @@ class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
                         "data_catalog_proposed_metrics_team_failed",
                         extra={"team_id": team_id, "error": str(error.cause or error)},
                     )
+                    _count_team(started_by, "failed")
                     return error
+                _count_team(started_by, "skipped" if result.skipped else "suggested")
+                return result
 
         suggested = skipped = failed = draft_failures = 0
         failed_error_types: Counter[str] = Counter()
@@ -121,20 +145,22 @@ class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
                 skipped += 1
             else:
                 suggested += 1
+        totals = ProposedMetricsRunTotals(
+            started_by=started_by,
+            teams_requested=len(requested),
+            teams_eligible=len(team_ids),
+            teams_suggested=suggested,
+            teams_skipped=skipped,
+            teams_failed=failed,
+            draft_failures=draft_failures,
+            failed_error_types=dict(failed_error_types),
+            duration_seconds=(workflow.now() - started_at).total_seconds(),
+        )
+        _count_run(started_by, took_teams=bool(team_ids))
         try:
             await workflow.execute_activity(
                 report_proposed_metrics_run,
-                ProposedMetricsRunTotals(
-                    started_by=_started_by(),
-                    teams_requested=len(requested),
-                    teams_eligible=len(team_ids),
-                    teams_suggested=suggested,
-                    teams_skipped=skipped,
-                    teams_failed=failed,
-                    draft_failures=draft_failures,
-                    failed_error_types=dict(failed_error_types),
-                    duration_seconds=(workflow.now() - started_at).total_seconds(),
-                ),
+                totals,
                 start_to_close_timeout=_REPORT_TIMEOUT,
                 retry_policy=_REPORT_RETRY_POLICY,
             )
