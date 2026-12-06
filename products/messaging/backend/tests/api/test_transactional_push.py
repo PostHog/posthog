@@ -1,5 +1,4 @@
 import json
-import hashlib
 import threading
 from contextlib import ExitStack
 from datetime import timedelta
@@ -31,7 +30,7 @@ from posthog.plugins.plugin_server_api import (
     WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE,
     TransactionalPushDeadlineExceeded,
     send_transactional_push,
-    transactional_push_body_mac,
+    transactional_push_mac,
 )
 from posthog.redis import get_client
 from posthog.token_bucket import Budget
@@ -508,14 +507,14 @@ class TestTransactionalPushSend(APIBaseTest):
         }
         token = mock_post.call_args.kwargs["headers"]["Authorization"].removeprefix("Bearer ")
         claims = WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE.verify(token)
-        assert (claims["team_id"], claims["hog_flow_id"], claims["distinct_id_sha256"], claims["body_mac"]) == (
+        key = WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE.signing_keys()[0]
+        assert (claims["team_id"], claims["hog_flow_id"], claims["person_mac"], claims["body_mac"]) == (
             self.team.id,
             str(self.hog_flow_id),
-            hashlib.sha256(b"user-1").hexdigest(),
-            transactional_push_body_mac(
-                WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE.signing_keys()[0], mock_post.call_args.kwargs["data"]
-            ),
+            transactional_push_mac(key, "person", b"user-1"),
+            transactional_push_mac(key, "body", mock_post.call_args.kwargs["data"]),
         )
+        assert "distinct_id_sha256" not in claims
         properties = capture.call_args.kwargs["properties"]
         assert (properties["outcome"], properties["authorized_by"]) == ("queued", "messaging")
 
@@ -677,14 +676,20 @@ class _DrippingCdpService(BaseHTTPRequestHandler):
         pass
 
 
-class TestTransactionalPushBodyMac(SimpleTestCase):
-    def test_matches_the_mac_the_cdp_service_checks(self) -> None:
-        # The same vector is pinned in nodejs/src/cdp/services/hogflows/transactional-push.test.ts.
-        body = b'{"distinct_id": "ada", "variables": {}}'
-
-        assert transactional_push_body_mac("test-push-key", body) == (
-            "1f97f1302ce3e854cde2f9b495dc7d583497ae0c481518cd99c1f9330180b3d3"
-        )
+class TestTransactionalPushTokenMacs(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (
+                "body",
+                b'{"distinct_id": "ada", "variables": {}}',
+                "1f97f1302ce3e854cde2f9b495dc7d583497ae0c481518cd99c1f9330180b3d3",
+            ),
+            ("person", b"ada", "20b4a609cb84676b25e0229b5e39b5582c0bc36655d92c6c7641f73ac4316ed9"),
+        ]
+    )
+    def test_matches_the_mac_the_cdp_service_checks(self, purpose: Any, value: bytes, expected: str) -> None:
+        # The same vectors are pinned in nodejs/src/cdp/services/hogflows/transactional-push.test.ts.
+        assert transactional_push_mac("test-push-key", purpose, value) == expected
 
 
 class TestTransactionalPushDeadline(SimpleTestCase):
@@ -818,8 +823,9 @@ class TestTransactionalPushBatchSend(APIBaseTest):
             )
             for call in mock_post.call_args_list
         ]
-        assert {token["distinct_id_sha256"] for token in tokens} == {
-            hashlib.sha256(p["distinct_id"].encode()).hexdigest() for p in payloads
+        key = WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE.signing_keys()[0]
+        assert {token["person_mac"] for token in tokens} == {
+            transactional_push_mac(key, "person", p["distinct_id"].encode()) for p in payloads
         }
         assert len({token["jti"] for token in tokens}) == len(tokens)
         assert all(
