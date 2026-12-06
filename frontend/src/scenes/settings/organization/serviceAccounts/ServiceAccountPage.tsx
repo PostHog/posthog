@@ -5,9 +5,7 @@ import { LemonBanner, LemonButton, LemonSkeleton, LemonTable, LemonTag, Tooltip 
 
 import { TZLabel } from 'lib/components/TZLabel'
 import { dayjs } from 'lib/dayjs'
-import { IconKey } from 'lib/lemon-ui/icons'
 import { Link } from 'lib/lemon-ui/Link'
-import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture'
 import { detailedTime, humanFriendlyDetailedTime } from 'lib/utils/datetime'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { isExpired } from 'scenes/settings/shared/apiKeyExpiration'
@@ -23,6 +21,7 @@ import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { ServiceAccountKeyActions } from './ServiceAccountKeyActions'
 import { ServiceAccountKeyModal } from './ServiceAccountKeyModal'
 import { ServiceAccountLogicProps, serviceAccountLogic } from './serviceAccountLogic'
+import { serviceAccountResourceType } from './serviceAccountResourceType'
 
 export function ServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element {
     const logic = serviceAccountLogic(props)
@@ -41,22 +40,7 @@ export function ServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element
         <SceneContent className="pb-8">
             <SceneTitleSection
                 name={account?.name ?? 'Service account'}
-                resourceType={{
-                    type: 'service_account',
-                    forceIcon: account ? (
-                        <ProfilePicture
-                            user={{
-                                first_name: account.user.first_name,
-                                email: account.user.email,
-                                type: account.user.type,
-                            }}
-                            size="md"
-                        />
-                    ) : (
-                        <IconKey />
-                    ),
-                    iconLeadsName: !!account,
-                }}
+                resourceType={serviceAccountResourceType(account)}
                 forceBackTo={{
                     key: 'service-accounts',
                     name: 'Service accounts',
