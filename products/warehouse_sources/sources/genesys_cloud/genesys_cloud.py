@@ -382,11 +382,13 @@ def _child_url(base_url: str, config: GenesysCloudEndpointConfig, parent_id: str
 
 def _child_params(config: GenesysCloudEndpointConfig, parent_id: str, next_uri: Optional[str]) -> dict[str, Any]:
     # Only the query of nextUri is used. The request always goes to the configured host and path.
-    params: dict[str, Any] = (
-        dict(parse_qs(urlparse(next_uri).query))
-        if next_uri
-        else {**config.params, "pageSize": config.page_size, "pageNumber": 1}
-    )
+    params: dict[str, Any]
+    if next_uri:
+        params = dict(parse_qs(urlparse(next_uri).query))
+    else:
+        params = {**config.params, "pageSize": config.page_size}
+        if config.child_page_number:
+            params["pageNumber"] = 1
     if config.parent_id_param:
         params[config.parent_id_param] = parent_id
     return params
@@ -413,22 +415,42 @@ def _iter_fan_out_rows(
 ) -> Iterator[list[dict[str, Any]]]:
     assert config.parent is not None
     parent = GENESYS_CLOUD_ENDPOINTS[config.parent]
+    parent_is_scan = parent.kind == "scan"
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     page_number = resume.page_number if resume is not None and resume.page_number else 1
+    # Scan parents: the cursor of the parent page `page_number`. The first page has none.
+    parent_cursor = resume.cursor if resume is not None else None
     resume_parent_id = resume.parent_id if resume is not None else None
     resume_next_uri = resume.next_uri if resume is not None else None
+    sends_resumed_cursor = parent_cursor is not None
 
     parent_url = f"{base_url}{parent.path}"
     while True:
-        response = session.get(
-            parent_url,
-            params={**parent.params, "pageSize": LISTING_PAGE_SIZE, "pageNumber": page_number},
-            timeout=REQUEST_TIMEOUT_SECONDS,
-        )
+        if parent_is_scan and page_number > 1 and not parent_cursor:
+            # A scan has no page past the last one, so a resume state past the last page means every parent was read.
+            resumable_source_manager.clear_state()
+            return
+        parent_params: dict[str, Any]
+        if parent_is_scan:
+            parent_params = {**parent.params, parent.page_size_param: LISTING_PAGE_SIZE}
+            if parent_cursor:
+                parent_params[parent.cursor_param] = parent_cursor
+        else:
+            parent_params = {**parent.params, "pageSize": LISTING_PAGE_SIZE, "pageNumber": page_number}
+        response = session.get(parent_url, params=parent_params, timeout=REQUEST_TIMEOUT_SECONDS)
+        if sends_resumed_cursor and response.status_code in (400, 422):
+            # The saved parent cursor expired. Drop it, so the retry runs as a fresh full refresh.
+            resumable_source_manager.clear_state()
+        sends_resumed_cursor = False
         response.raise_for_status()
         data = response.json() or {}
         parents = data.get("entities") or []
-        has_next_parent_page = bool(parents) and page_number < int(data.get("pageCount") or 0)
+        if parent_is_scan:
+            next_parent_cursor = _next_cursor(data, parent.cursor_param) if parents else None
+            has_next_parent_page = bool(next_parent_cursor)
+        else:
+            next_parent_cursor = None
+            has_next_parent_page = bool(parents) and page_number < int(data.get("pageCount") or 0)
         parent_ids = [str(row["id"]) for row in parents if row.get("id")]
         if resume_parent_id in parent_ids:
             parent_ids = parent_ids[parent_ids.index(resume_parent_id) :]
@@ -440,9 +462,9 @@ def _iter_fan_out_rows(
         for index, parent_id in enumerate(parent_ids):
             # After the last parent, the next parent page. On the last page that page is empty and ends the run.
             after_parent = (
-                GenesysCloudResumeConfig(page_number=page_number, parent_id=parent_ids[index + 1])
+                GenesysCloudResumeConfig(page_number=page_number, cursor=parent_cursor, parent_id=parent_ids[index + 1])
                 if index + 1 < len(parent_ids)
-                else GenesysCloudResumeConfig(page_number=page_number + 1)
+                else GenesysCloudResumeConfig(page_number=page_number + 1, cursor=next_parent_cursor)
             )
 
             url = _child_url(base_url, config, parent_id)
@@ -468,7 +490,9 @@ def _iter_fan_out_rows(
                 if next_params == params:
                     next_params = None
                 resumable_source_manager.save_state(
-                    GenesysCloudResumeConfig(page_number=page_number, parent_id=parent_id, next_uri=next_uri)
+                    GenesysCloudResumeConfig(
+                        page_number=page_number, cursor=parent_cursor, parent_id=parent_id, next_uri=next_uri
+                    )
                     if next_params is not None
                     else after_parent
                 )
@@ -487,6 +511,7 @@ def _iter_fan_out_rows(
             resumable_source_manager.clear_state()
             return
         page_number += 1
+        parent_cursor = next_parent_cursor
 
 
 def genesys_cloud_source(
@@ -527,12 +552,17 @@ def genesys_cloud_source(
     )
 
 
+def _probe_page_params(config: GenesysCloudEndpointConfig) -> dict[str, Any]:
+    # The scan listings reject a limit below 10.
+    return {config.page_size_param: 10} if config.kind == "scan" else {"pageSize": 1, "pageNumber": 1}
+
+
 def _probe_fan_out(session: requests.Session, base_url: str, config: GenesysCloudEndpointConfig) -> requests.Response:
     assert config.parent is not None
     parent = GENESYS_CLOUD_ENDPOINTS[config.parent]
     response = session.get(
         f"{base_url}{parent.path}",
-        params={**parent.params, "pageSize": 1, "pageNumber": 1},
+        params={**parent.params, **_probe_page_params(parent)},
         timeout=VALIDATION_TIMEOUT_SECONDS,
     )
     if response.status_code != 200:
@@ -578,10 +608,7 @@ def validate_credentials(
             )
         else:
             response = session.get(
-                f"{base_url}{config.path}",
-                # The scan listings reject a limit below 10.
-                params={config.page_size_param: 10} if config.kind == "scan" else {"pageSize": 1, "pageNumber": 1},
-                timeout=VALIDATION_TIMEOUT_SECONDS,
+                f"{base_url}{config.path}", params=_probe_page_params(config), timeout=VALIDATION_TIMEOUT_SECONDS
             )
     except OAuth2AuthRequestError as e:
         if e.is_permanent:

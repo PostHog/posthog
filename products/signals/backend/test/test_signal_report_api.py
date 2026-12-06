@@ -2311,6 +2311,7 @@ class TestSignalReportListAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         row = next(r for r in response.json()["results"] if r["id"] == str(report.id))
         assert row["is_suggested_reviewer"] is True
+        assert row["suggested_reviewer_count"] == 1
 
     @parameterized.expand(
         [
@@ -3168,6 +3169,21 @@ class TestSignalReportListAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         assert response.json() == {"count": 1}
         assert list_count == 1
+
+    @parameterized.expand([("for_you_first", "true", ["mine", "newer"]), ("project_order", "false", ["newer", "mine"])])
+    def test_list_pages_for_you_reports_first_on_request(self, _name: str, for_you_first: str, expected: list) -> None:
+        mine = self._report_naming_me()
+        SignalReport.objects.filter(pk=mine.pk).update(created_at=timezone.now() - timedelta(days=1))
+        newer = self._create_report(title="Names nobody")
+        ids = {str(mine.id): "mine", str(newer.id): "newer"}
+
+        pages = [
+            self.client.get(self._list_url(sort="newest", for_you_first=for_you_first, limit=1, offset=offset))
+            for offset in (0, 1)
+        ]
+
+        assert [page.status_code for page in pages] == [status.HTTP_200_OK, status.HTTP_200_OK]
+        assert [ids[page.json()["results"][0]["id"]] for page in pages] == expected
 
     def test_for_you_count_is_cached_for_each_person(self) -> None:
         url = f"{self._list_url()}for_you_count/"
