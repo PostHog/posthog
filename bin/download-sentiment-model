@@ -18,8 +18,9 @@ REQUIRED_FILES = ("model.onnx", "tokenizer.json", "config.json", MANIFEST_FILE)
 MODEL_NAME = "cardiffnlp/twitter-roberta-base-sentiment-latest"
 MODEL_REVISION = "3216a57f2a0d9c45a2e6c20157c20c49fb4bf9c7"
 
-# The same pins as the BAKE_MODEL step in Dockerfile.llm-analytics. The manifest vouches for the exported files, so
-# the export must start from files checked against these pins, and keep them in step with the Dockerfile.
+# The same pins as the BAKE_MODEL steps in Dockerfile.aeo and Dockerfile.llm-analytics. The manifest vouches for the
+# exported files, so the export must start from files checked against these pins, and keep them in step with the
+# Dockerfiles.
 SOURCE_HASHES = {
     "config.json": "d2fba19997da698157196ba16f5fcb30a97a7551cef6845a0f3d743ee19c6129",
     "merges.txt": "1ce1664773c50f3e0cc8842619a93edc4624525b728b188a9e0be33b7726adc5",
