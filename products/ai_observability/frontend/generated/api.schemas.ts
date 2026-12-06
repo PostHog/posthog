@@ -264,6 +264,59 @@ export interface LatestClusterRunApi {
     run: ClusterRunSummaryApi | null
 }
 
+export type ClusteringAnalysisLevelEnumApi =
+    (typeof ClusteringAnalysisLevelEnumApi)[keyof typeof ClusteringAnalysisLevelEnumApi]
+
+export const ClusteringAnalysisLevelEnumApi = {
+    Trace: 'trace',
+    Generation: 'generation',
+} as const
+
+export type ClusterTrendGroupApiStatus =
+    | (typeof ClusterTrendGroupApiStatus)[keyof typeof ClusterTrendGroupApiStatus]
+    | null
+
+export const ClusterTrendGroupApiStatus = {
+    New: 'New',
+    Returning: 'Returning',
+    Continuing: 'Continuing',
+    Disappeared: 'Disappeared',
+} as const
+
+export interface ClusterTrendGroupApi {
+    id: string
+    title: string
+    description: string
+    firstSeen: string
+    count: number
+    /** Representative item IDs from this day. */
+    examples: string[]
+    /** Percentage of the day's full sample in this group, including unassigned items in the denominator. */
+    share: number
+    /** Share on the previous clustered day for this job and scope. */
+    previousShare: number | null
+    /** Difference from the previous share in percentage points. */
+    change: number | null
+    status: ClusterTrendGroupApiStatus
+}
+
+export interface ClusterTrendDayApi {
+    jobId: string
+    jobName: string
+    analysisLevel: ClusteringAnalysisLevelEnumApi
+    runId: string
+    day: string
+    sampled: number
+    unassigned: number
+    clustered: boolean
+    previousDay: string | null
+    groups: ClusterTrendGroupApi[]
+}
+
+export interface ClusterTrendHistoryApi {
+    days: ClusterTrendDayApi[]
+}
+
 export type TraceMetricChangeToneApi = (typeof TraceMetricChangeToneApi)[keyof typeof TraceMetricChangeToneApi]
 
 export const TraceMetricChangeToneApi = {
@@ -5540,6 +5593,7 @@ export type ClusteringConfigApiEventFiltersItem = { [key: string]: unknown }
 export interface ClusteringConfigApi {
     /** Whether this project has opted in to automated clustering. */
     enabled: boolean
+    readonly trends_enabled: boolean
     /** PostHog property filters that scope automated clustering jobs. Empty array means no saved filters. */
     event_filters: ClusteringConfigApiEventFiltersItem[]
     readonly created_at: string
@@ -5557,18 +5611,6 @@ export interface ClusteringConfigSetEventFiltersApi {
     /** PostHog property filters to save for automated clustering jobs. Pass an empty array to clear filters. */
     event_filters: ClusteringConfigSetEventFiltersApiEventFiltersItem[]
 }
-
-/**
- * * `trace` - trace
- * * `generation` - generation
- */
-export type ClusteringAnalysisLevelEnumApi =
-    (typeof ClusteringAnalysisLevelEnumApi)[keyof typeof ClusteringAnalysisLevelEnumApi]
-
-export const ClusteringAnalysisLevelEnumApi = {
-    Trace: 'trace',
-    Generation: 'generation',
-} as const
 
 export type ClusteringJobApiEventFiltersItem = { [key: string]: unknown }
 

@@ -2,10 +2,9 @@ import { router } from 'kea-router'
 
 import { Tooltip } from '@posthog/lemon-ui'
 
-import { getSeriesColor } from 'lib/colors'
 import { urls } from 'scenes/urls'
 
-import { NOISE_CLUSTER_ID, OUTLIER_COLOR } from './constants'
+import { getClusterColor } from './clusterMapSeries'
 import { Cluster } from './types'
 
 interface ClusterDistributionBarProps {
@@ -30,8 +29,7 @@ export function ClusterDistributionBar({ clusters, runId }: ClusterDistributionB
             <div className="flex w-full h-2.5 rounded-sm overflow-hidden bg-border-light">
                 {clusters.map((cluster) => {
                     const percentage = (cluster.size / totalInClusters) * 100
-                    const isOutlier = cluster.cluster_id === NOISE_CLUSTER_ID
-                    const color = isOutlier ? OUTLIER_COLOR : getSeriesColor(cluster.cluster_id)
+                    const color = getClusterColor(cluster)
 
                     if (percentage < 0.5) {
                         return null

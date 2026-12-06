@@ -50,6 +50,7 @@ import type {
     AiObservabilityTracesSummaryCreateParams,
     BatchCheckRequestApi,
     BatchCheckResponseApi,
+    ClusterTrendHistoryApi,
     ClusteringConfigApi,
     ClusteringConfigSetEnabledApi,
     ClusteringConfigSetEventFiltersApi,
@@ -329,6 +330,23 @@ export const aiObservabilityClusterRunsLatestRetrieve = async (
     options?: RequestInit
 ): Promise<LatestClusterRunApi> => {
     return apiMutator<LatestClusterRunApi>(getAiObservabilityClusterRunsLatestRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getAiObservabilityClusterTrendsRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/ai_observability/cluster_trends/`
+}
+
+/**
+ * Daily cluster shares and changes for the project's enrolled clustering jobs.
+ */
+export const aiObservabilityClusterTrendsRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<ClusterTrendHistoryApi> => {
+    return apiMutator<ClusterTrendHistoryApi>(getAiObservabilityClusterTrendsRetrieveUrl(projectId), {
         ...options,
         method: 'GET',
     })

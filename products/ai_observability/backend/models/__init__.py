@@ -1,3 +1,4 @@
+from .cluster_trends import ClusterTrend, ClusterTrendDay
 from .clustering_config import ClusteringConfig
 from .clustering_job import ClusteringJob
 from .datasets import Dataset, DatasetItem, DatasetItemVersion, DatasetRevision
@@ -34,6 +35,8 @@ __all__ = [
     "AIObservabilityChecklistItemState",
     "ClusteringConfig",
     "ClusteringJob",
+    "ClusterTrend",
+    "ClusterTrendDay",
     "EvalSuggestion",
     "EvalSuggestionRun",
     "EvalSuggestionTeamState",

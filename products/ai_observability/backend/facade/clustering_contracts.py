@@ -1,11 +1,47 @@
-from datetime import datetime
+from datetime import date, datetime
+from typing import Literal
+from uuid import UUID
 
 from pydantic import Field
 
 from posthog.enums import LabeledStrEnum
 
-from ..logic.clustering.constants import LATEST_RUN_LOOKBACK_DAYS, TOP_CLUSTER_COUNT
+from ..logic.clustering.constants import LATEST_RUN_LOOKBACK_DAYS, TOP_CLUSTER_COUNT, ClusterTrendLevel
 from .contracts import Contract
+
+ClusterTrendStatus = Literal["New", "Returning", "Continuing", "Disappeared"]
+
+
+class ClusterTrendGroup(Contract):
+    id: UUID
+    title: str
+    description: str
+    first_seen: date
+    count: int
+    examples: list[str] = Field(description="Representative item IDs from this day.")
+    share: float = Field(
+        description="Percentage of the day's full sample in this group, including unassigned items in the denominator."
+    )
+    previous_share: float | None = Field(description="Share on the previous clustered day for this job and scope.")
+    change: float | None = Field(description="Difference from the previous share in percentage points.")
+    status: ClusterTrendStatus | None
+
+
+class ClusterTrendDay(Contract):
+    job_id: UUID
+    job_name: str
+    analysis_level: ClusterTrendLevel
+    run_id: str
+    day: date
+    sampled: int
+    unassigned: int
+    clustered: bool
+    previous_day: date | None
+    groups: list[ClusterTrendGroup]
+
+
+class ClusterTrendHistory(Contract):
+    days: list[ClusterTrendDay]
 
 
 class LatestClusterRunStatus(LabeledStrEnum):

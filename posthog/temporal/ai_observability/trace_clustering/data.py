@@ -1,22 +1,25 @@
-"""Data access layer for trace clustering.
+"""Data access for trace and generation clustering."""
 
-This module consolidates all HogQL queries used by the clustering workflow,
-providing a single source of truth for data fetching operations.
-All queries are team-scoped through HogQL's automatic team filtering.
-"""
-
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 import structlog
 
+from posthog.schema import HogQLQueryModifiers
+
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
-from posthog.hogql.parser import parse_select
+from posthog.hogql.context import HogQLContext
+from posthog.hogql.database.database import Database
+from posthog.hogql.parser import parse_expr, parse_select
+from posthog.hogql.printer import prepare_and_print_ast
 from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.client.connection import Workload
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
+from posthog.models.event.new_events_schema import events_read_settings
 from posthog.models.team import Team
 from posthog.temporal.ai_observability.trace_clustering import constants
 from posthog.temporal.ai_observability.trace_clustering.models import (
@@ -26,9 +29,15 @@ from posthog.temporal.ai_observability.trace_clustering.models import (
     ItemId,
     ItemSummaries,
 )
-from posthog.temporal.ai_observability.trace_summarization.constants import EMBEDDING_DOCUMENT_ID_JOB_DELIMITER
+from posthog.temporal.ai_observability.trace_summarization.constants import (
+    AI_EVENT_TYPES,
+    EMBEDDING_DOCUMENT_ID_JOB_DELIMITER,
+)
 
 from products.ai_observability.backend.summarization.models import SummarizationMode
+
+if TYPE_CHECKING:
+    from products.ai_observability.backend.facade.cluster_trends import TrendItem
 
 logger = structlog.get_logger(__name__)
 
@@ -179,6 +188,108 @@ def fetch_item_embeddings_for_clustering(
     return item_ids, embeddings_map, batch_run_ids_map
 
 
+def _daily_trend_sample_sql(context: HogQLContext, source_events: tuple[str, ...]) -> str:
+    events_sql, _ = prepare_and_print_ast(
+        parse_select(
+            "SELECT uuid, timestamp, properties.$ai_trace_id AS trace_id FROM events WHERE event IN {source_events}",
+            placeholders={"source_events": ast.Tuple(exprs=[ast.Constant(value=event) for event in source_events])},
+        ),
+        context=context,
+        dialect="clickhouse",
+    )
+    return f"""
+        WITH eligible_embeddings AS (
+            SELECT substring(document_id, 1, length(document_id) - length(%(suffix)s)) AS item_id,
+                metadata, embedding, inserted_at, timestamp
+            FROM distributed_posthog_document_embeddings_text_embedding_3_large_3072
+            WHERE team_id = %(team)s AND product = %(product)s AND document_type = %(document_type)s
+                AND timestamp >= %(start)s AND timestamp < %(cutoff)s
+                AND inserted_at < %(cutoff)s AND JSONExtractString(metadata, 'job_id') = %(job)s
+                AND JSONExtractString(metadata, 'job_scope') = %(scope)s AND endsWith(document_id, %(suffix)s)
+                AND length(embedding) = 3072
+        ), sampled_items AS (
+            SELECT if(%(is_generation)s, toString(uuid), trace_id) AS item_id,
+                argMin(trace_id, timestamp) AS parent_id, min(timestamp) AS started
+            FROM ({events_sql})
+            WHERE timestamp < %(end)s
+                AND (NOT %(is_generation)s OR timestamp >= %(start)s)
+                AND item_id GLOBAL IN (SELECT DISTINCT item_id FROM eligible_embeddings)
+            GROUP BY item_id
+            HAVING started >= %(start)s AND started < %(end)s
+            ORDER BY cityHash64(item_id), item_id LIMIT %(limit)s
+        )
+        SELECT v.item_id, argMax(tuple(JSONExtractString(v.metadata, 'batch_run_id'), v.embedding),
+                   tuple(v.inserted_at, v.timestamp)) AS prepared, items.parent_id, items.started
+        FROM eligible_embeddings AS v GLOBAL INNER JOIN sampled_items AS items ON v.item_id = items.item_id
+        GROUP BY v.item_id, items.parent_id, items.started
+        ORDER BY cityHash64(v.item_id), v.item_id
+    """
+
+
+def fetch_daily_trend_sample(
+    team: Team,
+    job_id: str,
+    job_scope: str,
+    start: datetime,
+    end: datetime,
+    cutoff: datetime,
+    limit: int,
+    analysis_level: AnalysisLevel,
+) -> list["TrendItem"]:
+    from posthog.clickhouse.client import sync_execute
+
+    from products.ai_observability.backend.facade.cluster_trends import TrendItem
+
+    is_generation = analysis_level == "generation"
+    context = HogQLContext(
+        team=team,
+        team_id=team.id,
+        database=Database.create_for_posthog_tables(team),
+        modifiers=HogQLQueryModifiers(convertToProjectTimezone=False),
+        enable_select_queries=True,
+        limit_top_select=False,
+        emit_top_level_settings=False,
+        property_type_overrides={"$ai_trace_id": "String"},
+    )
+    with tags_context(product=Product.LLM_ANALYTICS, feature=Feature.QUERY, team_id=team.id):
+        sql = _daily_trend_sample_sql(context, ("$ai_generation",) if is_generation else AI_EVENT_TYPES)
+        rows = sync_execute(
+            sql,
+            {
+                **context.values,
+                "team": team.id,
+                "job": job_id,
+                "scope": job_scope,
+                "is_generation": is_generation,
+                "suffix": f"::{job_id}::{job_scope}",
+                "product": constants.LLMA_TRACE_PRODUCT,
+                "document_type": constants.LLMA_GENERATION_DOCUMENT_TYPE
+                if analysis_level == "generation"
+                else constants.LLMA_TRACE_DOCUMENT_TYPE,
+                "start": start,
+                "end": end,
+                "cutoff": cutoff,
+                "limit": limit,
+            },
+            team_id=team.id,
+            workload=Workload.OFFLINE,
+            settings={
+                "max_execution_time": CLUSTERING_QUERY_MAX_EXECUTION_TIME,
+                **events_read_settings(context.uses_new_events_schema()),
+            },
+        )
+    return [
+        TrendItem(
+            id=item,
+            embedding=vector,
+            trace_id=parent or "",
+            timestamp=_as_iso_timestamp(started),
+            batch_run_id=batch_run_id,
+        )
+        for item, (batch_run_id, vector), parent, started in rows
+    ]
+
+
 def _as_iso_timestamp(value: object) -> str:
     """Return a ``trace_timestamp`` property value as an ISO 8601 string.
 
@@ -198,6 +309,24 @@ def _as_iso_timestamp(value: object) -> str:
         return raw
 
 
+def _summary_item_filter(item_ids: list[ItemId], batch_run_ids: ItemBatchRunIds, daily_job_id: str | None) -> ast.Expr:
+    by_batch: dict[str | None, list[ast.Expr]] = defaultdict(list)
+    for item_id in item_ids:
+        batch = batch_run_ids.get(item_id) if daily_job_id else None
+        by_batch[batch].append(ast.Constant(value=item_id))
+
+    matches: list[ast.Expr] = []
+    for batch, ids in by_batch.items():
+        match = parse_expr("item_id IN {ids}", {"ids": ast.Tuple(exprs=ids)})
+        if batch:
+            match = ast.And(exprs=[match, parse_expr("batch_run_id = {batch}", {"batch": ast.Constant(value=batch)})])
+        matches.append(match)
+    if daily_job_id:
+        job = parse_expr("properties.$ai_clustering_job_id = {job}", {"job": ast.Constant(value=daily_job_id)})
+        return ast.And(exprs=[job, ast.Or(exprs=matches)])
+    return ast.Or(exprs=matches)
+
+
 def fetch_item_summaries(
     team: Team,
     item_ids: list[ItemId],
@@ -205,6 +334,7 @@ def fetch_item_summaries(
     window_start: datetime,
     window_end: datetime,
     analysis_level: AnalysisLevel = "trace",
+    daily_job_id: str | None = None,
 ) -> ItemSummaries:
     """Fetch item summaries from $ai_trace_summary or $ai_generation_summary events using HogQL.
 
@@ -228,9 +358,8 @@ def fetch_item_summaries(
     if not item_ids:
         return {}
 
-    # Use a high limit to handle duplicate summary events per item (some have up to 4 summaries)
-    # We'll filter by batch_run_id in Python after fetching
-    max_rows = len(item_ids) * 5  # Allow for duplicates
+    # Rolling runs filter legacy batches in Python and need room for duplicates.
+    max_rows = len(item_ids) if daily_job_id else len(item_ids) * 5
 
     # Use ast.Field placeholder for the ID property so HogQL can resolve materialized columns.
     # JSONExtractString would bypass materialized column optimization.
@@ -249,13 +378,11 @@ def fetch_item_summaries(
         WHERE event = {event_name}
             AND timestamp >= {start_dt}
             AND timestamp < {end_dt}
-            AND {id_prop} IN {item_ids}
-        LIMIT {max_rows}
+            AND {item_filter}
         """
+        + ("ORDER BY timestamp DESC LIMIT 1 BY item_id " if daily_job_id else "")
+        + "LIMIT {max_rows}"
     )
-
-    # Build item_ids tuple for IN clause
-    item_ids_tuple = ast.Tuple(exprs=[ast.Constant(value=iid) for iid in item_ids])
 
     with tags_context(product=Product.LLM_ANALYTICS, feature=Feature.QUERY, team_id=team.id):
         result = execute_hogql_query(
@@ -266,7 +393,7 @@ def fetch_item_summaries(
                 "id_prop": ast.Field(chain=["properties", id_property]),
                 "start_dt": ast.Constant(value=window_start),
                 "end_dt": ast.Constant(value=window_end),
-                "item_ids": item_ids_tuple,
+                "item_filter": _summary_item_filter(item_ids, batch_run_ids, daily_job_id),
                 "max_rows": ast.Constant(value=max_rows),
             },
             team=team,
