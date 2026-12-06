@@ -963,6 +963,19 @@ def delete_organization_configuration(
     )
 
 
+def organization_home_team_ids(
+    *, organization_id: UUID, source_kind: SourceKind, configuration_ids: Collection[UUID]
+) -> dict[UUID, int]:
+    """The home team of each named alert of the organization, which its destinations and history
+    are kept under. An id of another organization is left out.
+
+    Raises `PlatformAlertNotEditable` for a kind not in `ORGANIZATION_SOURCE_KINDS`.
+    """
+    return organization_alerts.home_team_ids(
+        organization_id=organization_id, source_kind=source_kind, configuration_ids=configuration_ids
+    )
+
+
 def delete_copy(*, team_id: int, legacy_configuration_id: UUID, owner: PlatformAlertOwner | None = None) -> bool:
     """Deletes the copy of a source alert with the source row, in its transaction or after it
     commits. With `owner`, only a copy that stack owns.

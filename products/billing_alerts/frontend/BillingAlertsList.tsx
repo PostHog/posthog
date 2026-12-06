@@ -31,11 +31,11 @@ export function BillingAlertsList(): JSX.Element {
         {
             title: 'Destinations',
             render: (_, alert) =>
-                alert.destinations.length > 0 ? (
+                alert.destination_types.length > 0 ? (
                     <div className="flex gap-1 flex-wrap">
-                        {alert.destinations.map((destination) => (
-                            <LemonTag key={destination.type} size="small">
-                                {destinationLabel(destination.type)}
+                        {alert.destination_types.map((type) => (
+                            <LemonTag key={type} size="small">
+                                {destinationLabel(type)}
                             </LemonTag>
                         ))}
                     </div>
@@ -44,8 +44,8 @@ export function BillingAlertsList(): JSX.Element {
                 ),
         },
         {
-            title: 'Last checked',
-            render: (_, alert) => (alert.last_checked_at ? dayjs(alert.last_checked_at).fromNow() : 'Never'),
+            title: 'Last notified',
+            render: (_, alert) => (alert.last_notified_at ? dayjs(alert.last_notified_at).fromNow() : 'Never'),
         },
         {
             title: 'Status',

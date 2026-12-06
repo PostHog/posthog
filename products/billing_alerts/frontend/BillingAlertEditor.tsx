@@ -2,7 +2,7 @@ import { BindLogic, useActions, useValues } from 'kea'
 import { Form } from 'kea-forms'
 
 import { IconPlay } from '@posthog/icons'
-import { LemonButton, LemonInput, LemonSelect, LemonTextArea } from '@posthog/lemon-ui'
+import { LemonButton, LemonInput, LemonSelect } from '@posthog/lemon-ui'
 
 import { NextScheduledRun } from 'lib/components/ScheduledRunStatus'
 import { dayjs } from 'lib/dayjs'
@@ -39,7 +39,6 @@ function BillingAlertEditorContent(props: BillingAlertFormLogicProps): JSX.Eleme
     const { pendingDestinations } = useValues(billingAlertNotificationLogic)
     const { closeEditor, checkNow } = useActions(billingAlertsLogic)
     const { checkingAlertId } = useValues(billingAlertsLogic)
-    const isPaused = props.alert !== null && !props.alert.enabled
 
     return (
         <Form
@@ -51,7 +50,7 @@ function BillingAlertEditorContent(props: BillingAlertFormLogicProps): JSX.Eleme
         >
             <AlertEditor
                 title={props.alert ? 'Edit billing alert' : 'New billing alert'}
-                description="Billing alerts check your organization's billing-period spend once a day against a configured threshold."
+                description="Billing alerts check your organization's billing-period spend every hour against a threshold."
                 onBack={closeEditor}
                 isEditing={props.alert !== null}
                 isSubmitting={isAlertFormSubmitting}
@@ -64,11 +63,6 @@ function BillingAlertEditorContent(props: BillingAlertFormLogicProps): JSX.Eleme
                             icon={<IconPlay />}
                             onClick={() => checkNow(props.alert!)}
                             loading={checkingAlertId === props.alert.id}
-                            tooltip={
-                                isPaused
-                                    ? 'This alert is paused, so the check runs as a preview and does not send notifications.'
-                                    : undefined
-                            }
                             disabledReason={
                                 alertFormChanged || pendingDestinations.length > 0
                                     ? 'Save your changes before checking.'
@@ -78,7 +72,7 @@ function BillingAlertEditorContent(props: BillingAlertFormLogicProps): JSX.Eleme
                             }
                             data-attr="billing-alert-check-now"
                         >
-                            {isPaused ? 'Preview check' : 'Check now'}
+                            Check now
                         </LemonButton>
                     ) : undefined
                 }
@@ -89,13 +83,9 @@ function BillingAlertEditorContent(props: BillingAlertFormLogicProps): JSX.Eleme
                         enabled={{ checked: alertForm.enabled, dataAttr: 'billing-alert-enabled' }}
                         nameDataAttr="billing-alert-name"
                     />
-                    <LemonField name="description" label="Internal note">
-                        <LemonTextArea placeholder="Only visible in PostHog." />
-                    </LemonField>
-
                     <AlertEditorSection
                         title="Definition"
-                        description="You can choose when the daily check runs, but the underlying billing data updates once a day and usually settles around 8-10am UTC."
+                        description="The alert is checked every hour. Billing data can lag, because usage settles once a day, usually around 8-10am UTC."
                     >
                         <div className="space-y-4" data-attr="billing-alert-definition">
                             <AlertDefinitionRow label="Alert on">
@@ -128,7 +118,7 @@ function BillingAlertEditorContent(props: BillingAlertFormLogicProps): JSX.Eleme
                                     ? 'Projected period spend estimates what this billing period will cost by its end, after discounts.'
                                     : 'Current period spend is what this billing period has cost so far, after discounts.'}
                             </div>
-                            <NextScheduledRun label="Next planned evaluation:" loading={false}>
+                            <NextScheduledRun label="Next check:" loading={false}>
                                 {props.alert?.next_check_at
                                     ? dayjs.utc(props.alert.next_check_at).format('MMM D, HH:mm [UTC]')
                                     : 'after the alert is created'}
