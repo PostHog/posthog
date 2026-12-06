@@ -2013,7 +2013,11 @@ export class CdpApi {
             }
             const unauthorized = { error: 'Unauthorized: Invalid transactional push token' }
             if (
-                !isTokenForPerson(claims, parsed.data.distinct_id) ||
+                !isTokenForPerson(
+                    claims,
+                    parsed.data.distinct_id,
+                    this.config.WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET || ''
+                ) ||
                 !isTokenForBody(claims, req.rawBody, this.config.WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET || '') ||
                 !expiresBeforeItsUseRecord(claims) ||
                 typeof claims.jti !== 'string' ||
