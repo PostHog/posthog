@@ -1,6 +1,7 @@
 import { readFileSync } from 'fs'
 import { join } from 'path'
 
+import { signedForTest } from '~/cdp/_tests/signed-bytecode'
 import { parseJSON } from '~/common/utils/json-parse'
 
 import {
@@ -79,7 +80,7 @@ describe('filter-runtime', () => {
         // is the VM invoking the closure it got back. Passing one through arrayMap covers both.
         const asCallback = async (name: string): Promise<string> => {
             const bytecode = ['_H', 1, 32, name, 1, 1, 32, 'A', 43, 1, 2, 'arrayMap', 2]
-            const { error, execResult } = await execHog(bytecode, { globals: {} })
+            const { error, execResult } = await execHog(signedForTest(bytecode), { globals: {} })
             return String(error ?? execResult?.error ?? '')
         }
         for (const name of ['lower', 'toString']) {
@@ -104,7 +105,7 @@ describe('filter-runtime', () => {
 
         // Django checks a direct call against functions, so every name there has to run as one.
         const calledDirectly = async (name: string): Promise<string> => {
-            const { error, execResult } = await execHog(['_H', 1, 2, name, 0], { globals: {} })
+            const { error, execResult } = await execHog(signedForTest(['_H', 1, 2, name, 0]), { globals: {} })
             return String(error ?? execResult?.error ?? '')
         }
         const notCallable: string[] = []

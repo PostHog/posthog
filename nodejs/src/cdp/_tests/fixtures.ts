@@ -20,6 +20,7 @@ import {
     HogFunctionType,
     IntegrationType,
 } from '../types'
+import { signBytecode } from '../utils/hog-bytecode-signature'
 
 export const SAMPLE_GLOBALS = {
     event: {
@@ -173,7 +174,8 @@ export const createHogFunctionTemplate = (
 
 export const insertHogFunctionTemplate = async (
     postgres: PostgresRouter,
-    hogFunctionTemplate: Partial<HogFunctionTemplateCompiled> = {}
+    hogFunctionTemplate: Partial<HogFunctionTemplateCompiled> = {},
+    options: { signingKey?: string } = {}
 ): Promise<DBHogFunctionTemplate> => {
     // This is only used for testing so we need to override some values
 
@@ -203,6 +205,7 @@ export const insertHogFunctionTemplate = async (
             masking: template.masking,
             mappings: template.mappings,
             bytecode: template.bytecode,
+            bytecode_sig: options.signingKey ? signBytecode('template', template.bytecode, options.signingKey) : null,
             inputs_schema: template.inputs_schema,
             type: template.type,
             created_at: new Date().toISOString(),

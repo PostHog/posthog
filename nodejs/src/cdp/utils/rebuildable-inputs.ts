@@ -13,7 +13,10 @@ export type RebuildableInputsSource = {
 }
 
 // The compiled filter fields change when the compiler changes, not when the user edits the mapping.
+// `bytecode_sig` stays in the written fingerprint, because pods from before signatures hash it too and may run our jobs.
 const COMPILED_FILTER_KEYS = new Set(['bytecode', 'transpiled', 'bytecode_error', 'bytecode_contract'])
+// Signing a mapping after its job was queued adds `bytecode_sig`, and that must not orphan the job.
+const COMPILED_AND_SIGNATURE_KEYS = new Set([...COMPILED_FILTER_KEYS, 'bytecode_sig'])
 
 const stableJson = (value: unknown): string => {
     if (Array.isArray(value)) {
@@ -33,10 +36,11 @@ const stableJson = (value: unknown): string => {
  * the user adds, removes or moves a mapping. Its input values are not part of it: the rebuild uses the current
  * values, as it does for the function's own inputs.
  */
-export const mappingFingerprint = (mapping: HogFunctionMappingType): string => {
-    const filters = Object.fromEntries(
-        Object.entries(mapping.filters ?? {}).filter(([key]) => !COMPILED_FILTER_KEYS.has(key))
-    )
+export const mappingFingerprint = (
+    mapping: HogFunctionMappingType,
+    compiledKeys: ReadonlySet<string> = COMPILED_FILTER_KEYS
+): string => {
+    const filters = Object.fromEntries(Object.entries(mapping.filters ?? {}).filter(([key]) => !compiledKeys.has(key)))
     return createHash('sha256')
         .update(stableJson({ name: mapping.name ?? null, filters }))
         .digest('hex')
@@ -75,11 +79,14 @@ export const findRebuildMapping = (
     }
 
     const { index, fingerprint } = source.mapping
+    const matchesFingerprint = (mapping: HogFunctionMappingType): boolean =>
+        mappingFingerprint(mapping) === fingerprint ||
+        mappingFingerprint(mapping, COMPILED_AND_SIGNATURE_KEYS) === fingerprint
     const atIndex = mappings[index]
-    if (atIndex && mappingFingerprint(atIndex) === fingerprint) {
+    if (atIndex && matchesFingerprint(atIndex)) {
         return atIndex
     }
-    const matches = mappings.filter((mapping) => mappingFingerprint(mapping) === fingerprint)
+    const matches = mappings.filter(matchesFingerprint)
     if (matches.length !== 1) {
         throw new HogConfigurationError(MAPPING_CHANGED_MESSAGE)
     }

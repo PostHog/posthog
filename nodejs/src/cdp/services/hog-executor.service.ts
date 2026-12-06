@@ -343,7 +343,18 @@ export class HogExecutorService {
                 const execHogOutcome =
                     vmState !== undefined && vmState !== null
                         ? await resumeHog(vmState, execOptions)
-                        : await execHog(invocation.hogFunction.bytecode, execOptions)
+                        : await execHog(
+                              {
+                                  scope: invocation.hogFunction.bytecode_scope ?? invocation.teamId,
+                                  bytecode: invocation.hogFunction.bytecode,
+                                  signature: invocation.hogFunction.bytecode_sig,
+                                  source: invocation.hogFunction.bytecode_scope
+                                      ? 'hog_function_template'
+                                      : 'hog_function',
+                                  id: invocation.hogFunction.id,
+                              },
+                              execOptions
+                          )
 
                 hogExecutionDuration.observe(execHogOutcome.durationMs)
 

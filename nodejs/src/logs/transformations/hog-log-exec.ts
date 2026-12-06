@@ -2,7 +2,7 @@ import { convertHogToJS } from '@posthog/hogvm'
 
 import type { HogFunctionType } from '~/cdp/types'
 import { sanitizeLogMessage } from '~/cdp/utils'
-import { execHogImmediate } from '~/cdp/utils/hog-exec'
+import { HogProgram, execHogImmediate } from '~/cdp/utils/hog-exec'
 
 import { decodeLogAttributeValue, encodeLogAttributeValue } from '../attribute-value'
 import type { LogRecord } from '../log-record-avro'
@@ -340,7 +340,7 @@ export function applyTransformResult(
  * (the pipeline fails open per record; the test-invocation API surfaces the error).
  */
 export function resolveLogTransformationInputs(
-    fn: Pick<HogFunctionType, 'inputs' | 'encrypted_inputs'>,
+    fn: Pick<HogFunctionType, 'id' | 'team_id' | 'inputs' | 'encrypted_inputs'>,
     globals: Omit<LogTransformationGlobals, 'inputs'>,
     timeoutMs: number
 ): { inputs: Record<string, unknown>; durationMs: number } {
@@ -358,12 +358,21 @@ export function resolveLogTransformationInputs(
                 execResult,
                 error,
                 durationMs: execMs,
-            } = execHogImmediate(input.bytecode, {
-                globals: { ...globals, inputs },
-                timeout: timeoutMs,
-                maxAsyncSteps: 0,
-                memoryLimit: LOG_TRANSFORMATION_MEMORY_LIMIT_BYTES,
-            })
+            } = execHogImmediate(
+                {
+                    scope: fn.team_id,
+                    bytecode: input.bytecode,
+                    signature: input.bytecode_sig,
+                    source: 'log_transformation_inputs',
+                    id: fn.id,
+                },
+                {
+                    globals: { ...globals, inputs },
+                    timeout: timeoutMs,
+                    maxAsyncSteps: 0,
+                    memoryLimit: LOG_TRANSFORMATION_MEMORY_LIMIT_BYTES,
+                }
+            )
             durationMs += execMs
             if (error || execResult?.error || !execResult?.finished) {
                 throw new Error(`Could not resolve input '${key}': ${error ?? execResult?.error}`)
@@ -391,7 +400,7 @@ export interface ExecuteLogTransformationOptions {
  * so customer code cannot perform I/O.
  */
 export function executeLogTransformation(
-    bytecode: unknown,
+    fn: Pick<HogFunctionType, 'id' | 'team_id' | 'bytecode' | 'bytecode_sig'>,
     record: LogRecord,
     globals: LogTransformationGlobals,
     options: ExecuteLogTransformationOptions = {}
@@ -399,7 +408,14 @@ export function executeLogTransformation(
     const timeoutMs = options.timeoutMs ?? DEFAULT_LOG_TRANSFORMATION_TIMEOUT_MS
     const logs: string[] = []
 
-    const { execResult, error, durationMs } = execHogImmediate(bytecode, {
+    const program: HogProgram = {
+        scope: fn.team_id,
+        bytecode: fn.bytecode,
+        signature: fn.bytecode_sig,
+        source: 'log_transformation',
+        id: fn.id,
+    }
+    const { execResult, error, durationMs } = execHogImmediate(program, {
         globals,
         timeout: timeoutMs,
         maxAsyncSteps: 0,

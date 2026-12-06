@@ -337,7 +337,7 @@ function conditionReferencesCohorts(condition: { filters?: unknown }): boolean {
 }
 
 // Django can rewrite these without an edit, so they stay out of the condition hash.
-const DERIVED_FILTER_KEYS = new Set(['bytecode', 'bytecode_contract', 'bytecode_error', 'source'])
+const DERIVED_FILTER_KEYS = new Set(['bytecode', 'bytecode_sig', 'bytecode_contract', 'bytecode_error', 'source'])
 
 function hashCondition(condition: { filters?: object | null } | undefined): string {
     const authored = Object.entries(condition?.filters ?? {}).filter(([key]) => !DERIVED_FILTER_KEYS.has(key))

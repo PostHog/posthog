@@ -45,6 +45,8 @@ export type HogFunctionMasking = {
     ttl: number | null
     hash: string
     bytecode: HogBytecode
+    /** Django's signature of `bytecode`. See hog-bytecode-signature.ts. */
+    bytecode_sig?: string
     threshold: number | null
 }
 
@@ -71,6 +73,8 @@ export interface HogFunctionFilters {
      * bytecode saved before the compiler checked globals and functions.
      */
     bytecode_contract?: string
+    /** Django's signature of `bytecode`. See hog-bytecode-signature.ts. */
+    bytecode_sig?: string
 }
 
 export type GroupType = {
@@ -466,6 +470,10 @@ export type PinnedConversionGoal = {
     properties?: any[]
     // Event-based goals, any one of which converts.
     events?: any[][]
+    // Django's signatures of the bytecode above, `events_sigs[i]` for `events[i]`. Absent on goals pinned
+    // before signing. Not part of what the goal matches, so goal keys leave them out.
+    properties_sig?: string | null
+    events_sigs?: (string | null | undefined)[]
 }
 
 // One per enrolled run on a workflow with a conversion goal, outliving the run so a conversion that
@@ -794,6 +802,10 @@ export type HogFunctionType = {
     deleted: boolean
     hog: string
     bytecode: HogBytecode
+    /** Django's signature of `bytecode`, for the team or for the template scope. See hog-bytecode-signature.ts. */
+    bytecode_sig?: string | null
+    /** Set when the code comes from a template, which is signed for no team: workflow steps and warehouse source webhooks. */
+    bytecode_scope?: 'template'
     inputs_schema?: HogFunctionInputSchemaType[]
     inputs?: Record<string, CyclotronInputType | null>
     encrypted_inputs?: Record<string, CyclotronInputType>
@@ -844,6 +856,7 @@ export type DBHogFunctionTemplate = {
     name: string
     inputs_schema: HogFunctionInputSchemaType[]
     bytecode: HogBytecode
+    bytecode_sig?: string | null
     type: HogFunctionTypeType
     free: boolean
 }

@@ -1,6 +1,7 @@
 import { performance } from 'perf_hooks'
 
 import { compileHog } from '~/cdp/templates/compiler'
+import { setHogBytecodeSignatureConfig } from '~/cdp/utils/hog-bytecode-signature'
 
 import { encodeLogAttributeValue } from '../../attribute-value'
 import type { LogRecord } from '../../log-record-avro'
@@ -45,6 +46,8 @@ function toWireRecord(record: LogRecord): LogRecord {
 }
 
 async function main(): Promise<void> {
+    // The benchmark times the transformation path, so it runs without signature checks.
+    setHogBytecodeSignatureConfig({ mode: 'off', keys: [] })
     console.info(`Compiling ${BENCH_PROGRAMS.length} Hog programs via bin/hoglang...`)
     const compiled = await Promise.all(
         BENCH_PROGRAMS.map(async (program) => ({ program, bytecode: await compileHog(program.hog) }))
@@ -65,7 +68,12 @@ async function main(): Promise<void> {
                 const rec: LogRecord = JSON.parse(JSON.stringify(wireRecord))
                 const start = performance.now()
                 const globals = buildLogRecordGlobals(rec, project, { ...program.inputs })
-                const outcome = executeLogTransformation(bytecode, rec, globals, { timeoutMs: TIMEOUT_MS })
+                const outcome = executeLogTransformation(
+                    { id: program.name, team_id: 1, bytecode, bytecode_sig: null },
+                    rec,
+                    globals,
+                    { timeoutMs: TIMEOUT_MS }
+                )
                 const durationUs = (performance.now() - start) * 1000
                 return { durationUs, status: outcome.status }
             }
