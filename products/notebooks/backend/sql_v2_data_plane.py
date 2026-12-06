@@ -166,6 +166,14 @@ def notebook_sql_v2_data_plane(request: HttpRequest) -> HttpResponse:
     if not Notebook.objects.filter(team_id=claims.team_id, short_id=claims.notebook_short_id).exists():
         return JsonResponse({"error": "Notebook not found"}, status=404)
 
+    # Before the progress write, so a refused run doesn't keep its watchdog clock and slots alive.
+    try:
+        denied_scopes = run_credential_denied_scopes(
+            claims.team_id, claims.run_id, client_ip=get_trusted_client_ip(request)
+        )
+    except PermissionDenied as error:
+        return JsonResponse({"error": str(error.detail)}, status=403)
+
     # This request is the kernel's only observable sign of life during a run, so it resets the
     # run's watchdog clock. A python cell materializes one input per upstream node, one after
     # another, and without this the watchdog would count that whole sequence against a single
@@ -183,12 +191,6 @@ def notebook_sql_v2_data_plane(request: HttpRequest) -> HttpResponse:
         return JsonResponse({"error": str(exc)}, status=400)
 
     bounded = apply_page_bounds(data["query"], limit=data["limit"], offset=data["offset"])
-    try:
-        denied_scopes = run_credential_denied_scopes(
-            claims.team_id, claims.run_id, client_ip=get_trusted_client_ip(request)
-        )
-    except PermissionDenied as error:
-        return JsonResponse({"error": str(error.detail)}, status=403)
 
     if data["delivery"] == "object":
         # The `notebooks-frame-store` flag carries the rollout on its own; the only other
