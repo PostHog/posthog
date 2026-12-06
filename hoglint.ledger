@@ -628,14 +628,10 @@ core-internals	products.cdp.backend.api.hog_function_template	posthog.urls	impor
 core-internals	products.cdp.backend.api.hooks	ee.urls	import	1
 core-internals	products.cdp.backend.api.hooks.create_zapier_hog_function	posthog.management.commands.migrate_hooks	import	1
 core-internals	products.cdp.backend.filters.CohortInlineError	posthog.models.group_usage_metric	import	1
-core-internals	products.cdp.backend.filters.DATA_WAREHOUSE_SOURCES	posthog.management.commands.refresh_hog_functions	import	1
-core-internals	products.cdp.backend.filters.RUNTIME_CONTRACT	posthog.management.commands.refresh_hog_functions	import	1
 core-internals	products.cdp.backend.filters.RUNTIME_CONTRACT	posthog.management.commands.test.test_migrate_hooks	import	1
-core-internals	products.cdp.backend.filters.RUNTIME_CONTRACT	posthog.management.commands.test.test_refresh_hog_functions	import	1
 core-internals	products.cdp.backend.filters.RUNTIME_CONTRACT	posthog.models.test.test_hog_function	import	1
 core-internals	products.cdp.backend.filters._build_test_account_filters	posthog.models.group_usage_metric	import	1
 core-internals	products.cdp.backend.filters.build_behavioral_event_expr	posthog.api.cohort	import	1
-core-internals	products.cdp.backend.filters.compile_filters_bytecode	posthog.management.commands.refresh_hog_functions	import	1
 core-internals	products.cdp.backend.filters.filter_action_ids	posthog.models.group_usage_metric	import	1
 core-internals	products.cdp.backend.filters.hog_function_filters_to_expr	posthog.models.group_usage_metric	import	1
 core-internals	products.cdp.backend.internal_events.INTERNAL_EVENT_READ_SCOPES	posthog.api.file_system.registrations	import	1
@@ -716,8 +712,6 @@ core-internals	products.cdp.backend.validation.compile_hog	posthog.management.co
 core-internals	products.cdp.backend.validation.compile_hog	posthog.management.commands.test.test_migrate_legacy_geoip_transformations	import	1
 core-internals	products.cdp.backend.validation.compile_hog	posthog.management.commands.test.test_update_hog_function_code	import	1
 core-internals	products.cdp.backend.validation.compile_hog	posthog.management.commands.update_hog_function_code	import	1
-core-internals	products.cdp.backend.validation.generate_template_bytecode	posthog.management.commands.refresh_hog_functions	import	1
-core-internals	products.cdp.backend.validation.generate_template_bytecode	posthog.management.commands.test.test_refresh_hog_functions	import	1
 core-internals	products.cohorts.backend.backfill.finalize.finalize_backfill_runs	posthog.tasks.calculate_cohort	import	1
 core-internals	products.cohorts.backend.backfill.observe.publish_backfill_run_gauges	posthog.tasks.calculate_cohort	import	1
 core-internals	products.cohorts.backend.backfill.runs.BackfillRefusalReason	posthog.tasks.calculate_cohort	import	1
@@ -2745,12 +2739,10 @@ facade-bypass	products.cdp.backend.models.hog_functions.hog_function.HogFunction
 facade-bypass	products.cdp.backend.models.hog_functions.hog_function.HogFunction	posthog.management.commands.migrate_hooks	import	1
 facade-bypass	products.cdp.backend.models.hog_functions.hog_function.HogFunction	posthog.management.commands.migrate_legacy_geoip_transformations	import	1
 facade-bypass	products.cdp.backend.models.hog_functions.hog_function.HogFunction	posthog.management.commands.notify_uncompilable_hog_function_filters	import	1
-facade-bypass	products.cdp.backend.models.hog_functions.hog_function.HogFunction	posthog.management.commands.refresh_hog_functions	import	1
 facade-bypass	products.cdp.backend.models.hog_functions.hog_function.HogFunction	posthog.management.commands.resave_hog_functions	import	1
 facade-bypass	products.cdp.backend.models.hog_functions.hog_function.HogFunction	posthog.management.commands.test.test_migrate_hooks	import	1
 facade-bypass	products.cdp.backend.models.hog_functions.hog_function.HogFunction	posthog.management.commands.test.test_migrate_legacy_geoip_transformations	import	1
 facade-bypass	products.cdp.backend.models.hog_functions.hog_function.HogFunction	posthog.management.commands.test.test_notify_uncompilable_hog_function_filters	import	1
-facade-bypass	products.cdp.backend.models.hog_functions.hog_function.HogFunction	posthog.management.commands.test.test_refresh_hog_functions	import	1
 facade-bypass	products.cdp.backend.models.hog_functions.hog_function.HogFunction	posthog.management.commands.test.test_resave_hog_functions	import	1
 facade-bypass	products.cdp.backend.models.hog_functions.hog_function.HogFunction	posthog.management.commands.test.test_update_hog_function_code	import	1
 facade-bypass	products.cdp.backend.models.hog_functions.hog_function.HogFunction	posthog.management.commands.update_hog_function_code	import	1
@@ -4674,7 +4666,6 @@ model-crossings	products.cdp.backend.models.hog_function_template.HogFunctionTem
 model-crossings	products.cdp.backend.models.hog_functions.hog_function.HogFunction	posthog.management.commands.migrate_hooks	write(bulk_create)	1
 model-crossings	products.cdp.backend.models.hog_functions.hog_function.HogFunction	posthog.management.commands.migrate_legacy_geoip_transformations	instance-many(order_by)	2
 model-crossings	products.cdp.backend.models.hog_functions.hog_function.HogFunction	posthog.management.commands.notify_uncompilable_hog_function_filters	instance-many(filter)	1
-model-crossings	products.cdp.backend.models.hog_functions.hog_function.HogFunction	posthog.management.commands.refresh_hog_functions	instance-many(select_related)	1
 model-crossings	products.cdp.backend.models.hog_functions.hog_function.HogFunction	posthog.management.commands.resave_hog_functions	instance-many(filter)	1
 model-crossings	products.cdp.backend.models.hog_functions.hog_function.HogFunction	posthog.management.commands.update_hog_function_code	instance-many(filter)	1
 model-crossings	products.cdp.backend.models.hog_functions.hog_function.HogFunction	posthog.models.file_system.unfiled_file_saver	in-collection	1

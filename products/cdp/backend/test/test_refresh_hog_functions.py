@@ -10,12 +10,12 @@ from parameterized import parameterized
 
 from posthog.hogql.compiler.bytecode_signing import TEMPLATE_SCOPE, verify_bytecode
 
-from posthog.management.commands.refresh_hog_functions import unsigned_programs
 from posthog.models import Team
 
 from products.cdp.backend.filters import RUNTIME_CONTRACT
 from products.cdp.backend.models.hog_function_template import HogFunctionTemplate
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
+from products.cdp.backend.services.hog_function_refresh import unsigned_programs
 from products.cdp.backend.validation import generate_template_bytecode
 
 
