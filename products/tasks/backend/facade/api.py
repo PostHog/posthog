@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from itertools import chain, islice
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 from urllib.parse import urlparse
@@ -51,6 +52,7 @@ from django.utils import timezone as django_timezone
 from django.utils.dateparse import parse_datetime
 from django.utils.http import content_disposition_header
 
+import structlog
 import posthoganalytics
 from rest_framework.exceptions import (
     PermissionDenied as ApiPermissionDenied,
@@ -320,6 +322,7 @@ if TYPE_CHECKING:
     from products.signals.backend.facade.self_driving import SelfDrivingQuotaGate
 
 logger = logging.getLogger(__name__)
+structured_logger = structlog.get_logger(__name__)
 
 _TASK_LOG_READ_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="task-log-read")
 
@@ -3651,6 +3654,31 @@ _PROTECTED_RUN_STATE_KEYS = frozenset(
     }
 )
 
+_AGENT_WRITTEN_RUN_STATE_KEYS = frozenset(
+    {"agent_version", "benjamin_version", "budget_guard", "token_usage", "upstream_turn_retry"}
+)
+_LISTED_RUN_STATE_PATCH_KEYS = _TASK_RUN_PUBLIC_STATE_KEYS | _TASK_RUN_AGENT_STATE_KEYS | _AGENT_WRITTEN_RUN_STATE_KEYS
+_MAX_LOGGED_STATE_KEYS = 20
+_STATE_KEY_SAFE_TO_LOG = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+
+
+def _note_unlisted_run_state_patch_keys(run_id: UUID, state_keys: Iterable[str], *, caller_is_agent: bool) -> None:
+    from products.tasks.backend.metrics import observe_run_state_patch_unlisted_keys  # noqa: PLC0415
+
+    unlisted = (key for key in state_keys if key not in _LISTED_RUN_STATE_PATCH_KEYS)
+    sampled = set(islice(unlisted, _MAX_LOGGED_STATE_KEYS))
+    if not sampled:
+        return
+    observe_run_state_patch_unlisted_keys(caller="agent" if caller_is_agent else "client")
+    named = sorted(key for key in sampled if isinstance(key, str) and _STATE_KEY_SAFE_TO_LOG.fullmatch(key))
+    structured_logger.info(
+        "task_run_state_patch_unlisted_keys",
+        run_id=str(run_id),
+        keys=named,
+        withheld_key_count=len(sampled) - len(named),
+    )
+
+
 _TERMINAL_TASK_RUN_STATUSES = (TaskRun.Status.COMPLETED, TaskRun.Status.FAILED, TaskRun.Status.CANCELLED)
 
 TASK_RUN_FAILURE_ERROR_TYPES = (
@@ -4191,6 +4219,11 @@ def update_task_run(
         else {}
     )
     has_state_mutation = has_state_merge or bool(state_remove_keys) or bool(state_append)
+    _note_unlisted_run_state_patch_keys(
+        run.id,
+        chain(validated_data["state"] if has_state_merge else (), state_remove_keys, state_append),
+        caller_is_agent=caller_is_agent,
+    )
     update_fields: set[str] = set()
 
     with transaction.atomic():
