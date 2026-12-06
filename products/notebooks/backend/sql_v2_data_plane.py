@@ -41,6 +41,7 @@ from posthog.clickhouse.client.execute_async import QueryNotFoundError, enqueue_
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.models import Team, User
 from posthog.query_status_access import assert_read_scopes_readable, read_scopes_from_labels
+from posthog.utils import get_trusted_client_ip
 
 from products.notebooks.backend import frame_store
 from products.notebooks.backend.models import Notebook
@@ -183,7 +184,9 @@ def notebook_sql_v2_data_plane(request: HttpRequest) -> HttpResponse:
 
     bounded = apply_page_bounds(data["query"], limit=data["limit"], offset=data["offset"])
     try:
-        denied_scopes = run_credential_denied_scopes(claims.team_id, claims.run_id)
+        denied_scopes = run_credential_denied_scopes(
+            claims.team_id, claims.run_id, client_ip=get_trusted_client_ip(request)
+        )
     except PermissionDenied as error:
         return JsonResponse({"error": str(error.detail)}, status=403)
 
@@ -286,6 +289,14 @@ def notebook_sql_v2_data_plane_status(request: HttpRequest, query_id: str) -> Ht
         return claims
 
     try:
+        # Before the status is read, so a revoked run learns nothing, not even whether its query is still running.
+        denied_scopes = run_credential_denied_scopes(
+            claims.team_id, claims.run_id, client_ip=get_trusted_client_ip(request)
+        )
+    except PermissionDenied as error:
+        return JsonResponse({"error": str(error.detail)}, status=403)
+
+    try:
         status = get_query_status(team_id=claims.team_id, query_id=query_id)
     except QueryNotFoundError:
         return JsonResponse({"error": "Query not found or expired"}, status=404)
@@ -301,16 +312,14 @@ def notebook_sql_v2_data_plane_status(request: HttpRequest, query_id: str) -> Ht
         if READ_SCOPES_RECORDED_QUERY_STATUS_LABEL in labels
         else set[str](access_controlled_posthog_tables().values())
     )
-    try:
-        # Checked even for ungated rows, so a run whose key was revoked after the query started gets nothing.
-        denied_scopes = run_credential_denied_scopes(claims.team_id, claims.run_id)
-        if read_scopes:
-            user = User.objects.filter(id=claims.user_id).first() if claims.user_id else None
+    if read_scopes:
+        user = User.objects.filter(id=claims.user_id).first() if claims.user_id else None
+        try:
             assert_read_scopes_readable(read_scopes, Team.objects.get(id=claims.team_id), user)
             if not read_scopes.isdisjoint(denied_scopes):
                 raise PermissionDenied("The credential that started this run can't read this data.")
-    except PermissionDenied as error:
-        return JsonResponse({"error": str(error.detail)}, status=403)
+        except PermissionDenied as error:
+            return JsonResponse({"error": str(error.detail)}, status=403)
     # The kernel keeps these rows past this response, so its outputs must stay gated on them.
     if read_scopes and claims.run_id:
         record_kernel_read_scopes(claims.team_id, claims.run_id, read_scopes)
