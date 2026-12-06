@@ -189,7 +189,6 @@ class SurveyMemberResponseViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
             project_id=self.team.project_id,
             survey_id=self.kwargs["id"],
             user=cast(User, request.user),
-            access_control=self.user_access_control,
         )
         return Response(MemberSurveyStateSerializer(state).data)
 
@@ -264,6 +263,5 @@ class SurveyMemberResponseViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
             survey_id=self.kwargs["id"],
             team=self.team,
             user=cast(User, request.user),
-            access_control=self.user_access_control,
         )
         return Response(MemberSurveyResultsSerializer(_results_payload(results)).data)

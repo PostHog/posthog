@@ -13,7 +13,9 @@ from posthog.clickhouse.query_tagging import Feature, Product, tag_queries, tags
 from posthog.dataclasses import frozen
 from posthog.models import Organization, Team, User
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.surveys.backend.members_only.decisions import (
     Anonymity,
     Answer,
@@ -130,13 +132,11 @@ def _members_only_survey(*, project_id: int, survey_id: str) -> Survey:
         raise MembersOnlySurveyNotFound from error
 
 
-def _can_manage(survey: Survey, access_control: UserAccessControl) -> bool:
-    return access_control.check_access_level_for_object(survey, "editor")
+def _can_manage(survey: Survey) -> bool:
+    return authorization.check(resource=resource_for_object(survey), action=Action.EDIT)
 
 
-def get_member_survey_state(
-    *, project_id: int, survey_id: str, user: User, access_control: UserAccessControl
-) -> MemberSurveyState:
+def get_member_survey_state(*, project_id: int, survey_id: str, user: User) -> MemberSurveyState:
     survey = _members_only_survey(project_id=project_id, survey_id=survey_id)
     config = survey.members_only_config
     return MemberSurveyState(
@@ -146,7 +146,7 @@ def get_member_survey_state(
         show_results_to_respondents=config.show_results_to_respondents,
         is_running=is_running(survey),
         has_responded=has_responded(survey=survey, user=user),
-        can_manage=_can_manage(survey, access_control),
+        can_manage=_can_manage(survey),
         respondent_count=respondent_count(survey),
     )
 
@@ -256,16 +256,14 @@ def submit_member_response(
     return SubmittedMemberResponse(anonymous=decision.anonymous)
 
 
-def get_member_results(
-    *, project_id: int, survey_id: str, team: Team, user: User, access_control: UserAccessControl
-) -> MemberSurveyResults:
+def get_member_results(*, project_id: int, survey_id: str, team: Team, user: User) -> MemberSurveyResults:
     survey = _members_only_survey(project_id=project_id, survey_id=survey_id)
     config = survey.members_only_config
     count = respondent_count(survey)
     refusal = decide_results_access(
         anonymity=Anonymity(config.anonymity),
         show_results_to_respondents=config.show_results_to_respondents,
-        can_manage=_can_manage(survey, access_control),
+        can_manage=_can_manage(survey),
         has_responded=has_responded(survey=survey, user=user),
         respondent_count=count,
     )

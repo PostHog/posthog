@@ -1901,7 +1901,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
         if problem:
             raise serializers.ValidationError({"members_only": problem})
 
-    def validate(self, data):
+    def validate(self, data: dict[str, Any]) -> dict[str, Any]:
         self._validate_members_only(data)
         linked_flag_id = data.get("linked_flag_id")
         linked_flag = None

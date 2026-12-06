@@ -109,10 +109,16 @@ def decide_results_access(
     return None
 
 
-def _rating_bounds(question: dict[str, Any]) -> tuple[int, int]:
+@frozen
+class _RatingBounds:
+    low: int
+    high: int
+
+
+def _rating_bounds(question: dict[str, Any]) -> _RatingBounds:
     scale = int(question.get("scale") or 5)
     # A scale of 10 is the NPS scale, which starts at 0. Every other scale starts at 1.
-    return (0, 10) if scale == 10 else (1, scale)
+    return _RatingBounds(low=0, high=10) if scale == 10 else _RatingBounds(low=1, high=scale)
 
 
 def _check_answer(question: dict[str, Any], answer: Answer) -> tuple[str | list[str] | None, str | None]:
@@ -145,9 +151,9 @@ def _check_answer(question: dict[str, Any], answer: Answer) -> tuple[str | list[
             return None, f"An answer can have at most {MAX_OPEN_ANSWER_LENGTH} characters."
         return text, None
     if question_type == "rating":
-        low, high = _rating_bounds(question)
-        if not text.isdigit() or not low <= int(text) <= high:
-            return None, f"A rating must be a whole number from {low} to {high}."
+        bounds = _rating_bounds(question)
+        if not text.isdigit() or not bounds.low <= int(text) <= bounds.high:
+            return None, f"A rating must be a whole number from {bounds.low} to {bounds.high}."
         return text, None
     if text not in fixed_choices:
         if not allows_free_text:
