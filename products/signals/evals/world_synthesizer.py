@@ -84,6 +84,7 @@ SYNC_ERROR_LASTING = "{source} API returned 401 Unauthorized: the restricted API
 SYNC_ERROR_PASSING = "{source} API request timed out after 300 seconds"
 FOLLOW_UP_SHARE = 0.6
 SESSION_ATTEMPTS = 24
+SESSION_TIMEOUT_S = 30 * 60
 STAMP = "%Y-%m-%d %H:%M:%S.%f"
 
 _SEGMENT_DEFAULTS: dict[str, tuple[str, ...]] = {
@@ -416,12 +417,17 @@ def _events(spec: WorldSpec, visit: _Visit) -> list[WorldEvent]:
         events.append(event(journey.entry_event, visit.started_at, journey.path))
     if visit.outcome_at is not None:
         copies = 2 if visit.duplicate_outcome else 1
+        outcome: dict[str, JsonValue] = {"duration_ms": round(visit.duration_ms)}
+        if (visit.outcome_at - visit.started_at).total_seconds() > SESSION_TIMEOUT_S:
+            # PostHog starts a new session after 30 minutes of inactivity. One session id across a longer gap
+            # is a defect that only the generator has, and a scout reports it.
+            outcome["$session_id"] = str(uuid5(NAMESPACE_URL, f"session:{visit.distinct_id}:return"))
         events.extend(
             event(
                 journey.outcome_event,
                 visit.outcome_at + timedelta(milliseconds=DUPLICATE_GAP_MS * copy),
                 journey.outcome_path,
-                {"duration_ms": round(visit.duration_ms)},
+                outcome,
             )
             for copy in range(copies)
         )
@@ -576,14 +582,21 @@ def _secret_in_url(spec: WorldSpec, anchor: datetime) -> _Subject:
             leaked = _defect(spec, rng, days_ago)
             query = "?step=confirm" + (f"&{param}={rng.getrandbits(160):040x}" if leaked else "")
             samples.append((days_ago, float(leaked)))
-            events.append(
+            lcp_ms = round(rng.lognormvariate(math.log(BASE_LCP_MS), 0.35), 1)
+            # Every other pageview has web vitals. A page without them reads as a tracking gap.
+            steps: list[tuple[str, datetime, dict[str, JsonValue]]] = [
+                ("$pageview", at, {}),
+                ("$web_vitals", at + timedelta(seconds=5), {"$web_vitals_LCP_value": lcp_ms}),
+            ]
+            events.extend(
                 WorldEvent(
-                    event="$pageview",
+                    event=name,
                     distinct_id=str(uuid5(NAMESPACE_URL, identity)),
                     person_id=str(uuid5(NAMESPACE_URL, f"person:{identity}")),
-                    timestamp=at,
-                    properties={**properties, "$current_url": f"{pack.site}{path}{query}", "$pathname": path},
+                    timestamp=timestamp,
+                    properties={**properties, "$current_url": f"{pack.site}{path}{query}", "$pathname": path, **extra},
                 )
+                for name, timestamp, extra in steps
             )
     return _Subject(
         events=tuple(events),
