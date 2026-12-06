@@ -85,6 +85,7 @@ import {
     validateFeatureFlagKey,
     validateFeatureFlagTags,
     validateFeatureFlagVariantKey,
+    validatePayloadJson,
     validateVariantRolloutSum,
 } from './featureFlagLogic'
 import { FeatureFlagsTab, featureFlagUrlFromList, featureFlagsLogic } from './featureFlagsLogic'
@@ -2420,6 +2421,52 @@ describe('featureFlagLogic', () => {
                         }),
                     }),
                 })
+        })
+    })
+
+    describe('payload JSON validation on submit', () => {
+        it('keeps an invalid boolean payload from reaching the API and opens the payload panel', async () => {
+            logic.actions.setFeatureFlag({
+                ...logic.values.featureFlag,
+                filters: { ...v1Filters(logic.values.featureFlag), multivariate: null, payloads: { true: '{"a": 1' } },
+            })
+
+            await expectLogic(logic, () => {
+                logic.actions.submitFeatureFlag()
+            })
+                .toDispatchActions(['submitFeatureFlagFailure', 'setPayloadExpanded'])
+                .toNotHaveDispatchedActions(['saveFeatureFlag'])
+                .toMatchValues({ payloadExpanded: true })
+
+            expect((logic.values.featureFlagErrors.filters as any).payloads.true).toContain("isn't valid JSON")
+        })
+
+        it('flags the variant whose payload is invalid and ignores a leftover boolean payload', async () => {
+            logic.actions.setFeatureFlag({
+                ...logic.values.featureFlag,
+                filters: {
+                    ...v1Filters(logic.values.featureFlag),
+                    multivariate: {
+                        variants: [
+                            { key: 'control', rollout_percentage: 50 },
+                            { key: 'test', rollout_percentage: 50 },
+                        ],
+                    },
+                    payloads: { 0: '{"ok": true}', 1: 'hello', true: '{bad' },
+                },
+            })
+
+            await expectLogic(logic, () => {
+                logic.actions.submitFeatureFlag()
+            })
+                .toDispatchActions(['submitFeatureFlagFailure', 'setOpenVariants'])
+                .toNotHaveDispatchedActions(['saveFeatureFlag'])
+
+            const payloadErrors = (logic.values.featureFlagErrors.filters as any).payloads
+            expect(payloadErrors[0]).toBeUndefined()
+            expect(payloadErrors[1]).toContain("isn't valid JSON")
+            expect(payloadErrors.true).toBeUndefined()
+            expect(logic.values.openVariants).toContain('variant-1')
         })
     })
 
@@ -5313,6 +5360,31 @@ describe('validateVariantRolloutSum', () => {
         expect(validateVariantRolloutSum(variants)).toBe(
             `Percentage rollouts for variants must sum to 100 (currently ${expected}).`
         )
+    })
+})
+
+describe('validatePayloadJson', () => {
+    it.each([
+        ['an object', '{"key": "value"}'],
+        ['a quoted string', '"hello"'],
+        ['a number', '2500'],
+        ['null', 'null'],
+        ['an empty field', ''],
+        ['an unset payload', undefined],
+        ['an already parsed object', { key: 'value' }],
+    ])('accepts %s', (_, payload) => {
+        expect(validatePayloadJson(payload as any)).toBeUndefined()
+    })
+
+    it.each([
+        ['an unterminated object', '{"key": "value"'],
+        ['a bare word', 'hello'],
+        ['a trailing comma', '{"a": 1,}'],
+        ['whitespace only', '   '],
+        ['NaN', 'NaN'],
+        ['Infinity', 'Infinity'],
+    ])('rejects %s', (_, payload) => {
+        expect(validatePayloadJson(payload)).toContain("isn't valid JSON")
     })
 })
 
