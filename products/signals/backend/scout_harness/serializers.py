@@ -4231,8 +4231,8 @@ _COMBINE_MESSAGES_HELP = (
 
 _SPEND_LIMIT_USD_HELP = (
     "The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is "
-    "checked before each run starts, so one run can take the scout over it. Set it together with "
-    "`spend_limit_window`, or set both to null."
+    "checked before each run starts and never during a run, so the scout can go over it by the cost of one "
+    "run. Set it together with `spend_limit_window`, or set both to null."
 )
 _SPEND_LIMIT_WINDOW_HELP = (
     "The rolling window `spend_limit_usd` covers: `day` (the last 24 hours), `week` (the last 7 days), or "
