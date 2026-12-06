@@ -346,6 +346,7 @@ describe('CdpDeadLetterService', () => {
         }
 
         expect(parkedRuns(CDP_INTAKE_DLQ_OUTPUT)).toEqual(runIds(runs.flatMap(({ failing }) => failing)))
+        expect(parkedRuns(CDP_EVENTS_DLQ_OUTPUT)).toEqual([])
     })
 
     it('parks an event that threw outside the handled failures', async () => {
@@ -414,6 +415,7 @@ describe('CdpDeadLetterService', () => {
         }
 
         expect(parkedRuns(CDP_INTAKE_DLQ_OUTPUT)).toEqual(['a-0', 'a-1', 'a-32'])
+        expect(parkedRuns(CDP_EVENTS_DLQ_OUTPUT)).toEqual([])
     })
 
     it('fails a fetch whose failing topic comes after a healthy one', async () => {
@@ -429,6 +431,7 @@ describe('CdpDeadLetterService', () => {
             'Refusing to dead-letter 1 of 2 messages and 3 of the last 3 (0 process, 0 lookup, 1 parse)'
         )
         expect(parkedRuns(CDP_INTAKE_DLQ_OUTPUT)).toEqual(['b-0', 'b-1'])
+        expect(parkedRuns(CDP_EVENTS_DLQ_OUTPUT)).toEqual([])
     })
 
     it('parks a failure on one topic after a long batch that ended in failures on another', async () => {
@@ -442,6 +445,7 @@ describe('CdpDeadLetterService', () => {
         await produceIntakeBatch(service, { messages: mixed, failing: mixed.slice(-1) })
 
         expect(parkedRuns(CDP_INTAKE_DLQ_OUTPUT)).toEqual(['a-37', 'a-38', 'a-39', 'b-0'])
+        expect(parkedRuns(CDP_EVENTS_DLQ_OUTPUT)).toEqual([])
     })
 
     it('parks a failure the owner caused after a long batch that ended in unexpected ones', async () => {
@@ -454,6 +458,7 @@ describe('CdpDeadLetterService', () => {
         await service.produceForBatch(single)
 
         expect(parkedRuns(CDP_EVENTS_DLQ_OUTPUT)).toEqual(['event-37', 'event-38', 'event-39', 'event-40'])
+        expect(parkedRuns(CDP_INTAKE_DLQ_OUTPUT)).toEqual([])
     })
 
     it('fails a small batch when the events that threw at the end of the batch before count toward the ratio', async () => {
@@ -468,6 +473,7 @@ describe('CdpDeadLetterService', () => {
             'Refusing to dead-letter 1 of 1 messages and 3 of the last 30 (0 process, 1 lookup)'
         )
         expect(parkedRuns(CDP_EVENTS_DLQ_OUTPUT)).toEqual(['event-38', 'event-39'])
+        expect(parkedRuns(CDP_INTAKE_DLQ_OUTPUT)).toEqual([])
     })
 
     it('counts events, not failures, when two pipelines both throw on the same event', async () => {
