@@ -25,9 +25,6 @@ from posthog.settings import EE_AVAILABLE
 from posthog.workload_identity.trust_policy import WorkloadTrustPolicyRequestViewSet, WorkloadTrustPolicyViewSet
 
 from products.session_replay.backend.api.session_recording_api import SessionRecordingViewSet
-from products.session_replay.backend.api.session_recording_external_reference_api import (
-    SessionRecordingExternalReferenceViewSet,
-)
 from products.session_replay.backend.api.session_recording_playlist_api import SessionRecordingPlaylistViewSet
 
 from ee.api.quota_limits import QuotaLimitsViewSet
@@ -462,13 +459,6 @@ legacy_project_session_recordings_router = projects_router.register(
     r"session_recordings",
     SessionRecordingViewSet,
     "project_session_recordings",
-    ["team_id"],
-)
-
-projects_router.register(
-    r"session_recording_external_references",
-    SessionRecordingExternalReferenceViewSet,
-    "project_session_recording_external_references",
     ["team_id"],
 )
 
