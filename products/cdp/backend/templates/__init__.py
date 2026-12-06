@@ -54,6 +54,7 @@ from products.cdp.backend.templates.mailjet.template_mailjet import (
     template_create_contact as mailjet_create_contact,
     template_update_contact_list as mailjet_update_contact_list,
 )
+from products.cdp.backend.templates.mailtrap.template_mailtrap import template_mailtrap_send_email as mailtrap
 from products.cdp.backend.templates.make.template_make import template as make
 from products.cdp.backend.templates.microsoft_teams.template_microsoft_teams import template as microsoft_teams
 from products.cdp.backend.templates.onesignal.template_onesignal import template as onesignal
@@ -118,6 +119,7 @@ HOG_FUNCTION_TEMPLATES = [
     loops_send_event,
     mailchimp,
     mailgun,
+    mailtrap,
     mailjet_create_contact,
     mailjet_update_contact_list,
     make,
