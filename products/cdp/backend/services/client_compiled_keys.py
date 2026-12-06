@@ -1,8 +1,8 @@
-from collections.abc import Mapping
-from typing import Any, Literal
+from typing import Literal
 
 import structlog
 from prometheus_client import Counter
+from pydantic import JsonValue
 
 logger = structlog.get_logger(__name__)
 
@@ -31,14 +31,14 @@ def _compiled_keys_in(value: object) -> set[str]:
 
 
 def report_client_compiled_keys(
-    body: Mapping[str, Any] | list[Any],
+    body: JsonValue,
     *,
     route: Literal["hog_function", "hog_flow"],
     user_id: int | None,
     credential_type: str,
 ) -> None:
     """Counts and logs a test invocation request body that carries compiled keys. Call it before validation strips them."""
-    configuration = body.get("configuration") if isinstance(body, Mapping) else None
+    configuration = body.get("configuration") if isinstance(body, dict) else None
     keys = _compiled_keys_in(configuration)
     if not keys:
         return
