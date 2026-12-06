@@ -3355,6 +3355,20 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             return ["external_data_source:read"]
         return None
 
+    # Every action that can open a connection to the schema's source.
+    _SOURCE_CONNECTING_ACTIONS = frozenset({"update", "partial_update", "reload", "resync", "incremental_fields"})
+
+    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
+        super().initial(request, *args, **kwargs)
+        if self.action not in self._SOURCE_CONNECTING_ACTIONS or "pk" not in kwargs:
+            return
+        source_type = (
+            ExternalDataSchema.objects.filter(team_id=self.team_id, pk=kwargs["pk"])
+            .values_list("source__source_type", flat=True)
+            .first()
+        )
+        source_helpers.refuse_if_source_type_paused(self.team_id, source_type)
+
     def check_object_permissions(self, request: Request, obj: Any) -> None:
         super().check_object_permissions(request, obj)
         if request.method not in ("GET", "HEAD", "OPTIONS") and isinstance(obj, ExternalDataSchema):

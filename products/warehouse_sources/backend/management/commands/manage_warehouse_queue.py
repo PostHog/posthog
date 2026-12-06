@@ -128,13 +128,6 @@ class Command(BaseCommand):
             action="store_true",
             help="Also request cancellation of each run's Temporal workflow",
         )
-        fail_run.add_argument(
-            "--cancel-only",
-            action="store_true",
-            help="Only request cancellation of each run's Temporal workflow, and leave the job, its batches "
-            "and its locks to the workflow. The workflow records the run as cancelled, which does not count "
-            "toward the schema's failure streak, so use this to stop runs of a paused source type.",
-        )
         # Temporal connection overrides (same flags as start_temporal_workflow): ops pods
         # often lack the worker pods' TEMPORAL_* env, so settings-based sync_connect
         # fails DNS there and the operator must point at the cluster explicitly.
@@ -380,7 +373,6 @@ class Command(BaseCommand):
 
     def _handle_fail_run(self, conn: psycopg.Connection[Any], options: dict[str, Any], *, queue: QueueType) -> None:
         cancel_workflow: bool = options["cancel_workflow"]
-        cancel_only: bool = options["cancel_only"]
 
         scope = self._resolve_scope(options, allow_empty=options["only_stuck"])
         reason: str = options["reason"]
@@ -414,10 +406,7 @@ class Command(BaseCommand):
             for lease in queue.get_leases(conn, schema_ids=sorted({t.schema_id for t in targets if t.schema_id}))
         }
 
-        if cancel_only:
-            verb = "Would cancel" if not live_run else "Cancelling"
-        else:
-            verb = "Would fail" if not live_run else "Failing"
+        verb = "Would fail" if not live_run else "Failing"
         self.stdout.write(f"{verb} {len(targets)} run(s):")
         for t in targets:
             job = jobs_by_id.get(t.job_id)
@@ -455,15 +444,6 @@ class Command(BaseCommand):
 
         if not live_run:
             self.stdout.write(DRY_RUN_MESSAGE)
-            return
-
-        if cancel_only:
-            self._confirm(
-                f"Cancel the workflows of {len(targets)} run(s)? Type 'cancel' to continue: ",
-                "cancel",
-                yes=options["yes"],
-            )
-            self._cancel_workflows(options, [jobs_by_id.get(t.job_id) for t in targets])
             return
 
         self._confirm(f"Fail {len(targets)} run(s)? Type 'fail' to continue: ", "fail", yes=options["yes"])

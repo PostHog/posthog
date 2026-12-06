@@ -104,6 +104,10 @@ from products.warehouse_sources.backend.presentation.views.external_data_source.
 )
 from products.warehouse_sources.backend.presentation.views.external_data_source.viewset import ExternalDataSourceViewSet
 from products.warehouse_sources.backend.self_managed_access import MIGRATION_MARKER_KEY
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import (
+    SOURCE_TYPE_PAUSED_MESSAGE,
+    WAREHOUSE_SOURCES_PAUSED_FLAG,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources import SourceRegistry
 from products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.bigquery import BigQuerySourceConfig
 from products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.source import BigQuerySource
@@ -4650,6 +4654,26 @@ class TestExternalDataSource(APIBaseTest):
             )
         )
         self.assertCountEqual(names, ["table_a", "table_b"])
+
+    @parameterized.expand([("refresh_schemas",), ("database_schema",)])
+    @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry.get_source")
+    def test_a_paused_source_type_is_refused_before_the_source_is_reached(self, endpoint, mock_get_source):
+        source = self._create_external_data_source()
+        if endpoint == "refresh_schemas":
+            url = f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/refresh_schemas/"
+            data: dict[str, Any] = {}
+        else:
+            url = f"/api/environments/{self.team.pk}/external_data_sources/database_schema/"
+            data = {"source_type": source.source_type, "stripe_secret_key": "sk_test_fake"}
+
+        with patch(
+            "posthoganalytics.feature_enabled", side_effect=lambda flag, *_, **__: flag == WAREHOUSE_SOURCES_PAUSED_FLAG
+        ):
+            response = self.client.post(url, data=data, format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["detail"] == SOURCE_TYPE_PAUSED_MESSAGE
+        mock_get_source.assert_not_called()
 
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry.get_source")
     def test_system_managed_source_rejects_schema_refresh(self, mock_get_source):

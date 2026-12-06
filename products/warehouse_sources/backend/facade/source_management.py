@@ -105,6 +105,7 @@ _LAZY = {
     "collision_alias_masked_columns": "pipelines.core.masking",
     "fold_column_name": "naming_convention",
     "SOURCE_TYPE_PAUSED_MESSAGE": "schema_flags",
+    "is_source_type_paused": "schema_flags",
     "masking_key_unavailable": "pipelines.core.masking",
     "RowFilterValidationError": "sources.common.sql",
     "filter_dwh_columns_by_enabled_columns": "sources.common.sql",

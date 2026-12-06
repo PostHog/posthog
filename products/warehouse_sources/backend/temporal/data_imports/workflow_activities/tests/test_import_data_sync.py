@@ -496,18 +496,6 @@ async def test_retryable_setup_error_is_reraised():
 
 
 @pytest.mark.asyncio
-async def test_a_paused_source_type_finishes_as_a_no_op_without_connecting():
-    source = _make_source(Exception("the source must not be reached"), {})
-
-    with _patched_activity(source) as handle_mock, mock.patch("posthoganalytics.feature_enabled", return_value=True):
-        result = await import_data_activity_sync(_inputs())
-
-    assert result == {"should_trigger_cdp_producer": False, "consumer_manages_job_status": False}
-    source.source_for_pipeline.assert_not_called()
-    handle_mock.assert_not_awaited()
-
-
-@pytest.mark.asyncio
 async def test_unimplemented_source_extraction_is_retryable_and_unreported():
     # A scaffolded source is only connectable once its implementation ships, so a worker that
     # still holds the base stub is running the build from before that release. The next retry

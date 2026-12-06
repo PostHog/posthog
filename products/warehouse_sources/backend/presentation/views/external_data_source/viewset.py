@@ -220,6 +220,43 @@ class ExternalDataSourceViewSet(
         fingerprint = salted_hmac("warehouse_sources.sync_state", repr((source_rows, schema_rows))).hexdigest()
         return Response(ExternalDataSourceSyncStateSerializer({"fingerprint": fingerprint}).data)
 
+    # Every action that can open a connection to the source, its vendor API or its database.
+    _SOURCE_CONNECTING_ACTIONS = frozenset(
+        {
+            "create",
+            "update",
+            "partial_update",
+            "reload",
+            "refresh_schemas",
+            "add_table",
+            "database_schema",
+            "incremental_field_recommendations",
+            "setup",
+            "create_webhook",
+            "update_webhook_inputs",
+            "delete_webhook",
+            "check_cdc_prerequisites",
+            "check_cdc_prerequisites_for_source",
+            "enable_cdc",
+            "repair_cdc",
+            "resume_cdc",
+        }
+    )
+
+    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
+        super().initial(request, *args, **kwargs)
+        if self.action not in self._SOURCE_CONNECTING_ACTIONS:
+            return
+        if "pk" in kwargs:
+            source_type: object = (
+                ExternalDataSource.objects.filter(team_id=self.team_id, pk=kwargs["pk"])
+                .values_list("source_type", flat=True)
+                .first()
+            )
+        else:
+            source_type = request.data.get("source_type") if isinstance(request.data, dict) else None
+        helpers.refuse_if_source_type_paused(self.team_id, source_type)
+
     def check_object_permissions(self, request: Request, obj: Any) -> None:
         super().check_object_permissions(request, obj)
         if request.method not in ("GET", "HEAD", "OPTIONS") and isinstance(obj, ExternalDataSource):

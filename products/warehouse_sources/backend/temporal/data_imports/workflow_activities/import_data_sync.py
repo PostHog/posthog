@@ -105,7 +105,6 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 )
 from products.warehouse_sources.backend.temporal.data_imports.retry_limits import PROGRESSLESS_RESUMABLE_ATTEMPTS
 from products.warehouse_sources.backend.temporal.data_imports.row_tracking import setup_row_tracking
-from products.warehouse_sources.backend.temporal.data_imports.schema_flags import is_source_type_paused
 from products.warehouse_sources.backend.temporal.data_imports.sources import SourceRegistry
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import (
     FAST_RETURN_PROBE_TIMEOUT,
@@ -639,13 +638,6 @@ async def _import_data_with_reporting(
         # lapses on its own if the rewrite stops advancing, so a stuck one costs freshness rather
         # than ingestion.
         if await database_sync_to_async_pool(_import_held_for_repartition)(model.schema, logger):
-            return PipelineResult(should_trigger_cdp_producer=False, consumer_manages_job_status=False)
-
-        # The lock activity already stands a paused run down. This catches a run that passed the lock
-        # before the pause began, including its retries and attempts on another worker, so none of
-        # them connects to the source. The run finishes as a no-op, like a repartition hold.
-        if await database_sync_to_async_pool(is_source_type_paused)(inputs.team_id, model.pipeline.source_type):
-            await logger.ainfo("Skipping import: syncs for this source type are paused")
             return PipelineResult(should_trigger_cdp_producer=False, consumer_manages_job_status=False)
 
         await logger.adebug("Running import_data_activity")

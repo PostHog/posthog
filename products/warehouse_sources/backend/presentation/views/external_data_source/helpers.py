@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING, Any
 
 from django.db.models import Q, QuerySet
 
-from rest_framework.exceptions import ValidationError
+from rest_framework import status
+from rest_framework.exceptions import APIException, ValidationError
 
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
@@ -41,6 +42,7 @@ from products.warehouse_sources.backend.facade.source_management import (
     Config,
     FieldType,
     SourceSchema,
+    is_source_type_paused,
     source_requires_ssl,
 )
 from products.warehouse_sources.backend.facade.source_secrets import (
@@ -143,6 +145,18 @@ REFRESH_SCHEMAS_EXPECTED_ERROR_MESSAGES = {
     "temporary failure resolving": "Could not resolve the source host right now. Try again in a moment.",
     SOURCE_TYPE_PAUSED_MESSAGE.lower(): SOURCE_TYPE_PAUSED_MESSAGE,
 }
+
+
+class SourceTypePausedAPIError(APIException):
+    status_code = status.HTTP_400_BAD_REQUEST
+    default_detail = SOURCE_TYPE_PAUSED_MESSAGE
+    default_code = "source_type_paused"
+
+
+def refuse_if_source_type_paused(team_id: int, source_type: object) -> None:
+    """Refuse a request that would connect to a source of a type `warehouse-sources-paused` pauses."""
+    if isinstance(source_type, str) and source_type and is_source_type_paused(team_id, source_type):
+        raise SourceTypePausedAPIError()
 
 
 def _exception_text(error: Exception) -> str:
