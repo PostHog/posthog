@@ -1,5 +1,6 @@
 import uuid as uuid_lib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -12,7 +13,11 @@ from django.db import transaction
 from django.test import override_settings
 from django.utils import timezone
 
+from clickhouse_driver.errors import ErrorCodes, ServerException
+
+from posthog.clickhouse.adhoc_events_deletion import ADHOC_EVENTS_DELETION_TABLE
 from posthog.clickhouse.client import sync_execute
+from posthog.clickhouse.client.connection import get_kwargs_for_client
 from posthog.models import data_deletion_request as ddr
 from posthog.models.data_deletion_request import (
     DataDeletionRequest,
@@ -824,33 +829,6 @@ def test_verify_queued_query_backed_request_counts_pending_queue_rows(team):
     query, params = execute.call_args_list[0].args
     assert "adhoc_events_deletion FINAL" in query
     assert params == {"team_id": team.pk, "request_id": str(request.pk)}
-    assert execute.call_args_list[0].kwargs["team_id"] is None
-
-
-def test_event_removal_stats_count_parts_on_the_main_cluster():
-    # A team_id on the connection sends a project that reads events_json to the events cluster, which has
-    # no local sharded_events for the parts query to read.
-    request = DataDeletionRequest(**_base_kwargs(events=["$pageview"]))
-    now = datetime.now()
-
-    with patch("posthog.clickhouse.client.sync_execute", side_effect=[[(5, 1, now, now)], [(1, 10, 20)]]) as execute:
-        stats = ddr.fetch_event_deletion_stats(request)
-
-    events_call, parts_call = execute.call_args_list
-    assert "FROM events" in events_call.args[0]
-    assert events_call.kwargs["team_id"] == TEAM_ID
-    assert "FROM sharded_events" in parts_call.args[0]
-    assert parts_call.kwargs["team_id"] is None
-    assert (stats["count"], stats["part_count"]) == (5, 1)
-
-
-def test_adhoc_event_deletion_backlog_is_counted_on_the_main_cluster():
-    with patch("posthog.clickhouse.client.sync_execute", return_value=[(7, 3)]) as execute:
-        backlog = ddr.count_adhoc_event_deletion_backlog(TEAM_ID)
-
-    assert backlog == ddr.AdhocEventDeletionBacklog(total=7, for_team=3)
-    assert execute.call_args.args[1] == {"team_id": TEAM_ID}
-    assert execute.call_args.kwargs["team_id"] is None
 
 
 @pytest.mark.parametrize("has_creator", [True, False], ids=["counts_selected_uuids", "refuses_without_creator"])
@@ -1074,3 +1052,78 @@ def test_staff_create_clears_fields_the_type_does_not_use(fields, cleared):
 
     assert (obj.created_by, obj.created_by_staff) == (user, True)
     assert {field: getattr(obj, field) for field in cleared} == cleared
+
+
+MAIN_CLUSTER_HOST = "main-offline.example.com"
+EVENTS_CLUSTER_HOST = "events-offline.example.com"
+# Tables that the main cluster holds and the events cluster does not.
+MAIN_CLUSTER_ONLY_TABLES = ("FROM sharded_events", f"FROM {ADHOC_EVENTS_DELETION_TABLE}")
+
+
+class _ClickHouseWithAnEventsCluster:
+    """Stands in for the connection pool of a deployment that has an events cluster.
+
+    The connection code picks the host of each query. A query for a table that the events cluster does not
+    hold fails there with the error ClickHouse returns. ``settings_sent`` records the settings of each query
+    that reached the main cluster.
+    """
+
+    last_query = None
+
+    def __init__(self, rows: list[tuple]) -> None:
+        self.rows = rows
+        self.host: str | None = None
+        self.settings_sent: list[dict] = []
+
+    @contextmanager
+    def client(
+        self, workload, team_id=None, readonly=False, ch_user=None, **kwargs
+    ) -> Iterator["_ClickHouseWithAnEventsCluster"]:
+        self.host = get_kwargs_for_client(workload, team_id=team_id, readonly=readonly, ch_user=ch_user)["host"]
+        yield self
+
+    def execute(self, sql: str, params=None, settings=None, **kwargs) -> list[tuple]:
+        if self.host == EVENTS_CLUSTER_HOST and any(table in sql for table in MAIN_CLUSTER_ONLY_TABLES):
+            raise ServerException("Unknown table expression identifier", code=ErrorCodes.UNKNOWN_TABLE)
+        if self.host == MAIN_CLUSTER_HOST:
+            self.settings_sent.append(settings or {})
+        return self.rows
+
+
+@pytest.mark.parametrize(
+    "count,rows,expected",
+    [
+        (
+            lambda: ddr.fetch_event_deletion_stats(DataDeletionRequest(**_base_kwargs(events=["$pageview"])))[
+                "part_count"
+            ],
+            [(3, 10, 20, None)],
+            3,
+        ),
+        (lambda: ddr.count_pending_hogql_event_removals(DataDeletionRequest(**_base_kwargs())), [(4,)], 4),
+        (
+            lambda: ddr.count_adhoc_event_deletion_backlog(TEAM_ID),
+            [(7, 3)],
+            ddr.AdhocEventDeletionBacklog(total=7, for_team=3),
+        ),
+    ],
+    ids=["stats_parts", "pending_queue_rows", "queue_backlog"],
+)
+def test_counts_on_main_cluster_tables_work_for_a_project_on_the_events_cluster(settings, count, rows, expected):
+    # A project that reads events_json connects to the events cluster. These counts read tables that only the
+    # main cluster holds, and they must still carry the project's query settings.
+    settings.CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA = True
+    settings.CLICKHOUSE_OFFLINE_CLUSTER_HOST = MAIN_CLUSTER_HOST
+    settings.CLICKHOUSE_EVENTS_OFFLINE_HOST = EVENTS_CLUSTER_HOST
+    clickhouse = _ClickHouseWithAnEventsCluster(rows)
+
+    with (
+        patch("posthog.clickhouse.client.execute.get_client_from_pool", clickhouse.client),
+        patch(
+            "posthog.clickhouse.client.execute.CLICKHOUSE_PER_TEAM_QUERY_SETTINGS", {str(TEAM_ID): {"max_threads": 2}}
+        ),
+    ):
+        assert count() == expected
+
+    assert clickhouse.settings_sent
+    assert all(sent["max_threads"] == 2 for sent in clickhouse.settings_sent)

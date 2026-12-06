@@ -1,4 +1,5 @@
 from collections.abc import Callable, Collection
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Self
@@ -860,13 +861,16 @@ def _fetch_stats(team_id: int, extra_filter: str, params: dict, *, user_id: int 
             settings={"max_execution_time": _STATS_MAX_EXECUTION_TIME},
         )
 
-    with tags_context(
-        product=Product.INTERNAL,
-        feature=Feature.DATA_DELETION,
-        team_id=team_id,
-        user_id=user_id,
-        workload=Workload.OFFLINE,
-        query_type="delete_part_count",
+    with (
+        tags_context(
+            product=Product.INTERNAL,
+            feature=Feature.DATA_DELETION,
+            team_id=team_id,
+            user_id=user_id,
+            workload=Workload.OFFLINE,
+            query_type="delete_part_count",
+        ),
+        _main_cluster_route(),
     ):
         cluster = settings.CLICKHOUSE_CLUSTER
 
@@ -890,9 +894,7 @@ def _fetch_stats(team_id: int, extra_filter: str, params: dict, *, user_id: int 
               AND p.active
             """,
             params,
-            # No team_id: it would send a project that reads events_json to the events cluster,
-            # which has no local sharded_events. The query tags above still name the team.
-            team_id=None,
+            team_id=team_id,
             readonly=True,
             workload=Workload.OFFLINE,
             ch_user=ClickHouseUser.META,
@@ -1003,8 +1005,21 @@ def refresh_deletion_stats(request: "DataDeletionRequest", *, user_id: int | Non
     return stats
 
 
-def _count_via_sync_execute(team_id: int | None, sql: str, params: dict) -> int:
-    """Run a count. ``team_id`` picks the cluster: None keeps the query on the main cluster."""
+def _main_cluster_route() -> AbstractContextManager[None]:
+    """Keeps a query on the main cluster for a project that reads events_json.
+
+    Such a project's queries connect to the events cluster, which holds neither local ``sharded_events``
+    nor the ``adhoc_events_deletion`` queue. The query keeps its ``team_id``, so the project's query
+    settings and kill switch still apply.
+    """
+    from posthog.schema import HogQLQueryModifiers
+
+    from posthog.models.event.new_events_schema import events_route_scope
+
+    return events_route_scope(HogQLQueryModifiers(useNewEventsSchema=False))
+
+
+def _count_via_sync_execute(team_id: int, sql: str, params: dict) -> int:
     from posthog.clickhouse.client import sync_execute
     from posthog.clickhouse.client.connection import ClickHouseUser
     from posthog.clickhouse.workload import Workload
@@ -1020,16 +1035,18 @@ def count_pending_hogql_event_removals(request: "DataDeletionRequest") -> int:
     from posthog.clickhouse.query_tagging import Feature, Product, tags_context
     from posthog.clickhouse.workload import Workload
 
-    with tags_context(
-        product=Product.INTERNAL,
-        feature=Feature.DATA_DELETION,
-        team_id=request.team_id,
-        workload=Workload.OFFLINE,
-        query_type="data_deletion_request_verify_queued",
+    with (
+        tags_context(
+            product=Product.INTERNAL,
+            feature=Feature.DATA_DELETION,
+            team_id=request.team_id,
+            workload=Workload.OFFLINE,
+            query_type="data_deletion_request_verify_queued",
+        ),
+        _main_cluster_route(),
     ):
-        # The queue table lives on the main cluster only, so the team must not route this query.
         return _count_via_sync_execute(
-            None,
+            request.team_id,
             f"SELECT count() FROM {ADHOC_EVENTS_DELETION_TABLE} FINAL "
             "WHERE team_id = %(team_id)s AND data_deletion_request_id = %(request_id)s AND is_deleted = 0",
             {"team_id": request.team_id, "request_id": str(request.pk)},
@@ -1056,19 +1073,21 @@ def count_adhoc_event_deletion_backlog(team_id: int) -> AdhocEventDeletionBacklo
     from posthog.clickhouse.query_tagging import Feature, Product, tags_context
     from posthog.clickhouse.workload import Workload
 
-    with tags_context(
-        product=Product.INTERNAL,
-        feature=Feature.DATA_DELETION,
-        team_id=team_id,
-        workload=Workload.OFFLINE,
-        query_type="data_deletion_request_adhoc_backlog",
+    with (
+        tags_context(
+            product=Product.INTERNAL,
+            feature=Feature.DATA_DELETION,
+            team_id=team_id,
+            workload=Workload.OFFLINE,
+            query_type="data_deletion_request_adhoc_backlog",
+        ),
+        _main_cluster_route(),
     ):
         result = sync_execute(
             f"SELECT count(), countIf(team_id = %(team_id)s) FROM {ADHOC_EVENTS_DELETION_TABLE} FINAL "
             "WHERE is_deleted = 0",
             {"team_id": team_id},
-            # The queue table lives on the main cluster only, so the team must not route this query.
-            team_id=None,
+            team_id=team_id,
             readonly=True,
             workload=Workload.OFFLINE,
             ch_user=ClickHouseUser.META,
