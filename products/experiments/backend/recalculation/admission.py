@@ -271,17 +271,17 @@ def start_metrics_recalculation(experiment: Experiment, user: User | None, trigg
     Raises what ``request_recalculation`` raises, and ``RecalculationWorkflowNotStarted`` when the workflow did not
     start.
     """
-    return _start(experiment, request_recalculation(experiment, user, trigger))
+    return _start(experiment, request_recalculation(experiment, user, trigger), trigger)
 
 
 def start_metrics_recalculation_without_age_limit(
     experiment: Experiment, user: User | None, trigger: str
 ) -> MetricsRecalculationStart:
     """``start_metrics_recalculation`` without the experiment age limit, so it never returns a rejected run."""
-    return _start(experiment, request_recalculation_without_age_limit(experiment, user, trigger))
+    return _start(experiment, request_recalculation_without_age_limit(experiment, user, trigger), trigger)
 
 
-def _start(experiment: Experiment, job: dict[str, Any]) -> MetricsRecalculationStart:
+def _start(experiment: Experiment, job: dict[str, Any], trigger: str) -> MetricsRecalculationStart:
     if job["is_existing"]:
         return MetricsRecalculationStart(outcome=MetricsRecalculationStartOutcome.REUSED, job=job)
     if job["status"] != ExperimentMetricsRecalculation.Status.PENDING:
@@ -294,6 +294,7 @@ def _start(experiment: Experiment, job: dict[str, Any]) -> MetricsRecalculationS
             organization_id=str(experiment.team.organization_id),
         )
     except Exception as error:
+        rate_limit.refund_organization_budget(experiment, trigger)
         raise RecalculationWorkflowNotStarted(recalculation_id, error) from error
     return MetricsRecalculationStart(outcome=MetricsRecalculationStartOutcome.STARTED, job=job)
 
@@ -378,6 +379,8 @@ def _request_recalculation(
         if max_age is not None and (experiment_age := _age_over_limit(experiment, max_age)) is not None:
             rejected = _create_rejected_recalculation(experiment, user, trigger, experiment_age, max_age)
             return payloads.build_job_payload(rejected, is_existing=False)
+
+        rate_limit.spend_organization_budget(experiment, trigger)
 
         # Set total_metrics up front from the experiment definition so the client can show progress
         # ("N of M") immediately, before the workflow's discovery activity confirms the same count.

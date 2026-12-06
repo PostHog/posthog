@@ -8,6 +8,8 @@ from django.utils import timezone
 from prometheus_client import Counter
 from rest_framework.exceptions import Throttled
 
+from posthog.token_bucket import BucketUnavailable, Budget, consume, refund
+
 from products.experiments.backend.models.experiment import Experiment, ExperimentMetricsRecalculation
 from products.experiments.backend.organization_flags import organization_flag_enabled
 
@@ -38,6 +40,24 @@ _FAILED_RUN_RATE_LIMITED_TRIGGERS = frozenset(
     }
 )
 
+# One budget per organization for token clients, because their bursts spread across many experiments and the
+# per-experiment window never sees them. The burst covers the busiest hour of most organizations.
+ORGANIZATION_RECALCULATION_BUDGET = Budget(burst=10, per_hour=20)
+
+_ORGANIZATION_BUDGET_TRIGGERS = frozenset(
+    {
+        ExperimentMetricsRecalculation.Trigger.AGENT_MCP,
+        ExperimentMetricsRecalculation.Trigger.API,
+        ExperimentMetricsRecalculation.Trigger.API_RETRY,
+    }
+)
+
+_organization_budget_counter = Counter(
+    "experiment_metrics_recalculation_organization_budget",
+    "Organization budget checks for token-client recalculations, by outcome.",
+    ["outcome"],
+)
+
 # Counts user-driven POSTs that landed inside MIN_USER_RECALCULATION_INTERVAL and got the latest run back.
 _recalculation_rate_limited_counter = Counter(
     "experiment_metrics_recalculation_rate_limited",
@@ -55,6 +75,16 @@ class RecalculationRateLimited(Throttled):
     default_code = "recalculation_rate_limited"
     # DRF appends "Expected available in N seconds." to this, so the wait is not repeated here.
     default_detail = "Metrics were recalculated less than 5 minutes ago."
+
+
+class RecalculationBudgetExhausted(Throttled):
+    """A token client started more recalculations than ORGANIZATION_RECALCULATION_BUDGET allows. The API layer renders
+    it as a 429 with a Retry-After header set to the wait for the next token."""
+
+    wait: float | None
+
+    default_code = "recalculation_budget_exhausted"
+    default_detail = "Your organization started too many metric recalculations from the API recently."
 
 
 def _refresh_window_enforced(experiment: Experiment) -> bool:
@@ -84,3 +114,32 @@ def check_refresh_window(experiment: Experiment, trigger: str) -> None:
         _recalculation_rate_limited_counter.inc()
         next_allowed_at = latest.completed_at + MIN_USER_RECALCULATION_INTERVAL
         raise RecalculationRateLimited(wait=(next_allowed_at - timezone.now()).total_seconds())
+
+
+def _organization_bucket_key(experiment: Experiment) -> str:
+    return f"experiments_recalculation_rate:{experiment.team.organization_id}"
+
+
+def spend_organization_budget(experiment: Experiment, trigger: str) -> None:
+    """Take one token from the organization budget for a token-client trigger, or raise
+    ``RecalculationBudgetExhausted``. Call it only for a run that admission is about to create."""
+    if trigger not in _ORGANIZATION_BUDGET_TRIGGERS:
+        return
+
+    decision = consume(_organization_bucket_key(experiment), ORGANIZATION_RECALCULATION_BUDGET)
+    if isinstance(decision, BucketUnavailable):
+        # Fail open, so a Redis outage never blocks recalculations; the counter makes the outage visible.
+        _organization_budget_counter.labels(outcome="unavailable").inc()
+        return
+    if not decision.allowed:
+        _organization_budget_counter.labels(outcome="denied").inc()
+        raise RecalculationBudgetExhausted(wait=decision.retry_after)
+    _organization_budget_counter.labels(outcome="allowed").inc()
+
+
+def refund_organization_budget(experiment: Experiment, trigger: str) -> None:
+    """Give back the token of a run whose workflow did not start."""
+    if trigger not in _ORGANIZATION_BUDGET_TRIGGERS:
+        return
+    refund(_organization_bucket_key(experiment), ORGANIZATION_RECALCULATION_BUDGET)
+    _organization_budget_counter.labels(outcome="refunded").inc()
