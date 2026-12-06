@@ -4243,16 +4243,6 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             ):
                 return access_response
 
-        if (method == "user_message" or _command_starts_a_turn(method, params)) and (
-            model_error := tasks_facade.task_run_model_access_error(
-                pk, task_id, self.team_id, distinct_id=request.user.distinct_id
-            )
-        ):
-            return Response(
-                TaskRunErrorResponseSerializer({"error": model_error}).data,
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
         if method == "user_message":
             if request_id is None:
                 request_id = str(uuid4())

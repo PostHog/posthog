@@ -390,7 +390,6 @@ __all__ = [
     "touch_imported_task",
     "apply_task_run_model_config",
     "task_run_model_outside_gateway_pin",
-    "task_run_model_access_error",
     "ensure_task_run_session",
     "ensure_subscription_owner",
     "get_run_plan",
@@ -6716,15 +6715,6 @@ def task_run_model_outside_gateway_pin(
 ) -> bool:
     run = _get_visible_run(run_id, task_id, team_id)
     return run is not None and not pinned_run_allows_model(run.state, model)
-
-
-def task_run_model_access_error(
-    run_id: str | UUID, task_id: str | UUID, team_id: int, *, distinct_id: str | None
-) -> str | None:
-    run = _get_visible_run(run_id, task_id, team_id)
-    if run is None:
-        return None
-    return get_model_access_error((run.state or {}).get("model"), distinct_id=distinct_id)
 
 
 def get_task_run_sandbox_connection(
