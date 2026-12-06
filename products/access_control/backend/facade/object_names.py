@@ -38,6 +38,10 @@ _MODELS_NOT_IN_ENTITY_MAP: dict[str, _ResourceDisplayModel] = {
     # Search reads actions through the actions facade, and the actions viewset has no queryset to derive a model from.
     "action": _ResourceDisplayModel(app_label="actions", model_name="action", name_field="name"),
     "canvas": _ResourceDisplayModel(app_label="canvas", model_name="canvas", name_field="name"),
+    # The boards viewset serves facade contracts, so it has no queryset to derive a model from.
+    "dashboard_v2_board": _ResourceDisplayModel(
+        app_label="dashboards", model_name="dashboardv2board", name_field="title"
+    ),
     "evaluation": _ResourceDisplayModel(app_label="ai_observability", model_name="evaluation", name_field="name"),
     # The shared metric viewset serves facade contracts, so it has no queryset to derive a model from.
     "experiment_saved_metric": _ResourceDisplayModel(

@@ -342,6 +342,7 @@ export enum AccessControlResourceType {
     Insight = 'insight',
     Dashboard = 'dashboard',
     DashboardTemplate = 'dashboard_template',
+    DashboardV2Board = 'dashboard_v2_board',
     LlmAnalytics = 'llm_analytics',
     Evaluation = 'evaluation',
     LlmSkill = 'llm_skill',
