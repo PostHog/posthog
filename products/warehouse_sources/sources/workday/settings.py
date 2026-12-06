@@ -108,10 +108,11 @@ WORKDAY_ENDPOINTS: dict[str, WorkdayEndpointConfig] = {
 
 ENDPOINTS = tuple(WORKDAY_ENDPOINTS.keys())
 
-# These tables need an API client scope beyond the staffing scope the setup caption asks for, and
-# the source has no per-table permission probe, so they start off until a user selects them.
+# These tables need a scope or a security domain beyond what the workers listing needs, and the
+# source has no per-table permission probe, so they start off until a user selects them.
 SHOULD_SYNC_DEFAULT: dict[str, bool] = {
     "worker_organizations": False,
+    "worker_service_dates": False,
     "worker_time_off_entries": False,
     "supervisory_organization_members": False,
 }

@@ -16196,7 +16196,7 @@ Note: Coverage is limited to the recruiting core; Workable's HR module (employee
 
 ## Workday — **thin**
 
-Today (11): `job_changes`, `job_families`, `job_profiles`, `jobs`, `locations`, `organization_assignment_changes`, `supervisory_organizations`, `worker_history`, `worker_pay_slips`, `worker_time_blocks`, `workers`
+Today (15): `job_changes`, `job_families`, `job_profiles`, `jobs`, `locations`, `organization_assignment_changes`, `supervisory_organization_members`, `supervisory_organizations`, `worker_history`, `worker_organizations`, `worker_pay_slips`, `worker_service_dates`, `worker_time_blocks`, `worker_time_off_entries`, `workers`
 
 Diffed against: <https://community.workday.com/sites/default/files/file-hosting/restapi/common_v1_20261003_oas2.json>
 

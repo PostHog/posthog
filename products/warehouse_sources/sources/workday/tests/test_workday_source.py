@@ -70,12 +70,12 @@ class TestWorkdaySource:
     @pytest.mark.parametrize(
         "name, should_sync_default",
         [
-            # These need a scope beyond the one the setup caption asks for, so a source with only
-            # that scope must not queue them on its own.
+            # These need a scope or a security domain beyond what the workers listing needs, so a
+            # source that passed validation must not queue them on its own.
             ("worker_organizations", False),
             ("worker_time_off_entries", False),
             ("supervisory_organization_members", False),
-            ("worker_service_dates", True),
+            ("worker_service_dates", False),
             ("workers", True),
         ],
     )
