@@ -20,6 +20,16 @@ export function CommandKSearchSection({
             </div>
         )
     }
+    if (section.key === 'tab-empty') {
+        return (
+            <div
+                className="flex h-16 items-center justify-center px-3 text-sm text-muted-foreground"
+                data-attr="command-k-section-tab-empty"
+            >
+                {section.rows.map((row) => (row.kind === 'message' ? <span key={row.key}>{row.text}</span> : null))}
+            </div>
+        )
+    }
     if (section.key === 'loading-more') {
         return (
             <div

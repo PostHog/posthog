@@ -1,0 +1,6 @@
+version: 1
+owners: []
+rules:
+    - match:
+          - '/commandKTabs.test.ts'
+      owners: platform-ux
