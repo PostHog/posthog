@@ -372,6 +372,11 @@ export namespace Schemas {
     } as const;
 
     export interface AEOEngineSetting {
+      /**
+         * What to tell a person about this engine before they turn it on or read its answers: null, or a note such as that a third-party data provider answers for it and that prompts shouldn't contain personal data. Show it to the person as is.
+         * @nullable
+         */
+      readonly notice: string | null;
       /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine searches the web while answering, 'no_search' when it answers from training data alone. A no-search engine never cites, so read its mention rate.
@@ -835,6 +840,11 @@ export namespace Schemas {
     }
 
     export interface AEOPromptCheck {
+      /**
+         * What to tell a person about this engine before they turn it on or read its answers: null, or a note such as that a third-party data provider answers for it and that prompts shouldn't contain personal data. Show it to the person as is.
+         * @nullable
+         */
+      readonly notice: string | null;
       /** The sentences of 'answer_text' that name the brand, each with its own sentiment, in answer order. 'brand_sentiment' is their average. Empty when 'brand_sentiment' is null, and on checks scored before sentences were stored. */
       brand_sentiment_sentences: AEOBrandSentimentSentence[];
       /** Check id. */
@@ -904,6 +914,11 @@ export namespace Schemas {
     }
 
     export interface AEOPromptCitation {
+      /**
+         * What to tell a person about this engine before they turn it on or read its answers: null, or a note such as that a third-party data provider answers for it and that prompts shouldn't contain personal data. Show it to the person as is.
+         * @nullable
+         */
+      readonly notice: string | null;
       /** The sentences of 'answer_text' that name the brand, each with its own sentiment, in answer order. 'brand_sentiment' is their average. Empty when 'brand_sentiment' is null, and on checks scored before sentences were stored. */
       brand_sentiment_sentences: AEOBrandSentimentSentence[];
       /** Check id. */

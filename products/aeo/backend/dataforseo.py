@@ -1,13 +1,15 @@
 """Answer engines backed by DataForSEO, on PostHog's own account.
 
 DataForSEO runs the prompt on the consumer surface, such as the ChatGPT app or Google's AI Mode, and returns the
-answer with the sources it cites. Legal cleared these engines on conditions, and the code holds each one:
+answer with the sources it cites. Legal cleared these engines on three conditions, and the code holds each one:
 
 - A request carries the prompt text, the fixed market from settings and the engine's fixed switches, and nothing
   else: no project, organization or person identifier, and no `tag`. `live_task` builds every request, and
   `test_dataforseo.py` pins its keys and values.
 - Each engine is off by default, and only the projects in `AEO_DATAFORSEO_ENGINES_FLAG` see it
   (`engine_settings.py`). Without the flag, or with the engine off, nothing builds the engine, so no call is made.
+- The settings, the answers and the prompt editor tell people that a third-party data provider answers for these
+  engines, and that prompts should not hold personal data.
 
 The engines use DataForSEO's live endpoints. A run checks each prompt on a worker thread and records it when every
 engine has answered, and a standard-queue task can take up to 45 minutes, so polling the queue would hold a worker

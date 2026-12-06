@@ -6,7 +6,7 @@ const setting = (
     engine: string,
     frequency: AEOEngineSettingApi['frequency'],
     { enabled = true, available = true } = {}
-): AEOEngineSettingApi => ({ engine, mode: 'web_search', enabled, available, frequency })
+): AEOEngineSettingApi => ({ engine, notice: null, mode: 'web_search', enabled, available, frequency })
 
 describe('engineCadence', () => {
     it.each([
