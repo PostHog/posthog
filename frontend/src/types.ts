@@ -3922,6 +3922,7 @@ export interface Survey extends WithAccessControl {
             introScreenButtonText?: string
             submitButtonText?: string
             backButtonText?: string
+            skipButtonText?: string
         }
     > | null
 }
@@ -4005,6 +4006,7 @@ export interface SurveyAppearance {
     surveyPopupDelaySeconds?: number
     allowGoBack?: boolean
     backButtonText?: string
+    skipButtonText?: string
     // widget only
     widgetType?: SurveyWidgetType
     widgetSelector?: string

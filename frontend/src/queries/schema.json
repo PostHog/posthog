@@ -61493,6 +61493,9 @@
                 "shuffleQuestions": {
                     "type": "boolean"
                 },
+                "skipButtonText": {
+                    "type": "string"
+                },
                 "surveyPopupDelaySeconds": {
                     "type": "number"
                 },

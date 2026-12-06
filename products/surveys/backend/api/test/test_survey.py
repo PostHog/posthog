@@ -822,7 +822,9 @@ class TestSurvey(APIBaseTest):
             "introScreenHeader": "Bienvenido",
             "introScreenDescription": "Dos preguntas rápidas",
             "introScreenButtonText": "Comenzar",
+            "submitButtonText": "Enviar",
             "backButtonText": "Atrás",
+            "skipButtonText": "Omitir",
         }
 
         result = get_survey_api_translations(
@@ -1094,7 +1096,9 @@ class TestSurvey(APIBaseTest):
             ("introScreenHeader",),
             ("introScreenDescription",),
             ("introScreenButtonText",),
+            ("submitButtonText",),
             ("backButtonText",),
+            ("skipButtonText",),
         ]
     )
     def test_appearance_translations_are_persisted_and_sanitized(self, field: str):

@@ -61616,8 +61616,12 @@ export namespace Schemas {
       introScreenDescription?: string;
       /** Translated intro screen button text. */
       introScreenButtonText?: string;
+      /** Translated default submit button text. */
+      submitButtonText?: string;
       /** Translated back button text. */
       backButtonText?: string;
+      /** Translated skip button text for optional questions. */
+      skipButtonText?: string;
     }
 
     /**
@@ -105045,6 +105049,8 @@ export namespace Schemas {
       allowGoBack?: boolean;
       /** Optional override for the back button label. Defaults to 'Back'. */
       backButtonText?: string;
+      /** Optional override for the label of the button that skips an optional question. Defaults to 'Skip'. */
+      skipButtonText?: string;
       widgetType?: WidgetTypeEnum;
       widgetSelector?: string;
       widgetLabel?: string;
