@@ -4,6 +4,7 @@ import {
     afterMount,
     beforeUnmount,
     connect,
+    isBreakpoint,
     kea,
     listeners,
     path,
@@ -285,6 +286,9 @@ export interface sidePanelNotificationsLogicActions {
     loadInitialNotifications: () => {
         value: true
     }
+    loadMissedNotifications: () => {
+        value: true
+    }
     loadMoreArchived: () => {
         value: true
     }
@@ -323,6 +327,9 @@ export interface sidePanelNotificationsLogicActions {
     }
     markGroupChildrenLoaded: (groupKey: string) => {
         groupKey: string
+    }
+    mergeInAppNotifications: (notifications: InAppNotification[]) => {
+        notifications: InAppNotification[]
     }
     navigateToNotification: (notification: InAppNotification) => {
         notification: InAppNotification
@@ -459,6 +466,7 @@ export const sidePanelNotificationsLogic = kea<sidePanelNotificationsLogicType>(
     actions({
         togglePolling: (pageIsVisible: boolean) => ({ pageIsVisible }),
         loadInitialNotifications: true,
+        loadMissedNotifications: true,
         incrementErrorCount: true,
         clearErrorCount: true,
         markAllAsRead: true,
@@ -471,6 +479,7 @@ export const sidePanelNotificationsLogic = kea<sidePanelNotificationsLogicType>(
             notifications,
             hasMore,
         }),
+        mergeInAppNotifications: (notifications: InAppNotification[]) => ({ notifications }),
         setInAppUnreadCount: (count: number) => ({ count }),
         notificationReceived: (notification: InAppNotification) => ({ notification }),
         markAsRead: (id: string) => ({ id }),
@@ -532,6 +541,13 @@ export const sidePanelNotificationsLogic = kea<sidePanelNotificationsLogicType>(
                     const newItems = notifications.filter((n) => !existingIds.has(n.id))
                     return [...state, ...newItems]
                 },
+                mergeInAppNotifications: (state, { notifications }) => {
+                    const existingIds = new Set(state.map((n) => n.id))
+                    const newItems = notifications.filter((n) => !existingIds.has(n.id))
+                    return newItems.length
+                        ? [...newItems, ...state].sort((a, b) => dayjs(b.created_at).diff(a.created_at))
+                        : state
+                },
                 notificationReceived: (state, { notification }) => [notification, ...state],
                 removeNotifications: (state, { ids }) => {
                     const toRemove = new Set(ids)
@@ -574,6 +590,7 @@ export const sidePanelNotificationsLogic = kea<sidePanelNotificationsLogicType>(
             {
                 loadMoreNotifications: () => true,
                 appendInAppNotifications: () => false,
+                setInAppNotifications: () => false,
             },
         ],
         // Archived notifications are a separate, lazily-loaded data source so the active list is
@@ -643,6 +660,7 @@ export const sidePanelNotificationsLogic = kea<sidePanelNotificationsLogicType>(
         loadedGroupKeys: [
             new Set<string>() as Set<string>,
             {
+                setInAppNotifications: () => new Set<string>(),
                 markGroupChildrenLoaded: (state, { groupKey: key }) => {
                     const next = new Set(state)
                     next.add(key)
@@ -819,6 +837,40 @@ export const sidePanelNotificationsLogic = kea<sidePanelNotificationsLogicType>(
                 }
                 actions.initialLoadDone()
             },
+            notificationReceived: ({ notification }) => {
+                cache.catchUpDeliveredIds?.add(notification.id)
+            },
+            loadMissedNotifications: async (_, breakpoint) => {
+                const loadedIds = new Set(values.inAppNotifications.map((n) => n.id))
+                const deliveredIds = new Set<string>()
+                cache.catchUpDeliveredIds = deliveredIds
+                try {
+                    const resp = await notificationsList((values.currentProjectId ?? '').toString(), {
+                        limit: NOTIFICATION_PAGE_SIZE,
+                    })
+                    breakpoint()
+                    const current = new Map(values.inAppNotifications.map((n) => [n.id, n]))
+                    // The response predates any archive or read change made while it was in flight, so a row the list held keeps its local state
+                    const results = (resp.results as InAppNotification[])
+                        .filter((n) => current.has(n.id) || !(loadedIds.has(n.id) || deliveredIds.has(n.id)))
+                        .map((n) => current.get(n.id) ?? n)
+                    // A page that shares no id with the list as it was before the request may end before it, so merging would leave a gap
+                    if (resp.results.some((n) => loadedIds.has(n.id))) {
+                        actions.mergeInAppNotifications(results)
+                    } else {
+                        actions.setInAppNotifications(results, !!resp.next)
+                        actions.mergeInAppNotifications([...current.values()].filter((n) => deliveredIds.has(n.id)))
+                    }
+                } catch (error) {
+                    if (error instanceof Error && isBreakpoint(error)) {
+                        throw error
+                    }
+                }
+                if (cache.catchUpDeliveredIds === deliveredIds) {
+                    cache.catchUpDeliveredIds = null
+                }
+                actions.refreshInAppUnreadCount()
+            },
             togglePolling: ({ pageIsVisible }) => {
                 if (values.realTimeNotificationsEnabled) {
                     return
@@ -886,6 +938,11 @@ export const sidePanelNotificationsLogic = kea<sidePanelNotificationsLogicType>(
                             return () => {}
                         }
 
+                        // The server sends the stream's headers with its first heartbeat or message, so open can come seconds after this, and the list should not wait for it
+                        if (values.isInitialLoadComplete) {
+                            actions.loadMissedNotifications()
+                        }
+
                         const url = `${host}/notifications`
 
                         const abortController = new AbortController()
@@ -911,12 +968,20 @@ export const sidePanelNotificationsLogic = kea<sidePanelNotificationsLogicType>(
                                         if (!values.isInitialLoadComplete) {
                                             return
                                         }
-                                        actions.notificationReceived(notification)
+                                        if (!values.inAppNotifications.some((n) => n.id === notification.id)) {
+                                            actions.notificationReceived(notification)
+                                        }
                                         if (notification.priority === 'critical') {
                                             showCriticalNotificationToast(notification)
                                         }
                                     },
                                     {
+                                        // The stream keeps no backlog, so each open after the first load fetches again what arrived before the subscription
+                                        onOpen: () => {
+                                            if (values.isInitialLoadComplete) {
+                                                actions.loadMissedNotifications()
+                                            }
+                                        },
                                         // TEMPORARY: livestream SSE lifecycle tracking.
                                         onFirstMessage: () => {
                                             if (!cache.firstMessageLogged) {
@@ -1174,15 +1239,23 @@ export const sidePanelNotificationsLogic = kea<sidePanelNotificationsLogicType>(
                     actions.startSSE()
                 }
             },
+            setInAppNotifications: () => {
+                cache.mainListVersion = (cache.mainListVersion ?? 0) + 1
+            },
             loadMoreNotifications: async () => {
                 if (!values.hasMoreNotifications) {
                     return
                 }
+                const listVersion = cache.mainListVersion
                 try {
                     const resp = await notificationsList((values.currentProjectId ?? '').toString(), {
                         limit: NOTIFICATION_PAGE_SIZE,
                         offset: values.mainListOffset,
                     })
+                    // A page fetched for the list before it was replaced would land after the new first page and skip rows
+                    if (cache.mainListVersion !== listVersion) {
+                        return
+                    }
                     const results = resp.results as InAppNotification[]
                     actions.appendInAppNotifications(results, !!resp.next)
                     actions.loadMoreNotificationsSuccess(results.length)
