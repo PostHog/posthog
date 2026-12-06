@@ -65,6 +65,7 @@ def _resolve(override_model=None, override_effort=None, central_default=None):
 
 
 CENTRAL = AIPreferences(runtime_adapter="claude", model="claude-fable-5", reasoning_effort=None)
+SONNET_CENTRAL = AIPreferences(runtime_adapter="claude", model="claude-sonnet-4-6", reasoning_effort="medium")
 
 
 class TestResolveRunPreferences:
@@ -110,27 +111,68 @@ class TestResolveRunPreferences:
         assert resolved == AIPreferences("claude", "claude-fable-5", None)
 
     @pytest.mark.parametrize(
-        "access_error,expected",
+        "override_model,override_effort,central_default,access_error,expected",
         [
-            (None, AIPreferences("claude", "claude-fable-5", "high")),
-            ("not available for your account", AIPreferences(None, None, None)),
+            pytest.param(
+                "claude-fable-5",
+                "high",
+                SONNET_CENTRAL,
+                None,
+                AIPreferences("claude", "claude-fable-5", "high"),
+                id="mention_by_a_user_in_the_rollout",
+            ),
+            pytest.param(
+                "claude-fable-5",
+                "high",
+                SONNET_CENTRAL,
+                "not available for your account",
+                AIPreferences(None, None, None),
+                id="mention_by_a_user_outside_the_rollout",
+            ),
+            pytest.param(
+                None,
+                None,
+                None,
+                None,
+                AIPreferences("claude", SLACK_DEFAULT_MODEL, None),
+                id="floor_for_a_user_in_the_rollout",
+            ),
+            pytest.param(
+                None,
+                None,
+                None,
+                "not available for your account",
+                AIPreferences(None, None, None),
+                id="floor_for_a_user_outside_the_rollout",
+            ),
+            pytest.param(
+                None,
+                "high",
+                None,
+                "not available for your account",
+                AIPreferences(None, None, None),
+                id="effort_on_the_floor_for_a_user_outside_the_rollout",
+            ),
         ],
-        ids=["user_in_the_rollout", "user_outside_the_rollout"],
     )
-    def test_a_gated_model_named_in_a_mention_needs_its_rollout_flag(self, catalogue, access_error, expected):
-        central = AIPreferences(runtime_adapter="claude", model="claude-sonnet-4-6", reasoning_effort="medium")
+    def test_a_gated_model_needs_its_rollout_flag(
+        self, catalogue, override_model, override_effort, central_default, access_error, expected
+    ):
         with (
             patch("products.tasks.backend.facade.run_config.get_required_model_flag", return_value="tasks-preview"),
             patch("products.tasks.backend.facade.run_config.get_model_access_error", return_value=access_error),
             patch.object(run_preferences, "_distinct_id", return_value="viewer"),
         ):
-            assert _resolve("claude-fable-5", "high", central_default=central) == expected
+            assert _resolve(override_model, override_effort, central_default=central_default) == expected
 
     def test_the_rollout_flag_is_checked_for_the_person_who_wrote_the_mention(self, catalogue, db):
         organization = Organization.objects.create(name="Org")
         author = User.objects.create_and_join(organization, "mention@example.com", None)
         with (
-            patch("products.tasks.backend.facade.run_config.get_required_model_flag", return_value="tasks-preview"),
+            patch(
+                "products.tasks.backend.facade.run_config.get_required_model_flag",
+                side_effect=lambda model: "tasks-preview" if model == "claude-fable-5" else None,
+            ),
             patch(
                 "products.tasks.backend.facade.run_config.get_model_access_error",
                 side_effect=lambda model, distinct_id: None if distinct_id == author.distinct_id else "not available",
