@@ -31,6 +31,8 @@ UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{
 HEX_RE = re.compile(r"[0-9a-f]+")
 MEDIA_RE = re.compile(r"⟦media:([^⟧]+)⟧")
 MAX_BATCH_BYTES = 5_000_000
+CAPTURE_AI_PATH = "/i/v1/ai/events"
+SDK_INFO = "posthog-sample-traces/1.0"
 
 
 class SampleEvent(TypedDict):
@@ -143,6 +145,33 @@ def _chunks(events: list[CaptureEvent]) -> Iterator[list[CaptureEvent]]:
         yield chunk
 
 
+def _post_chunk(token: str, host: str, chunk: list[CaptureEvent]) -> None:
+    sent_at = datetime.now(UTC).isoformat(timespec="milliseconds")
+    response = requests.post(
+        f"{host}{CAPTURE_AI_PATH}",
+        json={"created_at": sent_at, "batch": chunk},
+        headers={
+            "Authorization": f"Bearer {token}",
+            "User-Agent": SDK_INFO,
+            "PostHog-Sdk-Info": SDK_INFO,
+            "PostHog-Attempt": "1",
+            "PostHog-Request-Id": str(uuid.uuid4()),
+            "PostHog-Request-Timestamp": sent_at,
+        },
+        timeout=60,
+    )
+    response.raise_for_status()
+    # Capture answers with one result per event, so an event without an ok or warning result is unconfirmed.
+    results = response.json().get("results", {})
+    rejected = [
+        f"{r['result']} ({r.get('details')})" if isinstance(r, dict) else "unconfirmed (no result for the event)"
+        for r in (results.get(event["uuid"]) for event in chunk)
+        if not (isinstance(r, dict) and r.get("result") in ("ok", "warning"))
+    ]
+    if rejected:
+        raise RuntimeError(f"Capture did not store {len(rejected)} of {len(chunk)} events: {sorted(set(rejected))}")
+
+
 def seed(
     token: str,
     host: str,
@@ -160,7 +189,6 @@ def seed(
         end_at = now - timedelta(days=days * (len(unit_ids) - 1 - index) / max(1, len(unit_ids)), minutes=5)
         events = build_capture_events(samples, unit_id, end_at, rng)
         for chunk in _chunks(events):
-            response = requests.post(f"{host}/batch/", json={"api_key": token, "batch": chunk}, timeout=60)
-            response.raise_for_status()
+            _post_chunk(token, host, chunk)
         sent[unit_id] = len(events)
     return sent
