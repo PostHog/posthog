@@ -18,8 +18,6 @@ AUTO_FILL_KEYS = [
     "OIDC_RSA_PRIVATE_KEY",
     "SANDBOX_JWT_PRIVATE_KEY",
     "DEBUG",
-    "SANDBOX_PROVIDER",
-    "SANDBOX_MCP_URL",
 ]
 GITHUB_APP_KEYS = ["GITHUB_APP_CLIENT_ID", "GITHUB_APP_CLIENT_SECRET", "GITHUB_APP_SLUG", "GITHUB_APP_PRIVATE_KEY"]
 # Canonical local-dev redirect URIs for the Array OAuth app (matches
@@ -54,7 +52,7 @@ class Command(BaseCommand):
 
         self.stdout.write("")
         self.stdout.write(self.style.SUCCESS("Background agents setup complete!"))
-        self.stdout.write("Run `hogli start` to launch the dev environment.")
+        self.stdout.write("Run `hogli tasks:setup` for the sandbox env, then `hogli start`.")
 
     def _check_database(self):
         from django.db import connection
