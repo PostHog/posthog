@@ -19,6 +19,8 @@ class Infra(enum.Enum):
     PERSONHOG = "personhog"
     """The personhog replica/router pair person reads route through."""
 
+    FLAGS_SERVICE = "flags_service"
+
     LIVE_SERVER = "live_server"
     """The Django live server sandboxes and the MCP server call back into."""
 
@@ -46,7 +48,8 @@ class SuiteKind(enum.Enum):
 
 
 _IMPLIES: dict[Infra, frozenset[Infra]] = {
-    Infra.LIVE_SERVER: frozenset({Infra.DATABASE}),
+    Infra.LIVE_SERVER: frozenset({Infra.DATABASE, Infra.FLAGS_SERVICE}),
+    Infra.FLAGS_SERVICE: frozenset({Infra.DATABASE}),
     # The gateway's mint credential belongs to the master demo team.
     Infra.AI_GATEWAY: frozenset({Infra.DEMO_DATA}),
     # The MCP step also builds the skills, whose HogQL examples render against the seeded master team.

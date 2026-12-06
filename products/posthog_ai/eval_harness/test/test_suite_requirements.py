@@ -24,8 +24,20 @@ ALL_ENV_VARS = (
     [
         pytest.param({Infra.DATABASE}, {Infra.DATABASE}, id="database_implies_nothing"),
         pytest.param(
+            {Infra.LIVE_SERVER},
+            {Infra.LIVE_SERVER, Infra.DATABASE, Infra.FLAGS_SERVICE},
+            id="live_server_pulls_the_flags_service_its_test_evaluation_calls",
+        ),
+        pytest.param(
             {Infra.MCP_SERVER},
-            {Infra.MCP_SERVER, Infra.LIVE_SERVER, Infra.DATABASE, Infra.DEMO_DATA, Infra.PERSONHOG},
+            {
+                Infra.MCP_SERVER,
+                Infra.LIVE_SERVER,
+                Infra.DATABASE,
+                Infra.DEMO_DATA,
+                Infra.PERSONHOG,
+                Infra.FLAGS_SERVICE,
+            },
             id="mcp_server_pulls_live_server_and_demo_data",
         ),
         pytest.param(

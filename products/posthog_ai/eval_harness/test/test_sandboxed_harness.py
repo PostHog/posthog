@@ -165,6 +165,36 @@ def test_setup_django_disables_self_capture_before_settings_load() -> None:
     assert result.returncode == 0, result.stderr
 
 
+def test_django_calls_the_harness_flags_service_even_with_dev_env_values() -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "from products.posthog_ai.eval_harness.harness.__main__ import use_harness_flags_service\n"
+                "from products.posthog_ai.eval_harness.harness.django_env import setup_django\n"
+                "from products.posthog_ai.eval_harness.harness.ports import FLAGS_SERVICE_PORT\n"
+                "use_harness_flags_service()\n"
+                "setup_django()\n"
+                "from django.conf import settings\n"
+                "assert settings.FEATURE_FLAGS_SERVICE_URL == f'http://127.0.0.1:{FLAGS_SERVICE_PORT}'\n"
+                "assert settings.INTERNAL_REQUEST_TOKEN not in ('', 'dev-internal-token')\n"
+            ),
+        ],
+        cwd=Path(__file__).resolve().parents[4],
+        env={
+            **os.environ,
+            "FEATURE_FLAGS_SERVICE_URL": "http://localhost:3001",
+            "INTERNAL_REQUEST_TOKEN": "dev-internal-token",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
 @parameterized.expand([(0,), (-1,)])
 def test_parse_args_rejects_non_positive_case_timeout(case_timeout: int) -> None:
     with pytest.raises(SystemExit) as error:

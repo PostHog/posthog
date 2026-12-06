@@ -16,10 +16,11 @@ import contextlib
 import subprocess
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
+from urllib.parse import quote
 
 from django.conf import settings
 from django.core.management import call_command
-from django.db import InterfaceError, OperationalError, close_old_connections
+from django.db import InterfaceError, OperationalError, close_old_connections, connections
 
 import requests
 from redis.exceptions import (
@@ -41,6 +42,8 @@ from products.tasks.backend.facade.agents import (
 from .ports import (
     AI_GATEWAY_PORT,
     AI_GATEWAY_REDIS_URL,
+    FLAGS_SERVICE_PORT,
+    FLAGS_SERVICE_REDIS_URL,
     MCP_PORT,
     PERSONHOG_REPLICA_PORT,
     PERSONHOG_ROUTER_PORT,
@@ -51,6 +54,9 @@ from .providers import PreflightError
 logger = logging.getLogger(__name__)
 
 LONG_LIVED_SUBPROCESSES = LongLivedSubprocessManager()
+FLAGS_SERVICE_EMPTY_BUCKET = "posthog-ai-eval-empty"
+FLAGS_SERVICE_READY_TIMEOUT_SECONDS = 60
+GEOIP_DOWNLOAD_TIMEOUT_SECONDS = 10 * 60
 _ZIP_FIXED_TIME = (2020, 1, 1, 0, 0, 0)
 
 EVAL_AI_PRODUCT = "posthog_ai"
@@ -195,11 +201,31 @@ def start_ai_gateway(capture_url: str | None = None) -> Callable[[], None]:
 def _wait_for_ai_gateway_ready(timeout_seconds: float = 120) -> None:
     # The gateway listens before its model catalog is built. Until a provider listing
     # succeeds, /readyz answers 503 and /v1/models is empty. A bad provider key never gets past this.
+    _wait_for_http_ready(
+        "ai-gateway",
+        f"http://localhost:{AI_GATEWAY_PORT}/readyz",
+        timeout_seconds=timeout_seconds,
+        hint="Check the provider API keys.",
+    )
+
+
+def _wait_for_http_ready(
+    name: str,
+    url: str,
+    *,
+    timeout_seconds: float,
+    hint: str = "",
+    process: subprocess.Popen | None = None,
+) -> None:
     deadline = time.monotonic() + timeout_seconds
     body = ""
     while time.monotonic() < deadline:
+        if process is not None and process.poll() is not None:
+            raise SubprocessStartupError(
+                f"{name} exited with code {process.returncode} before it became ready. Last {url}: {body}"
+            )
         try:
-            response = requests.get(f"http://localhost:{AI_GATEWAY_PORT}/readyz", timeout=5)
+            response = requests.get(url, timeout=5)
         except requests.RequestException as e:
             body = str(e)
         else:
@@ -207,8 +233,9 @@ def _wait_for_ai_gateway_ready(timeout_seconds: float = 120) -> None:
                 return
             body = response.text[:500]
         time.sleep(1)
+    hint_text = f" {hint}" if hint else ""
     raise SubprocessStartupError(
-        f"ai-gateway did not become ready in {timeout_seconds:.0f}s. Check the provider API keys. Last /readyz: {body}"
+        f"{name} did not become ready in {timeout_seconds:.0f}s.{hint_text} Last {url}: {body}"
     )
 
 
@@ -417,7 +444,7 @@ def start_mcp_server(
     return stop
 
 
-def _personhog_target_dir(rust_dir: Path) -> Path:
+def _cargo_target_dir(rust_dir: Path) -> Path:
     """Resolve where cargo drops the debug binaries.
 
     Defaults to ``rust/target``, but the flox dev shell exports
@@ -436,20 +463,51 @@ def ensure_personhog_binaries() -> None:
     ``personhog-router`` from ``rust/`` against the test persons DB. Building here,
     during preflight, keeps the slow first compile off the async run path.
     """
+    _cargo_build(
+        ("personhog-replica", "personhog-router"),
+        label="personhog binaries",
+        reason="The query API reads persons/groups through personhog, which the harness builds from rust/.",
+    )
+
+
+def ensure_flags_service_binary() -> None:
+    _cargo_build(
+        ("feature-flags",),
+        label="the feature-flags service",
+        reason="Flag test evaluation calls the feature-flags service, which the harness builds from rust/.",
+    )
+
+
+def ensure_geoip_database() -> None:
+    try:
+        download = subprocess.run(
+            [str(Path(settings.BASE_DIR) / "bin" / "download-mmdb")],
+            cwd=settings.BASE_DIR,
+            capture_output=True,
+            text=True,
+            timeout=GEOIP_DOWNLOAD_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise PreflightError(
+            f"Downloading the GeoIP database the feature-flags service loads took over {e.timeout:.0f}s."
+        ) from e
+    if download.returncode != 0:
+        tail = "\n".join((download.stdout + download.stderr).splitlines()[-10:])
+        raise PreflightError(f"Failed to download the GeoIP database the feature-flags service loads:\n{tail}")
+
+
+def _cargo_build(packages: tuple[str, ...], *, label: str, reason: str) -> None:
     if shutil.which("cargo") is None:
         raise PreflightError(
-            "`cargo` not found on PATH. The query API reads persons/groups through personhog, "
-            "which the harness builds from rust/. Enter the flox dev shell or install the Rust toolchain."
+            f"`cargo` not found on PATH. {reason} Enter the flox dev shell or install the Rust toolchain."
         )
 
     rust_dir = Path(settings.BASE_DIR) / "rust"
-    logger.info(
-        "Building personhog binaries (first build can take several minutes; later builds are incremental no-ops)"
-    )
+    logger.info("Building %s (first build can take several minutes; later builds are incremental no-ops)", label)
     # Cargo runs in its own process group so a cancel can stop the rustc processes it
     # starts. A SIGINT to the harness alone stops Cargo and leaves the compilers running.
     build = subprocess.Popen(
-        ["cargo", "build", "-p", "personhog-replica", "-p", "personhog-router"],
+        ["cargo", "build", *(arg for package in packages for arg in ("-p", package))],
         cwd=rust_dir,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -468,7 +526,7 @@ def ensure_personhog_binaries() -> None:
     if build.returncode != 0:
         output = (stdout or "") + (stderr or "")
         tail = "\n".join(output.splitlines()[-30:])
-        raise PreflightError(f"Failed to build personhog binaries (cargo exit {build.returncode}):\n{tail}")
+        raise PreflightError(f"Failed to build {label} (cargo exit {build.returncode}):\n{tail}")
 
 
 def start_personhog() -> Callable[[], None]:
@@ -487,7 +545,7 @@ def start_personhog() -> Callable[[], None]:
         )
 
     rust_dir = Path(settings.BASE_DIR) / "rust"
-    target_dir = _personhog_target_dir(rust_dir)
+    target_dir = _cargo_target_dir(rust_dir)
     replica_bin = target_dir / "debug" / "personhog-replica"
     router_bin = target_dir / "debug" / "personhog-router"
 
@@ -538,6 +596,74 @@ def start_personhog() -> Callable[[], None]:
             stop_replica()
 
     return stop
+
+
+def start_flags_service() -> Callable[[], None]:
+    persons_url = os.environ.get("PERSONS_DB_WRITER_URL")
+    if not persons_url:
+        raise SubprocessStartupError(
+            "PERSONS_DB_WRITER_URL is unset. The feature-flags service reads persons from it; "
+            "start_flags_service() must run after EvalDatabase.setup() has provisioned the test persons DB."
+        )
+
+    rust_dir = Path(settings.BASE_DIR) / "rust"
+    database_url = _default_test_database_url()
+    env = {key: value for key, value in os.environ.items() if not key.startswith("AWS_")}
+    env.update(
+        {
+            "ADDRESS": f"127.0.0.1:{FLAGS_SERVICE_PORT}",
+            "READ_DATABASE_URL": database_url,
+            "WRITE_DATABASE_URL": database_url,
+            "PERSONS_READ_DATABASE_URL": persons_url,
+            "PERSONS_WRITE_DATABASE_URL": persons_url,
+            "REDIS_URL": FLAGS_SERVICE_REDIS_URL,
+            "REDIS_READER_URL": FLAGS_SERVICE_REDIS_URL,
+            "FLAGS_REDIS_URL": FLAGS_SERVICE_REDIS_URL,
+            "FLAGS_REDIS_READER_URL": FLAGS_SERVICE_REDIS_URL,
+            "CACHE_TTL_SECONDS": "1",
+            "OBJECT_STORAGE_ENDPOINT": settings.OBJECT_STORAGE_ENDPOINT,
+            "OBJECT_STORAGE_BUCKET": FLAGS_SERVICE_EMPTY_BUCKET,
+            "HYPERCACHE_S3_TIMEOUT_MS": "500",
+            "AWS_MAX_ATTEMPTS": "1",
+            "AWS_ACCESS_KEY_ID": settings.OBJECT_STORAGE_ACCESS_KEY_ID or "",
+            "AWS_SECRET_ACCESS_KEY": settings.OBJECT_STORAGE_SECRET_ACCESS_KEY or "",
+            "AWS_EC2_METADATA_DISABLED": "true",
+            "INTERNAL_REQUEST_TOKEN": settings.INTERNAL_REQUEST_TOKEN,
+            "MAXMIND_DB_PATH": str(Path(settings.BASE_DIR) / "share" / "GeoLite2-City.mmdb"),
+            "RUST_LOG": "info",
+        }
+    )
+
+    logger.info("Starting the feature-flags service on port %d", FLAGS_SERVICE_PORT)
+    process, stop = LONG_LIVED_SUBPROCESSES.start(
+        name="feature-flags",
+        port=FLAGS_SERVICE_PORT,
+        cmd=[str(_cargo_target_dir(rust_dir) / "debug" / "feature-flags")],
+        cwd=rust_dir,
+        env=env,
+        log_prefix="feature-flags",
+    )
+    try:
+        _wait_for_http_ready(
+            "feature-flags service",
+            f"http://127.0.0.1:{FLAGS_SERVICE_PORT}/_readiness",
+            timeout_seconds=FLAGS_SERVICE_READY_TIMEOUT_SECONDS,
+            process=process,
+        )
+    except Exception:
+        stop()
+        raise
+    logger.info("feature-flags service ready on port %d", FLAGS_SERVICE_PORT)
+    return stop
+
+
+def _default_test_database_url() -> str:
+    database = connections["default"].settings_dict
+    user = quote(database.get("USER") or "", safe="")
+    password = f":{quote(database['PASSWORD'], safe='')}" if database.get("PASSWORD") else ""
+    host = database.get("HOST") or "localhost"
+    port = database.get("PORT") or "5432"
+    return f"postgres://{user}{password}@{host}:{port}/{database['NAME']}"
 
 
 def build_local_skills(*, set_bind_mount_env: bool, output_dir: Path | None = None) -> Path:
