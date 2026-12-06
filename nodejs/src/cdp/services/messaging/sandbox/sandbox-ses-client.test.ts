@@ -1,9 +1,10 @@
 import pino from 'pino'
 
+import { ENDPOINT_THAT_REFUSES_CONNECTIONS } from '~/cdp/_tests/email-delivery-fakes'
 import { parseJSON } from '~/common/utils/json-parse'
 import { logger } from '~/common/utils/logger'
 
-import { createSandboxSesSender } from '../ses-transport'
+import { SesTransport } from '../ses-transport'
 import {
     FakeSesEndpoint,
     SES_ACCESS_DENIED,
@@ -52,19 +53,22 @@ describe('SandboxSesClient', () => {
     }
     const parentRunId = '0190f0f0-0000-7000-8000-000000000003'
 
+    const settings = { configurationSet: 'sandbox-config-set', tenantName: 'sandbox-tenant' }
+
     let ses: FakeSesEndpoint
+    let transport: SesTransport
     let client: SandboxSesClient
 
     beforeEach(async () => {
         ses = new FakeSesEndpoint()
         const endpoint = await ses.start()
-        client = new SandboxSesClient(createSandboxSesSender({ region: 'us-east-1', endpoint }), {
-            configurationSet: 'sandbox-config-set',
-            tenantName: 'sandbox-tenant',
-        })
+        transport = new SesTransport({ region: 'us-east-1', endpoint })
+        client = new SandboxSesClient(transport, settings)
     })
 
     afterEach(async () => {
+        jest.useRealTimers()
+        transport.destroy()
         await ses.stop()
     })
 
@@ -118,23 +122,45 @@ describe('SandboxSesClient', () => {
         ])
     })
 
-    it.each<[string, SesReply, object]>([
-        ['a throttle', SES_THROTTLE, { status: 'retry', reason: 'ses_throttled' }],
-        ['a sending-rate limit', SES_SENDING_RATE, { status: 'retry', reason: 'ses_throttled' }],
-        ['a server error', SES_SERVER_ERROR, { status: 'retry', reason: 'ses_transient' }],
-        ['a dropped connection', { kind: 'drop' }, { status: 'retry', reason: 'ses_transient' }],
-        ['an answer without a message id', { kind: 'accept-without-id' }, { status: 'retry', reason: 'ses_transient' }],
-        ['a rejected message', SES_REJECTED, { status: 'failed', reason: 'ses_rejected' }],
-    ])('reports %s after one attempt, with nothing delivered', async (_name, reply, expected) => {
+    const MAY_HAVE_SENT = { status: 'failed', reason: 'ses_outcome_unknown' }
+
+    it.each<[string, SesReply, object, number]>([
+        ['a throttle', SES_THROTTLE, { status: 'retry', reason: 'ses_throttled' }, 0],
+        ['a sending-rate limit', SES_SENDING_RATE, { status: 'retry', reason: 'ses_throttled' }, 0],
+        ['a rejected message', SES_REJECTED, { status: 'failed', reason: 'ses_rejected' }, 0],
+        ['a server error', SES_SERVER_ERROR, MAY_HAVE_SENT, 0],
+        ['a dropped connection', { kind: 'drop' }, MAY_HAVE_SENT, 0],
+        ['an answer without a message id', { kind: 'accept-without-id' }, MAY_HAVE_SENT, 0],
+        ['a connection reset after SES took the email', { kind: 'deliver-then-reset' }, MAY_HAVE_SENT, 1],
+    ])('reports %s after one attempt', async (_name, reply, expected, delivered) => {
         ses.replyAlways(reply)
 
         await expect(client.send(message, tags)).resolves.toEqual(expected)
         expect(ses.attempts).toBe(1)
-        expect(ses.delivered).toEqual([])
+        expect(ses.delivered).toHaveLength(delivered)
     })
 
-    it.each<[string, SesReply, string]>([
-        ['an access denial, with the refused role and resource', SES_ACCESS_DENIED, SES_ACCESS_DENIED.message],
+    it('retries a send whose connection to SES never opened', async () => {
+        const unreachable = new SesTransport({ region: 'us-east-1', endpoint: ENDPOINT_THAT_REFUSES_CONNECTIONS })
+        try {
+            await expect(new SandboxSesClient(unreachable, settings).send(message, tags)).resolves.toEqual({
+                status: 'retry',
+                reason: 'ses_transient',
+            })
+        } finally {
+            unreachable.destroy()
+        }
+    })
+
+    const REJECTED = { status: 'failed', reason: 'ses_rejected' }
+
+    it.each<[string, SesReply, string, object]>([
+        [
+            'an access denial, with the refused role and resource',
+            SES_ACCESS_DENIED,
+            SES_ACCESS_DENIED.message,
+            REJECTED,
+        ],
         [
             'a rejection that names recipients, without their addresses',
             {
@@ -145,12 +171,19 @@ describe('SandboxSesClient', () => {
                     'Email address is not verified. The following identities failed the check: Member@Example.com, <ota.jun+test@example.com>',
             },
             'Email address is not verified. The following identities failed the check: <email> <email>',
+            REJECTED,
         ],
-    ])('logs the reason SES gives for %s', async (_name, reply, loggedReason) => {
+        [
+            'an answer without a message id',
+            { kind: 'accept-without-id' },
+            'No messageId returned from SES',
+            MAY_HAVE_SENT,
+        ],
+    ])('logs the reason SES gives for %s', async (_name, reply, loggedReason, expected) => {
         ses.replyAlways(reply)
         const logs = captureLogRecords()
         try {
-            await expect(client.send(message, tags)).resolves.toEqual({ status: 'failed', reason: 'ses_rejected' })
+            await expect(client.send(message, tags)).resolves.toEqual(expected)
         } finally {
             logs.stop()
         }
@@ -159,20 +192,20 @@ describe('SandboxSesClient', () => {
             expect.objectContaining({
                 msg: expect.stringContaining('Sandbox SES send failed'),
                 message: loggedReason,
+                requestId: 'fake-request-id',
             }),
         ])
     })
 
-    it('gives up on a send SES never answers and retries it later', async () => {
-        ses.replyAlways({ kind: 'hang' })
+    it('gives up on a send SES never answers without sending it again', async () => {
+        const read = new Promise<void>((whenRead) => ses.replyAlways({ kind: 'hang', whenRead }))
         jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
-        try {
-            const result = client.send(message, tags)
-            await jest.advanceTimersByTimeAsync(SES_SEND_TIMEOUT_MS)
 
-            await expect(result).resolves.toEqual({ status: 'retry', reason: 'ses_transient' })
-        } finally {
-            jest.useRealTimers()
-        }
+        const result = client.send(message, tags)
+        await read
+        await jest.advanceTimersByTimeAsync(SES_SEND_TIMEOUT_MS)
+
+        await expect(result).resolves.toEqual(MAY_HAVE_SENT)
+        expect(ses.attempts).toBe(1)
     })
 })

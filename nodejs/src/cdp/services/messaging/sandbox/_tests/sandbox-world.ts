@@ -16,7 +16,7 @@ import { RedisPool, Team } from '~/types'
 import { RecipientsManagerService } from '../../../managers/recipients-manager.service'
 import { RateLimiterService } from '../../../rate-limiter/rate-limiter.service'
 import { EmailSuppressionService, emailSuppressionConfigFromEnv } from '../../email-suppression.service'
-import { createSandboxSesSender } from '../../ses-transport'
+import { SesTransport } from '../../ses-transport'
 import { readSandboxAuthorization } from '../sandbox-authorization'
 import { SandboxCaps, claimSandboxCaps } from '../sandbox-caps'
 import {
@@ -171,7 +171,7 @@ export function useSandboxWorld(): SandboxWorld {
     beforeEach(async () => {
         world.ses = new FakeSesEndpoint()
         const endpoint = await world.ses.start()
-        world.sesClient = new SandboxSesClient(createSandboxSesSender({ region: 'us-east-1', endpoint }), {
+        world.sesClient = new SandboxSesClient(new SesTransport({ region: 'us-east-1', endpoint }), {
             configurationSet: 'sandbox-config-set',
             tenantName: 'sandbox-tenant',
         })

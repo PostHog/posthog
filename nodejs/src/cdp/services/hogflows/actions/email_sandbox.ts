@@ -170,6 +170,8 @@ export class SandboxEmailActionHandler implements ActionHandler {
 
 const FAILURE_MESSAGES: Record<string, string> = {
     send_rate_limited: 'Too many emails are being sent right now. Send the test again in a moment.',
+    ses_outcome_unknown:
+        "The email service didn't confirm whether it sent the email, so the PostHog test sender didn't retry it. Check the recipient's inbox before you run the step again.",
 }
 
 function failureMessage(reason: string | undefined): string {
