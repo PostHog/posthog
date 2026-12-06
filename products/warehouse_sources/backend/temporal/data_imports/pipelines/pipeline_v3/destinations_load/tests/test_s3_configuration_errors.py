@@ -12,11 +12,9 @@ from unittest import mock
 import pyarrow as pa
 import botocore.exceptions
 
-from products.batch_exports.backend.facade.destinations.s3 import (
-    ExternalRoleArnNotConfiguredError,
-    IntermittentUploadPartTimeoutError,
-    InvalidCredentialsError,
-)
+from posthog.storage.customer_s3 import ExternalRoleArnNotConfiguredError, InvalidCredentialsError
+
+from products.batch_exports.backend.facade.destinations.s3 import IntermittentUploadPartTimeoutError
 from products.warehouse_sources.backend.temporal.data_imports.destinations.contracts import (
     DestinationBatchContext,
     DestinationRunContext,

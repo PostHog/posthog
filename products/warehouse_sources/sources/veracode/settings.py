@@ -26,6 +26,8 @@ class VeracodeEndpointConfig:
     # Rows come from an asynchronous Reporting API report: submit it, poll until it completes, then
     # page through it. `path` is the submit endpoint and the report is read from `{path}/{id}`.
     async_report: bool = False
+    # Fields dropped from each row before it is yielded.
+    excluded_fields: tuple[str, ...] = ()
     sort_mode: Literal["asc", "desc"] | None = "asc"
 
 
@@ -146,6 +148,28 @@ VERACODE_ENDPOINTS: dict[str, VeracodeEndpointConfig] = {
         async_report=True,
         sort_mode=None,
     ),
+    # Org-wide findings from the Reporting API v2 Findings report, with no per-application fan-out.
+    # Like `scans`, it needs the Reporting API and holds at most six months of updates.
+    "findings_report": VeracodeEndpointConfig(
+        name="findings_report",
+        path="/analytics/findings/report",
+        embedded_key="findings",
+        partition_key="found_date",
+        incremental_fields=[
+            {
+                "label": "last_updated_date",
+                "type": IncrementalFieldType.Date,
+                "field": "last_updated_date",
+                "field_type": IncrementalFieldType.Date,
+            },
+        ],
+        # The docs do not say that `finding_id` is unique across applications, scan types and
+        # sandboxes. `sandbox_id` is empty for policy findings, and the merge matches empty keys.
+        primary_keys=["app_id", "finding_id", "scan_type", "sandbox_id"],
+        should_sync_default=False,
+        async_report=True,
+        sort_mode=None,
+    ),
     # Security policies (latest version of each), resolving the policy GUID on applications.
     "policies": VeracodeEndpointConfig(
         name="policies",
@@ -162,6 +186,18 @@ VERACODE_ENDPOINTS: dict[str, VeracodeEndpointConfig] = {
         primary_keys=["team_id"],
         # Without it, the API lists only the teams of the API service account.
         extra_params={"all_for_org": "true"},
+    ),
+    # Includes inactive and deleted users, because older annotations and mitigations can name them.
+    # The fields that hold sign-in secrets or session data are dropped.
+    "users": VeracodeEndpointConfig(
+        name="users",
+        path="/api/authn/v2/users",
+        embedded_key="users",
+        incremental_fields=[],
+        primary_keys=["user_id"],
+        should_sync_default=False,
+        extra_params={"inactive": "true", "deleted": "true"},
+        excluded_fields=("api_credentials", "login_answer", "login_question", "session_id"),
     ),
     "business_units": VeracodeEndpointConfig(
         name="business_units",

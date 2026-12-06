@@ -168,6 +168,39 @@ class TestStackOverflowForTeamsSourceSinglePageFanout:
                 ],
             ),
             (
+                "article_comments_skip_articles_without_comments",
+                "ArticleComments",
+                {
+                    f"{_TEAM}/articles": [
+                        _response([{"id": 3, "commentCount": 1}, {"id": 4, "commentCount": 0}], total_pages=1)
+                    ],
+                    f"{_TEAM}/articles/3/comments": [ScriptedResponse(json=[{"id": 40}])],
+                },
+                [{"id": 40, "articleId": 3}],
+            ),
+            (
+                "tag_watchers_explode_users_and_skip_unwatched_tags",
+                "TagWatchers",
+                {
+                    f"{_TEAM}/tags": [
+                        _response([{"id": 8, "watcherCount": 2}, {"id": 9, "watcherCount": 0}], total_pages=1)
+                    ],
+                    f"{_TEAM}/tags/8/tag-watchers": [
+                        ScriptedResponse(json={"users": [{"id": 1, "name": "Ada"}, {"id": 2, "name": "Grace"}]})
+                    ],
+                },
+                [{"id": 1, "name": "Ada", "tagId": 8}, {"id": 2, "name": "Grace", "tagId": 8}],
+            ),
+            (
+                "tag_watchers_ignore_deleted_tag",
+                "TagWatchers",
+                {
+                    f"{_TEAM}/tags": [_response([{"id": 8, "watcherCount": 1}], total_pages=1)],
+                    f"{_TEAM}/tags/8/tag-watchers": [ScriptedResponse(status=404, json={"title": "Not Found"})],
+                },
+                [],
+            ),
+            (
                 "experts_ignore_feature_turned_off",
                 "TagSubjectMatterExperts",
                 {
@@ -195,6 +228,48 @@ class TestStackOverflowForTeamsSourceSinglePageFanout:
         assert result.paths == list(routes)
         assert result.queries[0]["pageSize"] == ("100",)
         assert all(query == {} for query in result.queries[1:])
+
+
+class TestStackOverflowForTeamsSourceLinkedQuestions:
+    @parameterized.expand(
+        [
+            (
+                "pages_through_links_of_each_question",
+                [
+                    _response([{"id": 51}], page=1, total_pages=2),
+                    _response([{"id": 52}], page=2, total_pages=2),
+                ],
+                [{"id": 51, "questionId": 1}, {"id": 52, "questionId": 1}, {"id": 53, "questionId": 2}],
+            ),
+            (
+                "ignores_deleted_question",
+                [ScriptedResponse(status=404, json={"title": "Not Found"})],
+                [{"id": 53, "questionId": 2}],
+            ),
+        ]
+    )
+    def test_fanout_rows(
+        self, _name: str, first_question_pages: list[ScriptedResponse], expected_rows: list[dict[str, Any]]
+    ) -> None:
+        result = _driver().run(
+            "LinkedQuestions",
+            route(
+                {
+                    f"{_TEAM}/questions": [_response([{"id": 1}, {"id": 2}], total_pages=1)],
+                    f"{_TEAM}/questions/1/linked": first_question_pages,
+                    f"{_TEAM}/questions/2/linked": [_response([{"id": 53}], page=1, total_pages=1)],
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert result.rows == expected_rows
+        child_queries = [q for path, q in zip(result.paths, result.queries) if path.endswith("/linked")]
+        assert all(
+            {k: v for k, v in query.items() if k != "page"}
+            == {"pageSize": ("100",), "sort": ("creation",), "order": ("asc",)}
+            for query in child_queries
+        )
 
 
 class TestStackOverflowForTeamsSourceAnswerComments:

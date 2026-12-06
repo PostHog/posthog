@@ -15,7 +15,7 @@ from products.warehouse_sources.sources.sdk import (
     validate_via_probe,
 )
 
-GIPHY_BASE_URL = "https://api.giphy.com/v1"
+GIPHY_BASE_URL = "https://api.giphy.com"
 # Beta keys cap search at limit=50; 50 is within every documented endpoint cap
 # (trending/search) and works for both beta and production keys.
 PAGE_SIZE = 50

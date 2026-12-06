@@ -10,6 +10,7 @@ from django.db import IntegrityError, connection, transaction
 from django.test.utils import CaptureQueriesContext
 
 from parameterized import parameterized
+from rest_framework.exceptions import ValidationError
 
 from posthog.constants import AvailableFeature
 from posthog.models import Organization, PersonalAPIKey, Team, User
@@ -20,6 +21,7 @@ from products.access_control.backend.models.access_control import AccessControl
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction, HogFunctionTemplate
 from products.cdp.backend.templates.fixtures import template_slack
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
+from products.replay_vision.backend.api.vision_alerts import VisionAlertConfigurationSerializer
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
 from products.replay_vision.backend.models.vision_alert import (
     VisionAlertConfiguration,
@@ -163,6 +165,20 @@ class TestVisionAlertCRUD(_VisionAlertAPITestCase):
         response = self.client.post(self.base_url, self._metric_payload(), format="json")
         assert response.status_code == 400, response.json()
         assert response.json()["attr"] == "name"
+
+    def test_a_name_taken_between_validation_and_the_write_is_a_field_error(self) -> None:
+        alert = VisionAlertConfiguration.objects.for_team(self.team.id).get(id=self._create_via_api()["id"])
+        other = self._create_via_api(self._metric_payload(name="Other"))
+        serializer = VisionAlertConfigurationSerializer(
+            alert, data={"name": "Taken meanwhile"}, partial=True, context={"team_id": self.team.id}
+        )
+        assert serializer.is_valid(), serializer.errors
+        VisionAlertConfiguration.objects.for_team(self.team.id).filter(id=other["id"]).update(name="Taken meanwhile")
+
+        with self.assertRaises(ValidationError) as raised:
+            serializer.save()
+
+        assert "name" in cast(dict, raised.exception.detail)
 
     def test_create_without_name_gets_default(self) -> None:
         payload = self._metric_payload()
@@ -357,13 +373,22 @@ class TestVisionAlertDestinations(_VisionAlertAPITestCase):
             (set(ids), "webhook", "https://example.com")
         ]
 
-    @parameterized.expand([("main_environment", False), ("child_environment", True)])
-    def test_destroy_soft_deletes_destinations(self, _name: str, in_child: bool) -> None:
+    @parameterized.expand(
+        [
+            ("alert_in_main_environment", False, "alert"),
+            ("alert_in_child_environment", True, "alert"),
+            ("scanner_in_main_environment", False, "scanner"),
+            ("scanner_in_child_environment", True, "scanner"),
+        ]
+    )
+    def test_destroy_soft_deletes_destinations(self, _name: str, in_child: bool, deleted: str) -> None:
         self._sync_destination_templates()
+        team_id = self.team.id
         if in_child:
             child = Team.objects.create(
                 organization=self.organization, project=self.team.project, parent_team=self.team
             )
+            team_id = child.id
             self.scanner = self._create_scanner(team=child)
             self.base_url = f"/api/environments/{child.id}/vision/alerts/"
         created = self._create_via_api(self._match_payload())
@@ -373,7 +398,10 @@ class TestVisionAlertDestinations(_VisionAlertAPITestCase):
             format="json",
         )
         ids = response.json()["hog_function_ids"]
-        response = self.client.delete(f"{self.base_url}{created['id']}/")
+        if deleted == "alert":
+            response = self.client.delete(f"{self.base_url}{created['id']}/")
+        else:
+            response = self.client.delete(f"/api/environments/{team_id}/vision/scanners/{self.scanner.id}/")
         assert response.status_code == 204
         assert not VisionAlertConfiguration.objects.for_team(self.team.id).filter(id=created["id"]).exists()
         assert set(HogFunction.objects.filter(id__in=ids).values_list("deleted", flat=True)) == {True}

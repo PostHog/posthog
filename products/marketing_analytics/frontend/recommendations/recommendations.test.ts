@@ -6,7 +6,9 @@ import {
     ResolutionOverrides,
     groupRecommendations,
     reconcileResolutionOverrides,
+    recommendationDataGaps,
     recommendationsShownState,
+    searchConsoleMissing,
     sectionRecommendations,
     serverDataGaps,
     summarizeImpact,
@@ -54,7 +56,77 @@ function googleAdsSource(id: string, prefix: string): ExternalDataSource {
     } as ExternalDataSource
 }
 
+function searchConsoleSource(tables: Record<string, boolean>): ExternalDataSource {
+    return {
+        id: 'organic',
+        prefix: 'organic',
+        source_type: 'GoogleSearchConsole',
+        schemas: Object.entries(tables).map(([name, should_sync]) => ({
+            name,
+            should_sync,
+            table: should_sync ? { name: `organic.${name}` } : null,
+        })),
+    } as ExternalDataSource
+}
+
 describe('recommendations', () => {
+    describe('recommendationDataGaps', () => {
+        const ads = googleAdsSource('ads', 'us')
+
+        it.each([
+            {
+                name: 'lists the Search Console tables that are off',
+                sources: [ads, searchConsoleSource({ search_analytics_by_query: true, sites: false })],
+                expected: ['sites'],
+            },
+            {
+                name: 'does not ask for the query table while the query and page table syncs',
+                sources: [
+                    ads,
+                    searchConsoleSource({ search_analytics_by_query: false, search_analytics_by_query_page: true }),
+                ],
+                expected: [],
+            },
+            {
+                name: 'asks for both query tables when neither syncs',
+                sources: [
+                    ads,
+                    searchConsoleSource({ search_analytics_by_query: false, search_analytics_by_query_page: false }),
+                ],
+                expected: ['search_analytics_by_query', 'search_analytics_by_query_page'],
+            },
+            {
+                name: 'lists nothing without an ad account, because no rule runs',
+                sources: [searchConsoleSource({ search_analytics_by_query: true, sites: false })],
+                expected: [],
+            },
+        ])('$name', ({ sources, expected }) => {
+            expect(recommendationDataGaps(sources).map((gap) => gap.table)).toEqual(expected)
+        })
+    })
+
+    describe('searchConsoleMissing', () => {
+        const ads = googleAdsSource('ads', 'us')
+
+        it.each([
+            {
+                name: 'an ad account with no Search Console connected',
+                sources: [ads],
+                connected: ['GoogleAds'],
+                expected: true,
+            },
+            {
+                name: 'a connected Search Console that the source filter left out',
+                sources: [ads],
+                connected: ['GoogleAds', 'GoogleSearchConsole'],
+                expected: false,
+            },
+            { name: 'no ad account to compare with', sources: [], connected: [], expected: false },
+        ])('$name', ({ sources, connected, expected }) => {
+            expect(searchConsoleMissing(sources, connected)).toBe(expected)
+        })
+    })
+
     describe('serverDataGaps', () => {
         const sources = [googleAdsSource('source-a', 'us'), googleAdsSource('source-b', 'eu')]
 
@@ -62,23 +134,20 @@ describe('recommendations', () => {
             {
                 name: 'a conversion action gap manages the ad account it names',
                 gap: { kind: 'conversion_action_tables_not_synced' as const, campaignTable: 'eu.google_ads.campaign' },
-                utmAuditEnabled: true,
                 expected: { action: 'manage_source', sourceId: 'source-b', sourceName: 'eu' },
             },
             {
                 name: 'a conversion action gap of an unselected account has nothing to manage',
                 gap: { kind: 'conversion_action_tables_not_synced' as const, campaignTable: 'other.campaign' },
-                utmAuditEnabled: true,
                 expected: { action: null, sourceName: null },
             },
             {
-                name: 'unmatched campaigns have no action while the UTM audit is off',
+                name: 'unmatched campaigns open the UTM audit',
                 gap: { kind: 'posthog_campaigns_unmatched' as const },
-                utmAuditEnabled: false,
-                expected: { action: null, sourceName: null },
+                expected: { action: 'open_utm_audit', sourceName: null },
             },
-        ])('$name', ({ gap, utmAuditEnabled, expected }) => {
-            expect(serverDataGaps([{ ...gap, message: 'm' }], sources, utmAuditEnabled)).toEqual([
+        ])('$name', ({ gap, expected }) => {
+            expect(serverDataGaps([{ ...gap, message: 'm' }], sources)).toEqual([
                 { kind: gap.kind, message: 'm', ...expected },
             ])
         })

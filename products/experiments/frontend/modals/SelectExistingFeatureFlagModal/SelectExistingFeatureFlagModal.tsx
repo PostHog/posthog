@@ -8,6 +8,8 @@ import { urls } from 'scenes/urls'
 
 import { FeatureFlagType } from '~/types'
 
+import { experimentRuleError } from 'products/experiments/frontend/utils'
+
 import { selectExistingFeatureFlagModalLogic } from './selectExistingFeatureFlagModalLogic'
 
 export const SelectExistingFeatureFlagModal = ({
@@ -82,6 +84,7 @@ export const SelectExistingFeatureFlagModal = ({
                                         <LemonButton
                                             size="xsmall"
                                             type="primary"
+                                            disabledReason={experimentRuleError(flag) ?? undefined}
                                             onClick={() => {
                                                 onSelect(flag)
                                                 handleClose()

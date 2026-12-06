@@ -1,6 +1,9 @@
+import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
 import { dayjs } from 'lib/dayjs'
+import { teamLogic } from 'scenes/teamLogic'
+import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -11,6 +14,7 @@ import { platformAlertsLogic } from './platformAlertsLogic'
 
 jest.mock('posthog-js')
 jest.mock('./generated/api', () => ({
+    platformAlertsFacetsRetrieve: jest.fn().mockResolvedValue({ source_kinds: [] }),
     platformAlertsList: jest.fn(),
     platformAlertsPartialUpdate: jest.fn(),
     platformAlertsSnoozeCreate: jest.fn(),
@@ -153,6 +157,17 @@ describe('platformAlertsLogic', () => {
         logic.unmount()
     })
 
+    it('keeps the opened alert and the alert_id search param in step, so a link opens the drawer', async () => {
+        router.actions.push(urls.platformAlerts(), { alert_id: ALERT.id })
+        await expectLogic(logic).toMatchValues({ openedAlertId: ALERT.id })
+
+        logic.actions.setOpenedAlertId(SNOOZED.id)
+        expect(router.values.searchParams.alert_id).toEqual(SNOOZED.id)
+
+        logic.actions.setOpenedAlertId(null)
+        expect(router.values.searchParams).not.toHaveProperty('alert_id')
+    })
+
     it('snoozes the alert for the given hours and shows it in the reloaded list', async () => {
         const before = Date.now()
         logic.actions.snoozeAlert(ALERT, 4)
@@ -207,6 +222,37 @@ describe('platformAlertsLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         expect(listed(SNOOZED.id)?.snooze_until).toBeNull()
+    })
+
+    it.each([
+        ['a new type replaces the chosen one', ['logs', 'metrics'], { source_kind: 'metrics' }],
+        ['choosing the chosen type again clears it', ['metrics', 'metrics'], {}],
+    ])('lists from the first page when %s', async (_, kinds, filter) => {
+        logic.actions.setPage(2)
+        await expectLogic(logic).toFinishAllListeners()
+
+        for (const kind of kinds) {
+            logic.actions.toggleFilterValue('source_kind', kind)
+        }
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(mockList).toHaveBeenLastCalledWith(expect.any(String), { limit: 50, offset: 0, ...filter })
+    })
+
+    it('keeps the chosen types when the current project refreshes', async () => {
+        logic.actions.toggleFilterValue('source_kind', 'metrics')
+        await expectLogic(logic).toFinishAllListeners()
+
+        teamLogic.actions.loadCurrentTeamSuccess(teamLogic.values.currentTeam)
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.filters).toEqual({ source_kind: ['metrics'] })
+        expect(mockList).toHaveBeenLastCalledWith(
+            expect.any(String),
+            expect.objectContaining({ source_kind: 'metrics' })
+        )
+        // The facets mock has no metrics alerts, so the chosen type keeps a row only to be cleared from.
+        expect(logic.values.railFacets[0].options).toEqual([{ value: 'metrics', label: 'Metrics', count: 0 }])
     })
 
     it('disables the alert and shows it in the reloaded list', async () => {

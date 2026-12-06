@@ -90,7 +90,7 @@ const seedBilling = async (
     })
     useMocks({
         get: {
-            '/api/billing': () => [
+            '/api/organizations/:organization_id/billing/': () => [
                 200,
                 {
                     ...billingJson,

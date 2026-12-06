@@ -3,7 +3,7 @@
 declare module '@posthog/mcp/dist/cli-library.mjs' {
     export function createApiToolLibrary(
         options?: import('@posthog/mcp/src/cli/library-types').ApiToolLibraryOptions
-    ): import('@posthog/mcp/src/cli/library-types').ApiToolLibrary
+    ): Promise<import('@posthog/mcp/src/cli/library-types').ApiToolLibrary>
 }
 
 declare module '@posthog/mcp/dist/cli-skills.mjs' {

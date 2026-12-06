@@ -1,5 +1,6 @@
 import { useActions, useValues } from 'kea'
 
+import { IconRefresh } from '@posthog/icons'
 import { Button, Skeleton, Text } from '@posthog/quill'
 
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
@@ -31,27 +32,25 @@ export function TodayPulsePlaceholder({ slot }: { slot: PulseSlotApi }): JSX.Ele
             <span className="TodayPulse__row">
                 {loading ? (
                     <Skeleton className="inline-block h-5 w-24" />
+                ) : slot.status === 'error' ? (
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        loading={highlightsLoading}
+                        disabled={!highlightsFailed && highlights?.status === 'computing'}
+                        onClick={retryPulse}
+                        data-attr="today-pulse-retry"
+                    >
+                        <IconRefresh />
+                        Retry
+                    </Button>
                 ) : (
                     <Text size="sm" variant="muted">
-                        {slot.status === 'error' ? 'Could not load' : 'No data'}
+                        No data
                     </Text>
                 )}
             </span>
-            <span className="TodayPulse__spark">
-                {loading ? (
-                    <Skeleton className="h-3 w-full" />
-                ) : slot.status === 'error' ? (
-                    <Button
-                        size="xs"
-                        variant="link-muted"
-                        className="-ms-2"
-                        disabled={highlightsLoading || (!highlightsFailed && highlights?.status === 'computing')}
-                        onClick={retryPulse}
-                    >
-                        Retry
-                    </Button>
-                ) : null}
-            </span>
+            <span className="TodayPulse__spark">{loading ? <Skeleton className="h-3 w-full" /> : null}</span>
         </>
     )
 }

@@ -4,12 +4,12 @@ import { LemonButton, LemonDialog, LemonInput, LemonLabel, LemonModal } from '@p
 
 import { ExperimentMetricForm } from 'scenes/experiments/ExperimentMetricForm'
 import { exposureCriteriaModalLogic } from 'scenes/experiments/ExperimentView/exposureCriteriaModalLogic'
-import { resolveFilterTestAccounts, resolvedExposureEvent } from 'scenes/experiments/exposureContract'
-import { getMetricIncompleteReason } from 'scenes/experiments/utils'
 
 import type { ExperimentExposureCriteria, ExperimentMetric } from '~/queries/schema/schema-general'
 import type { Experiment } from '~/types'
 
+import { resolveFilterTestAccounts, resolvedExposureEvent } from 'products/experiments/frontend/exposureContract'
+import { getMetricIncompleteReason } from 'products/experiments/frontend/utils'
 import {
     alignMetricsWithExposure,
     getWarehouseNativeExposure,

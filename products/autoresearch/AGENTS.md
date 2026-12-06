@@ -45,6 +45,16 @@ The run is a Tasks sandbox, but the PostHog Desktop entitlement and usage rules 
 
 Training never ends, but exploration comes first.
 The daily sweep starts research runs on scoring days until a run fails to promote a better model or 5 research runs have run, then one run every `research_interval_days` after the latest run (`backend/training/schedule.py`).
+Repeated failed research runs back the schedule off: from the second failed run in a row, each failure doubles the gap to the next scheduled run (one day in explore, `research_interval_days` in maintain), up to `FAILED_RUN_BACKOFF_MAX_DAYS` (28).
+A completed run of any kind, a manual run included, ends the backoff. Rescue runs that fail do not count, and the backoff never refuses a manual run.
+The pipeline API returns `research_backoff_failed_runs` next to `next_research_at`, so a person can see why the next run is late.
+The pipeline's `research_mode` comes before the explore and maintain phases (`backend/training/research_mode.py`).
+`search` follows the phases. `refresh` starts a `refresh` run of one iteration, which only refits the champion, every `research_interval_days`, or every `verdict_next_run_in_days` of the applied verdict when that is longer, up to `REFRESH_MAX_INTERVAL_DAYS` (28).
+`waiting_for_outcomes` and `needs_attention` start no scheduled run. Scoring, validation and rescue runs do not read the mode.
+Completion sets the mode from the agent's verdict only when the backend's evidence supports it, and only for a run the sweep started. A manual or external run's verdict is advice only.
+A person can set `search`, `refresh` or `needs_attention` through the pipeline update, and no verdict or backend check changes a person's mode. A person's `search` hands the mode back to verdicts.
+The kickoff moves the pipeline back to `search` from `waiting_for_outcomes` when the champion has `OUTCOMES_MIN_VALIDATED_DATES` (3) validated dates, from `refresh` on a queued user suggestion or after `REFRESH_MAX_DAYS_WITHOUT_SEARCH` (90) days with no search run, and from `needs_attention` after `NEEDS_ATTENTION_MAX_DAYS` (30) days.
+The pipeline API returns the mode with its source (`agent`, `backend` or `person`), reason and change time.
 Each run takes `iterations_per_run` iterations, and records why it started in `kickoff_reason`.
 Per-project limits in `backend/limits.py` bound every sandbox run, however it starts (sweep, UI, API or MCP).
 A project starts at most `max_training_runs_per_day` sandbox runs (default 3) in a rolling window of 22 hours (`TRAINING_RUN_WINDOW`), across all its pipelines, and no run gets more than `max_iterations_per_run` iterations (default 10).

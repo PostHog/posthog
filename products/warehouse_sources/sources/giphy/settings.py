@@ -12,7 +12,7 @@ INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {}
 @dataclass(frozen=False)
 class GiphyEndpointConfig:
     name: str
-    # Path under the API base (https://api.giphy.com/v1).
+    # Path under the API host, including the version (emoji is only served under /v2).
     path: str
     # Column(s) that uniquely identify a row across the whole table.
     primary_keys: list[str]
@@ -21,7 +21,7 @@ class GiphyEndpointConfig:
     # Largest offset GIPHY will serve for this endpoint. Trending caps at 499 and
     # search at 4999; requesting a larger offset 400s, so pagination stops here.
     max_offset: int | None = None
-    # Search endpoints (`/search`) require a `q` query term supplied by the user.
+    # Search endpoints require a `q` query term supplied by the user.
     requires_query: bool = False
     # `/trending/searches` returns a flat list of strings rather than objects and
     # has no pagination, so it's normalized and fetched as a single page.
@@ -36,38 +36,67 @@ class GiphyEndpointConfig:
 GIPHY_ENDPOINTS: dict[str, GiphyEndpointConfig] = {
     "gifs_trending": GiphyEndpointConfig(
         name="gifs_trending",
-        path="/gifs/trending",
+        path="/v1/gifs/trending",
         primary_keys=["id"],
         max_offset=499,
     ),
     "stickers_trending": GiphyEndpointConfig(
         name="stickers_trending",
-        path="/stickers/trending",
+        path="/v1/stickers/trending",
         primary_keys=["id"],
         max_offset=499,
     ),
     "gifs_search": GiphyEndpointConfig(
         name="gifs_search",
-        path="/gifs/search",
+        path="/v1/gifs/search",
         primary_keys=["id"],
         max_offset=4999,
         requires_query=True,
     ),
     "stickers_search": GiphyEndpointConfig(
         name="stickers_search",
-        path="/stickers/search",
+        path="/v1/stickers/search",
         primary_keys=["id"],
         max_offset=4999,
         requires_query=True,
     ),
     "categories": GiphyEndpointConfig(
         name="categories",
-        path="/gifs/categories",
+        path="/v1/gifs/categories",
         primary_keys=["name_encoded"],
+    ),
+    "emoji": GiphyEndpointConfig(
+        name="emoji",
+        path="/v2/emoji",
+        primary_keys=["id"],
+    ),
+    # GIPHY only serves Clips to API keys it has approved, so these are off by default.
+    "clips_trending": GiphyEndpointConfig(
+        name="clips_trending",
+        path="/v1/clips/trending",
+        primary_keys=["id"],
+        # GIPHY documents no offset cap for Clips; reuse the GIF caps so pagination never asks past them.
+        max_offset=499,
+        should_sync_default=False,
+    ),
+    "clips_search": GiphyEndpointConfig(
+        name="clips_search",
+        path="/v1/clips/search",
+        primary_keys=["id"],
+        max_offset=4999,
+        requires_query=True,
+        should_sync_default=False,
+    ),
+    "channels_search": GiphyEndpointConfig(
+        name="channels_search",
+        path="/v1/channels/search",
+        primary_keys=["id"],
+        max_offset=4999,
+        requires_query=True,
     ),
     "trending_search_terms": GiphyEndpointConfig(
         name="trending_search_terms",
-        path="/trending/searches",
+        path="/v1/trending/searches",
         primary_keys=["search_term"],
         is_term_list=True,
         should_sync_default=False,

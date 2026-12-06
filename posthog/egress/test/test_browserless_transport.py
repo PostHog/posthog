@@ -88,3 +88,22 @@ class TestBrowserlessTransport(SimpleTestCase):
                 )
 
         request.assert_not_called()
+
+    def test_a_url_with_no_host_is_refused_before_the_limiter_and_the_network(self) -> None:
+        # No host names no fleet. A token alone must not mint a scope, or the call would draw on a
+        # budget no fleet owns before failing at the transport.
+        with (
+            patch("posthog.egress.browserless.transport.consume_browserless_sync") as consume,
+            patch("requests.request") as request,
+        ):
+            with self.assertRaisesRegex(ValueError, "browserless egress call has no scope"):
+                browserless_request(
+                    "POST",
+                    f"/screenshot?token={_TOKEN}",
+                    token=_TOKEN,
+                    source="heatmap_screenshot",
+                    endpoint="screenshot",
+                )
+
+        consume.assert_not_called()
+        request.assert_not_called()

@@ -68,7 +68,7 @@ class TestGroupTypesConsolePanel(BaseTest):
             default_columns=["name"],
             created_at=datetime(2026, 1, 15, 10, 30, 0, 123000, tzinfo=UTC),
         )
-        url = f"/admin/console/teams/{self.team.pk}/group-types/edit-0/"
+        url = f"/admin/console/projects/{self.team.pk}/group-types/edit-0/"
         prefilled = self.client.get(url).context["form"].initial
 
         preview = self.client.post(url, {**prefilled, **changes, "reason": "Customer asked"})
@@ -101,7 +101,7 @@ class TestGroupTypesConsolePanel(BaseTest):
             group_type_index=0,
             default_columns=["name"],
         )
-        url = f"/admin/console/teams/{self.team.pk}/group-types/edit-0/"
+        url = f"/admin/console/projects/{self.team.pk}/group-types/edit-0/"
         prefilled = self.client.get(url).context["form"].initial
         mapping.default_columns = ["name", "email"]
 

@@ -5,6 +5,7 @@ Quick-reference for AI agents using `@posthog/quill-components` — composed com
 ## Exports
 
 - `Credenza`, `CredenzaTrigger`, `CredenzaContent`, `CredenzaHeader`, `CredenzaTitle`, `CredenzaDescription`, `CredenzaBody`, `CredenzaFooter`, `CredenzaClose` — a `Dialog` on a wide viewport and a bottom `Drawer` on a phone, from one set of parts
+- `Composer`, `ComposerInput`, `ComposerHeader`, `ComposerContent`, `ComposerToolbar`, `ComposerToolbarEnd`, `ComposerFooter`, `ComposerFooterStart`, `ComposerFooterEnd` — a message composer: an `InputGroup` frame holding a header, a formatting toolbar, the field and an actions toolbar that ends with the send button
 - `DataTable` — TanStack Table wired onto quill `Table` + `Pagination`, with an opt-in `selectable` checkbox variant
 - `FilterMenuTrigger`, `FilterRadioSubMenu`, `FilterCheckboxSubMenu`, `FilterSearchSubMenu`, `FilterSubMenu`, `FilterClearItem`, `filterSummary` — the parts of a list's one filter menu
 - `DateTimePicker` — calendar range picker with quick-range presets (`quickRanges`, `CUSTOM_RANGE`)
@@ -43,6 +44,52 @@ Rules:
 - When each change saves as the user makes it, there is nothing to submit or cancel. The footer then holds one `outline` button, since closing is not a main action: `<CredenzaClose render={<Button variant="outline" />}>Done</CredenzaClose>`.
 - A change of mode remounts the popup and its parts, but never a `CredenzaTrigger`: the triggers attach to the mounted root through a shared handle. Focus goes back to the trigger that opened it, and any number of triggers works with no extra props.
 - Use `Dialog` or `Drawer` directly when the surface must be the same on every viewport.
+
+## Composer
+
+```tsx
+<Composer>
+  <ComposerInput tone={isPrivate ? 'warning' : 'default'}>
+    <ComposerHeader>{/* where the message goes */}</ComposerHeader>
+    <ComposerToolbar placement="top" aria-label="Formatting">
+      <ToolbarButton size="icon" aria-label="Bold" tooltip="Bold" pressed={isBold} onClick={toggleBold}>
+        <BoldIcon />
+      </ToolbarButton>
+      <ToolbarSeparator />
+      {/* link, lists, code */}
+    </ComposerToolbar>
+    <ComposerContent>
+      <EditorContent editor={editor} />
+    </ComposerContent>
+    <ComposerToolbar aria-label="Message actions">
+      <ToolbarButton size="icon" aria-label="Attach a file" tooltip="Attach a file">
+        <PaperclipIcon />
+      </ToolbarButton>
+      <ComposerToolbarEnd>
+        <ToolbarButton variant="primary" onClick={send}>
+          Send
+        </ToolbarButton>
+      </ComposerToolbarEnd>
+    </ComposerToolbar>
+  </ComposerInput>
+  <ComposerFooter>
+    <ComposerFooterStart>{/* private note */}</ComposerFooterStart>
+    <ComposerFooterEnd>{/* draft mode */}</ComposerFooterEnd>
+  </ComposerFooter>
+</Composer>
+```
+
+Rules:
+
+- `ComposerInput` is an `InputGroup`, so it draws one focus ring around everything inside it, and a click on empty toolbar space focuses the field.
+- Put a rich text editor in `ComposerContent` and give the editor its own padding and minimum height. A plain textarea is an `InputGroupTextarea` placed straight in `ComposerInput`, with no `ComposerContent`.
+- `tone` tints the frame for a message that is not a plain reply: `warning` for a private note, `success` for a draft that asks before it sends.
+- A primary button inside `ComposerInput`, such as Send, takes the tighter `--radius-xs` corner so it follows the frame's outline. A split send in a `ButtonGroup` keeps its joined inner corners.
+- Each `ComposerToolbar` is a `Toolbar`: one tab stop, with arrow keys between its buttons. Give each one an `aria-label`. `placement="top"` holds formatting; the default `bottom` holds attachments, emoji and the send button.
+- Fill the rows with `ToolbarButton`. A formatting button that stays on (bold, a list) passes `pressed`. A menu or popover trigger renders a `ToolbarButton` through its `render` prop, so it joins the arrow keys too.
+- The send button sits last, in `ComposerToolbarEnd`. A send with variants is a split button: `<ToolbarGroup render={<ButtonGroup />}>` holding the `ToolbarButton`, a `ButtonGroupSeparator`, and a `DropdownMenuTrigger` rendering an icon-only `ToolbarButton`. Give both halves the same `disabledReason`, so they disable together.
+- `ComposerFooter` under the frame holds options that are not buttons, such as a private-note checkbox or a draft-mode switch. Leave it out when there are none.
+- The composer holds no state. The caller owns the draft, the send and any expanded view.
 
 ## DataTable
 
@@ -86,6 +133,7 @@ Rules:
 - Custom empty state via the `empty` prop (ReactNode); default is a minimal "No results".
 - `rowClassName` accepts a class string or a function of the row data to style matching rows.
 - `onRowClick` makes non-interactive parts of each row clickable and keyboard accessible. Links, buttons, form controls, editable content, and custom controls keep their own behavior. Add `data-row-click-ignore` to a custom descendant that must not activate the row.
+- `onRowClick` gets the click or key event as its second argument. A row that opens a page checks `event.metaKey || event.ctrlKey` to open it in a new tab, and passes `onRowAuxClick` to do the same on a middle-click, which `onRowClick` never receives.
 - `selectable` is the selection variant: it adds a leading checkbox column, marks each selected row with `data-state="selected"`, and gives the header a checkbox that selects or clears every selectable row on the page. Shift-click a second checkbox to set every row between it and the one clicked last to the clicked row's new state, as LemonTable's `bulkSelection` does. To disable some rows, pass `rowSelectionDisabledReason`: a reason disables the row's checkbox and shows in its tooltip, `null` keeps the row selectable, and a shift-click range skips the disabled rows. `rowSelection` and `onRowSelectionChange` control the selection, as `{ [rowId]: true }`. Pass `getRowId` so the selection follows rows across a re-sort or a newly loaded page, and `rowSelectionLabel` to name each checkbox for screen readers. Put the bulk actions outside the table, shown while anything is selected, and clear the selection when the filters change.
 - Don't rebuild tables from `Table` primitives when the data is row/column shaped and needs sorting or pagination — that's what DataTable is for. Drop to the `Table` primitive only for fully custom layouts.
 

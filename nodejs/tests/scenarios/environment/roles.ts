@@ -40,6 +40,9 @@ export const MODES_WITHOUT_A_ROLE: Partial<Record<PluginServerMode, string>> = {
     [PluginServerMode.cdp_hogflow_scheduler]: 'no card runs a scheduled workflow',
 }
 
+// The role whose reads a card can route through the edge: the events consumer loads its workflows there.
+export const READS_THROUGH_EDGE: Role = 'cdp-processed-events'
+
 export const SES_WEBHOOKS_GROUP = 'cdp-ses-webhooks-consumer'
 
 export const INTAKE_TRANSACTIONAL_EMAIL_GROUP = 'cdp-intake-transactional-email-consumer'
@@ -66,8 +69,8 @@ export type Replicas = Profile['replicas']
 
 export type RoleId = ReplicaOf<Role>
 
-// cyclotronUrl is the database a role reaches through the edge's Postgres proxy, when it does.
-export type RoleSpec = RoleId & { port: number; env: NodeJS.ProcessEnv; cyclotronUrl?: string }
+// cyclotronUrl and readUrl are the databases a role reaches through the edge's Postgres proxies, when it does.
+export type RoleSpec = RoleId & { port: number; env: NodeJS.ProcessEnv; cyclotronUrl?: string; readUrl?: string }
 
 // The edge's proxy for each Cyclotron database, and the database a role reaches when nothing names one.
 export type ThroughEdge = { urls: Readonly<Record<string, string>>; fallback: string }
@@ -125,8 +128,9 @@ export function roleSpecs(
     settings: Profile['settings'] = {},
     sesValkey: { host: string; port: number } = SES_RATE_LIMITER_VALKEY,
     replicas: Replicas = {},
-    cyclotronThroughEdge?: ThroughEdge
+    routing: { cyclotron?: ThroughEdge; reader?: { proxy: string; upstream: string } } = {}
 ): RoleSpec[] {
+    const { cyclotron: cyclotronThroughEdge, reader: readerThroughEdge } = routing
     const {
         AWS_PROFILE: _profile,
         SCENARIO_POOLER_URLS: poolerUrls,
@@ -152,6 +156,7 @@ export function roleSpecs(
         AWS_ACCESS_KEY_ID: 'scenario',
         AWS_SECRET_ACCESS_KEY: 'scenario',
         PERSONHOG_ENABLED: 'true',
+        CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS: '*',
         ...settings,
     }
     const directOf = (index: number): string | undefined =>
@@ -176,10 +181,16 @@ export function roleSpecs(
             ...id,
             port: portOf(id),
             ...(through === undefined ? {} : { cyclotronUrl: through.cyclotronUrl }),
+            ...(readerThroughEdge === undefined || id.role !== READS_THROUGH_EDGE
+                ? {}
+                : { readUrl: readerThroughEdge.upstream }),
             env: {
                 ...(isIntake(id.role) ? { CDP_DLQ_ENABLED: 'true' } : {}),
                 ...configured,
                 ...(cyclotron === undefined ? {} : { CYCLOTRON_NODE_DATABASE_URL: cyclotron }),
+                ...(readerThroughEdge === undefined || id.role !== READS_THROUGH_EDGE
+                    ? {}
+                    : { DATABASE_READONLY_URL: readerThroughEdge.proxy }),
                 SES_ENDPOINT: edge.url,
                 HTTPS_PROXY: edge.url,
                 ...(edge.caCertPath ? { NODE_EXTRA_CA_CERTS: edge.caCertPath } : {}),

@@ -22,7 +22,7 @@ FORBIDDEN_AT_SETUP = [
     "chdb",  # embedded ClickHouse
     "posthog.temporal.ai_observability",  # eval/clustering workers (pulls scipy, etc.)
     "scipy",  # only reached via ai_observability clustering — must not be at startup
-    "posthog.session_recordings.session_recording_api",  # pulls the session_summary workflow
+    "products.session_replay.backend.api.session_recording_api",  # pulls the session_summary workflow
     "google.genai",  # Gemini SDK — only reached via the session-summary video workflow
     "mimesis",  # fake-data generator — only used by demo-data tasks
     "stripe",  # Stripe SDK — only on the billing/agentic-provisioning request path (deferred there)
@@ -53,7 +53,6 @@ FORBIDDEN_AT_SETUP = [
     "django.test",  # test client — was dragged in by drf_spectacular.plumbing via rest_framework.test
     "zxcvbn",  # password strength, needed only by posthog.auth (deferred in posthog.helpers.impersonation and posthog.event_usage)
     "webauthn",  # passkeys, same door as zxcvbn (posthog.auth)
-    "posthog.async_migrations.setup",  # imports every async migration — only when SKIP_ASYNC_MIGRATIONS_SETUP is off
     "infi.clickhouse_orm",  # ClickHouse ORM — migration commands only; its package __init__ imports pkg_resources
     "pkg_resources",  # setuptools shim (~40ms) — only reached via infi.clickhouse_orm
     "boto3",  # AWS SDK — object storage, SES and JS snippet clients build it at call time

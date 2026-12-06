@@ -1,9 +1,6 @@
 """HogQL INSERT templates for the fixed-dimension web precompute tables.
 
-These are the precomputation-framework successors to the v2 pre-aggregation
-`WEB_STATS_INSERT_SQL` / `WEB_BOUNCES_INSERT_SQL` (`posthog/models/web_preaggregated/sql.py`).
-Where v2 was hand-written ClickHouse SQL run by a staging-table + partition-swap
-Dagster ETL, these are HogQL templates fed to `ensure_precomputed`, which manages
+These are HogQL templates fed to `ensure_precomputed`, which manages
 job tracking, TTLs and the `ReplacingMergeTree` INSERTs. The scheduled
 `web_dimensional_precompute` Dagster job is the only writer. Query runners only
 check for READY jobs (`dimensional_job_ids`) and never build a window inline.
@@ -40,7 +37,6 @@ from posthog.hogql.parser import parse_expr
 from posthog.cloud_utils import is_cloud
 from posthog.dataclasses import frozen
 from posthog.models.team import Team
-from posthog.models.web_preaggregated.sql import is_eu_cluster
 
 from products.analytics_platform.backend.lazy_computation.lazy_computation_executor import (
     LazyComputationResult,
@@ -344,11 +340,15 @@ GROUP BY
 """
 
 
+def is_eu_cluster() -> bool:
+    return getattr(settings, "CLOUD_DEPLOYMENT", None) == "EU"
+
+
 def _mat_metadata_placeholders() -> dict[str, ast.Expr]:
     """Build the EU/US `mat_metadata_*` placeholder expressions.
 
     On EU the custom metadata is a materialized event property, aggregated per
-    session-group with `any()` (mirroring v2). On US these columns are always
+    session-group with `any()`. On US these columns are always
     NULL, typed so the INSERT into the Nullable columns succeeds.
     """
     if not is_eu_cluster():
@@ -374,15 +374,14 @@ def _base_placeholders() -> dict[str, ast.Expr]:
     }
 
 
-# Same ceilings as the legacy pre-aggregation job (`WEB_PRE_AGGREGATED_CLICKHOUSE_SETTINGS`), whose
-# tables these replace. One UTC day of a very large team's events, grouped by every fixed dimension,
+# One UTC day of a very large team's events, grouped by every fixed dimension,
 # outgrows the default 42 GiB limit in the step that merges the shards' partial aggregates.
 DIMENSIONAL_INSERT_SETTINGS: dict[str, int | str] = {
     "max_memory_usage": 140 * 1024**3,
     "max_bytes_before_external_group_by": 70 * 1024**3,
     "distributed_aggregation_memory_efficient": 1,
     "max_execution_time": 2200,
-    # Spread the sessions-table reads over every replica, like the legacy job. `in_order` sends every
+    # Spread the sessions-table reads over every replica. `in_order` sends every
     # one of these heavy reads to the first replica.
     "load_balancing": "random",
 }

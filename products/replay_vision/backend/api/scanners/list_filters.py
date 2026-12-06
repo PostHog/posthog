@@ -15,18 +15,6 @@ from products.replay_vision.backend.quota import current_period_bounds, scanner_
 from products.replay_vision.backend.scanner_access import is_experiment_accessible, scanner_experiment_scope_q
 from products.replay_vision.backend.scope.experiment import ExperimentScope
 
-# Query keys that narrow which sessions a scanner matches. Date keys are schedule-controlled
-# and stripped on save, so they never count as user-chosen filters.
-SCANNER_QUERY_FILTER_KEYS = (
-    "events",
-    "actions",
-    "properties",
-    "console_log_filters",
-    "having_predicates",
-    "duration",
-    "distinct_ids",
-)
-
 SCANNER_ORDER_FIELDS = (
     "name",
     "created_at",
