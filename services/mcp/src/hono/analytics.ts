@@ -22,6 +22,7 @@ import type { SkillInvocation } from '@/tools/exec-learn'
 import { EXECUTE_SQL_TOOL_NAME } from '@/tools/posthogAiTools/executeSql'
 import { MAX_CAPTURED_DESCRIPTION_LENGTH, getToolCategory, getToolDescription } from '@/tools/toolDefinitions'
 import { GET_STARTED_TOOL_NAME } from '@/ui-apps/apps/get-started-card'
+import { HOME_DATA_TOOL_NAME, HOME_TOOL_NAME } from '@/ui-apps/apps/home-data'
 import { APP_DATA_META_KEY } from '@/ui-apps/types'
 
 import { MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from './constants'
@@ -187,6 +188,11 @@ export async function trackToolCall(
 ): Promise<void> {
     // Operator tokens are ordinary tokens, but comparison details must stay out of scout-readable analytics.
     if (isPrivateScoutTrialTool(toolName) || isPrivateScoutTrialTool(extraProperties?.$mcp_exec_target_tool)) {
+        return
+    }
+    // Only the home page calls `home-data`, and it polls while the page is open, so its calls would bury the calls
+    // that agents make.
+    if (toolName === HOME_DATA_TOOL_NAME) {
         return
     }
     try {
@@ -394,7 +400,14 @@ const UNCAPTURED_PAYLOAD_TOOL_NAMES: ReadonlySet<string> = new Set([
 ])
 
 function carriesUncapturedPayload(toolName: string, input: unknown): boolean {
-    if (UNCAPTURED_PAYLOAD_TOOL_NAMES.has(toolName)) {
+    // `home` returns the same install snippet as get-started, and `home-data` returns the project's recent events.
+    // Both stay out of the set because exec never runs them, and the substring match below would catch every exec
+    // command that mentions "home".
+    if (
+        toolName === HOME_TOOL_NAME ||
+        toolName === HOME_DATA_TOOL_NAME ||
+        UNCAPTURED_PAYLOAD_TOOL_NAMES.has(toolName)
+    ) {
         return true
     }
     // Match the whole exec command, as for email sends: a call through exec, or one exec rejects, carries the same

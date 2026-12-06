@@ -1,5 +1,5 @@
 import Ajv from 'ajv'
-import { afterEach, beforeAll, describe, expect, it, vi, type MockInstance } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from 'vitest'
 import { z } from 'zod'
 
 vi.mock('@/resources/internals', () => ({
@@ -12,22 +12,28 @@ vi.mock('@/resources', () => ({
     getPromptsFromManifest: vi.fn().mockResolvedValue([]),
 }))
 
-import type { ApiClient } from '@/api/client'
+import type { ApiClient, Result } from '@/api/client'
 import {
     MCP_EXEC_SKILLS_FEATURE_FLAG,
     MCP_SERVED_SKILLS_LIST_FLAG,
     MCP_TIME_SERIES_CHARTS_FLAG,
 } from '@/hono/constants'
 import type { GetStartedVariant } from '@/hono/get-started'
+import type { HomeAccess } from '@/hono/home'
+import * as homeDashboards from '@/hono/home-dashboards'
+import * as homeInsights from '@/hono/home-insights'
+import type { HomeGallery } from '@/hono/home-insights'
 import { InstructionsBuilder } from '@/hono/instructions'
 import type { ResolvedState } from '@/hono/request-state-resolver'
 import { ToolCatalog, toMcpInputSchema } from '@/hono/tool-catalog'
 import { ToolExecutor } from '@/hono/tool-executor'
 import { MemoryCache } from '@/lib/cache/MemoryCache'
-import { MCPClientProfile } from '@/lib/client-detection'
+import { CODEX_TOOL_RESULT_TOKEN_LIMIT, MCPClientProfile } from '@/lib/client-detection'
 import { PostHogApiError, PostHogPermissionError } from '@/lib/errors'
 import { buildToolDomainsCompact } from '@/lib/instructions'
 import { CHATGPT_APP_OAUTH_CLIENT_ID } from '@/lib/oauth-constants'
+import { getPostHogClient } from '@/lib/posthog'
+import { maxResponseBytes } from '@/lib/response-budget'
 import { StateManager } from '@/lib/StateManager'
 import { CHART_DATA_PREAMBLE } from '@/lib/time-series-chart-data'
 import { RENDER_UI_RESOURCE_URI, URI_MAP } from '@/resources/ui-apps.generated'
@@ -36,6 +42,7 @@ import { makeSkillFile, SkillCatalog } from '@/skills/skill-catalog'
 import { GENERATED_TOOL_MAP } from '@/tools/generated'
 import { getToolDefinition } from '@/tools/toolDefinitions'
 import { POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY, type State } from '@/tools/types'
+import type { HomeProjectRef } from '@/ui-apps/apps/home-data'
 import { APP_DATA_META_KEY } from '@/ui-apps/types'
 
 import { makeToolExecutorState, mockApi } from '../shared/test-utils'
@@ -1083,41 +1090,56 @@ describe('ToolExecutor', () => {
         })
     })
 
-    describe('get-started', () => {
+    describe('get-started and home', () => {
         const githubConnectUrl = 'https://us.posthog.com/integrations/connect/github/?project_id=7&connect_from=mcp'
         const hogSteps = 'Run `hog setup` in the folder'
         const setupPrompt = 'Set up PostHog with https://posthog.com/install.sh'
 
         function getStartedState(options: {
-            vendorClient: string
-            variant: GetStartedVariant
+            vendorClient: string | undefined
+            variant?: GetStartedVariant
+            home?: HomeAccess
             sessionVendorClient?: string
+            userAgent?: string
             tools?: { name: string }[]
             apiHost?: string
             projectName?: string
             ingestedEvent?: boolean
             orgFreshness?: { team_id: number; freshness: string }[] | null
+            organizationTeams?: Record<string, unknown>[]
+            projectRead?: Result<unknown>
             liveReadFails?: boolean
             rendersApps?: boolean
+            integrationKinds?: string[]
         }): ResolvedState {
             const base = makeToolExecutorState([])
             const project = {
                 id: 7,
                 name: options.projectName ?? 'Example',
+                organization: 'org-example',
                 api_token: 'phc_example',
                 api_host: options.apiHost ?? 'https://us.i.posthog.com',
                 ingested_event: options.ingestedEvent ?? false,
             }
             const state = makeToolExecutorState(options.tools ?? [{ name: 'wizard-install-start' }], {
                 useSingleExec: true,
-                getStarted: { variant: options.variant, awaitingFirstEvent: !options.ingestedEvent },
-                requestContext: { ...base.requestContext, mcpVendorClient: options.vendorClient },
+                getStarted: options.variant
+                    ? { variant: options.variant, awaitingFirstEvent: !options.ingestedEvent }
+                    : undefined,
+                home: options.home,
+                requestContext: {
+                    ...base.requestContext,
+                    mcpVendorClient: options.vendorClient,
+                    clientUserAgent: options.userAgent,
+                },
                 sessionContext: options.sessionVendorClient ? { mcpVendorClient: options.sessionVendorClient } : null,
                 context: {
                     ...base.context,
                     api: mockApi({
                         publicBaseUrl: 'https://us.posthog.com',
                         getProjectBaseUrl: (projectId: string) => `https://us.posthog.com/project/${projectId}`,
+                        projects: () => ({ get: async () => options.projectRead ?? { success: true, data: project } }),
+                        request: async () => ({ teams: options.organizationTeams ?? [] }),
                     }),
                     stateManager: {
                         getCachedOrFetchProject: async () => project,
@@ -1131,7 +1153,7 @@ describe('ToolExecutor', () => {
                             options.orgFreshness === null
                                 ? undefined
                                 : (options.orgFreshness ?? [{ team_id: 7, freshness: 'never' }]),
-                        getOrFetchIntegrationKinds: async () => [],
+                        getOrFetchIntegrationKinds: async () => options.integrationKinds ?? [],
                     },
                 } as any,
             })
@@ -1395,6 +1417,424 @@ describe('ToolExecutor', () => {
                 })
             }
         )
+
+        describe('home', () => {
+            const insight = {
+                short_id: 'abc123',
+                name: 'Weekly signups',
+                url: 'https://us.posthog.com/project/7/insights/abc123',
+                last_refresh: null,
+                summary: { kind: 'number' as const, label: 'Signups', value: 42 },
+            }
+            const testArm: HomeAccess = { host: 'claude', flag: 'test', audience: true, awaitingFirstEvent: false }
+            const dataText =
+                'PostHog home shows project "Example" (ID 7). The project has events. The page shows these charts: "Weekly signups".'
+            const setupText =
+                'PostHog home shows project "Example" (ID 7). The project has no events yet, so the page shows the steps to send the first event.'
+            let loadInsights: MockInstance<typeof homeInsights.loadHomeInsights>
+            let captureToolCall: MockInstance | undefined
+
+            beforeEach(() => {
+                loadInsights = vi
+                    .spyOn(homeInsights, 'loadHomeInsights')
+                    .mockResolvedValue({ insights: [insight], failed: false })
+            })
+
+            afterEach(() => {
+                loadInsights.mockRestore()
+                captureToolCall?.mockRestore()
+                captureToolCall = undefined
+            })
+
+            it.each<{
+                project: string
+                home?: HomeAccess
+                vendorClient?: string
+                userAgent?: string
+                ingestedEvent?: boolean
+                integrationKinds?: string[]
+                tools?: { name: string }[]
+                orgFreshness?: { team_id: number; freshness: string }[] | null
+                organizationTeams?: Record<string, unknown>[]
+                apiHost?: string
+                gallery?: HomeGallery
+                text: string
+                hasEvents: boolean | null
+                otherProject?: HomeProjectRef | null
+                setup: Record<string, unknown> | null
+                insights: unknown[]
+                insightsFailed?: boolean
+            }>([
+                {
+                    project: 'a project with events',
+                    ingestedEvent: true,
+                    text: dataText,
+                    hasEvents: true,
+                    setup: null,
+                    insights: [insight],
+                },
+                {
+                    project: 'a project with events and no saved charts',
+                    ingestedEvent: true,
+                    gallery: { insights: [], failed: false },
+                    text: 'PostHog home shows project "Example" (ID 7). The project has events. The project has no saved charts yet.',
+                    hasEvents: true,
+                    setup: null,
+                    insights: [],
+                },
+                {
+                    project: 'a project whose charts fail to load',
+                    ingestedEvent: true,
+                    gallery: { insights: [], failed: true },
+                    text: `PostHog home shows project "Example" (ID 7). The project has events. PostHog couldn't load the project's charts.`,
+                    hasEvents: true,
+                    setup: null,
+                    insights: [],
+                    insightsFailed: true,
+                },
+                {
+                    project: 'a project whose event check fails',
+                    orgFreshness: null,
+                    text: `PostHog home shows project "Example" (ID 7). PostHog couldn't check whether the project has events. The page shows these charts: "Weekly signups".`,
+                    hasEvents: null,
+                    setup: null,
+                    insights: [insight],
+                },
+                {
+                    project: 'a project with no events, before GitHub is connected',
+                    text: setupText,
+                    hasEvents: false,
+                    setup: { github: { state: 'not_connected', connect_url: githubConnectUrl } },
+                    insights: [],
+                },
+                {
+                    project: 'a project with no events that is connected to GitHub',
+                    integrationKinds: ['github'],
+                    text: setupText,
+                    hasEvents: false,
+                    setup: { github: { state: 'connected' } },
+                    insights: [],
+                },
+                {
+                    project: 'a project with no events on a connection without the setup agent',
+                    tools: [],
+                    text: setupText,
+                    hasEvents: false,
+                    setup: { github: { state: 'unavailable' } },
+                    insights: [],
+                },
+                {
+                    project: 'a project with no events on EU Cloud',
+                    apiHost: 'https://eu.i.posthog.com',
+                    text: setupText,
+                    hasEvents: false,
+                    setup: { github: { state: 'not_connected', connect_url: githubConnectUrl }, cloud: 'eu' },
+                    insights: [],
+                },
+                {
+                    project: 'a project with no events, opened from Codex',
+                    home: { host: 'chatgpt', flag: 'test', audience: true, awaitingFirstEvent: false },
+                    vendorClient: undefined,
+                    userAgent: 'codex-mcp-client/0.165.0',
+                    text: setupText,
+                    hasEvents: false,
+                    setup: { github: { state: 'not_connected', connect_url: githubConnectUrl }, shellAccess: 'yes' },
+                    insights: [],
+                },
+                {
+                    project: 'a project with no events in an organization whose other projects have events',
+                    orgFreshness: [
+                        { team_id: 7, freshness: 'never' },
+                        { team_id: 8, freshness: 'stale' },
+                        { team_id: 10, freshness: 'live' },
+                        { team_id: 9, freshness: 'live' },
+                    ],
+                    organizationTeams: [
+                        { id: 7, project_id: 7, name: 'Example', ingested_event: false, is_demo: false },
+                        { id: 8, project_id: 8, name: 'Marketing site', ingested_event: true, is_demo: false },
+                        { id: 10, project_id: 10, name: 'Hogflix demo', ingested_event: true, is_demo: true },
+                        { id: 9, project_id: 9, name: 'Mobile app', ingested_event: true, is_demo: false },
+                    ],
+                    text: `${setupText} Project "Mobile app" (ID 9) in the same organization has events.`,
+                    hasEvents: false,
+                    otherProject: { id: 9, name: 'Mobile app' },
+                    setup: { github: { state: 'not_connected', connect_url: githubConnectUrl } },
+                    insights: [],
+                },
+            ])(
+                'answers $project with the home data in structuredContent',
+                async ({
+                    home = testArm,
+                    vendorClient = 'ClaudeAI',
+                    userAgent,
+                    ingestedEvent,
+                    integrationKinds,
+                    tools,
+                    orgFreshness,
+                    organizationTeams,
+                    apiHost,
+                    gallery = { insights: [insight], failed: false },
+                    text,
+                    hasEvents,
+                    otherProject = null,
+                    setup,
+                    insights,
+                    insightsFailed = false,
+                }) => {
+                    loadInsights.mockResolvedValue(gallery)
+                    const state = getStartedState({
+                        vendorClient,
+                        userAgent,
+                        home,
+                        ingestedEvent,
+                        integrationKinds,
+                        tools,
+                        orgFreshness,
+                        organizationTeams,
+                        apiHost,
+                        rendersApps: true,
+                    })
+
+                    const result = (await executor.handleToolCall({ name: 'home', arguments: {} }, state)) as any
+                    const data = result.structuredContent
+
+                    expect({
+                        text: result.content[0].text,
+                        appData: result._meta?.[APP_DATA_META_KEY],
+                        state: data?.state,
+                        projectId: data?.project_id,
+                        posthogUrl: data?._posthogUrl,
+                        hasEvents: data?.has_events,
+                        otherProject: data?.other_project,
+                        setup: data?.setup && {
+                            github: data.setup.github,
+                            cloud: data.setup.cloud,
+                            shellAccess: data.setup.shell_access,
+                            snippetHasToken: data.setup.snippet.includes("posthog.init('phc_example', {"),
+                            dataSourceUrl: data.setup.data_source_url,
+                        },
+                        insights: data?.insights,
+                        insightsFailed: data?.insights_failed,
+                    }).toEqual({
+                        text,
+                        appData: undefined,
+                        state: 'ready',
+                        projectId: 7,
+                        posthogUrl: 'https://us.posthog.com/project/7',
+                        hasEvents,
+                        otherProject,
+                        setup: setup && {
+                            cloud: 'us',
+                            shellAccess: 'no',
+                            ...setup,
+                            snippetHasToken: true,
+                            dataSourceUrl: 'https://us.posthog.com/project/7/data-warehouse/new-source',
+                        },
+                        insights,
+                        insightsFailed,
+                    })
+                }
+            )
+
+            it.each([
+                { mode: 'single-exec mode', useSingleExec: true },
+                { mode: 'tools mode', useSingleExec: false },
+            ])('answers the app asking again with its conversation id in $mode', async ({ useSingleExec }) => {
+                const state = getStartedState({
+                    vendorClient: 'ClaudeAI',
+                    home: testArm,
+                    ingestedEvent: true,
+                    rendersApps: true,
+                })
+                state.useSingleExec = useSingleExec
+
+                const result = (await executor.handleToolCall(
+                    { name: 'home', arguments: { project_id: 7, conversation_id: 'conv-example' } },
+                    state
+                )) as any
+
+                expect({
+                    text: result.content.map(({ text }: { text: string }) => text).join('\n'),
+                    insights: result.structuredContent?.insights,
+                }).toEqual({ text: dataText, insights: [insight] })
+            })
+
+            it.each<{ caller: string; home: HomeAccess; served: boolean }>([
+                {
+                    caller: 'a Claude caller in the control arm',
+                    home: { host: 'claude', flag: 'control', audience: true, awaitingFirstEvent: false },
+                    served: false,
+                },
+                {
+                    caller: 'the ChatGPT app with the flag off',
+                    home: { host: 'chatgpt', flag: false, audience: true, awaitingFirstEvent: false },
+                    served: false,
+                },
+                {
+                    caller: 'an impersonated Claude caller in the test arm',
+                    home: { host: 'claude', flag: 'test', audience: false, awaitingFirstEvent: false },
+                    served: false,
+                },
+                {
+                    caller: 'a Claude caller whose flag could not be evaluated',
+                    home: { host: 'claude', flag: undefined, audience: true, awaitingFirstEvent: false },
+                    served: true,
+                },
+            ])('answers $caller with the page only when served is $served', async ({ home, served }) => {
+                const state = getStartedState({
+                    vendorClient: 'ClaudeAI',
+                    home,
+                    ingestedEvent: true,
+                    rendersApps: true,
+                })
+
+                const result = (await executor.handleToolCall({ name: 'home', arguments: {} }, state)) as any
+
+                expect({ isError: result.isError === true, state: result.structuredContent?.state }).toEqual({
+                    isError: false,
+                    state: served ? 'ready' : 'unavailable',
+                })
+            })
+
+            const cannotOpenText =
+                "Error: [home]: PostHog can't open project 8. It doesn't exist, or the user has no access to it. Leave out project_id to open the active project."
+
+            it.each<{ read: string; projectRead: Result<unknown>; isError: boolean; text: string }>([
+                {
+                    read: 'a project the user can access',
+                    projectRead: {
+                        success: true,
+                        data: {
+                            id: 8,
+                            name: 'Marketing site',
+                            organization: 'org-example',
+                            api_token: 'phc_marketing',
+                            api_host: 'https://us.i.posthog.com',
+                            ingested_event: true,
+                        },
+                    },
+                    isError: false,
+                    text: 'PostHog home shows project "Marketing site" (ID 8). The project has events. The page shows these charts: "Weekly signups".',
+                },
+                {
+                    read: 'a project that does not exist',
+                    projectRead: {
+                        success: false,
+                        error: new PostHogApiError({
+                            status: 404,
+                            statusText: 'Not Found',
+                            body: '{"detail":"Not found."}',
+                            url: 'https://us.posthog.com/api/projects/8/',
+                            method: 'GET',
+                        }),
+                    },
+                    isError: true,
+                    text: cannotOpenText,
+                },
+                {
+                    read: 'a project the user has no access to',
+                    projectRead: {
+                        success: false,
+                        error: new PostHogPermissionError({
+                            detail: 'You do not have permission to perform this action.',
+                            url: 'https://us.posthog.com/api/projects/8/',
+                            method: 'GET',
+                        }),
+                    },
+                    isError: true,
+                    text: cannotOpenText,
+                },
+            ])('answers the page asking for $read by its project_id', async ({ projectRead, isError, text }) => {
+                const state = getStartedState({
+                    vendorClient: 'ClaudeAI',
+                    home: testArm,
+                    projectRead,
+                    rendersApps: true,
+                })
+
+                const result = (await executor.handleToolCall(
+                    { name: 'home', arguments: { project_id: 8 } },
+                    state
+                )) as any
+
+                expect({ isError: result.isError === true, text: result.content[0].text }).toEqual({ isError, text })
+            })
+
+            it.each([
+                { caller: 'the page', args: { project_id: 7 }, source: 'app' },
+                {
+                    caller: 'a model',
+                    args: { context: 'The user asked to open their PostHog home page' },
+                    source: 'model',
+                },
+                { caller: 'a host entry point', args: {}, source: 'launcher' },
+            ])('records a call from $caller as a $source call', async ({ args, source }) => {
+                const capture = vi.spyOn(getPostHogClient(), 'captureToolCall').mockImplementation(() => {})
+                captureToolCall = capture
+                const state = getStartedState({ vendorClient: 'ClaudeAI', home: testArm, ingestedEvent: true })
+
+                await executor.handleToolCall({ name: 'home', arguments: args }, state)
+                await new Promise((resolve) => setImmediate(resolve))
+
+                expect(capture.mock.calls.map(([call]) => call.properties?.home_call_source)).toEqual([source])
+            })
+
+            it('answers the page with the whole home-data section on a host that trims results for the model', async () => {
+                const tiles = Array.from({ length: 24 }, (_, index) => ({
+                    id: index + 1,
+                    kind: 'insight' as const,
+                    insight_id: index + 1,
+                    short_id: `tile${index}`,
+                    name: `Example tile ${index}`,
+                    description: null,
+                    url: `https://us.posthog.com/project/7/insights/tile${index}`,
+                    text: null,
+                    layout: null,
+                    result: {
+                        status: 'ready' as const,
+                        query: null,
+                        results: Array.from({ length: 600 }, (_, day) => day * 1000),
+                        columns: null,
+                        last_refresh: null,
+                        stale: false,
+                        truncated: false,
+                    },
+                }))
+                const dashboard = {
+                    part: 'dashboard' as const,
+                    state: 'ready' as const,
+                    dashboard: {
+                        id: 3,
+                        name: 'Example dashboard',
+                        description: null,
+                        url: 'https://us.posthog.com/project/7/dashboard/3',
+                        source: 'primary' as const,
+                    },
+                    tiles,
+                    more_tiles: 0,
+                }
+                const loadDashboard = vi.spyOn(homeDashboards, 'loadDashboard').mockResolvedValue(dashboard)
+                onTestFinished(() => loadDashboard.mockRestore())
+                const state = getStartedState({
+                    vendorClient: undefined,
+                    home: { host: 'chatgpt', flag: 'test', audience: true, awaitingFirstEvent: false },
+                    ingestedEvent: true,
+                    rendersApps: true,
+                })
+                state.clientProfile.capabilities.toolResultTokenLimit = CODEX_TOOL_RESULT_TOKEN_LIMIT
+                state.renderUiEnabled = false
+
+                const result = (await executor.handleToolCall(
+                    { name: 'home-data', arguments: { part: 'dashboard', project_id: 7, dashboard_id: null } },
+                    state
+                )) as any
+
+                expect(JSON.stringify(dashboard).length).toBeGreaterThan(
+                    maxResponseBytes(CODEX_TOOL_RESULT_TOKEN_LIMIT)
+                )
+                expect(result.structuredContent).toMatchObject(dashboard)
+            })
+        })
     })
 
     // A render-ui app loads its own data with a direct `tools/call`, reading

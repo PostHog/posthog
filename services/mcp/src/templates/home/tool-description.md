@@ -1,0 +1,1 @@
+Opens the user's PostHog home page in the conversation. The page shows one PostHog project: the active project, or the project that `project_id` names. For a project with events, the page shows recent charts. For a project with no events, the page shows the steps to send the first event. Call this tool only when the user asks to open PostHog home.

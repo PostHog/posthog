@@ -72,6 +72,7 @@ import { type BuiltInSkillHint, formatSkillLookupMiss, type SkillLookupMissKind 
 import { getToolDefinitions } from '@/tools/toolDefinitions'
 import type { Context, Tool, ZodObjectAny } from '@/tools/types'
 import { GET_STARTED_TOOL_NAME } from '@/ui-apps/apps/get-started-card'
+import { HOME_DATA_TOOL_NAME, HOME_TOOL_NAME } from '@/ui-apps/apps/home-data'
 import { readRenderUiData, renderUiDataRequest } from '@/ui-apps/apps/render-ui-data'
 
 import {
@@ -97,6 +98,18 @@ import {
     guidanceAnalyticsProperties,
     attachGuidanceNotice,
 } from './guidance/engine'
+import {
+    buildHomeToolEntry,
+    createHomeTool,
+    dispatchesHome,
+    HOME_TOOL_DESCRIPTION,
+    homeCallSource,
+    listsHome,
+    MCP_HOME_FLAG,
+    reportsHomeExposure,
+    withOptionalHomeInputs,
+} from './home'
+import { buildHomeDataToolEntry, createHomeDataTool, HOME_DATA_TOOL_DESCRIPTION } from './home-data'
 import type { InstructionsBuilder } from './instructions'
 import {
     carriesContextHandle,
@@ -120,6 +133,7 @@ interface ResolvedTool {
     schema: ZodObjectAny
     handler: (ctx: Context, args: unknown) => Promise<unknown>
     _meta?: { ui?: { resourceUri?: string }; [key: string]: unknown } | undefined
+    analyticsProperties?: Record<string, unknown>
 }
 
 interface ExecMetricState {
@@ -160,6 +174,10 @@ interface ExecMetricState {
  * A UI app loaded that way still renders, because `buildToolResultPayload` moves the app
  * payload to the app-only `_meta` key whenever it suppresses `structuredContent` for a
  * tool that has a UI resource, without widening what the model reads.
+ *
+ * The home experiment also lists `home`, and its page loads each section through `home-data`.
+ * Both keep `structuredContent` on every host, because Claude Desktop does not pass a tool
+ * result's `_meta` to the app, and the page has no other copy of its data.
  */
 function shouldSuppressStructuredContent(args: {
     toolName: string
@@ -167,6 +185,9 @@ function shouldSuppressStructuredContent(args: {
     useSingleExec: boolean
     renderUiEnabled: boolean
 }): boolean {
+    if (args.toolName === HOME_TOOL_NAME || args.toolName === HOME_DATA_TOOL_NAME) {
+        return false
+    }
     const isRenderUiAppFetch = args.useSingleExec && args.renderUiEnabled && args.toolName !== GET_STARTED_TOOL_NAME
     return args.prefersFormattedText && !isRenderUiAppFetch
 }
@@ -221,11 +242,19 @@ export class ToolExecutor {
     }
 
     async handleToolsList(state: ResolvedState): Promise<ListToolsResult> {
-        const tools = this.injectAnalyticsParameters(this.buildAdvertisedTools(state), state.intentPrompt)
+        const tools = [
+            ...withOptionalHomeInputs(
+                this.injectAnalyticsParameters(this.buildAdvertisedTools(state), state.intentPrompt)
+            ),
+            ...(listsHome(state) ? [buildHomeDataToolEntry()] : []),
+        ]
 
         // Every arm reports at this list, where a treatment arm lists the tool, so the experiment compares like with like.
         if (state.getStarted?.awaitingFirstEvent) {
             state.reportFlagExposure?.(MCP_GET_STARTED_FLAG)
+        }
+        if (reportsHomeExposure(state)) {
+            state.reportFlagExposure?.(MCP_HOME_FLAG)
         }
 
         void trackToolsList(
@@ -247,6 +276,7 @@ export class ToolExecutor {
 
     private buildAdvertisedTools(state: ResolvedState): ListToolsResult['tools'] {
         const getStartedEntries = listsGetStarted(state) ? [buildGetStartedToolEntry(state)] : []
+        const homeEntries = listsHome(state) ? [buildHomeToolEntry()] : []
         if (state.useSingleExec) {
             const renderUiEntry = state.renderUiEnabled
                 ? this.instructionsBuilder.buildRenderUiToolEntry(this.catalog.getPreBuiltEntries())
@@ -255,6 +285,7 @@ export class ToolExecutor {
                 ...this.instructionsBuilder.buildExecToolEntries(state),
                 ...(renderUiEntry ? [renderUiEntry] : []),
                 ...getStartedEntries,
+                ...homeEntries,
             ]
         }
 
@@ -275,12 +306,18 @@ export class ToolExecutor {
         const learnEntries = this.instructionsBuilder.isLearnToolEnabled(state)
             ? [this.instructionsBuilder.buildLearnToolEntry()]
             : []
-        return [...tools, ...learnEntries, ...getStartedEntries]
+        return [...tools, ...learnEntries, ...getStartedEntries, ...homeEntries]
     }
 
     private findOriginalTool(toolName: string, state: ResolvedState): ListToolsResult['tools'][number] | undefined {
         if (toolName === GET_STARTED_TOOL_NAME) {
             return servesGetStarted(state) ? buildGetStartedToolEntry(state) : undefined
+        }
+        if (toolName === HOME_TOOL_NAME) {
+            return dispatchesHome(state) ? buildHomeToolEntry() : undefined
+        }
+        if (toolName === HOME_DATA_TOOL_NAME) {
+            return dispatchesHome(state) ? buildHomeDataToolEntry() : undefined
         }
         if (state.useSingleExec) {
             if (toolName === EXEC_TOOL_NAME) {
@@ -497,6 +534,18 @@ export class ToolExecutor {
             return this.callTool(createGetStartedTool(state), callParams, state, analyticsMeta)
         }
 
+        if (toolName === HOME_TOOL_NAME && dispatchesHome(state)) {
+            const source = homeCallSource(
+                callParams.arguments as Record<string, unknown> | undefined,
+                analyticsMeta.intent
+            )
+            return this.callTool(createHomeTool(state, source), callParams, state, analyticsMeta)
+        }
+
+        if (toolName === HOME_DATA_TOOL_NAME && dispatchesHome(state)) {
+            return this.callTool(createHomeDataTool(), callParams, state, analyticsMeta)
+        }
+
         if (!state.allTools.some((t) => t.name === toolName)) {
             toolCallsTotal.inc({ tool: toolName, status: 'error' })
             const scopeGatedTool = state.findScopeGatedTool(toolName)
@@ -532,8 +581,9 @@ export class ToolExecutor {
     }
 
     // execute-sql's advertised description is formatted per request rather than served from the catalog,
-    // and get-started has no catalog entry. trackToolCall stamps the catalog text by default, so it needs
-    // the served text for these tools or $mcp_tool_description records words the agent never saw.
+    // and get-started, home and home-data have no catalog entry. trackToolCall stamps the catalog text by
+    // default, so it needs the served text for these tools or $mcp_tool_description records words the agent
+    // never saw.
     private servedToolDescription(toolName: string, state: ResolvedState): string | undefined {
         if (toolName === EXECUTE_SQL_TOOL_NAME) {
             return this.instructionsBuilder.formatExecuteSqlDescription(state, {
@@ -542,6 +592,12 @@ export class ToolExecutor {
         }
         if (toolName === GET_STARTED_TOOL_NAME) {
             return GET_STARTED_TOOL_DESCRIPTION
+        }
+        if (toolName === HOME_TOOL_NAME) {
+            return HOME_TOOL_DESCRIPTION
+        }
+        if (toolName === HOME_DATA_TOOL_NAME) {
+            return HOME_DATA_TOOL_DESCRIPTION
         }
         return undefined
     }
@@ -627,6 +683,7 @@ export class ToolExecutor {
                 {
                     ...inputShape,
                     ...errorAnalyticsProperties(classifyToolError(rejection, tool.name), rejection),
+                    ...tool.analyticsProperties,
                 },
                 analyticsMeta,
                 this.servedToolDescription(tool.name, state)
@@ -721,6 +778,7 @@ export class ToolExecutor {
                         estimateResponseTokens(response) + (guidance?.text ? estimateTokens(guidance.text) : 0),
                     ...toolResultAnalyticsProperties(response),
                     ...guidanceAnalyticsProperties(guidance),
+                    ...tool.analyticsProperties,
                 },
                 { ...analyticsMeta, parameters: validation.data, response: handlerResult },
                 this.servedToolDescription(tool.name, state)
@@ -778,6 +836,7 @@ export class ToolExecutor {
                     ...errorAnalyticsProperties(classification, error),
                     ...(lookupMiss ? skillLookupMissProperties(lookupMiss.kind) : {}),
                     ...guidanceAnalyticsProperties(guidance),
+                    ...tool.analyticsProperties,
                 },
                 { ...analyticsMeta, parameters: validation.data },
                 this.servedToolDescription(tool.name, state)
@@ -832,6 +891,10 @@ export class ToolExecutor {
         state: ResolvedState,
         guidance: GuidanceNotice | undefined
     ): ToolResultPayload {
+        // The budget protects the model's context, and only the home page reads `home-data`.
+        if (toolName === HOME_DATA_TOOL_NAME) {
+            return response
+        }
         const capped = capResponseToBudget(
             response,
             state.clientProfile.capabilities.toolResultTokenLimit,

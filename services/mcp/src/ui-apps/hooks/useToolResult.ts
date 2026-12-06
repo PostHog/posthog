@@ -29,6 +29,7 @@
  * }
  * ```
  */
+import type { McpUiDisplayMode } from '@modelcontextprotocol/ext-apps'
 import { type App, useApp, useHostStyles } from '@modelcontextprotocol/ext-apps/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
@@ -97,6 +98,8 @@ export interface UseToolResultReturn<T> {
     containerDimensions: ContainerDimensions | null
     /** Re-read container dimensions from the host context */
     refreshContainerDimensions: () => void
+    /** Display mode from the host, updated on context changes */
+    displayMode: McpUiDisplayMode | null
 }
 
 /** What the app is waiting for, which decides whether a watchdog is armed. */
@@ -193,6 +196,7 @@ export function useToolResult<T = unknown>({
     const [isCancelled, setIsCancelled] = useState(false)
     const [timedOutPhase, setTimedOutPhase] = useState<Exclude<WaitPhase, 'settled'> | null>(null)
     const [containerDimensions, setContainerDimensions] = useState<ContainerDimensions | null>(null)
+    const [displayMode, setDisplayMode] = useState<McpUiDisplayMode | null>(null)
     const hasLoggedConnection = useRef(false)
 
     // Initialize PostHog on first render
@@ -240,6 +244,9 @@ export function useToolResult<T = unknown>({
                     theme: typeof params.theme === 'string' ? params.theme : undefined,
                 })
                 setContainerDimensions(extractContainerDimensions(params))
+                if (params.displayMode) {
+                    setDisplayMode(params.displayMode)
+                }
             }
 
             // Register tool result handler
@@ -309,6 +316,7 @@ export function useToolResult<T = unknown>({
                 availableDisplayModes: hostContext?.availableDisplayModes,
             })
             setContainerDimensions(extractContainerDimensions(hostContext as unknown as Record<string, unknown>))
+            setDisplayMode(hostContext?.displayMode ?? null)
             hasLoggedConnection.current = true
         }
     }, [isConnected, app])
@@ -318,7 +326,7 @@ export function useToolResult<T = unknown>({
         (url: string) => {
             captureLinkOpened(url)
             if (app) {
-                app.openLink({ url })
+                app.openLink({ url }).catch((error: unknown) => log('Could not open link', { url, error }))
             } else {
                 window.open(url, '_blank', 'noopener,noreferrer')
             }
@@ -384,5 +392,6 @@ export function useToolResult<T = unknown>({
         capture,
         containerDimensions,
         refreshContainerDimensions,
+        displayMode,
     }
 }

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 const {
     mockSessionStore,
@@ -220,6 +220,7 @@ import { MCP_GET_STARTED_FLAG } from '@/hono/get-started'
 import { GUIDANCE_RULE_FLAGS } from '@/hono/guidance/rules'
 import { MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from '@/hono/guidance/rules'
 import { reserveSelfDrivingCapDelivery, selfDrivingCapKeys } from '@/hono/guidance/self-driving-cap'
+import { MCP_HOME_FLAG } from '@/hono/home'
 import { InstructionsBuilder } from '@/hono/instructions'
 import { MCP_INTENT_PROMPT_FLAG } from '@/hono/intent-prompt'
 import { MCP_INTERVIEW_RECRUITMENT_FLAG } from '@/hono/interview-recruitment'
@@ -520,6 +521,201 @@ describe('RequestStateResolver MCP client contexts', () => {
                     .filter((event) => event.event === '$feature_flag_called')
                     .map((event) => event.properties.$feature_flag_response),
             }).toEqual({ listed, card: card ?? false, exposures })
+        }
+    )
+
+    it.each([
+        {
+            caller: 'a Claude connector in the test arm',
+            home: 'test',
+            listed: ['home'],
+            exposures: [[MCP_HOME_FLAG, 'test']],
+        },
+        {
+            caller: 'a Claude connector in the control arm',
+            home: 'control',
+            listed: [],
+            exposures: [[MCP_HOME_FLAG, 'control']],
+        },
+        {
+            caller: 'a Claude connector in the test arm whose organization has events',
+            home: 'test',
+            ingestedEvent: true,
+            listed: ['home'],
+            exposures: [],
+        },
+        {
+            caller: 'Claude Code through a Claude connector in the test arm',
+            home: 'test',
+            props: { mcpVendorClient: 'ClaudeCode' },
+            listed: [],
+            exposures: [],
+        },
+        {
+            caller: 'a Claude connector in tools mode in the test arm',
+            home: 'test',
+            props: { mode: 'tools' as const },
+            listed: ['home'],
+            exposures: [[MCP_HOME_FLAG, 'test']],
+        },
+        { caller: 'a Claude connector with the flag off', home: false, listed: [], exposures: [] },
+        {
+            caller: 'a Claude connector in the get-started text arm too',
+            home: 'test',
+            getStarted: 'text',
+            listed: ['get-started', 'home'],
+            exposures: [
+                [MCP_GET_STARTED_FLAG, 'text'],
+                [MCP_HOME_FLAG, 'test'],
+            ],
+        },
+        { caller: 'the ChatGPT app in the test arm', home: 'test', chatGptApp: true, listed: ['home'], exposures: [] },
+        {
+            caller: 'the ChatGPT app in the control arm',
+            home: 'control',
+            chatGptApp: true,
+            listed: ['home'],
+            exposures: [],
+        },
+        { caller: 'the ChatGPT app with the flag off', home: false, chatGptApp: true, listed: [], exposures: [] },
+        {
+            caller: 'a private ChatGPT plugin on a development server',
+            home: 'test',
+            chatGptApp: true,
+            oauthClientId: 'https://chatgpt.com/oauth/SyntheticPlugin1/client.json',
+            devEnv: { NODE_ENV: 'development' },
+            listed: ['home'],
+            exposures: [],
+        },
+        {
+            caller: 'a private ChatGPT plugin on a production server',
+            home: 'test',
+            chatGptApp: true,
+            oauthClientId: 'https://chatgpt.com/oauth/SyntheticPlugin1/client.json',
+            devEnv: { NODE_ENV: 'production' },
+            listed: [],
+            exposures: [],
+        },
+        {
+            caller: 'a server added in the ChatGPT desktop app on a development server',
+            home: 'test',
+            chatGptApp: true,
+            oauthClientId: 'https://chatgpt.com/oauth/codex/SyntheticDesktop1/client.json',
+            devEnv: { NODE_ENV: 'development' },
+            listed: ['home'],
+            exposures: [],
+        },
+        {
+            caller: 'another OpenAI client in the test arm',
+            home: 'test',
+            props: { clientUserAgent: 'openai-mcp/1.0.0', mcpClientName: 'openai-mcp' },
+            listed: [],
+            exposures: [],
+        },
+        {
+            caller: 'Cursor in the test arm',
+            home: 'test',
+            props: { clientUserAgent: 'Cursor/1.0', mcpClientName: 'cursor' },
+            listed: [],
+            exposures: [],
+        },
+        {
+            caller: 'an impersonated Claude connector session in the test arm',
+            home: 'test',
+            impersonated: true,
+            listed: [],
+            exposures: [],
+        },
+        {
+            caller: 'the ChatGPT app limited to some tools',
+            home: 'test',
+            chatGptApp: true,
+            props: { tools: ['dashboard-get'] },
+            listed: [],
+            exposures: [],
+        },
+    ])(
+        'lists home to Claude callers in the test arm and to the ChatGPT app, and reports exposure only for Claude organizations awaiting their first event: $caller',
+        async ({
+            caller,
+            home,
+            getStarted,
+            chatGptApp,
+            oauthClientId,
+            devEnv,
+            impersonated,
+            ingestedEvent,
+            props,
+            listed,
+            exposures,
+        }) => {
+            mockDistinctId.current = `home distinct-id for ${caller}`
+            mockApiKey.is_impersonated = impersonated
+            mockProject.current = { ingested_event: ingestedEvent ?? false }
+            mockOrgDataFreshness.current = [{ team_id: 1, freshness: 'never' }]
+            if (chatGptApp) {
+                mockTokenStore.set('oauthClientId', oauthClientId ?? CHATGPT_APP_OAUTH_CLIENT_ID)
+            }
+            for (const [key, value] of Object.entries(devEnv ?? {})) {
+                vi.stubEnv(key, value)
+            }
+            onTestFinished(() => {
+                vi.unstubAllEnvs()
+            })
+            const actual = await vi.importActual<typeof import('@/lib/posthog/flags')>('@/lib/posthog/flags')
+            vi.mocked(evaluateFeatureFlags).mockImplementationOnce(actual.evaluateFeatureFlags)
+            flagsBoundary.events.length = 0
+            flagsBoundary.response = {
+                flags: Object.fromEntries(
+                    [
+                        [MCP_HOME_FLAG, home],
+                        [MCP_GET_STARTED_FLAG, getStarted],
+                    ]
+                        .filter(([, value]) => value !== undefined)
+                        .map(([key, value]) => [
+                            key,
+                            { key, value, reason: { code: 'condition_match' }, metadata: { id: 1, version: 1 } },
+                        ])
+                ),
+                errorsWhileComputingFlags: false,
+                requestId: 'request-1',
+            }
+            const clientProps = chatGptApp ? { clientUserAgent: 'openai-mcp/1.0.0', mcpClientName: 'openai-mcp' } : {}
+
+            const state = await makeResolver().resolve(
+                makeProps({ clientUserAgent: 'Claude-User', ...clientProps, ...props })
+            )
+            const executor = new ToolExecutor({ getPreBuiltEntries: () => [] } as any, new InstructionsBuilder(''))
+            const { tools } = await executor.handleToolsList(state)
+            await getPostHogClient().flush()
+            const homeEntry = tools.find(({ name }) => name === 'home')
+            const homeDataEntry = tools.find(({ name }) => name === 'home-data')
+
+            expect({
+                listed: tools.map(({ name }) => name).filter((name) => name === 'get-started' || name === 'home'),
+                homeMeta: homeEntry?._meta,
+                homeRequiredInputs: homeEntry?.inputSchema.required ?? [],
+                homeDataMeta: homeDataEntry?._meta,
+                homeDataAsksForContext: JSON.stringify(homeDataEntry?.inputSchema ?? {}).includes('"context"'),
+                exposures: flagsBoundary.events
+                    .filter((event) => event.event === '$feature_flag_called')
+                    .map((event) => [event.properties.$feature_flag, event.properties.$feature_flag_response]),
+            }).toEqual({
+                listed,
+                homeMeta: (listed as string[]).includes('home')
+                    ? {
+                          ui: { resourceUri: 'ui://posthog/home.html' },
+                          'ui/resourceUri': 'ui://posthog/home.html',
+                          'openai/ui': { entrypoints: [{ type: 'global' }] },
+                      }
+                    : undefined,
+                homeRequiredInputs: [],
+                homeDataMeta: (listed as string[]).includes('home')
+                    ? { ui: { visibility: ['app'] }, 'openai/widgetAccessible': true, 'openai/visibility': 'private' }
+                    : undefined,
+                homeDataAsksForContext: false,
+                exposures,
+            })
         }
     )
 
