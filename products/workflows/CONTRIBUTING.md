@@ -4,6 +4,8 @@ This product is designed so other teams can add their own workflow trigger types
 
 Before you open a PR, read [REVIEW.md](REVIEW.md). It lists the problems that reviewers catch most often in this code.
 
+Architectural decisions and cross-file invariants for Workflows, Messaging, and CDP live in [adr/README.md](adr/README.md) and [adr/INVARIANTS.md](adr/INVARIANTS.md). Do not add explanatory prose comments to source files in these areas; see `.agents/skills/delete-comment/SKILL.md`.
+
 At a high level:
 
 - **Frontend (workflows editor)** uses registries to discover which trigger types and action nodes to show.
