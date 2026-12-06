@@ -381,14 +381,14 @@ describe('Hono MCP analytics contexts', () => {
             await trackToolCall(toolName, 12, false, makeState(), undefined, {
                 parameters,
                 intent: 'check visibility for unreleased widget pricing',
-                intentSource: 'context_arg',
+                intentSource: 'context_parameter',
             })
 
             const captured = mockCaptureToolCall.mock.calls[0]![0]
             expect(captured.toolName).toBe(toolName)
             expect(captured.durationMs).toBe(12)
             expect(captured.intent).toEqual(sendsIntent ? 'check visibility for unreleased widget pricing' : undefined)
-            expect(captured.intentSource).toEqual(sendsIntent ? 'context_arg' : undefined)
+            expect(captured.intentSource).toEqual(sendsIntent ? 'context_parameter' : undefined)
         }
     )
 
