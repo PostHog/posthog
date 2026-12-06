@@ -139,7 +139,14 @@ from products.experiments.backend.health.checks.unserved_variants import (
 from products.experiments.backend.health.checks.zero_exposures import zero_exposures, zero_exposures_values
 from products.experiments.backend.health.context import HealthContext
 from products.experiments.backend.health.delays import ZERO_EXPOSURES_GRACE_HOURS
-from products.experiments.backend.health.skips import RUNS_AFTER_LAUNCH, CheckOutcome, CheckRows, CheckSkip, CheckValues
+from products.experiments.backend.health.skips import (
+    NOT_ON_FLAG_RULE,
+    RUNS_AFTER_LAUNCH,
+    CheckOutcome,
+    CheckRows,
+    CheckSkip,
+    CheckValues,
+)
 
 
 @frozen
@@ -155,6 +162,9 @@ class HealthCheck:
     rule: ExperimentHealthCheckRule | None = None
     # What the check read per variant, metric or flag change, under the same conditions as `read`.
     read_rows: Callable[[HealthContext], CheckRows] | None = None
+    # Whether the check runs on an experiment on a feature flag rule: only when neither it nor a check it calls reads
+    # the flag's release conditions, variants, history or calls, which a rule holds in another format.
+    runs_on_flag_rule: bool = False
 
 
 EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
@@ -264,6 +274,7 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "exposures but has nothing to compare the variants on."
         ),
         run=no_metric,
+        runs_on_flag_rule=True,
         read=no_metric_values,
     ),
     HealthCheck(
@@ -274,6 +285,7 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "stays at zero, so it can't show a difference between the variants."
         ),
         run=metric_event_not_ingested,
+        runs_on_flag_rule=True,
         read_rows=metric_event_rows,
     ),
     HealthCheck(
@@ -285,6 +297,7 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "working."
         ),
         run=metric_uses_feature_flag_called,
+        runs_on_flag_rule=True,
         read=metric_uses_feature_flag_called_values,
     ),
     HealthCheck(
@@ -295,6 +308,7 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "metric shows no results until you fix it."
         ),
         run=metric_cannot_compile,
+        runs_on_flag_rule=True,
         read=metric_compile_values,
     ),
     HealthCheck(
@@ -305,6 +319,7 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "results or none, and some failures repeat until you change the metric or a setting."
         ),
         run=metric_calculation_failed,
+        runs_on_flag_rule=True,
         read=metric_calculation_values,
     ),
     HealthCheck(
@@ -315,6 +330,7 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "the metric events have a different ID than the exposures, so the metric can't show a difference."
         ),
         run=metric_all_zero,
+        runs_on_flag_rule=True,
         read=metric_all_zero_values,
         read_rows=metric_all_zero_rows,
     ),
@@ -348,6 +364,7 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "can ship the wrong variant."
         ),
         run=early_significance,
+        runs_on_flag_rule=True,
         read=early_significance_values,
         read_rows=early_significance_rows,
     ),
@@ -379,6 +396,7 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "while nothing is wrong."
         ),
         run=metrics_not_matured,
+        runs_on_flag_rule=True,
         read=metrics_not_matured_values,
     ),
     HealthCheck(
@@ -416,6 +434,7 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "updating and PostHog sends no significance notifications."
         ),
         run=stale_experiment,
+        runs_on_flag_rule=True,
         read=stale_experiment_values,
         rule=ExperimentHealthCheckRule(
             value=ExperimentHealthValueKey.SINCE_START_HOURS,
@@ -599,17 +618,27 @@ _CHECK_FAILED = "Couldn't check because the check failed"
 
 
 def evaluate(
-    ctx: HealthContext, checks: Sequence[HealthCheck], *, launched: HealthContext | None = None
+    ctx: HealthContext,
+    checks: Sequence[HealthCheck],
+    *,
+    launched: HealthContext | None = None,
+    on_flag_rule: bool = False,
 ) -> ExperimentHealth:
     """`launched` is the draft as it is when its launch succeeds. A check that runs only after launch then runs on it
     too, and its outcome replaces "Runs after launch". A check that couldn't check on it keeps "Runs after launch",
-    because what it reads, such as the latest calculation or the flag history, loads only for a running experiment."""
+    because what it reads, such as the latest calculation or the flag history, loads only for a running experiment.
+    With `on_flag_rule`, a check without `runs_on_flag_rule` doesn't run and reports that it couldn't check."""
     findings: list[ExperimentHealthFinding] = []
     results: list[ExperimentHealthCheckResult] = []
     checked_at = datetime.now(UTC)
     recorded = recording(ctx)
     recorded_launched = recording(launched) if launched is not None else None
     for check in checks:
+        if on_flag_rule and not check.runs_on_flag_rule:
+            results.append(
+                _result(check, ExperimentHealthCheckStatus.NOT_CHECKED, NOT_ON_FLAG_RULE, {}, (), checked_at)
+            )
+            continue
         read_from = recorded
         with recorded_inputs() as read:
             try:
