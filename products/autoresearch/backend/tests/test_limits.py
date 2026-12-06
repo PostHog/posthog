@@ -102,6 +102,7 @@ class TestLimitsForTeam(TestCase):
             max_iterations_per_run=12,
             max_live_pipelines=4,
             max_training_spend_usd_per_month=250,
+            training_spend_ceiling_usd_per_month=250,
             sources=LimitSources(
                 max_training_runs_per_day=LimitSource.PROJECT,
                 max_iterations_per_run=LimitSource.DEFAULT,
