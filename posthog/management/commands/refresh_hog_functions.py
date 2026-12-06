@@ -7,11 +7,19 @@ from django.core.paginator import Paginator
 
 import structlog
 
+from posthog.hogql.compiler.bytecode_signing import count_unsigned_programs, sign_bytecode
+
 from posthog.dataclasses import frozen
 
 from products.cdp.backend.filters import DATA_WAREHOUSE_SOURCES, RUNTIME_CONTRACT, compile_filters_bytecode
-from products.cdp.backend.models.hog_functions.hog_function import HogFunction
-from products.cdp.backend.validation import generate_template_bytecode
+from products.cdp.backend.models.hog_function_template import HogFunctionTemplate
+from products.cdp.backend.models.hog_functions.hog_function import (
+    SIGNED_JSON_FIELDS,
+    TYPES_WITH_JAVASCRIPT_SOURCE,
+    HogFunction,
+    HogFunctionType,
+)
+from products.cdp.backend.validation import compile_hog, generate_template_bytecode
 
 logger = structlog.get_logger(__name__)
 
@@ -101,8 +109,66 @@ def _refresh_store(
         # The compiler returns opcode enums; the stored form is plain JSON, like a save writes it.
         item["bytecode"] = json.loads(json.dumps(bytecode))
         item["bytecode_contract"] = RUNTIME_CONTRACT
+        # The JSON copy is no longer marked as compiled here, so the save would not sign it. This
+        # command compiled it, so it signs it.
+        _set_signature(hog_function.team_id, item)
         stamped += 1
     return Refresh(stamped=stamped, skipped=skipped, unstamped=unstamped)
+
+
+def _set_signature(team_id: int, item: dict[str, Any]) -> None:
+    signature = sign_bytecode(team_id, item["bytecode"])
+    if signature:
+        item["bytecode_sig"] = signature
+    else:
+        item.pop("bytecode_sig", None)
+
+
+def refresh_code(hog_function: HogFunction) -> Refresh:
+    """
+    Recompile the function's code and its masking hash expression, the way a save through the API
+    does. The model's save compiles neither. Code that no longer compiles keeps its stored bytecode,
+    which then has no valid signature and is reported.
+    """
+    stamped = 0
+    skipped = 0
+    if hog_function.type not in TYPES_WITH_JAVASCRIPT_SOURCE and hog_function.hog and hog_function.bytecode is not None:
+        try:
+            hog_function.bytecode = compile_hog(hog_function.hog, hog_function.type or "destination")
+            stamped += 1
+        except Exception as e:
+            skipped += 1
+            logger.warning(
+                "hog_function_code_no_longer_compiles",
+                hog_function_id=str(hog_function.id),
+                team_id=hog_function.team_id,
+                error=str(e),
+            )
+    masking = hog_function.masking
+    if isinstance(masking, dict) and isinstance(masking.get("hash"), str):
+        try:
+            masking["bytecode"] = generate_template_bytecode(masking["hash"], input_collector=set())
+            stamped += 1
+        except Exception as e:
+            skipped += 1
+            logger.warning(
+                "hog_function_masking_no_longer_compiles",
+                hog_function_id=str(hog_function.id),
+                team_id=hog_function.team_id,
+                error=str(e),
+            )
+    return Refresh(stamped=stamped, skipped=skipped, unstamped=0)
+
+
+def unsigned_programs(hog_function: HogFunction) -> int:
+    """How many stored `bytecode` values with a program in them carry no valid signature."""
+    return count_unsigned_programs(
+        hog_function.team_id,
+        [
+            {"bytecode": hog_function.bytecode, "bytecode_sig": hog_function.bytecode_sig},
+            *(getattr(hog_function, field) for field in SIGNED_JSON_FIELDS),
+        ],
+    )
 
 
 def refresh_input_templates(hog_function: HogFunction) -> Refresh:
@@ -180,10 +246,15 @@ def filters_error(hog_function: HogFunction) -> str | None:
     return compile_filters_bytecode({**(hog_function.filters or {})}, hog_function.team).get("bytecode_error")
 
 
+# Every type whose bytecode the CDP services run. Site functions run transpiled JavaScript in the browser.
+EXECUTED_TYPES = [t for t in HogFunctionType.values if t not in TYPES_WITH_JAVASCRIPT_SOURCE]
+
+
 class Command(BaseCommand):
     help = (
         "Refresh HogFunctions (both enabled and disabled) by re-saving them, which recompiles their "
-        "filters, their hog input templates and their mappings, and stamps them with the current runtime contract"
+        "code, masking, filters, hog input templates and mappings, stamps them with the current runtime contract "
+        "and signs their bytecode"
     )
 
     def add_arguments(self, parser):
@@ -198,8 +269,13 @@ class Command(BaseCommand):
         parser.add_argument(
             "--type",
             action="append",
-            choices=["destination", "internal_destination"],
+            choices=EXECUTED_TYPES,
             help="Function type to refresh. Repeatable. Defaults to destination.",
+        )
+        parser.add_argument(
+            "--templates",
+            action="store_true",
+            help="Also re-save every function template, which recompiles and signs the code workflow steps run.",
         )
         parser.add_argument(
             "--dry-run",
@@ -220,6 +296,9 @@ class Command(BaseCommand):
         mapping_filters_stamped = 0
         mapping_filters_skipped = 0
         mapping_filters_unstamped = 0
+        code_stamped = 0
+        code_skipped = 0
+        unsigned = 0
 
         team_id = options.get("team_id")
         hog_function_id = options.get("hog_function_id")
@@ -228,6 +307,9 @@ class Command(BaseCommand):
         page_size = 1000
 
         self.stdout.write("Starting HogFunction refresh..." + (" (dry run, nothing is saved)" if dry_run else ""))
+
+        if options.get("templates"):
+            self.refresh_templates(dry_run)
 
         queryset = HogFunction.objects.filter(deleted=False, type__in=types).select_related("team")
 
@@ -259,6 +341,7 @@ class Command(BaseCommand):
             for hog_function in page.object_list:
                 try:
                     total_processed += 1
+                    refreshed_code = refresh_code(hog_function)
                     refreshed = refresh_input_templates(hog_function)
                     refreshed_mapping_filters = refresh_mapping_filters(hog_function)
                     if dry_run:
@@ -287,6 +370,19 @@ class Command(BaseCommand):
                         )
                     else:
                         filters_stamped += 1
+                    code_stamped += refreshed_code.stamped
+                    code_skipped += refreshed_code.skipped
+                    if not dry_run:
+                        # A program left unsigned stops running once the CDP services enforce signatures.
+                        function_unsigned = unsigned_programs(hog_function)
+                        if function_unsigned:
+                            unsigned += 1
+                            self.stdout.write(
+                                self.style.WARNING(
+                                    f"Unsigned bytecode left: team {hog_function.team_id}, "
+                                    f"function {hog_function.id} ({hog_function.name!r}): {function_unsigned} value(s)"
+                                )
+                            )
                     inputs_stamped += refreshed.stamped
                     inputs_skipped += refreshed.skipped
                     inputs_unstamped += refreshed.unstamped
@@ -309,6 +405,9 @@ class Command(BaseCommand):
                 f"{'Dry run' if dry_run else 'Refresh'} completed in {duration:.2f}s. "
                 f"Processed: {total_processed}, "
                 f"Updated: {total_updated}, "
+                f"Code stamped: {code_stamped}, "
+                f"Code skipped: {code_skipped}, "
+                f"Functions with unsigned bytecode: {unsigned}, "
                 f"Filters stamped: {filters_stamped}, "
                 f"Filters skipped: {filters_skipped}, "
                 f"Inputs stamped: {inputs_stamped}, "
@@ -320,3 +419,24 @@ class Command(BaseCommand):
                 f"Errors: {error_count}"
             )
         )
+
+    def refresh_templates(self, dry_run: bool) -> None:
+        signed = 0
+        unsigned = 0
+        for template in HogFunctionTemplate.objects.order_by("id").iterator(chunk_size=500):
+            if dry_run or template.code_language != "hog":
+                continue
+            template.compile_and_sign_bytecode()
+            if template.bytecode is not None:
+                # Not save(): it recomputes the sha, and older versions of a template would then
+                # collide with the current one. Functions keep pointing at the sha they were made from.
+                HogFunctionTemplate.objects.filter(pk=template.pk).update(
+                    bytecode=template.bytecode, bytecode_sig=template.bytecode_sig
+                )
+                signed += 1
+            else:
+                unsigned += 1
+                self.stdout.write(
+                    self.style.WARNING(f"Template bytecode left unsigned: {template.template_id} ({template.sha})")
+                )
+        self.stdout.write(f"Templates signed: {signed}, templates left unsigned: {unsigned}")

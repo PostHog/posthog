@@ -56,6 +56,27 @@ class TestPinConversionGoal(SimpleTestCase):
                 },
                 {"properties": PROPERTY_BYTECODE, "events": [EVENT_BYTECODE]},
             ),
+            (
+                "signed goal keeps each signature with its bytecode",
+                {
+                    "filters": [{"key": "$browser"}],
+                    "bytecode": PROPERTY_BYTECODE,
+                    "bytecode_sig": "v1.property",
+                    "events": [
+                        {"filters": {"events": [{"id": "signup"}], "bytecode": OTHER_EVENT_BYTECODE}},
+                        {
+                            **_event_entry(EVENT_BYTECODE),
+                            "filters": {**_event_entry(EVENT_BYTECODE)["filters"], "bytecode_sig": "v1.event"},
+                        },
+                    ],
+                },
+                {
+                    "properties": PROPERTY_BYTECODE,
+                    "properties_sig": "v1.property",
+                    "events": [OTHER_EVENT_BYTECODE, EVENT_BYTECODE],
+                    "events_sigs": [None, "v1.event"],
+                },
+            ),
         ]
     )
     def test_pins_what_a_run_stores(self, _name: str, conversion: Any, expected: Any) -> None:

@@ -23,6 +23,7 @@ def pin_conversion_goal(conversion: Any) -> Optional[dict]:
     bytecode = conversion.get("bytecode")
     properties = bytecode if isinstance(filters, list) and filters and isinstance(bytecode, list) else None
     events = []
+    events_sigs: list[Any] = []
     for event_config in conversion.get("events") or []:
         event_filters = event_config.get("filters") if isinstance(event_config, dict) else None
         if not isinstance(event_filters, dict):
@@ -33,12 +34,22 @@ def pin_conversion_goal(conversion: Any) -> Optional[dict]:
         event_bytecode = event_filters.get("bytecode")
         if isinstance(event_bytecode, list) and event_bytecode:
             events.append(event_bytecode)
+            events_sigs.append(event_filters.get("bytecode_sig"))
     goal: dict[str, Any] = {}
+    # The signatures travel with the bytecode, so the matcher can check what it runs.
     if properties:
         goal["properties"] = properties
+        if conversion.get("bytecode_sig"):
+            goal["properties_sig"] = conversion["bytecode_sig"]
     if events:
         goal["events"] = events
+        if any(events_sigs):
+            goal["events_sigs"] = events_sigs
     return goal or None
+
+
+# Signatures are not part of what a goal matches, so a goal pinned before signing has the same hash.
+GOAL_SIGNATURE_KEYS = ("properties_sig", "events_sigs")
 
 
 def goal_event_names(conversion: Any) -> Optional[list[str]]:
@@ -69,7 +80,8 @@ def goal_event_names(conversion: Any) -> Optional[list[str]]:
 
 
 def goal_hash(goal: dict) -> str:
-    return hashlib.sha256(json.dumps(goal, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    matched = {key: value for key, value in goal.items() if key not in GOAL_SIGNATURE_KEYS}
+    return hashlib.sha256(json.dumps(matched, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def record_conversion_goals(
@@ -98,7 +110,11 @@ def record_conversion_goals(
     ]
     if live_at is None:
         HogFlowConversionGoal.objects.unscoped().bulk_create(
-            rows, update_conflicts=True, unique_fields=["hog_flow", "goal_hash"], update_fields=["last_live_at"]
+            # A goal stored before signing gains its signatures when the workflow is saved again.
+            rows,
+            update_conflicts=True,
+            unique_fields=["hog_flow", "goal_hash"],
+            update_fields=["last_live_at", "goal"],
         )
     else:
         HogFlowConversionGoal.objects.unscoped().bulk_create(rows, ignore_conflicts=True)

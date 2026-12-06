@@ -8,11 +8,13 @@ from unittest.mock import ANY, MagicMock, patch
 
 from django.conf import UserSettingsHolder, settings
 from django.db import DatabaseError, connection
-from django.test.utils import CaptureQueriesContext
+from django.test.utils import CaptureQueriesContext, override_settings
 
 import jwt
 from parameterized import parameterized
 from rest_framework import status
+
+from posthog.hogql.compiler.bytecode_signing import count_unsigned_programs, verify_bytecode
 
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.integration import Integration
@@ -2000,6 +2002,8 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
             ),
         ]
     )
+    # The expected ciphertext is fixed, so it has to hold no signature, which varies with the team id.
+    @override_settings(HOG_BYTECODE_SIGNING_KEYS=[])
     def test_secret_inputs_not_returned(
         self,
         _name,
@@ -2392,6 +2396,7 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
                     "http://localhost:2080/0e02d917-563f-4050-9725-aad881b69937",
                 ],
                 "bytecode_contract": RUNTIME_CONTRACT,
+                "bytecode_sig": ANY,
                 "order": 0,
             },
             "payload": {
@@ -2425,6 +2430,7 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
                     ],
                 },
                 "bytecode_contract": RUNTIME_CONTRACT,
+                "bytecode_sig": ANY,
             },
             "method": {"value": "POST", "order": 2},
             "headers": {
@@ -2449,9 +2455,16 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
                     ]
                 },
                 "bytecode_contract": RUNTIME_CONTRACT,
+                "bytecode_sig": ANY,
                 "order": 3,
             },
         }
+
+        # Every program the save compiled carries a signature the CDP services accept for this team.
+        fn = HogFunction.objects.get(id=response.json()["id"])
+        assert verify_bytecode(self.team.id, fn.bytecode, fn.bytecode_sig)
+        assert count_unsigned_programs(self.team.id, [fn.inputs, fn.filters]) == 0
+        assert not verify_bytecode(self.team.id + 1, fn.bytecode, fn.bytecode_sig)
 
     @parameterized.expand([("actions", str), ("events", str), ("actions", float)])
     @patch(
@@ -3367,6 +3380,7 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
                             3,
                         ],
                         "bytecode_contract": RUNTIME_CONTRACT,
+                        "bytecode_sig": ANY,
                         "order": 0,
                     }
                 },
@@ -3503,6 +3517,29 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
             "Function 3",  # execution_order=2
             "Function 4",  # execution_order=null
         ]
+
+    def test_test_invocation_sends_only_bytecode_signed_for_the_team(self):
+        client_bytecode = ["_H", HOGQL_BYTECODE_VERSION, 32, "sent by the client"]
+        with patch("posthog.plugins.plugin_server_api.internal_requests.post") as post:
+            post.return_value = MagicMock(status_code=200, json=lambda: {"status": "success"})
+
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_functions/new/invocations/",
+                data={
+                    "configuration": {
+                        **EXAMPLE_FULL,
+                        "bytecode": client_bytecode,
+                        "bytecode_sig": "v1.forged",
+                        "filters": {"bytecode": client_bytecode, "bytecode_sig": "v1.forged"},
+                    },
+                },
+            )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        sent = post.call_args.kwargs["json"]["configuration"]
+        assert sent["bytecode"] != client_bytecode
+        assert verify_bytecode(self.team.id, sent["bytecode"], sent.get("bytecode_sig"))
+        assert count_unsigned_programs(self.team.id, [sent["inputs"], sent["filters"]]) == 0
 
     def test_can_call_a_test_invocation(self):
         with patch(
