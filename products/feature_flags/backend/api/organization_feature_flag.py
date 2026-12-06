@@ -61,7 +61,7 @@ from products.feature_flags.backend.api.feature_flag import (
 from products.feature_flags.backend.dependency_formats import parse_flag_reference
 from products.feature_flags.backend.encrypted_flag_payloads import (
     get_decrypted_flag_payloads,
-    get_decrypted_flag_payloads_protected,
+    get_flag_payloads_for_response,
 )
 from products.feature_flags.backend.facade.api import create_flag, serialize_flags, update_flag
 from products.feature_flags.backend.facade.config import ConfigFormatError, require_v1_config
@@ -317,7 +317,9 @@ class OrganizationFeatureFlagView(
         ciphertext is never returned over the org-wide endpoints.
         """
         if flag.has_encrypted_payloads:
-            flag.filters["payloads"] = get_decrypted_flag_payloads_protected(request, flag.filters.get("payloads", {}))
+            flag.filters["payloads"] = get_flag_payloads_for_response(
+                request, flag.filters.get("payloads", {}), flag.id
+            )
 
     @extend_schema(
         operation_id="org_feature_flags_retrieve",

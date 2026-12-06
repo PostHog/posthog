@@ -159,6 +159,7 @@ from products.feature_flags.backend.encrypted_flag_payloads import (
     apply_approved_encrypted_payloads,
     encrypt_flag_payloads,
     get_decrypted_flag_payloads_protected,
+    get_flag_payloads_for_response,
     restore_redacted_flag_payloads,
 )
 from products.feature_flags.backend.exposure_change import (
@@ -4030,8 +4031,8 @@ class FeatureFlagSerializer(
         # If flag is using encrypted payloads, replace them with redacted string or unencrypted value
         # if the request was made with a personal API key
         if instance.has_encrypted_payloads:
-            instance.filters["payloads"] = get_decrypted_flag_payloads_protected(
-                request, instance.filters.get("payloads", {})
+            instance.filters["payloads"] = get_flag_payloads_for_response(
+                request, instance.filters.get("payloads", {}), instance.id
             )
 
         if isinstance(self.initial_data, dict) and "filters" in self.initial_data:
@@ -4243,8 +4244,8 @@ class FeatureFlagSerializer(
                 # `""` as invalid JSON upstream, but direct serializer callers
                 # could still land here). Only re-inject when `filters` is
                 # being sent, so a filters-less PATCH stays a partial update.
+                stored_payloads = (instance.filters or {}).get("payloads") or {}
                 if filters is not None:
-                    stored_payloads = (instance.filters or {}).get("payloads") or {}
                     if not stored_payloads.get("true"):
                         raise exceptions.ValidationError(
                             "An encrypted payload is required when has_encrypted_payloads is true."
@@ -4252,6 +4253,14 @@ class FeatureFlagSerializer(
                     payloads = restore_redacted_flag_payloads(filters.get("payloads") or {}, stored_payloads)
                     payloads["true"] = stored_payloads["true"]
                     filters["payloads"] = payloads
+                elif not instance.has_encrypted_payloads and stored_payloads:
+                    validated_data["filters"] = copy.deepcopy(instance.filters)
+
+                if not instance.has_encrypted_payloads:
+                    # This write turns encryption on, so what the flag stores is still plaintext.
+                    # Keeping it would mark plaintext as ciphertext, and every later read of the
+                    # flag would fail to decrypt it.
+                    encrypt_flag_payloads(validated_data)
             else:
                 encrypt_flag_payloads(validated_data)
 
@@ -5231,7 +5240,7 @@ def apply_encrypted_payload_response_form(request: Any, feature_flag_data: dict)
         # one. Indexing here raised after the write had committed, leaving the caller a 500 for
         # a change that had already landed and 500ing again on every retry.
         return
-    filters["payloads"] = get_decrypted_flag_payloads_protected(request, filters["payloads"])
+    filters["payloads"] = get_flag_payloads_for_response(request, filters["payloads"], feature_flag_data.get("id"))
 
 
 class FlagLifecycleWriteRequest(ServiceRequest):

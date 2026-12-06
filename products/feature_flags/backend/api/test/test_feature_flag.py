@@ -3466,6 +3466,68 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
 
+    def _use_personal_api_key(self) -> None:
+        auth_token = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="flag reads", user=self.user, scopes=["*"], secure_value=hash_key_value(auth_token)
+        )
+        self.client.logout()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {auth_token}")
+
+    @parameterized.expand(
+        [
+            ("filters_omitted", None),
+            ("true_key_missing", {"groups": [{"properties": [], "rollout_percentage": 100}], "payloads": {}}),
+            (
+                "redacted_placeholder_echoed",
+                {
+                    "groups": [{"properties": [], "rollout_percentage": 100}],
+                    "payloads": {"true": REDACTED_PAYLOAD_VALUE},
+                },
+            ),
+        ]
+    )
+    def test_enabling_encryption_without_new_payload_encrypts_stored_payload(
+        self, _name: str, filters: dict | None
+    ) -> None:
+        plaintext = '{"secret": "value"}'
+        flag = FeatureFlag.objects.create(
+            team=self.team,
+            created_by=self.user,
+            key="my-remote-config",
+            active=True,
+            filters={"groups": [{"properties": [], "rollout_percentage": 100}], "payloads": {"true": plaintext}},
+            is_remote_configuration=True,
+        )
+        self._use_personal_api_key()
+
+        body: dict = {"has_encrypted_payloads": True}
+        if filters is not None:
+            body["filters"] = filters
+        response = self.client.patch(f"/api/projects/{self.team.id}/feature_flags/{flag.id}/", body, format="json")
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json()["filters"]["payloads"]["true"] == plaintext
+
+        flag.refresh_from_db()
+        assert flag.has_encrypted_payloads is True
+        assert flag.filters["payloads"]["true"] != plaintext
+        assert get_decrypted_flag_payload(flag.filters["payloads"]["true"], should_decrypt=True) == plaintext
+
+    def test_undecryptable_payload_is_redacted_instead_of_failing_reads(self) -> None:
+        broken = self._create_encrypted_flag(stored_payload='{"stored": "as plaintext"}')
+        FeatureFlag.objects.create(team=self.team, created_by=self.user, key="healthy-flag", active=True)
+        self._use_personal_api_key()
+
+        list_response = self.client.get(f"/api/projects/{self.team.id}/feature_flags/")
+        assert list_response.status_code == status.HTTP_200_OK, list_response.json()
+        flags_by_key = {flag["key"]: flag for flag in list_response.json()["results"]}
+        assert set(flags_by_key) == {"my-encrypted-flag", "healthy-flag"}
+        assert flags_by_key["my-encrypted-flag"]["filters"]["payloads"] == {"true": REDACTED_PAYLOAD_VALUE}
+
+        retrieve_response = self.client.get(f"/api/projects/{self.team.id}/feature_flags/{broken.id}/")
+        assert retrieve_response.status_code == status.HTTP_200_OK, retrieve_response.json()
+        assert retrieve_response.json()["filters"]["payloads"] == {"true": REDACTED_PAYLOAD_VALUE}
+
     def test_get_conflicting_changes(self):
         feature_flag = FeatureFlag.objects.create(
             team=self.team,

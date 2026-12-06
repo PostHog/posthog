@@ -78,6 +78,8 @@ Service callers retain their request shims, actor attribution, and system-write 
 Facade updates reload stored encrypted payloads before returning a model for reuse.
 Both HTTP write adapters apply the existing authentication-dependent payload renderer: personal API keys receive plaintext and other authentication receives a redacted placeholder.
 Empty-filter updates preserve the stored ciphertext without encrypting it again.
+An update that turns on `has_encrypted_payloads` without a new payload encrypts the stored plaintext payloads, so the flag never holds plaintext marked as ciphertext.
+A stored payload that no key can decrypt renders as the redacted placeholder, so one flag cannot fail a list, retrieve or write response.
 
 A rollback restores ordinary HTTP routing to the previous serializer path.
 Keep any format rejection or reader capability required by configuration data that exists at rollback time.
