@@ -94,6 +94,7 @@ from products.signals.dags.inbox_ranking.training.dag import (
     load_snapshots,
     model_object_key,
     served_object_key,
+    served_pointer,
     snapshot_dates,
 )
 from products.signals.dags.inbox_ranking.training.examples import (
@@ -1573,29 +1574,78 @@ def test_auto_promotion_candidate(decisions, today, interval_days, pause, expect
 
 
 @pytest.mark.parametrize(
-    "pointer,pause,reason_fragment",
+    "pointer,today,pause,reason_fragment",
     [
-        ({"recipe_since": "2026-08-08T05:00:00+00:00"}, {}, None),
-        ({"recipe_since": "2026-08-09T05:00:00+00:00"}, {}, "cooldown 7d"),
-        # A pointer written before `recipe_since` waits from its own promotion on 2026-08-10.
-        ({}, {}, "cooldown 7d"),
-        ({"recipe_since": "2026-08-01T05:00:00+00:00"}, {"interval_days": 0}, "off"),
-        ({"recipe_since": "2026-08-01T05:00:00+00:00"}, {"held": True}, "held"),
+        ({"recipe_since": "2026-12-14T05:00:00+00:00"}, datetime.date(2026, 12, 21), {}, None),
+        ({"recipe_since": "2026-12-15T05:00:00+00:00"}, datetime.date(2026, 12, 21), {}, "cooldown 7d"),
+        ({"promoted_at": "2026-12-20T05:00:00+00:00"}, datetime.date(2026, 12, 21), {}, None),
         (
-            {"recipe_since": "2026-08-01T05:00:00+00:00"},
+            {"recipe_since": "2026-12-06T05:02:00+00:00", "promoted_at": "2026-12-12T05:00:00+00:00"},
+            datetime.date(2026, 12, 12),
+            {},
+            None,
+        ),
+        ({"recipe_since": None, "promoted_at": "2026-12-20T05:00:00+00:00"}, datetime.date(2026, 12, 21), {}, None),
+        ({"recipe_since": "2026-12-14T05:00:00+00:00"}, datetime.date(2026, 12, 21), {"interval_days": 0}, "off"),
+        ({"recipe_since": "2026-12-14T05:00:00+00:00"}, datetime.date(2026, 12, 21), {"held": True}, "held"),
+        (
+            {"recipe_since": "2026-12-14T05:00:00+00:00"},
+            datetime.date(2026, 12, 21),
             {"served_override": model_key(EMBEDDINGS_MODEL_NAME, "2026-08-01")},
             "served override",
         ),
     ],
-    ids=["cooldown_elapsed", "cooldown", "cooldown_from_promoted_at", "interval_zero", "held", "served_override"],
+    ids=[
+        "cooldown_elapsed",
+        "cooldown",
+        "no_recipe_since",
+        "recipe_since_copied_from_promoted_at",
+        "recipe_since_unknown",
+        "interval_zero",
+        "held",
+        "served_override",
+    ],
 )
-def test_recipe_switch_refusal(pointer, pause, reason_fragment):
+def test_recipe_switch_refusal(pointer, today, pause, reason_fragment):
     refusal = recipe_switch_refusal(
         {**_AUTO_POINTER, **pointer},
-        today=datetime.date(2026, 8, 15),
+        today=today,
         **{"interval_days": 1, "held": False, "served_override": None, **pause},
     )
     assert (refusal is None) if reason_fragment is None else (reason_fragment in (refusal or ""))
+
+
+@pytest.mark.parametrize(
+    "previous,expected_recipe_since",
+    [
+        (None, "2026-12-14T05:00:00+00:00"),
+        ({"model_name": "report_embeddings_v2", "recipe_since": None}, "2026-12-14T05:00:00+00:00"),
+        (
+            {"model_name": EMBEDDINGS_MODEL_NAME, "recipe_since": "2026-12-08T05:00:00+00:00"},
+            "2026-12-08T05:00:00+00:00",
+        ),
+        ({"model_name": EMBEDDINGS_MODEL_NAME, "promoted_at": "2026-12-13T05:00:00+00:00"}, None),
+        (
+            {
+                "model_name": EMBEDDINGS_MODEL_NAME,
+                "recipe_since": "2026-12-06T05:02:00+00:00",
+                "promoted_at": "2026-12-13T05:00:00+00:00",
+            },
+            None,
+        ),
+    ],
+    ids=["first_promotion", "recipe_switch", "same_recipe", "same_recipe_no_recipe_since", "same_recipe_copied"],
+)
+def test_served_pointer_records_when_the_recipe_started_to_serve(previous, expected_recipe_since):
+    pointer = served_pointer(
+        {"model_name": EMBEDDINGS_MODEL_NAME, "model_version": "2026-12-13"},
+        reason="test",
+        previous=previous,
+        run_id="run-1",
+        promoted_at=datetime.datetime(2026, 12, 14, 5, tzinfo=datetime.UTC),
+        auto=True,
+    )
+    assert pointer["recipe_since"] == expected_recipe_since
 
 
 def _gate_challenger(model_name: str, verdict: GateVerdict, *, delta: float = 0.02) -> ChallengerGate:
