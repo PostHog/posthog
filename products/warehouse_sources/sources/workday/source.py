@@ -20,7 +20,7 @@ from products.warehouse_sources.sources.sdk import (
     detect,
 )
 from products.warehouse_sources.sources.workday._config import WorkdaySourceConfig
-from products.warehouse_sources.sources.workday.settings import ENDPOINTS, INCREMENTAL_FIELDS
+from products.warehouse_sources.sources.workday.settings import ENDPOINTS, INCREMENTAL_FIELDS, SHOULD_SYNC_DEFAULT
 from products.warehouse_sources.sources.workday.workday import (
     HOST_NOT_ALLOWED_ERROR,
     TOKEN_ERROR,
@@ -139,7 +139,7 @@ Your hostname and tenant are the first two parts of your Workday URL — for `ht
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names)
+        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names, should_sync_default=SHOULD_SYNC_DEFAULT)
 
     def validate_credentials(
         self,

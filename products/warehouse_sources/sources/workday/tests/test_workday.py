@@ -341,6 +341,7 @@ class TestPerWorkerTables:
         # The same child id under another worker stays a distinct row through the worker in the key.
         assert keys[-1] == ("w100", "a0")
         assert all("_workers_id" not in row for row in result.rows)
+        assert result.response is not None and result.response.primary_keys == ["worker_id", "id"]
         child_requests = [r for r in _data_requests(result.requests) if r.path.endswith(f"/w0/{sub_path}")]
         assert [(r.param("limit"), r.param("offset")) for r in child_requests] == [("100", "0"), ("100", "100")]
 
@@ -385,7 +386,7 @@ STAFFING_PATH = f"/staffing/v7/{TENANT}"
 
 class TestStaffingFanOutTables:
     @pytest.mark.parametrize(
-        "endpoint, parent_path, child_base, child_suffix, parent_key, child_rows",
+        "endpoint, parent_path, child_base, child_suffix, parent_key, child_rows, primary_keys",
         [
             (
                 "supervisory_organization_members",
@@ -394,6 +395,7 @@ class TestStaffingFanOutTables:
                 "members",
                 "supervisory_organization_id",
                 [{"id": "job0", "worker": {"id": "w0"}}, {"id": "job1", "worker": {"id": "w1"}}],
+                ["supervisory_organization_id", "id"],
             ),
             # The worker listing is on the Common service and service dates are on Staffing. The rows
             # have no id of their own, so the worker ID is the only key.
@@ -404,6 +406,7 @@ class TestStaffingFanOutTables:
                 "serviceDates",
                 "worker_id",
                 [{"hireDate": "2021-03-01", "continuousServiceDate": "2019-06-15"}],
+                ["worker_id"],
             ),
         ],
     )
@@ -415,6 +418,7 @@ class TestStaffingFanOutTables:
         child_suffix: str,
         parent_key: str,
         child_rows: list[dict[str, Any]],
+        primary_keys: list[str],
     ) -> None:
         result = _driver().run(
             endpoint,
@@ -430,6 +434,7 @@ class TestStaffingFanOutTables:
 
         assert result.raised is None
         assert result.rows == [{**row, parent_key: "p0"} for row in child_rows]
+        assert result.response is not None and result.response.primary_keys == primary_keys
         child_requests = [r for r in _data_requests(result.requests) if r.path.endswith(f"/{child_suffix}")]
         assert [r.path for r in child_requests] == [
             f"/ccx/api{child_base}/p0/{child_suffix}",

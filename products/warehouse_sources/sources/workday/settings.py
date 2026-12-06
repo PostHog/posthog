@@ -108,6 +108,14 @@ WORKDAY_ENDPOINTS: dict[str, WorkdayEndpointConfig] = {
 
 ENDPOINTS = tuple(WORKDAY_ENDPOINTS.keys())
 
+# These tables need an API client scope beyond the staffing scope the setup caption asks for, and
+# the source has no per-table permission probe, so they start off until a user selects them.
+SHOULD_SYNC_DEFAULT: dict[str, bool] = {
+    "worker_organizations": False,
+    "worker_time_off_entries": False,
+    "supervisory_organization_members": False,
+}
+
 # Workday's server-side `Updated_From` / `Updated_Through` range filters live on the SOAP web
 # services, not on the REST collections exposed here, so every endpoint is full-refresh only.
 # Advertising an incremental cursor we can't push down would re-read the whole collection each
