@@ -33,6 +33,8 @@ UNCONFIRMED_PUSH = (
 class PushBatchRecipientSerializer(serializers.Serializer):
     distinct_id = serializers.CharField(
         max_length=400,
+        # A distinct ID is matched exactly, so " ada" and "ada" are two people.
+        trim_whitespace=False,
         help_text="Distinct ID of the person to notify. The notification goes to every device this person "
         "registered for the template's push channels. A person with no registered device gets nothing, and the "
         "send shows as skipped in the template's sends.",
