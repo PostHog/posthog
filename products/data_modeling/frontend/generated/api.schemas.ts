@@ -7,6 +7,61 @@
  * PostHog API - generated
  * OpenAPI spec version: 1.0.0
  */
+/**
+ * * `eligible` - Eligible
+ * * `not_eligible` - Not eligible
+ * * `not_fully_checked` - Not fully checked
+ */
+export type ModeEligibilityStatusEnumApi =
+    (typeof ModeEligibilityStatusEnumApi)[keyof typeof ModeEligibilityStatusEnumApi]
+
+export const ModeEligibilityStatusEnumApi = {
+    Eligible: 'eligible',
+    NotEligible: 'not_eligible',
+    NotFullyChecked: 'not_fully_checked',
+} as const
+
+export interface ModeEligibilityApi {
+    /** `eligible`: every rule passed. `not_eligible`: at least one blocker. `not_fully_checked`: no blocker, but some rules could not run (see `unchecked`), so this is neither a yes nor a no for those rules.
+     *
+     * * `eligible` - Eligible
+     * * `not_eligible` - Not eligible
+     * * `not_fully_checked` - Not fully checked */
+    status: ModeEligibilityStatusEnumApi
+    /** Why the view cannot use this mode, as the product would say it. */
+    blockers: string[]
+    /** Problems that do not block this mode but may give wrong results. */
+    warnings: string[]
+    /** Rules that could not run for lack of data, such as stored column types before the first run. */
+    unchecked: string[]
+    /** What to do next, or empty when the blockers say it. */
+    next_step: string
+}
+
+export interface ViewMaterializationEligibilityApi {
+    /** ID of the saved query (view). */
+    saved_query_id: string
+    /** Name of the view. */
+    name: string
+    /** Whether the view is materialized now. */
+    is_materialized: boolean
+    /** Whether the view has an incremental key and unique key set. */
+    has_incremental_config: boolean
+    /** Eligibility for materialization with a full refresh. */
+    standard: ModeEligibilityApi
+    /** Eligibility for incremental refresh. */
+    incremental: ModeEligibilityApi
+}
+
+export interface MaterializationEligibilityResponseApi {
+    /** How many views match, across all pages. */
+    count: number
+    /** The views of this page. */
+    results: ViewMaterializationEligibilityApi[]
+    /** Requested IDs that match no live view of the project: deleted, in another project, or unknown. */
+    missing_saved_query_ids: string[]
+}
+
 export interface EdgeSummaryApi {
     readonly id: string
     /** ID of the upstream node. */
@@ -634,6 +689,30 @@ export interface ModelUsageApi {
      * @nullable
      */
     usage_updated_at: string | null
+}
+
+export type DataModelingSupportMaterializationEligibilityListParams = {
+    /**
+     * How many views to check in this page.
+     * @minimum 1
+     * @maximum 100
+     */
+    limit?: number
+    /**
+     * How many views to skip, for paging.
+     * @minimum 0
+     */
+    offset?: number
+    /**
+     * Saved query (view) IDs to check, at most 200. Leave out to check every view of the project, ordered by name.
+     * @maxItems 200
+     */
+    saved_query_ids?: string[]
+    /**
+     * ID of the project whose views to check.
+     * @minimum 1
+     */
+    team_id: number
 }
 
 export type DataModelingEdgesListParams = {

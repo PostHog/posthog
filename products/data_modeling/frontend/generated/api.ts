@@ -13,9 +13,11 @@ import type {
     DataModelingNodesLineageRetrieveParams,
     DataModelingNodesListParams,
     DataModelingNodesRetrieveParams,
+    DataModelingSupportMaterializationEligibilityListParams,
     DataModelingUsageListParams,
     EdgeApi,
     LineageResponseApi,
+    MaterializationEligibilityResponseApi,
     ModelUsageApi,
     NodeApi,
     NodeAttentionCountApi,
@@ -46,6 +48,41 @@ type NonReadonly<T> = [T] extends [UnionToIntersection<T>]
           [P in keyof Writable<T>]: T[P] extends object ? NonReadonly<NonNullable<T[P]>> : T[P]
       }
     : DistributeReadOnlyOverUnions<T>
+
+export const getDataModelingSupportMaterializationEligibilityListUrl = (
+    params: DataModelingSupportMaterializationEligibilityListParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/data_modeling_support/materialization_eligibility/?${stringifiedParams}`
+        : `/api/data_modeling_support/materialization_eligibility/`
+}
+
+/**
+ * For each saved view of a project, whether it can be materialized with a full refresh and with incremental refresh, with blockers, warnings, rules that could not run, and a next step. Reads only. PostHog staff only.
+ * @summary Check which views of a project can be materialized (PostHog staff only)
+ */
+export const dataModelingSupportMaterializationEligibilityList = async (
+    params: DataModelingSupportMaterializationEligibilityListParams,
+    options?: RequestInit
+): Promise<MaterializationEligibilityResponseApi> => {
+    return apiMutator<MaterializationEligibilityResponseApi>(
+        getDataModelingSupportMaterializationEligibilityListUrl(params),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
+}
 
 export const getDataModelingEdgesListUrl = (projectId: string, params?: DataModelingEdgesListParams) => {
     const normalizedParams = new URLSearchParams()
