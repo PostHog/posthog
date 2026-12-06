@@ -4,14 +4,10 @@ import { type ReactNode, useCallback, useId, useRef, useState } from 'react'
 import { IconLock, IconQuestion, IconX } from '@posthog/icons'
 import { LemonButton, Popover } from '@posthog/lemon-ui'
 
-import { FEATURE_FLAGS } from 'lib/constants'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
-
 import { inboxSetupLogic } from '../../logics/inboxSetupLogic'
 import { InboxGithubAccessReasons } from './InboxGithubAccessReasons'
 
 export function InboxGithubAccessExplanation({ children }: { children?: ReactNode }): JSX.Element {
-    const { featureFlags } = useValues(featureFlagLogic)
     const { hasGithubIntegration, isGithubOptionalSetup, isQuickSetup, quickSetupSkipsGithub } =
         useValues(inboxSetupLogic)
     const [visible, setVisible] = useState(false)
@@ -21,11 +17,7 @@ export function InboxGithubAccessExplanation({ children }: { children?: ReactNod
         element?.focus({ preventScroll: true })
     }, [])
 
-    if (
-        hasGithubIntegration ||
-        (isQuickSetup ? quickSetupSkipsGithub : isGithubOptionalSetup) ||
-        featureFlags[FEATURE_FLAGS.SELF_DRIVING_GITHUB_ACCESS_EXPLANATION] !== 'test'
-    ) {
+    if (hasGithubIntegration || (isQuickSetup ? quickSetupSkipsGithub : isGithubOptionalSetup)) {
         return <>{children}</>
     }
 
