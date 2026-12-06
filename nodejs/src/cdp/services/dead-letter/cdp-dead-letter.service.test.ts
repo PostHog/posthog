@@ -210,6 +210,101 @@ describe('CdpDeadLetterService', () => {
         expect(produce).not.toHaveBeenCalled()
     })
 
+    type IntakeBatch = { size: number; unparseable: number }
+
+    const repeat = (times: number, batch: IntakeBatch): IntakeBatch[] => Array.from({ length: times }, () => batch)
+
+    const intakeBatches = (batches: IntakeBatch[]): Message[][] => {
+        let offset = 0
+        return batches.map(({ size }) =>
+            Array.from({ length: size }, () => {
+                offset += 1
+                return message(`run-${offset}`, offset)
+            })
+        )
+    }
+
+    const produceIntakeBatch = (service: CdpDeadLetterService, messages: Message[], unparseable: number) => {
+        messages.slice(0, unparseable).forEach((source) => recordFailure(service, 'parse', source))
+        return service.produceForBatch(messages)
+    }
+
+    it.each<{ name: string; batches: IntakeBatch[]; error: string }>([
+        {
+            name: 'three batches of one in a row',
+            batches: repeat(3, { size: 1, unparseable: 1 }),
+            error: 'Refusing to dead-letter 1 of 1 messages and 3 of the last 3 (0 process, 0 lookup, 1 parse)',
+        },
+        {
+            name: 'small batches that each stay under the floor',
+            batches: [
+                { size: 10, unparseable: 1 },
+                { size: 10, unparseable: 1 },
+                { size: 5, unparseable: 2 },
+            ],
+            error: 'Refusing to dead-letter 2 of 5 messages and 4 of the last 25 (0 process, 0 lookup, 2 parse)',
+        },
+    ])('fails the batch when intake messages cannot parse across $name', async ({ batches, error }) => {
+        const service = new CdpDeadLetterService(
+            { CDP_DLQ_ENABLED: true, CDP_DLQ_BATCH_FAIL_RATIO: 0.1 },
+            intakeOptions()
+        )
+        const fetched = intakeBatches(batches)
+        const last = fetched.pop()!
+
+        for (const [index, messages] of fetched.entries()) {
+            await produceIntakeBatch(service, messages, batches[index].unparseable)
+        }
+        const parkedBefore = produce.mock.calls.length
+
+        await expect(produceIntakeBatch(service, last, batches[batches.length - 1].unparseable)).rejects.toThrow(error)
+        expect(produce).toHaveBeenCalledTimes(parkedBefore)
+    })
+
+    it.each<{ name: string; batches: IntakeBatch[] }>([
+        {
+            name: 'once the earlier failures age out behind healthy batches of one',
+            batches: [
+                ...repeat(2, { size: 1, unparseable: 1 }),
+                ...repeat(28, { size: 1, unparseable: 0 }),
+                { size: 1, unparseable: 1 },
+            ],
+        },
+        {
+            name: 'after a long batch that passed the ratio on its own',
+            batches: [
+                { size: 40, unparseable: 4 },
+                { size: 1, unparseable: 1 },
+            ],
+        },
+    ])('parks unparseable intake messages $name', async ({ batches }) => {
+        const service = new CdpDeadLetterService(
+            { CDP_DLQ_ENABLED: true, CDP_DLQ_BATCH_FAIL_RATIO: 0.1 },
+            intakeOptions()
+        )
+
+        for (const [index, messages] of intakeBatches(batches).entries()) {
+            await produceIntakeBatch(service, messages, batches[index].unparseable)
+        }
+
+        expect(produce).toHaveBeenCalledTimes(batches.reduce((sum, { unparseable }) => sum + unparseable, 0))
+    })
+
+    it('counts a redelivered batch once after its dead letters failed to produce', async () => {
+        const service = new CdpDeadLetterService(
+            { CDP_DLQ_ENABLED: true, CDP_DLQ_BATCH_FAIL_RATIO: 0.1 },
+            intakeOptions()
+        )
+        const [first, second] = intakeBatches(repeat(2, { size: 1, unparseable: 1 }))
+        produce.mockRejectedValueOnce(new Error('broker unavailable'))
+
+        await expect(produceIntakeBatch(service, first, 1)).rejects.toThrow('broker unavailable')
+        await produceIntakeBatch(service, first, 1)
+        await produceIntakeBatch(service, second, 1)
+
+        expect(produce.mock.calls.map(([, record]) => record.headers.dlq_offset)).toEqual(['1', '1', '2'])
+    })
+
     it('parks an event that threw outside the handled failures', async () => {
         const service = createService()
         service.recordProcessFailure(defaultGlobals, new Error('Cannot read properties of undefined'), 'hog_function')

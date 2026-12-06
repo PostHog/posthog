@@ -67,6 +67,8 @@ const MAX_REASON_BYTES = 1024
 /** A ratio says nothing on a small batch: one bad event in a batch of one is 100% of it. */
 const MIN_UNEXPECTED_TO_BREAK = 3
 
+const BREAKER_WINDOW_MESSAGES = 30
+
 /**
  * The steps that count toward the circuit breaker in `produceForBatch`. `filter` and `inputs` never
  * count, because one broken builtin legitimately breaks a whole batch and those records are the point.
@@ -81,8 +83,16 @@ export interface CdpDeadLetterServiceConfig {
     CDP_DLQ_BATCH_FAIL_RATIO: number
 }
 
+type FailureCount = { unexpected: number; messages: number }
+
 export class DeadLetterCircuitBreakerError extends Error {
-    constructor(processFailures: number, lookupFailures: number, batchSize: number, parseFailures?: number) {
+    constructor(
+        processFailures: number,
+        lookupFailures: number,
+        batchSize: number,
+        parseFailures?: number,
+        recent?: FailureCount
+    ) {
         const counts = [
             `${processFailures} process`,
             `${lookupFailures} lookup`,
@@ -90,6 +100,7 @@ export class DeadLetterCircuitBreakerError extends Error {
         ]
         super(
             `Refusing to dead-letter ${processFailures + lookupFailures + (parseFailures ?? 0)} of ${batchSize} messages ` +
+                (recent ? `and ${recent.unexpected} of the last ${recent.messages} ` : '') +
                 `(${counts.join(', ')}): an unexpected failure this wide ` +
                 'is a bug in this deployment or data that fails a batched lookup, not poison in the stream'
         )
@@ -137,6 +148,7 @@ export class CdpDeadLetterService implements InvocationFailureSink {
     /** Kept grouped by event, which is the shape the records are written in. */
     private failures: { globals: HogFunctionInvocationGlobals; failures: PendingFailure[] }[] = []
     private messageFailures: { message: Message; failure: PendingFailure }[] = []
+    private recentOutcomes: boolean[] = []
 
     constructor(
         private config: CdpDeadLetterServiceConfig,
@@ -227,6 +239,7 @@ export class CdpDeadLetterService implements InvocationFailureSink {
         this.messageFailures = []
 
         if (!failures.length && !messageFailures.length) {
+            this.recentOutcomes = this.recentOutcomesWith(messages.length, 0)
             return
         }
 
@@ -246,17 +259,17 @@ export class CdpDeadLetterService implements InvocationFailureSink {
             ? messagesFailingAt((step) => step === 'parse')
             : new Set<Message>()
         const unexpected = unexpectedEvents.size + unexpectedMessages.size + parseMessages.size
-        if (
-            unexpected >= MIN_UNEXPECTED_TO_BREAK &&
-            messages.length &&
-            unexpected > messages.length * this.config.CDP_DLQ_BATCH_FAIL_RATIO
-        ) {
+        const recentOutcomes = this.recentOutcomesWith(messages.length, unexpected)
+        const recent = { unexpected: recentOutcomes.filter(Boolean).length, messages: recentOutcomes.length }
+        const batchBreaks = this.breaks({ unexpected, messages: messages.length })
+        if (batchBreaks || this.breaks(recent)) {
             counterDeadLetterBatchFailures.labels({ output: this.options.output }).inc()
             throw new DeadLetterCircuitBreakerError(
                 unexpectedEvents.size,
                 unexpectedMessages.size,
                 messages.length,
-                this.options.parseFailuresStallBatch ? parseMessages.size : undefined
+                this.options.parseFailuresStallBatch ? parseMessages.size : undefined,
+                batchBreaks ? undefined : recent
             )
         }
 
@@ -298,6 +311,24 @@ export class CdpDeadLetterService implements InvocationFailureSink {
             logger.error('🔴', '[CdpDeadLetterService] Failed to produce dead-letter records', { error })
             throw error
         }
+        this.recentOutcomes = recentOutcomes
+    }
+
+    private breaks({ unexpected, messages }: FailureCount): boolean {
+        return (
+            unexpected >= MIN_UNEXPECTED_TO_BREAK &&
+            messages > 0 &&
+            unexpected > messages * this.config.CDP_DLQ_BATCH_FAIL_RATIO
+        )
+    }
+
+    private recentOutcomesWith(batchSize: number, unexpected: number): boolean[] {
+        const failing = Math.min(unexpected, batchSize)
+        return [
+            ...this.recentOutcomes,
+            ...Array<boolean>(Math.min(failing, BREAKER_WINDOW_MESSAGES)).fill(true),
+            ...Array<boolean>(Math.min(batchSize - failing, BREAKER_WINDOW_MESSAGES)).fill(false),
+        ].slice(-BREAKER_WINDOW_MESSAGES)
     }
 
     private async produceRecord(message: Message, teamId: number | null, group: PendingFailure[]): Promise<void> {
