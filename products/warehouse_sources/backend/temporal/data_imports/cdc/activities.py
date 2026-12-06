@@ -128,7 +128,10 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.mas
     protected_masked_columns,
     value_masker,
 )
-from products.warehouse_sources.backend.temporal.data_imports.schema_flags import is_source_flag_enabled
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import (
+    is_source_flag_enabled,
+    is_source_type_paused,
+)
 from products.warehouse_sources.backend.temporal.data_imports.util import NonRetryableException
 from products.warehouse_sources.backend.temporal.data_imports.workflow_activities.create_job_model import (
     _build_schema_snapshot,
@@ -567,6 +570,10 @@ class CDCExtractActivity:
             # here, so it still retries; this only keeps a self-resolving blip out of error tracking.
             self.log.warning("cdc_setup_transient_app_db_error", exc_info=True)
             raise NonReportableError(str(exc)) from exc
+
+        if self.source is not None and is_source_type_paused(self.source.team_id, self.source.source_type):
+            self.log.info("cdc_extract_skipped_source_type_paused")
+            return
 
         completed = False
         try:
@@ -1829,6 +1836,9 @@ def cleanup_orphan_slots_activity() -> None:
         # Decoded before any source is checked, so a sweep its timeout cuts short shows how far it got.
         to_check: list[tuple[ExternalDataSource, CDCSourceAdapter[CDCConfig], CDCConfig]] = []
         for source in sources:
+            if is_source_type_paused(source.team_id, source.source_type):
+                continue
+
             try:
                 adapter = get_cdc_adapter(source)
             except ValueError:

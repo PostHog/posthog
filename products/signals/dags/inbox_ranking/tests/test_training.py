@@ -116,13 +116,24 @@ from products.signals.dags.inbox_ranking.training.families import (
     ModelFamily,
     serving_families,
 )
+from products.signals.dags.inbox_ranking.training.gate_record import GateVerdict
 from products.signals.dags.inbox_ranking.training.heads import ACTION_LABEL_COLUMNS, HEADS_BY_NAME, Head
+from products.signals.dags.inbox_ranking.training.online_gate import (
+    AgeRead,
+    BarResult,
+    ChallengerDecision,
+    ChallengerGate,
+    gate_record,
+)
 from products.signals.dags.inbox_ranking.training.promotion import (
     AUC_TOLERANCE,
     ECE_TOLERANCE,
     PromotionDecision,
     auto_promotion_candidate,
     decide_promotion,
+    gate_passes,
+    recipe_switch_order,
+    recipe_switch_refusal,
 )
 from products.signals.dags.inbox_ranking.training.served import (
     event_model_role,
@@ -1559,6 +1570,130 @@ def test_auto_promotion_candidate(decisions, today, interval_days, pause, expect
     )
     assert choice.model_version == expected_version
     assert reason_fragment in choice.reason
+
+
+@pytest.mark.parametrize(
+    "pointer,pause,reason_fragment",
+    [
+        ({"recipe_since": "2026-08-08T05:00:00+00:00"}, {}, None),
+        ({"recipe_since": "2026-08-09T05:00:00+00:00"}, {}, "cooldown 7d"),
+        # A pointer written before `recipe_since` waits from its own promotion on 2026-08-10.
+        ({}, {}, "cooldown 7d"),
+        ({"recipe_since": "2026-08-01T05:00:00+00:00"}, {"interval_days": 0}, "off"),
+        ({"recipe_since": "2026-08-01T05:00:00+00:00"}, {"held": True}, "held"),
+        (
+            {"recipe_since": "2026-08-01T05:00:00+00:00"},
+            {"served_override": model_key(EMBEDDINGS_MODEL_NAME, "2026-08-01")},
+            "served override",
+        ),
+    ],
+    ids=["cooldown_elapsed", "cooldown", "cooldown_from_promoted_at", "interval_zero", "held", "served_override"],
+)
+def test_recipe_switch_refusal(pointer, pause, reason_fragment):
+    refusal = recipe_switch_refusal(
+        {**_AUTO_POINTER, **pointer},
+        today=datetime.date(2026, 8, 15),
+        **{"interval_days": 1, "held": False, "served_override": None, **pause},
+    )
+    assert (refusal is None) if reason_fragment is None else (reason_fragment in (refusal or ""))
+
+
+def _gate_challenger(model_name: str, verdict: GateVerdict, *, delta: float = 0.02) -> ChallengerGate:
+    read = AgeRead(
+        head="open",
+        age_days=3,
+        birth_days=7,
+        rows=1000,
+        positives=600,
+        graded_teams=400,
+        challenger_auc=0.70 + delta,
+        served_auc=0.70,
+        delta=delta,
+        interval_low=0.005,
+        interval_high=delta + 0.015,
+        bar_interval_low=0.007,
+        bar_interval_high=delta + 0.013,
+        challenger_ece=0.01,
+        served_ece=0.01,
+    )
+    passed = verdict == GateVerdict.PASS
+    return ChallengerGate(
+        decision=ChallengerDecision(
+            model_name=model_name,
+            verdict=verdict,
+            bar=BarResult(
+                enough_evidence=True,
+                met=True,
+                reasons=(),
+                winning_heads=("open",),
+                decided_ages={"open": 3},
+            ),
+            consecutive_days_met=3 if passed else 2,
+            reasons=() if passed else ("stability: met the bar on 2 of 3 consecutive days",),
+        ),
+        first_scoring_day=None,
+        reads=(read,),
+    )
+
+
+@pytest.mark.parametrize(
+    "record_served,rates,expected_order,refused",
+    [
+        (
+            EMBEDDINGS_MODEL_NAME,
+            {"small_win": 0.01, "large_win": 0.0},
+            ["large_win", "small_win"],
+            {"unstable": "gate verdict fail", "unscored": "not in the dt=2026-08-14 gate record"},
+        ),
+        (
+            EMBEDDINGS_MODEL_NAME,
+            {"small_win": 0.01, "large_win": 0.05},
+            ["small_win"],
+            {"unstable": "gate verdict fail", "unscored": "not in", "large_win": "skip rate 5.0%"},
+        ),
+        (
+            EMBEDDINGS_MODEL_NAME,
+            {"small_win": None, "large_win": 0.0},
+            ["large_win"],
+            {"unstable": "gate verdict fail", "unscored": "not in", "small_win": "no served scores"},
+        ),
+        # After a manual switch the newest record still grades against the recipe it replaced.
+        (
+            "nn_previous",
+            {},
+            [],
+            dict.fromkeys(["small_win", "large_win", "unstable", "unscored"], "grades against nn_previous"),
+        ),
+        (None, {}, [], dict.fromkeys(["small_win", "large_win", "unstable", "unscored"], "no online gate record")),
+    ],
+    ids=["largest_delta_first", "skip_rate", "no_scores", "other_served_recipe", "no_record"],
+)
+def test_a_recipe_switch_takes_listed_stable_passes_within_the_skip_rate(record_served, rates, expected_order, refused):
+    record = (
+        gate_record(
+            partition_key="2026-08-14",
+            window_start=datetime.date(2026, 7, 16),
+            served_model_name=record_served,
+            gates=[
+                _gate_challenger("small_win", GateVerdict.PASS, delta=0.016),
+                _gate_challenger("large_win", GateVerdict.PASS, delta=0.03),
+                _gate_challenger("unstable", GateVerdict.FAIL),
+                _gate_challenger("unlisted_win", GateVerdict.PASS, delta=0.05),
+            ],
+        )
+        if record_served
+        else None
+    )
+    listed = ["small_win", "large_win", "unstable", "unscored", EMBEDDINGS_MODEL_NAME]
+
+    passes, refused_by_gate = gate_passes(listed, record, served_model_name=EMBEDDINGS_MODEL_NAME)
+    ordered, refused_by_rate = recipe_switch_order(passes, rates)
+
+    assert [gate_pass.model_name for gate_pass in ordered] == expected_order
+    reasons = {**refused_by_gate, **refused_by_rate}
+    assert reasons.keys() == refused.keys()
+    for name, fragment in refused.items():
+        assert fragment in reasons[name]
 
 
 def test_decide_promotion_grades_the_champion_on_the_candidate_holdout():
