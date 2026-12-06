@@ -47,7 +47,7 @@ ECE_TOLERANCE = 0.02
 
 # A recipe switch waits this many calendar days after the served recipe started to serve, so that
 # the served recipe cannot alternate between two recipes whose online reads sit near the bar.
-RECIPE_SWITCH_COOLDOWN_DAYS = 14
+RECIPE_SWITCH_COOLDOWN_DAYS = 7
 # The largest share of the newborn reports the served recipe scored that a recipe may leave unscored,
 # over the last `SKIP_RATE_WINDOW_DAYS` days, and still be switched to. A report the served recipe
 # skips gets no score in the inbox.

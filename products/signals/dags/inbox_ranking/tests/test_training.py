@@ -1575,10 +1575,10 @@ def test_auto_promotion_candidate(decisions, today, interval_days, pause, expect
 @pytest.mark.parametrize(
     "pointer,pause,reason_fragment",
     [
-        ({"recipe_since": "2026-08-01T05:00:00+00:00"}, {}, None),
-        ({"recipe_since": "2026-08-02T05:00:00+00:00"}, {}, "cooldown 14d"),
+        ({"recipe_since": "2026-08-08T05:00:00+00:00"}, {}, None),
+        ({"recipe_since": "2026-08-09T05:00:00+00:00"}, {}, "cooldown 7d"),
         # A pointer written before `recipe_since` waits from its own promotion on 2026-08-10.
-        ({}, {}, "cooldown 14d"),
+        ({}, {}, "cooldown 7d"),
         ({"recipe_since": "2026-08-01T05:00:00+00:00"}, {"interval_days": 0}, "off"),
         ({"recipe_since": "2026-08-01T05:00:00+00:00"}, {"held": True}, "held"),
         (
@@ -1611,6 +1611,8 @@ def _gate_challenger(model_name: str, verdict: GateVerdict, *, delta: float = 0.
         delta=delta,
         interval_low=0.005,
         interval_high=delta + 0.015,
+        bar_interval_low=0.007,
+        bar_interval_high=delta + 0.013,
         challenger_ece=0.01,
         served_ece=0.01,
     )
