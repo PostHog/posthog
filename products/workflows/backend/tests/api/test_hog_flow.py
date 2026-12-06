@@ -9,7 +9,7 @@ from typing import Any, Optional
 from uuid import UUID, uuid4
 
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 from django.conf import UserSettingsHolder, settings
 from django.core.management import call_command
@@ -21,6 +21,8 @@ import requests
 from parameterized import parameterized
 from rest_framework import status
 from structlog.testing import capture_logs
+
+from posthog.hogql.compiler.bytecode_signing import verify_bytecode
 
 from posthog.api.tagged_item import set_tags_on_object
 from posthog.constants import AvailableFeature
@@ -1895,6 +1897,7 @@ class TestHogFlowAPI(APIBaseTest):
                         "value": "https://example.com",
                         "bytecode": ["_H", 1, 32, "https://example.com"],
                         "bytecode_contract": RUNTIME_CONTRACT,
+                        "bytecode_sig": ANY,
                         "order": 0,
                     }
                 },
@@ -2483,6 +2486,7 @@ class TestHogFlowAPI(APIBaseTest):
                 "value": "https://example.com",
                 "bytecode": ["_H", 1, 32, "https://example.com"],
                 "bytecode_contract": RUNTIME_CONTRACT,
+                "bytecode_sig": ANY,
             }
         }
 
@@ -7585,6 +7589,7 @@ class TestHogFlowAPI(APIBaseTest):
                 "value": "https://example.com",
                 "bytecode": ["_H", 1, 32, "https://example.com"],
                 "bytecode_contract": RUNTIME_CONTRACT,
+                "bytecode_sig": ANY,
             }
         }
 
@@ -7616,6 +7621,7 @@ class TestHogFlowAPI(APIBaseTest):
                 "value": "https://example.com",
                 "bytecode": ["_H", 1, 32, "https://example.com"],
                 "bytecode_contract": RUNTIME_CONTRACT,
+                "bytecode_sig": ANY,
             }
         }
 
@@ -8857,7 +8863,9 @@ class TestHogFlowSecretInputs(APIBaseTest):
         assert patch_res.status_code == 200, patch_res.json()
 
         flow = HogFlow.objects.get(id=flow_id)
-        assert flow.encrypted_inputs["action_1"]["api_key"]["value"] == expected_stored
+        stored = flow.encrypted_inputs["action_1"]["api_key"]
+        assert stored["value"] == expected_stored
+        assert verify_bytecode(self.team.id, stored["bytecode"], stored.get("bytecode_sig"))
 
     @parameterized.expand(
         [
@@ -8960,7 +8968,9 @@ class TestHogFlowSecretInputs(APIBaseTest):
         assert stage.status_code == 200, stage.json()
 
         flow = HogFlow.objects.get(id=flow_id)
-        assert flow.draft_encrypted_inputs["action_1"]["api_key"]["value"] == "ROTATED-IN-DRAFT"
+        staged = flow.draft_encrypted_inputs["action_1"]["api_key"]
+        assert staged["value"] == "ROTATED-IN-DRAFT"
+        assert verify_bytecode(self.team.id, staged["bytecode"], staged.get("bytecode_sig"))
         assert flow.encrypted_inputs["action_1"]["api_key"]["value"] == "SUPER-SECRET"
         assert "ROTATED-IN-DRAFT" not in json.dumps(flow.draft)
 

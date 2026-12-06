@@ -10,6 +10,8 @@ from django.utils.functional import Promise
 
 import structlog
 
+from posthog.hogql.compiler.bytecode_signing import sign_compiled_bytecode
+
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.encrypted_fields import EncryptedJSONStringField
 from posthog.models.tagged_items_relation import Taggable
@@ -297,6 +299,17 @@ class HogFlow(Taggable, UUIDTModel):
 
     def __str__(self):
         return f"HogFlow {self.id}/{self.version}: {self.name}"
+
+    def save(self, *args, **kwargs) -> None:
+        # A test run can run the draft, so it is signed too.
+        for field in (*SIGNED_BYTECODE_FIELDS, *DRAFT_BYTECODE_FIELDS):
+            sign_compiled_bytecode(self.team_id, getattr(self, field))
+        super().save(*args, **kwargs)
+
+
+# Secret step inputs sit in `encrypted_inputs`, and the CDP services merge them back into the steps.
+SIGNED_BYTECODE_FIELDS = ("trigger", "trigger_masking", "conversion", "actions", "encrypted_inputs")
+DRAFT_BYTECODE_FIELDS = ("draft", "draft_encrypted_inputs")
 
 
 # Every reload makes each worker drop the team's whole workflow list, so a bulk write sends a few large ones.

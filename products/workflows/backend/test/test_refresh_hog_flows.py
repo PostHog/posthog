@@ -393,6 +393,22 @@ class TestRefreshHogFlows(BaseTest):
         assert f"workflow {flow.id}" in out.getvalue()
         assert "Errors: 1" in out.getvalue()
 
+    @parameterized.expand([("dry_run", True), ("real_run", False)])
+    @patch("products.workflows.backend.models.hog_flow.hog_flow.reload_hog_flows_on_workers")
+    def test_names_a_workflow_whose_draft_is_unsigned(self, _name, dry_run, mock_reload):
+        flow = self._unstamped({"events": [{"id": "$pageview", "type": "events"}]})
+        # Staged before signing: the refresh does not rewrite drafts, so it has to name them.
+        unsigned_input = {"url": {"value": "https://example.com", "bytecode": ["_H", 1, 32, "https://example.com"]}}
+        HogFlow.objects.filter(pk=flow.pk).update(
+            draft={"actions": [{"id": "a", "config": {"inputs": unsigned_input}}]}
+        )
+
+        out = StringIO()
+        call_command("refresh_hog_flows", hog_flow_id=str(flow.id), dry_run=dry_run, stdout=out)
+
+        assert f"Unsigned draft: team {self.team.id}, workflow {flow.id}" in out.getvalue()
+        assert "Drafts with unsigned bytecode: 1" in out.getvalue()
+
     @parameterized.expand(
         [
             # The draft secret must not reach the live store before a publish.
