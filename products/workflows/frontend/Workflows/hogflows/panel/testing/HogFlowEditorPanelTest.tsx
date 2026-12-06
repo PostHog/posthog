@@ -1,3 +1,4 @@
+import clsx from 'clsx'
 import { useActions, useValues } from 'kea'
 import { Form } from 'kea-forms'
 import { useEffect } from 'react'
@@ -151,7 +152,13 @@ export function HogFlowEditorPanelTest(): JSX.Element | null {
                         <>
                             <LemonBanner {...testResultBanner(testResult)} />
 
-                            <div className="flex flex-col gap-2">
+                            {/* Push send logs name the test person and quote provider errors about their devices. */}
+                            <div
+                                className={clsx(
+                                    'flex flex-col gap-2',
+                                    selectedNode.data.type === 'function_push' && 'ph-replay-block ph-no-capture'
+                                )}
+                            >
                                 <LemonLabel>Logs</LemonLabel>
 
                                 <LogsViewerTable
