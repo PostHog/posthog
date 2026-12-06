@@ -23,6 +23,10 @@ logger = structlog.get_logger(__name__)
 
 TAG_STATE_MAX_TOKENS = 2000
 ISSUE_TAGS_AI_PRODUCT = "error_tracking_issue_tags"
+# Keep this well under ISSUE_TAGS_START_TO_CLOSE_TIMEOUT, because the same attempt also reads the issue and the event
+# and writes the tags. A slow model then fails as an unreachable gateway, which the tag step retries, before Temporal
+# times out the attempt.
+JEV_CALL_TIMEOUT_SECONDS = 10.0
 
 
 class JevTagger:
@@ -51,19 +55,19 @@ class JevTagger:
                 left_out=[definition.key for definition in left_out],
             )
         configs = {definition.key: definition.tagger_config(JevTaggerConfig) for definition in asked}
-        result = ml_inference.decide_when_available(
-            DecisionRequest(
-                team_id=context.issue.team_id,
-                state=build_exception_state(stacktrace, properties),
-                questions={
-                    key: DecisionQuestion(type=DecisionQuestionType.NOUL, instructions=config.instructions)
-                    for key, config in configs.items()
-                },
-                model=SEVERITY_INFERENCE_MODEL,
-                ai_product=ISSUE_TAGS_AI_PRODUCT,
-                privacy_mode=True,
-            )
+        request = DecisionRequest(
+            team_id=context.issue.team_id,
+            state=build_exception_state(stacktrace, properties),
+            questions={
+                key: DecisionQuestion(type=DecisionQuestionType.NOUL, instructions=config.instructions)
+                for key, config in configs.items()
+            },
+            model=SEVERITY_INFERENCE_MODEL,
+            ai_product=ISSUE_TAGS_AI_PRODUCT,
+            privacy_mode=True,
         )
+        with context.model_call_slot():
+            result = ml_inference.decide_when_available(request, timeout_seconds=JEV_CALL_TIMEOUT_SECONDS)
         answers: dict[str, TagAnswer] = {}
         for definition in asked:
             answer = result.answers.get(definition.key)
