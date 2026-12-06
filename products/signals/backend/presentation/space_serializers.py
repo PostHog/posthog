@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Hashable
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from django.db import models
 
@@ -27,6 +28,11 @@ from products.signals.backend.facade.spaces import (
     SpecChanges,
     validate_space_name,
 )
+
+if TYPE_CHECKING:
+    from uuid import UUID
+
+_T = TypeVar("_T", bound=Hashable)
 
 MAX_SPACE_NAME_LENGTH = 100
 MAX_SCOUTS_PER_REQUEST = 50
@@ -55,7 +61,7 @@ def _validate_markdown_size(value: str) -> str:
     return value
 
 
-def _unique(values: list[Any]) -> list[Any]:
+def _unique(values: list[_T]) -> list[_T]:
     return list(dict.fromkeys(values))
 
 
@@ -200,7 +206,7 @@ class SpaceReportsAddSerializer(serializers.Serializer):
         help_text="Reports to put in the space. A report that is already in the space stays as it is.",
     )
 
-    def validate_report_ids(self, value: list[Any]) -> list[Any]:
+    def validate_report_ids(self, value: list[UUID]) -> list[UUID]:
         return _unique(value)
 
 
@@ -212,7 +218,7 @@ class SpaceScoutsAddSerializer(serializers.Serializer):
         help_text="Scouts to put in the space. A scout runs in one space, so a scout in another space moves here.",
     )
 
-    def validate_scout_ids(self, value: list[Any]) -> list[Any]:
+    def validate_scout_ids(self, value: list[UUID]) -> list[UUID]:
         return _unique(value)
 
 

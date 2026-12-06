@@ -282,7 +282,7 @@ def count_space_contents(space_ids: Collection[UUID], *, report_team_id: int, re
     }
 
 
-def _count_by_space(queryset) -> dict[UUID, int]:
+def _count_by_space(queryset: QuerySet[SignalSpaceReport] | QuerySet[SignalScoutConfig]) -> dict[UUID, int]:
     return dict(queryset.values("space_id").annotate(count=Count("id")).values_list("space_id", "count"))
 
 

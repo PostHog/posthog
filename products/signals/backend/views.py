@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterable, Sequence
 from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from functools import cached_property, partial
-from typing import Any, Literal, NoReturn, cast
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast
 
 from django.conf import settings
 from django.contrib.postgres.fields import ArrayField
@@ -469,6 +469,9 @@ from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.access import code_access_required_response, usage_limit_response
 from products.tasks.backend.facade.repo_selection_types import RepoSelectionResult
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema
+
+if TYPE_CHECKING:
+    from django.db.models import QuerySet
 
 logger = structlog.get_logger(__name__)
 tracer = trace.get_tracer(__name__)
@@ -2597,7 +2600,7 @@ class SignalReportViewSet(
             return SignalReportListSerializer
         return SignalReportSerializer
 
-    def safely_get_queryset(self, queryset):
+    def safely_get_queryset(self, queryset: "QuerySet[SignalReport]") -> "QuerySet[SignalReport]":
         if self.action == "read_state":
             return queryset.filter(team=self.team).exclude(status=SignalReport.Status.DELETED)
         if self.action in {"viewed", "feedback_state", "feedback", "pr_ci_statuses", "refresh_metrics", "spend"}:
@@ -3084,7 +3087,7 @@ class SignalReportViewSet(
         except (ValueError, AttributeError):
             raise serializers.ValidationError({"space_id": f"Invalid value: {raw!r}. Expected a UUID."})
 
-    def _apply_signal_report_space_filter(self, queryset):
+    def _apply_signal_report_space_filter(self, queryset: "QuerySet[SignalReport]") -> "QuerySet[SignalReport]":
         space_id = self._space_id_filter_value()
         if space_id is None:
             return queryset

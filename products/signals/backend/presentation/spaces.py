@@ -103,11 +103,15 @@ class SpaceConflictErrorSerializer(SpaceErrorSerializer):
     extra = SpaceConflictExtraSerializer(help_text="What a retry needs.")
 
 
-def _conflict(error: ContextConflict | SpecConflict, *, code: str, detail: str) -> Conflict:
-    conflict = Conflict(detail, code=code)
-    # drf-exceptions-hog adds `extra` to the error body, so the caller can read again without a second request.
-    conflict.extra = {"current_version": error.current_version}  # type: ignore[attr-defined]
-    return conflict
+class SpaceConflict(Conflict):
+    def __init__(self, detail: str, *, code: str, current_version: int) -> None:
+        super().__init__(detail, code=code)
+        # drf-exceptions-hog adds `extra` to the error body, so the caller can read again without a second request.
+        self.extra = {"current_version": current_version}
+
+
+def _conflict(error: ContextConflict | SpecConflict, *, code: str, detail: str) -> SpaceConflict:
+    return SpaceConflict(detail, code=code, current_version=error.current_version)
 
 
 @contextmanager
