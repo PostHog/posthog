@@ -38,7 +38,7 @@ const EMAIL_ADDRESS = /\S*@\S+/g
 
 export class SandboxSesClient {
     constructor(
-        private readonly transport: Pick<SesTransport, 'send'>,
+        private readonly transport: SesTransport,
         private readonly settings: SandboxSesSettings
     ) {}
 
@@ -97,6 +97,7 @@ function failureDetails(outcome: Exclude<SesSendOutcome, { kind: 'accepted' }>):
     return {
         outcome: outcome.kind === 'not_sent' ? outcome.reason : outcome.kind,
         error: 'errorName' in outcome ? outcome.errorName : undefined,
+        requestId: 'requestId' in outcome ? outcome.requestId : undefined,
         message: withoutEmailAddresses('message' in outcome ? outcome.message : String(outcome.cause)),
     }
 }

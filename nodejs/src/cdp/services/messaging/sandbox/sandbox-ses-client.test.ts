@@ -1,3 +1,4 @@
+import { AddressInfo, Server, Socket, createServer } from 'node:net'
 import pino from 'pino'
 
 import { ENDPOINT_THAT_REFUSES_CONNECTIONS } from '~/cdp/_tests/email-delivery-fakes'
@@ -17,6 +18,12 @@ import {
 import { SES_SEND_TIMEOUT_MS } from './sandbox-deadlines'
 import { SandboxMessage } from './sandbox-message'
 import { SandboxSesClient } from './sandbox-ses-client'
+
+const untilTrue = async (condition: () => boolean): Promise<void> => {
+    while (!condition()) {
+        await new Promise((resolve) => setImmediate(resolve))
+    }
+}
 
 const captureLogRecords = (): { records: Record<string, unknown>[]; stop: () => void } => {
     const target = logger as unknown as { pino: pino.Logger }
@@ -151,6 +158,27 @@ describe('SandboxSesClient', () => {
         }
     })
 
+    it('retries a send whose deadline passes before its TLS handshake with SES completes', async () => {
+        const sockets: Socket[] = []
+        const silentServer: Server = createServer((socket) => void sockets.push(socket))
+        await new Promise<void>((resolve) => silentServer.listen(0, '127.0.0.1', resolve))
+        const { port } = silentServer.address() as AddressInfo
+        const stalled = new SesTransport({ region: 'us-east-1', endpoint: `https://127.0.0.1:${port}` })
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
+        try {
+            const result = new SandboxSesClient(stalled, settings).send(message, tags)
+            await untilTrue(() => sockets.length === 1)
+            await jest.advanceTimersByTimeAsync(SES_SEND_TIMEOUT_MS)
+
+            await expect(result).resolves.toEqual({ status: 'retry', reason: 'ses_transient' })
+        } finally {
+            jest.useRealTimers()
+            stalled.destroy()
+            sockets.forEach((socket) => socket.destroy())
+            await new Promise((resolve) => silentServer.close(resolve))
+        }
+    })
+
     it.each<[string, SesReply, string]>([
         ['an access denial, with the refused role and resource', SES_ACCESS_DENIED, SES_ACCESS_DENIED.message],
         [
@@ -177,6 +205,7 @@ describe('SandboxSesClient', () => {
             expect.objectContaining({
                 msg: expect.stringContaining('Sandbox SES send failed'),
                 message: loggedReason,
+                requestId: 'fake-request-id',
             }),
         ])
     })
@@ -186,6 +215,7 @@ describe('SandboxSesClient', () => {
         jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
         try {
             const result = client.send(message, tags)
+            await untilTrue(() => ses.attempts === 1)
             await jest.advanceTimersByTimeAsync(SES_SEND_TIMEOUT_MS)
 
             await expect(result).resolves.toEqual(MAY_HAVE_SENT)
