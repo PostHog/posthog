@@ -12,7 +12,9 @@ from django.test.utils import CaptureQueriesContext
 
 import jwt
 from parameterized import parameterized
+from prometheus_client import REGISTRY
 from rest_framework import status
+from structlog.testing import capture_logs
 
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.integration import Integration
@@ -3739,6 +3741,50 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
             )
 
             assert response.json() == {"status": "error", "errors": expected}
+
+    @parameterized.expand(
+        [
+            ("top_level", {"bytecode": ["_H", 1, 32, "caller-code"]}, {}, ["bytecode"]),
+            (
+                "nested_in_inputs",
+                {},
+                {"bytecode": ["_H", 1, 32, "caller-code"], "transpiled": "x"},
+                ["bytecode", "transpiled"],
+            ),
+            ("absent", {}, {}, None),
+        ]
+    )
+    def test_test_invocation_counts_compiled_keys_sent_by_the_client(
+        self, _name, top_level_keys, url_input_keys, expected_keys
+    ):
+        labels = {"route": "hog_function", "auth": "session"}
+        before = REGISTRY.get_sample_value("cdp_test_invocations_with_client_compiled_keys_total", labels) or 0
+        configuration = {
+            **EXAMPLE_FULL,
+            **top_level_keys,
+            "inputs": {**EXAMPLE_FULL["inputs"], "url": {**EXAMPLE_FULL["inputs"]["url"], **url_input_keys}},
+        }
+
+        with (
+            patch("products.cdp.backend.api.hog_function.create_hog_invocation_test") as mock_invocation,
+            capture_logs() as logs,
+        ):
+            mock_invocation.return_value = MagicMock(status_code=200, json=lambda: {"status": "success", "logs": []})
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_functions/new/invocations/",
+                data={"configuration": configuration},
+            )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        after = REGISTRY.get_sample_value("cdp_test_invocations_with_client_compiled_keys_total", labels) or 0
+        reported = [log for log in logs if log["event"] == "test_invocation_with_client_compiled_keys"]
+        if expected_keys is None:
+            assert after == before
+            assert reported == []
+            return
+        assert after == before + 1
+        assert [log["keys"] for log in reported] == [expected_keys]
+        assert "caller-code" not in json.dumps(reported)
 
     def test_webhook_source_saves_inputs_reading_request_variables(self) -> None:
         response = self.client.post(

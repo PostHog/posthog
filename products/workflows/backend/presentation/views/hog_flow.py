@@ -103,6 +103,7 @@ from products.access_control.backend.presentation.access_control import (
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
+from products.cdp.backend.facade.api import report_client_compiled_keys
 from products.cdp.backend.presentation.hog_functions import (
     COHORT_NOT_READY_CODE,
     DATA_WAREHOUSE_SOURCES,
@@ -7993,6 +7994,12 @@ class HogFlowViewSet(
             # PermissionDenied from the lookup is deliberately not caught, so it surfaces as a 403.
             hog_flow = None
 
+        report_client_compiled_keys(
+            request.data,
+            route="hog_flow",
+            user_id=getattr(request.user, "id", None),
+            credential_type=getattr(request.successful_authenticator, "activity_credential_type", "other"),
+        )
         serializer = HogFlowInvocationSerializer(
             data=request.data, context={**self.get_serializer_context(), "instance": hog_flow}
         )
