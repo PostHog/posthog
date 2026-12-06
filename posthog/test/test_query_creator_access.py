@@ -4,12 +4,13 @@ from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
 from posthog.models import OrganizationMembership, Team
-from posthog.query_creator_access import assert_creator_can_run, creator_access_revoked
+from posthog.query_creator_access import assert_creator_can_run, creator_access_revoked, insight_ids_creator_cannot_view
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
 from products.access_control.backend.models.access_control import AccessControl
 from products.dashboards.backend.facade import api as dashboards_api
 from products.dashboards.backend.facade.testing import create_dashboard
+from products.product_analytics.backend.facade.models import Insight
 
 
 class TestCreatorAccessRevoked(BaseTest):
@@ -71,3 +72,29 @@ class TestCreatorAccessRevoked(BaseTest):
         with self.assertRaises(UserAccessControlError) as raised:
             assert_creator_can_run(self.user, team, restricted_dashboard.access_ref)
         assert (raised.exception.resource, raised.exception.resource_id) == ("dashboard", str(restricted_id))
+
+    @parameterized.expand(
+        [
+            ("main_team_private", True, False, False),
+            ("environment_private", True, True, True),
+            ("tile_from_a_private_environment", False, True, True),
+        ]
+    )
+    def test_tile_access_follows_the_environments_of_the_job_and_the_tile(
+        self, _name: str, job_in_environment: bool, environment_is_private: bool, hidden: bool
+    ) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        environment = Team.objects.create(organization=self.organization, project=self.project)
+        private_team = environment if environment_is_private else self.team
+        AccessControl.objects.create(
+            team=private_team, resource="project", resource_id=str(private_team.id), access_level="none"
+        )
+        insight = Insight.objects.create(team=environment, name="Tile")
+        job_team = environment if job_in_environment else self.team
+
+        assert insight_ids_creator_cannot_view(self.user, job_team, [insight]) == ({insight.pk} if hidden else set())
