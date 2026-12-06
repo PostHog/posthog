@@ -644,6 +644,14 @@ class TestTransactionalPushSend(APIBaseTest):
         assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, response.json()
         mock_post.assert_not_called()
 
+    def test_refuses_message_data_that_is_not_valid_json(self, mock_post, _flag, _capture):
+        body = json.dumps({**self.body, "message_data": {"code": 1}}).replace('"code": 1', '"code": 1e309')
+
+        response = self.client.post(self.url, body, content_type="application/json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        mock_post.assert_not_called()
+
     @parameterized.expand([("timeout", requests.ConnectTimeout), ("connection", requests.ConnectionError)])
     def test_stops_calling_a_cdp_service_that_keeps_failing(self, mock_post, _flag, _capture, _name, failure):
         mock_post.side_effect = failure()
