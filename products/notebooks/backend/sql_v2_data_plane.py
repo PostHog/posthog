@@ -44,11 +44,13 @@ from posthog.query_status_access import assert_read_scopes_readable, read_scopes
 from posthog.utils import get_trusted_client_ip
 
 from products.notebooks.backend import frame_store
-from products.notebooks.backend.models import Notebook
+from products.notebooks.backend.models import Notebook, NotebookNodeRun
 from products.notebooks.backend.sql_v2 import (
     DELIVERY_INLINE,
     DELIVERY_OBJECT_RELAY,
     DataPlaneClaims,
+    SQLV2KernelNotRunning,
+    interrupt_sql_v2_run,
     is_frame_store_ch_writes_enabled,
     is_frame_store_enabled,
     verify_data_plane_token,
@@ -100,7 +102,7 @@ def _rows_to_arrow_bytes(
     return sink.getvalue().to_pybytes()
 
 
-def record_sandbox_heartbeat(token: str) -> bool:
+def record_sandbox_heartbeat(token: str, client_ip: str | None = None) -> bool:
     """Reset the watchdog clock of the run a data-plane token names; return whether the token is valid."""
     try:
         claims = verify_data_plane_token(token)
@@ -110,12 +112,28 @@ def record_sandbox_heartbeat(token: str) -> bool:
     # its only sign of life would be the final callback, and the watchdog would fail it first.
     if claims.run_id:
         try:
-            run_credential_denied_scopes(claims.team_id, claims.run_id)
+            run_credential_denied_scopes(claims.team_id, claims.run_id, client_ip=client_ip)
         except PermissionDenied:
-            # Not counted as a sign of life, so the watchdog fails the run and its slots expire.
-            return True
+            # Stop the cell rather than ignore the heartbeat: the watchdog would free the run's slots while the
+            # cell still executes. The slots go once the stopped cell's callback lands or its heartbeats end.
+            _interrupt_refused_run(claims)
         touch_run_progress(claims.team_id, claims.notebook_short_id, claims.run_id)
     return True
+
+
+def _interrupt_refused_run(claims: DataPlaneClaims) -> None:
+    run = (
+        NotebookNodeRun.objects.for_team(claims.team_id)
+        .filter(id=claims.run_id, status=NotebookNodeRun.Status.RUNNING)
+        .select_related("notebook", "user")
+        .first()
+    )
+    if run is None or run.node_type == NotebookNodeRun.NodeType.HOGQL:
+        return
+    try:
+        interrupt_sql_v2_run(run.notebook, run.user, run)
+    except SQLV2KernelNotRunning:
+        logger.warning("notebook_refused_run_interrupt_unreachable", run_id=claims.run_id, team_id=claims.team_id)
 
 
 def _verify_request_token(request: HttpRequest) -> DataPlaneClaims | JsonResponse:

@@ -2457,12 +2457,13 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
                 NotebookNodeRun.Status.RUNNING,
             ),
             ("heartbeat_does_not_revive", "heartbeat", NotebookNodeRun.Status.DONE, False, NotebookNodeRun.Status.DONE),
+            # A refused run's cell is still executing, so it keeps its slots until it stops; the heartbeat stops it.
             (
-                "heartbeat_of_a_refused_run_does_not_count",
+                "heartbeat_of_a_refused_run_interrupts_it",
                 "heartbeat",
                 NotebookNodeRun.Status.RUNNING,
-                True,
-                NotebookNodeRun.Status.FAILED,
+                False,
+                NotebookNodeRun.Status.RUNNING,
                 True,
             ),
         ]
@@ -2486,8 +2487,10 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
         if endpoint == "query":
             self.assertEqual(self._post({"query": "select 1"}, token=token).status_code, 202)
         else:
-            response = self.client.post("/api/notebooks/sandbox/heartbeat/", HTTP_AUTHORIZATION=f"Bearer {token}")
+            with patch("products.notebooks.backend.sql_v2_data_plane.interrupt_sql_v2_run") as interrupt:
+                response = self.client.post("/api/notebooks/sandbox/heartbeat/", HTTP_AUTHORIZATION=f"Bearer {token}")
             self.assertEqual(response.status_code, 204)
+            self.assertEqual([c.args[2].id for c in interrupt.call_args_list], [run.id] if user_removed else [])
 
         from products.notebooks.backend.sql_v2_runs import expire_stale_kernel_run
 
