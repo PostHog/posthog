@@ -748,6 +748,80 @@ class TestIncrementalMaterialization:
         ):
             await _run(activity_environment, ateam, anode, ajob, adag, _batch([DAY1], [10]))
 
+    async def test_a_throttled_vacuum_deletes_in_batches(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        real_vacuum = deltalake.DeltaTable.vacuum
+        completed_before = materialize_view_module.DELTA_VACUUM_BATCH_FALLBACK_TOTAL.labels(
+            outcome="completed"
+        )._value.get()
+        candidate_before = materialize_view_module.DELTA_VACUUM_BATCH_FILES_TOTAL.labels(
+            action="candidate"
+        )._value.get()
+        deleted_before = materialize_view_module.DELTA_VACUUM_BATCH_FILES_TOTAL.labels(action="deleted")._value.get()
+
+        def throttled_vacuum(table, *args, **kwargs):
+            if not kwargs["dry_run"]:
+                raise OSError("Generic S3 error -> 503 Service Unavailable -> <Code>SlowDown</Code>")
+            return real_vacuum(table, *args, **kwargs)
+
+        with (
+            _settings(bucket_name),
+            unittest.mock.patch.object(materialize_view_module, "DELTA_TABLE_RETENTION_HOURS", 0),
+            unittest.mock.patch.object(materialize_view_module, "VACUUM_DELETE_BATCH_SIZE", 1),
+            unittest.mock.patch.object(materialize_view_module, "VACUUM_DELETE_BATCH_PAUSE_SECONDS", 0),
+            unittest.mock.patch.object(deltalake.DeltaTable, "vacuum", autospec=True, side_effect=throttled_vacuum),
+        ):
+            await _run(activity_environment, ateam, anode, ajob, adag, _batch([DAY1, DAY2], [10, 20]))
+            second = await _run(activity_environment, ateam, anode, ajob, adag, _batch([DAY2, DAY3], [99, 30]))
+
+        live = deltalake.DeltaTable(second.table_uri, storage_options=get_aws_storage_options())
+        stored = {uri for uri in get_s3_client().find(second.table_uri) if uri.endswith(".parquet")}
+        assert {uri.removeprefix("s3://") for uri in live.file_uris()} == stored
+        assert (
+            materialize_view_module.DELTA_VACUUM_BATCH_FALLBACK_TOTAL.labels(outcome="completed")._value.get()
+            - completed_before
+            == 2
+        )
+        candidate_files = (
+            materialize_view_module.DELTA_VACUUM_BATCH_FILES_TOTAL.labels(action="candidate")._value.get()
+            - candidate_before
+        )
+        deleted_files = (
+            materialize_view_module.DELTA_VACUUM_BATCH_FILES_TOTAL.labels(action="deleted")._value.get()
+            - deleted_before
+        )
+        assert candidate_files == deleted_files > 0
+
+    async def test_a_batched_vacuum_reports_when_s3_is_still_throttling(self):
+        delta_table = unittest.mock.Mock(table_uri="s3://bucket/table")
+        delta_table.vacuum.return_value = ["first.parquet", "second.parquet"]
+        s3 = unittest.mock.Mock()
+        s3.rm.side_effect = OSError("503 Service Unavailable -> <Code>SlowDown</Code>")
+        logger = unittest.mock.AsyncMock()
+        throttled_before = materialize_view_module.DELTA_VACUUM_BATCH_FALLBACK_TOTAL.labels(
+            outcome="still_throttled"
+        )._value.get()
+
+        with (
+            unittest.mock.patch.object(materialize_view_module, "VACUUM_DELETE_BATCH_SIZE", 1),
+            unittest.mock.patch.object(materialize_view_module, "get_s3_client", return_value=s3),
+        ):
+            await materialize_view_module._vacuum_in_batches(delta_table, logger)
+
+        assert (
+            materialize_view_module.DELTA_VACUUM_BATCH_FALLBACK_TOTAL.labels(outcome="still_throttled")._value.get()
+            - throttled_before
+            == 1
+        )
+        logger.awarning.assert_awaited_once_with(
+            "Stopped the batched vacuum because S3 is still throttling",
+            candidate_files=2,
+            deleted_files=0,
+            batch_size=1,
+        )
+
     async def test_no_config_rebuilds_every_run(
         self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
     ):
