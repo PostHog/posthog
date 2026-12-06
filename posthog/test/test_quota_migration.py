@@ -907,6 +907,7 @@ class TestQuotaMigration(SimpleTestCase):
             patch.object(self.secondary, "pipeline", side_effect=error),
         ):
             assert [_answer(reader, "limited") for _ in range(2)] == [answer, answer]
+            assert get_teams_limited_until([], [self.resource.value]) == {}
         assert _changes(before, _read_counts(reader)) == {"copy_failure": 1, "copy_cooldown": 1, **comparisons}
         assert logs == [
             {

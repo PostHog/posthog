@@ -549,6 +549,8 @@ def get_teams_limited_until(
     `SecondaryQuotaStoreUnavailable`, because the AI gateway projection stores this answer and "not limited" would
     delete its stored blocks."""
     tokens = list(team_api_tokens)
+    if not tokens:
+        return {}
     names = list(resources)
     now_ts = timezone.now().timestamp()
     # Cluster clients reject transactional pipelines, and these keys hash to different slots.
