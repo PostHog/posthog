@@ -114,6 +114,13 @@ class TestAccountRequests(StripeProvisioningTestBase):
         assert not User.objects.filter(email="brand-new@example.com").exists()
         assert Organization.objects.count() == organization_count
 
+    @override_settings(PROVISIONING_CACHE_SIGNING_KEYS=[])
+    def test_new_user_is_not_created_without_a_signing_key(self) -> None:
+        res = self._post_signed(URL, data=_account_request("brand-new@example.com"))
+
+        assert res.status_code == 500
+        assert not User.objects.filter(email="brand-new@example.com").exists()
+
     def test_existing_user_gets_silent_code_for_requested_team(self) -> None:
         with patch(CAPTURE) as capture:
             res = self._post_signed(

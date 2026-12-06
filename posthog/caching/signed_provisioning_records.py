@@ -5,17 +5,16 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.utils.crypto import constant_time_compare, salted_hmac
 
-import structlog
 from prometheus_client import Counter
 
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 
-logger = structlog.get_logger(__name__)
-
 SIGNATURE_FIELD = "_signature"
+_NO_KEY_MESSAGE = "PROVISIONING_CACHE_SIGNING_KEYS is empty, so provisioning records cannot be signed"
 _HMAC_KEY_SALT = "posthog.caching.signed_provisioning_records"
 
 
@@ -36,20 +35,11 @@ class RecordCheck(StrEnum):
     EXPIRED = "expired"
 
 
-# A release without signing, and a process with no signing key, write unsigned records. A deploy keeps both kinds
-# of process running for a while, so refusing their records would fail auth codes that partners are redeeming.
-ACCEPTED_CHECKS = frozenset({RecordCheck.VERIFIED, RecordCheck.UNSIGNED, RecordCheck.UNVERIFIABLE})
-
 READS_COUNTER = Counter(
     "posthog_provisioning_cache_record_reads_total",
-    "Provisioning cache records read, by record type and signature check. A malformed, bad_signature or expired "
-    "check means the record was refused.",
+    "Provisioning cache records read, by record type and signature check. Every check except verified means the "
+    "record was refused.",
     labelnames=["record_type", "check"],
-)
-UNSIGNED_WRITES_COUNTER = Counter(
-    "posthog_provisioning_cache_unsigned_record_writes_total",
-    "Provisioning cache records written without a signature because PROVISIONING_CACHE_SIGNING_KEYS is empty.",
-    labelnames=["record_type"],
 )
 
 
@@ -90,7 +80,7 @@ class ProvisioningRecordSigner:
         if SIGNATURE_FIELD in record:
             raise ValueError(f"A provisioning record must not contain the {SIGNATURE_FIELD} field")
         if not self.keys:
-            return record
+            raise ImproperlyConfigured(_NO_KEY_MESSAGE)
         expires_at = math.ceil(now) + timeout
         mac = _mac(self.keys[0], record_type, cache_key, expires_at, record)
         # The signature is a field next to the record's own fields, so a release that reads the record without
@@ -127,6 +117,11 @@ class ProvisioningRecordSigner:
         return CheckedRecord(check=RecordCheck.VERIFIED, record=record)
 
 
+def require_signing_key() -> None:
+    if not settings.PROVISIONING_CACHE_SIGNING_KEYS:
+        raise ImproperlyConfigured(_NO_KEY_MESSAGE)
+
+
 def _signer() -> ProvisioningRecordSigner:
     return ProvisioningRecordSigner(keys=tuple(settings.PROVISIONING_CACHE_SIGNING_KEYS))
 
@@ -139,11 +134,9 @@ def set_signed_record(
     *,
     timeout: int,
 ) -> None:
-    signer = _signer()
-    if not signer.keys:
-        UNSIGNED_WRITES_COUNTER.labels(record_type=record_type.value).inc()
-        logger.warning("provisioning_cache.unsigned_record_write", record_type=record_type.value)
-    cache.set(cache_key, signer.sign(record_type, cache_key, record, timeout=timeout, now=time.time()), timeout=timeout)
+    cache.set(
+        cache_key, _signer().sign(record_type, cache_key, record, timeout=timeout, now=time.time()), timeout=timeout
+    )
 
 
 def get_signed_record(
@@ -154,7 +147,7 @@ def get_signed_record(
         return None
     checked = _signer().check(record_type, cache_key, stored, now=time.time())
     READS_COUNTER.labels(record_type=record_type.value, check=checked.check.value).inc()
-    if checked.check in ACCEPTED_CHECKS:
+    if checked.check is RecordCheck.VERIFIED:
         return checked.record
     # The cache key holds the secret token that redeems the record, so it stays out of the report.
     capture_exception(
