@@ -3,9 +3,9 @@ import { NodeViewProps, NodeViewWrapper } from '@tiptap/react'
 import clsx from 'clsx'
 import { Fragment } from 'react'
 
-import { EmailBlockStyle, resolvePageStyle } from '../emailDocument'
-import { DEFAULT_MENU_PADDING_X, DEFAULT_MENU_PADDING_Y, safeMenuAttrs } from '../emailMenu'
-import { safeEmailLink } from '../renderEmailHtml'
+import { EmailBlockStyle, resolvePageStyle } from '@posthog/email-document/emailDocument'
+import { DEFAULT_MENU_PADDING_X, DEFAULT_MENU_PADDING_Y, safeMenuAttrs } from '@posthog/email-document/emailMenu'
+import { safeEmailLink } from '@posthog/email-document/renderEmailHtml'
 
 export function EmailMenuBlockView({ node, selected, editor }: NodeViewProps): JSX.Element {
     const style = (node.attrs.emailStyle ?? {}) as EmailBlockStyle

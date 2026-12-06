@@ -1,4 +1,12 @@
-import type { JSONContent } from '@tiptap/core'
+/** A TipTap document node as JSON, the same shape as `JSONContent` from `@tiptap/core`. */
+export type JSONContent = {
+    type?: string
+    attrs?: Record<string, any> | undefined
+    content?: JSONContent[]
+    marks?: { type: string; attrs?: Record<string, any>; [key: string]: any }[]
+    text?: string
+    [key: string]: any
+}
 
 export const EMAIL_DOCUMENT_VERSION = 1
 

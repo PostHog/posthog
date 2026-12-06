@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react'
 
+import { withoutLiquidBetweenRows } from '@posthog/email-document/renderEmailHtml'
 import { LemonSegmentedButton } from '@posthog/lemon-ui'
 
 import { withInertLinks } from 'scenes/hog-functions/email-templater/emailPreviewHtml'
 import { EmailPreviewPerson, renderEmailPreview } from 'scenes/hog-functions/email-templater/preview/emailPreview'
 import { PreviewPerson } from 'scenes/hog-functions/email-templater/preview/emailPreviewPersonLogic'
 
-import { withoutLiquidBetweenRows } from '../renderEmailHtml'
 import { EmailPreviewPersonPicker } from './EmailPreviewPersonPicker'
 
 const WIDTHS = { desktop: '100%', tablet: '600px', phone: '375px', small: '320px' }

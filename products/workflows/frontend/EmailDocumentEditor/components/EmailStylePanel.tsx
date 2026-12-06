@@ -1,10 +1,10 @@
 import type { Editor } from '@tiptap/core'
 import { useEffect, useState } from 'react'
 
+import { htmlSentAsWritten } from '@posthog/email-document/renderEmailHtml'
 import { IconArrowLeft } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
-import { htmlSentAsWritten } from '../renderEmailHtml'
 import { EmailBlockFields } from './EmailBlockFields'
 import { EmailPageStyleFields } from './EmailPageStyleFields'
 

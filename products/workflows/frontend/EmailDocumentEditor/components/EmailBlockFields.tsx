@@ -1,12 +1,12 @@
 import type { Editor } from '@tiptap/core'
 
+import { EmailBlockStyle, EmailSides, resolvePageStyle } from '@posthog/email-document/emailDocument'
+import { htmlSentAsWritten, safeEmailLink } from '@posthog/email-document/renderEmailHtml'
 import { IconImage } from '@posthog/icons'
 import { LemonButton, LemonDivider, LemonInput } from '@posthog/lemon-ui'
 
 import { enclosingColumns, enclosingSection, selectedBlock, setBlockAttribute, setBlockStyle } from '../emailCommands'
-import { EmailBlockStyle, EmailSides, resolvePageStyle } from '../emailDocument'
 import { useEmailEditorContext } from '../emailEditorContext'
-import { htmlSentAsWritten, safeEmailLink } from '../renderEmailHtml'
 import { EmailBoxFields } from './EmailBoxFields'
 import { EmailColumnsFields } from './EmailColumnsFields'
 import { EmailHtmlCodeField } from './EmailHtmlCodeField'

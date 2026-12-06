@@ -1,9 +1,5 @@
 import type { Editor } from '@tiptap/core'
 
-import { IconChevronDown, IconPlus, IconTrash } from '@posthog/icons'
-import { LemonButton, LemonInput, LemonMenu, LemonSelect } from '@posthog/lemon-ui'
-
-import { setBlockAttribute } from '../emailCommands'
 import {
     EMAIL_SOCIAL_NETWORKS,
     EMAIL_SOCIAL_STYLES,
@@ -12,8 +8,12 @@ import {
     socialIconHref,
     socialIconUrl,
     socialNetwork,
-} from '../emailSocialIcons'
-import { safeEmailLink } from '../renderEmailHtml'
+} from '@posthog/email-document/emailSocialIcons'
+import { safeEmailLink } from '@posthog/email-document/renderEmailHtml'
+import { IconChevronDown, IconPlus, IconTrash } from '@posthog/icons'
+import { LemonButton, LemonInput, LemonMenu, LemonSelect } from '@posthog/lemon-ui'
+
+import { setBlockAttribute } from '../emailCommands'
 import { EmailFieldRow } from './fields/EmailFieldRow'
 import { EmailNumberField } from './fields/EmailNumberField'
 import { NUMBER_LIMITS } from './fields/numberLimits'

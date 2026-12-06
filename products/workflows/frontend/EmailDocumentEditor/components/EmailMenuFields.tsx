@@ -1,18 +1,18 @@
 import type { Editor } from '@tiptap/core'
 
-import { IconChevronDown, IconPlus, IconTrash } from '@posthog/icons'
-import { LemonButton, LemonDivider, LemonInput, LemonSegmentedButton, LemonSelect } from '@posthog/lemon-ui'
-
-import { setBlockAttribute } from '../emailCommands'
-import { EmailBlockStyle, EmailPageStyle, fontOptions, fontUrlFor } from '../emailDocument'
+import { EmailBlockStyle, EmailPageStyle, fontOptions, fontUrlFor } from '@posthog/email-document/emailDocument'
 import {
     DEFAULT_MENU_PADDING_X,
     DEFAULT_MENU_PADDING_Y,
     EmailMenuItem,
     MENU_SEPARATOR_MAX_LENGTH,
     safeMenuAttrs,
-} from '../emailMenu'
-import { safeEmailLink } from '../renderEmailHtml'
+} from '@posthog/email-document/emailMenu'
+import { safeEmailLink } from '@posthog/email-document/renderEmailHtml'
+import { IconChevronDown, IconPlus, IconTrash } from '@posthog/icons'
+import { LemonButton, LemonDivider, LemonInput, LemonSegmentedButton, LemonSelect } from '@posthog/lemon-ui'
+
+import { setBlockAttribute } from '../emailCommands'
 import { EmailColorField } from './fields/EmailColorField'
 import { EmailFieldRow } from './fields/EmailFieldRow'
 import { EmailNumberField } from './fields/EmailNumberField'

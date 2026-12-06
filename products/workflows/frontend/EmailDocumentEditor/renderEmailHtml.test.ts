@@ -1,7 +1,6 @@
 import type { JSONContent } from '@tiptap/core'
 
-import { resolvePageStyle } from './emailDocument'
-import { blockStyleToCanvasCss } from './emailExtensions'
+import { resolvePageStyle } from '@posthog/email-document/emailDocument'
 import {
     htmlSentAsWritten,
     renderEmailHtml,
@@ -9,7 +8,9 @@ import {
     safeEmailDoc,
     sentEmailHtml,
     withoutLiquidBetweenRows,
-} from './renderEmailHtml'
+} from '@posthog/email-document/renderEmailHtml'
+
+import { blockStyleToCanvasCss } from './emailExtensions'
 
 function doc(...content: JSONContent[]): JSONContent {
     return { type: 'doc', attrs: { page: {} }, content }

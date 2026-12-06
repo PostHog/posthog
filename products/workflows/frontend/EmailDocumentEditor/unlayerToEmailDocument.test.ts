@@ -1,7 +1,8 @@
 import type { JSONContent } from '@tiptap/core'
 
-import { emailDocumentToUnlayer } from './emailDocumentToUnlayer'
-import { renderEmailHtml } from './renderEmailHtml'
+import { emailDocumentToUnlayer } from '@posthog/email-document/emailDocumentToUnlayer'
+import { renderEmailHtml } from '@posthog/email-document/renderEmailHtml'
+
 import { unlayerToEmailDocument } from './unlayerToEmailDocument'
 
 jest.mock('./components/EmailHtmlBlockView', () => ({ EmailHtmlBlockView: () => null }))

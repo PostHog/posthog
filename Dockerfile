@@ -49,7 +49,7 @@ ENV TURBO_TELEMETRY_DISABLED=1
 # Only the package.json files, so a product source change does not rerun the frontend pnpm install.
 FROM node:26.13.1-bookworm-slim@sha256:5df79989ed685e09f0a98019db4cebfb22fb9df1a53c0161664a011f7ff6b0f1 AS product-manifests
 COPY products/ /tmp/products/
-RUN cd /tmp/products && for manifest in */package.json; do install -D -m 644 "$manifest" "/manifests/products/$manifest"; done
+RUN cd /tmp/products && for manifest in */package.json workflows/packages/email-document/package.json; do install -D -m 644 "$manifest" "/manifests/products/$manifest"; done
 
 
 #
@@ -115,6 +115,12 @@ COPY common/plugin_transpiler/ common/plugin_transpiler/
 RUN --mount=type=cache,id=pnpm,target=/tmp/pnpm-store-v24 \
     NODE_OPTIONS="--max-old-space-size=4096" CI=1 pnpm --filter=@posthog/plugin-transpiler... install --frozen-lockfile --store-dir /tmp/pnpm-store-v24 && \
     NODE_OPTIONS="--max-old-space-size=4096" bin/turbo --filter=@posthog/plugin-transpiler build
+
+# The email editor's renderer, which Django runs to render email documents that agents and the API write.
+COPY products/workflows/packages/email-document/ products/workflows/packages/email-document/
+RUN --mount=type=cache,id=pnpm,target=/tmp/pnpm-store-v24 \
+    CI=1 pnpm --filter=@posthog/email-document... install --frozen-lockfile --store-dir /tmp/pnpm-store-v24 && \
+    pnpm --filter=@posthog/email-document build
 
 COPY products/canvas/packages/canvas_builder/ products/canvas/packages/canvas_builder/
 RUN --mount=type=cache,id=npm,target=/root/.npm \
@@ -379,6 +385,8 @@ COPY --from=node-scripts-build --chown=posthog:posthog /code/common/plugin_trans
 COPY --from=node-scripts-build --chown=posthog:posthog /code/common/plugin_transpiler/node_modules /code/common/plugin_transpiler/node_modules
 COPY --from=node-scripts-build --chown=posthog:posthog /code/common/plugin_transpiler/package.json /code/common/plugin_transpiler/package.json
 COPY --from=node-scripts-build --chown=posthog:posthog /code/products/canvas/packages/canvas_builder /code/products/canvas/packages/canvas_builder
+# A self-contained bundle, so the image needs nothing else from the package.
+COPY --from=node-scripts-build --chown=posthog:posthog /code/products/workflows/packages/email-document/dist /code/products/workflows/packages/email-document/dist
 
 # Copy the Django staticfiles from the posthog-build stage.
 COPY --from=posthog-build --chown=posthog:posthog /code/staticfiles /code/staticfiles
