@@ -1,4 +1,5 @@
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from posthog.test.base import (
@@ -11,23 +12,34 @@ from posthog.test.base import (
 )
 
 from django.conf import settings
+from django.db import connection
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 
 from parameterized import parameterized
 
-from posthog.schema import HogQLQueryModifiers, InCohortVia, InlineCohortCalculation
+from posthog.schema import AccessControlFilterWarning, HogQLQueryModifiers, InCohortVia, InlineCohortCalculation
 
 from posthog.hogql import ast
+from posthog.hogql.context import HogQLContext
 from posthog.hogql.errors import QueryError
+from posthog.hogql.functions.cohort import find_cohort
 from posthog.hogql.parser import parse_expr
 from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.test.utils import pretty_print_response_in_tests
 
 from posthog.clickhouse.client.execute import sync_execute
+from posthog.constants import AvailableFeature
+from posthog.models import OrganizationMembership
 from posthog.uuidt import UUIDT
 
+from products.access_control.backend.models.access_control import AccessControl
 from products.cohorts.backend.models.cohort import Cohort
-from products.cohorts.backend.models.util import insert_static_cohort, recalculate_cohortpeople
+from products.cohorts.backend.models.util import (
+    insert_cohort_query_actors_into_ch,
+    insert_static_cohort,
+    recalculate_cohortpeople,
+)
 
 elements_chain_match = lambda x: parse_expr("match(elements_chain, {regex})", {"regex": ast.Constant(value=str(x))})
 not_call = lambda x: ast.Call(name="not", args=[x])
@@ -418,3 +430,195 @@ class TestInlineCohortLeftjoin(EventsSchemaSnapshotMixin, QueryMatchingTest, Bas
         )
         assert len(response.results or []) == 1
         self._assert_response_matches_snapshot(response)
+
+
+class TestInCohortAccessControl(BaseTest):
+    def setUp(self):
+        super().setUp()
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        membership = OrganizationMembership.objects.get(user=self.user, organization=self.organization)
+        membership.level = OrganizationMembership.Level.MEMBER
+        membership.save()
+
+        # ClickHouse keeps rows between tests, so each test reads only the persons that carry its own tag.
+        # Each person also gets a random id. The default ids repeat in every test, and the persons table then
+        # keeps one row for both tests, which can carry the other test's tag.
+        self.tag = str(uuid4())
+        hidden_person = _create_person(
+            uuid=str(uuid4()),
+            properties={"name": "hidden", "tag": self.tag},
+            team=self.team,
+            distinct_ids=[f"hidden-{self.tag}"],
+        )
+        visible_person = _create_person(
+            uuid=str(uuid4()),
+            properties={"name": "visible", "tag": self.tag},
+            team=self.team,
+            distinct_ids=[f"visible-{self.tag}"],
+        )
+        flush_persons_and_events()
+
+        self.static_hidden = Cohort.objects.create(team=self.team, name="Static hidden", is_static=True)
+        self.static_visible = Cohort.objects.create(team=self.team, name="Static visible", is_static=True)
+        insert_static_cohort([hidden_person.uuid], self.static_hidden.pk, team_id=self.team.pk)
+        insert_static_cohort([visible_person.uuid], self.static_visible.pk, team_id=self.team.pk)
+
+        self.dynamic_hidden = self._dynamic_cohort("Dynamic hidden", "hidden")
+        self.dynamic_visible = self._dynamic_cohort("Dynamic visible", "visible")
+
+        for cohort in (self.static_hidden, self.dynamic_hidden):
+            AccessControl.objects.create(
+                team=self.team, resource="cohort", resource_id=str(cohort.pk), access_level="none"
+            )
+
+    def _dynamic_cohort(self, name: str, person_name: str) -> Cohort:
+        cohort = Cohort.objects.create(
+            team=self.team,
+            name=name,
+            groups=[{"properties": [{"key": "name", "value": person_name, "type": "person"}]}],
+            version=0,
+        )
+        recalculate_cohortpeople(cohort, pending_version=0, initiating_user_id=None)
+        cohort.refresh_from_db()
+        return cohort
+
+    def _names(self, condition: str, *, user: Any, modifiers: HogQLQueryModifiers | None = None) -> list[str]:
+        query = f"SELECT properties.name FROM persons WHERE properties.tag = '{self.tag}' AND ({condition})"
+        response = execute_hogql_query(query, self.team, user=user, modifiers=modifiers, pretty=False)
+        return sorted(row[0] for row in response.results or [])
+
+    @parameterized.expand(
+        [
+            ("static_leftjoin", "static", InCohortVia.LEFTJOIN, InlineCohortCalculation.OFF),
+            ("static_subquery", "static", InCohortVia.SUBQUERY, InlineCohortCalculation.OFF),
+            ("static_conjoined", "static", InCohortVia.LEFTJOIN_CONJOINED, InlineCohortCalculation.OFF),
+            ("stored_dynamic_leftjoin", "dynamic", InCohortVia.LEFTJOIN, InlineCohortCalculation.OFF),
+            ("inlined_dynamic_leftjoin", "dynamic", InCohortVia.LEFTJOIN, InlineCohortCalculation.ALWAYS),
+            ("inlined_dynamic_subquery", "dynamic", InCohortVia.SUBQUERY, InlineCohortCalculation.ALWAYS),
+            ("inlined_dynamic_conjoined", "dynamic", InCohortVia.LEFTJOIN_CONJOINED, InlineCohortCalculation.ALWAYS),
+        ]
+    )
+    def test_hidden_cohort_has_no_members(self, _name, kind, in_cohort_via, inline):
+        hidden = getattr(self, f"{kind}_hidden")
+        visible = getattr(self, f"{kind}_visible")
+        modifiers = HogQLQueryModifiers(inCohortVia=in_cohort_via, inlineCohortCalculation=inline)
+        for reference in (str(hidden.pk), f"'{hidden.name}'"):
+            query = f"id IN COHORT {reference} OR id IN COHORT {visible.pk}"
+            assert self._names(query, user=self.user, modifiers=modifiers) == ["visible"]
+            assert self._names(query, user=None, modifiers=modifiers) == ["hidden", "visible"]
+
+    @parameterized.expand([("calculated", True), ("uncalculated", False)])
+    def test_inlined_cohort_drops_a_hidden_nested_cohort(self, _name, nested_calculated):
+        if nested_calculated:
+            nested = self.dynamic_hidden
+        else:
+            nested = Cohort.objects.create(
+                team=self.team,
+                name="Uncalculated hidden",
+                groups=[{"properties": [{"key": "name", "value": "hidden", "type": "person"}]}],
+            )
+            AccessControl.objects.create(
+                team=self.team, resource="cohort", resource_id=str(nested.pk), access_level="none"
+            )
+        outer = Cohort.objects.create(
+            team=self.team,
+            name="Visible outer",
+            groups=[{"properties": [{"key": "id", "value": nested.pk, "type": "cohort"}]}],
+        )
+        modifiers = HogQLQueryModifiers(inlineCohortCalculation=InlineCohortCalculation.ALWAYS)
+
+        assert self._names(f"id IN COHORT {outer.pk}", user=self.user, modifiers=modifiers) == []
+
+    def test_inlined_cohort_keeps_its_readable_branch_beside_a_hidden_static_cohort(self):
+        outer = Cohort.objects.create(
+            team=self.team,
+            name="Visible or hidden static",
+            groups=[
+                {"properties": [{"key": "name", "value": "visible", "type": "person"}]},
+                {"properties": [{"key": "id", "value": self.static_hidden.pk, "type": "cohort"}]},
+            ],
+        )
+        modifiers = HogQLQueryModifiers(inlineCohortCalculation=InlineCohortCalculation.ALWAYS)
+
+        assert self._names(f"id IN COHORT {outer.pk}", user=self.user, modifiers=modifiers) == ["visible"]
+
+    def test_not_in_hidden_cohort_excludes_nobody(self):
+        query = f"id NOT IN COHORT {self.static_hidden.pk}"
+        assert self._names(query, user=self.user) == ["hidden", "visible"]
+
+    def test_resource_level_deny_leaves_only_created_cohorts(self) -> None:
+        AccessControl.objects.filter(team=self.team, resource="cohort").delete()
+        AccessControl.objects.create(team=self.team, resource="cohort", resource_id=None, access_level="none")
+        query = f"id IN COHORT {self.static_visible.pk} OR id IN COHORT {self.static_hidden.pk}"
+        assert self._names(query, user=self.user) == []
+
+        self.static_hidden.created_by = self.user
+        self.static_hidden.save()
+        assert self._names(query, user=self.user) == ["hidden"]
+
+    def test_creator_reads_their_hidden_cohort(self):
+        self.static_hidden.created_by = self.user
+        self.static_hidden.save()
+        query = f"id IN COHORT {self.static_hidden.pk}"
+        assert self._names(query, user=self.user) == ["hidden"]
+
+    @parameterized.expand(
+        [
+            ("static_cohort_people", "static"),
+            ("cohort_people", "dynamic"),
+            ("raw_cohort_people", "dynamic"),
+        ]
+    )
+    def test_membership_tables_drop_hidden_cohorts(self, table, kind):
+        hidden = getattr(self, f"{kind}_hidden")
+        visible = getattr(self, f"{kind}_visible")
+        response = execute_hogql_query(
+            f"SELECT DISTINCT cohort_id FROM {table} WHERE cohort_id IN ({hidden.pk}, {visible.pk})",
+            self.team,
+            user=self.user,
+            pretty=False,
+        )
+        assert [row[0] for row in response.results or []] == [visible.pk]
+        warnings = response.warnings or []
+        assert all(isinstance(warning, AccessControlFilterWarning) for warning in warnings)
+        assert [warning.resources for warning in warnings if isinstance(warning, AccessControlFilterWarning)] == [
+            ["cohort"]
+        ]
+
+    def test_hidden_cohort_gives_no_notice_and_loses_name_ties(self):
+        same_name = Cohort.objects.create(team=self.team, name=self.static_hidden.name, is_static=True)
+        context = HogQLContext(team_id=self.team.pk, team=self.team, user=self.user)
+
+        by_id = find_cohort(ast.Constant(value=self.static_hidden.pk), context)
+        by_name = find_cohort(ast.Constant(value=self.static_hidden.name), context)
+
+        assert (by_id.id, by_name.id) == (self.static_hidden.pk, same_name.pk)
+        assert [notice.message for notice in context.notices] == [
+            f"Searching for cohort by name. Replace with numeric ID {same_name.pk} to protect against renaming."
+        ]
+
+    def test_access_rules_load_once_per_query(self):
+        def queries_for(cohorts: list[Cohort]) -> int:
+            context = HogQLContext(team_id=self.team.pk, team=self.team, user=self.user)
+            with CaptureQueriesContext(connection) as captured:
+                for cohort in cohorts:
+                    find_cohort(ast.Constant(value=cohort.pk), context)
+            return len(captured.captured_queries)
+
+        one = queries_for([self.static_hidden])
+        three = queries_for([self.static_hidden, self.dynamic_hidden, self.static_visible])
+        assert three == one + 2
+
+    def test_query_cohort_fills_as_its_creator(self):
+        source = f"SELECT id FROM persons WHERE id IN COHORT {self.static_hidden.pk} OR id IN COHORT {self.static_visible.pk}"
+        cohort = Cohort.objects.create(
+            team=self.team, is_static=True, created_by=self.user, query={"kind": "HogQLQuery", "query": source}
+        )
+        assert insert_cohort_query_actors_into_ch(cohort, team=self.team) == 1
+
+        cohort.created_by = None
+        with self.assertRaises(QueryError):
+            insert_cohort_query_actors_into_ch(cohort, team=self.team)

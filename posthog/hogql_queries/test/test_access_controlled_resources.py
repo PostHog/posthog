@@ -13,6 +13,7 @@ from posthog.schema import (
     DataWarehouseNode,
     EntityType,
     EventsNode,
+    EventsQuery,
     FunnelsDataWarehouseNode,
     HogQLQuery,
     InsightActorsQuery,
@@ -22,6 +23,7 @@ from posthog.schema import (
     RetentionEntity,
     RetentionFilter,
     RetentionQuery,
+    SessionsQuery,
     TrendsQuery,
 )
 
@@ -79,6 +81,11 @@ class TestQueriedAccessControlledResources(BaseTest):
             ("through_subquery", "select * from (select * from system.notebooks)", {"notebook"}),
             ("through_cte_body", "with n as (select 1 from system.notebooks) select * from n", {"notebook"}),
             ("multiple", "select 1 from system.notebooks, system.surveys", {"notebook", "survey"}),
+            ("in_cohort", "select id from persons where id in cohort 1", {"cohort"}),
+            ("cohort_function", "select id from persons where id in cohort(1)", {"cohort"}),
+            ("cohort_membership_table", "select person_id from static_cohort_people", {"cohort"}),
+            ("escaped_membership_table", "select person_id from `static_co\\0hort_people`", {"cohort"}),
+            ("escaped_cohort_function", "select id from persons where id in `co\\0hort`(1)", {"cohort"}),
             (
                 "account_email_threads_lazy_join",
                 "select accounts.email_threads.count from system.accounts as accounts",
@@ -179,6 +186,14 @@ class TestQueriedAccessControlledResources(BaseTest):
                     ]
                 },
             ),
+            (
+                "escaped_regex",
+                {
+                    "properties": [
+                        {"type": "event", "key": "$pathname", "operator": "regex", "value": "^/checkout\\.html$"}
+                    ]
+                },
+            ),
             ("metadata", {"tags": {"name": "("}}),
             ("disabled_saved_selection", {"filterTestAccounts": False}),
             ("saved_regex", {"filterTestAccounts": True}),
@@ -195,6 +210,48 @@ class TestQueriedAccessControlledResources(BaseTest):
             {"kind": "TrendsQuery", "series": [{"kind": "EventsNode", "event": "$pageview"}], **fields}
         )
         assert queried_access_controlled_resources(query, self.team) == set()
+
+    @parameterized.expand(
+        [
+            ("cohort_property", {"properties": [{"type": "cohort", "key": "id", "value": 1}]}, []),
+            ("cohort_breakdown", {"breakdownFilter": {"breakdown_type": "cohort", "breakdown": [1]}}, []),
+            ("action_series", {"series": [{"kind": "ActionsNode", "id": 1}]}, []),
+            (
+                "behavioral_action_filter",
+                {
+                    "properties": [
+                        {
+                            "type": "behavioral",
+                            "key": "1",
+                            "value": "performed_event",
+                            "event_type": "actions",
+                            "time_value": 30,
+                            "time_interval": "day",
+                        }
+                    ]
+                },
+                [],
+            ),
+            ("test_account_cohort", {"filterTestAccounts": True}, [{"type": "cohort", "key": "id", "value": 1}]),
+        ]
+    )
+    def test_structured_query_that_may_read_a_cohort_partitions_on_cohort(self, _name, fields, test_account_filters):
+        self.team.test_account_filters = test_account_filters
+        query = TrendsQuery.model_validate(
+            {"kind": "TrendsQuery", "series": [{"kind": "EventsNode", "event": "$pageview"}], **fields}
+        )
+        assert queried_access_controlled_resources(query, self.team) == {"cohort"}
+
+    @parameterized.expand(
+        [
+            ("events", EventsQuery(select=["*"], actionId=1)),
+            ("sessions", SessionsQuery(select=["*"], actionId=1)),
+        ]
+    )
+    def test_query_naming_a_saved_action_partitions_on_cohort(
+        self, _name: str, query: EventsQuery | SessionsQuery
+    ) -> None:
+        assert queried_access_controlled_resources(query, self.team) == {"cohort"}
 
     def test_accounts_table_query_partitions_on_account_access(self):
         assert queried_access_controlled_resources(AccountsTableQuery(columns=[], filters=[]), self.team) == {"account"}
@@ -213,6 +270,7 @@ class TestQueriedAccessControlledResources(BaseTest):
     def test_structured_query_with_data_warehouse_series(self):
         query = TrendsQuery(series=[EventsNode(event="$pageview"), self._dw_node()])
         assert queried_access_controlled_resources(query, self.team) == {
+            "cohort",
             "external_data_source",
             "warehouse_table",
             "warehouse_view",
@@ -223,6 +281,7 @@ class TestQueriedAccessControlledResources(BaseTest):
         # series-only check would miss it; the recursive walk must catch it (else the cache leaks).
         query = InsightActorsQuery(source=TrendsQuery(series=[self._dw_node()]))
         assert queried_access_controlled_resources(query, self.team) == {
+            "cohort",
             "external_data_source",
             "warehouse_table",
             "warehouse_view",
@@ -234,6 +293,7 @@ class TestQueriedAccessControlledResources(BaseTest):
         # it here would serve an allowed user's cached warehouse rows to a denied user on a cache hit.
         query = RetentionQuery(retentionFilter=RetentionFilter(**{entity_field: self._dw_retention_entity()}))
         assert queried_access_controlled_resources(query, self.team) == {
+            "cohort",
             "warehouse_table",
             "warehouse_view",
             "external_data_source",

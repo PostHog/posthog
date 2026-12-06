@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from django.db import connection, router
+from django.db.models import QuerySet
 
 from posthog.dataclasses import frozen
 from posthog.models.person.util import get_persons_by_distinct_ids
@@ -21,7 +22,11 @@ from posthog.models.team import Team
 from posthog.tasks.calculate_cohort import insert_cohort_from_query, schedule_static_cohort_count_refresh
 
 from products.cohorts.backend.models.cohort import Cohort, CohortType, ImportResolution
-from products.cohorts.backend.models.util import list_cohort_member_ids, remove_static_cohort_members
+from products.cohorts.backend.models.util import (
+    get_nested_cohort_ids,
+    list_cohort_member_ids,
+    remove_static_cohort_members,
+)
 
 _MEMBER_LOOKUP_CHUNK_SIZE = 1000
 
@@ -32,6 +37,56 @@ def cohort_exists_for_team(*, team_id: int, cohort_id: int) -> bool:
     A soft-deleted cohort still counts, so a caller that holds a reference to one keeps it.
     """
     return Cohort.objects.filter(team_id=team_id, id=cohort_id).exists()
+
+
+def cohort_ids_created_by(*, project_id: int, user_id: int, cohort_ids: Collection[str] | None) -> frozenset[str]:
+    """Ids of the project's cohorts that the user created, deleted cohorts included, among `cohort_ids`
+    (or among all of them when it is None)."""
+    cohorts = Cohort.objects.filter(team__project_id=project_id, created_by_id=user_id)
+    if cohort_ids is not None:
+        cohorts = cohorts.filter(id__in=[int(id) for id in cohort_ids if id.isdigit()])
+    return frozenset(str(id) for id in cohorts.values_list("id", flat=True))
+
+
+@frozen
+class CohortQueryRef:
+    id: int
+    name: str | None
+    is_static: bool
+    version: int | None
+
+
+def _cohort_query_refs(cohorts: QuerySet[Cohort]) -> list[CohortQueryRef]:
+    return [
+        CohortQueryRef(id=id, name=name, is_static=is_static, version=version)
+        for id, name, is_static, version in cohorts.values_list("id", "name", "is_static", "version")
+    ]
+
+
+def get_cohort_query_ref(*, project_id: int, cohort_id: int) -> CohortQueryRef | None:
+    """The project's cohort with this id, unless it is deleted."""
+    refs = _cohort_query_refs(Cohort.objects.filter(team__project_id=project_id, deleted=False, id=cohort_id))
+    return refs[0] if refs else None
+
+
+def cohort_query_refs_named(*, project_id: int, name: str) -> list[CohortQueryRef]:
+    """The project's cohorts with this name, except deleted ones."""
+    return _cohort_query_refs(Cohort.objects.filter(team__project_id=project_id, deleted=False, name=name))
+
+
+def cohort_ids_expanded_inline(*, project_id: int, cohort_id: int) -> frozenset[int]:
+    """Ids of the dynamic cohorts the cohort's definition references, at any depth. Inlining the definition expands
+    each of them into its own filters. A static cohort is never expanded, so its id and its references are left out."""
+    seen = {cohort_id}
+    cohort = Cohort.objects.filter(team__project_id=project_id, id=cohort_id).first()
+    pending = get_nested_cohort_ids(cohort) - seen if cohort is not None else set()
+    expanded: set[int] = set()
+    while pending:
+        seen |= pending
+        nested = [c for c in Cohort.objects.filter(team__project_id=project_id, pk__in=pending) if not c.is_static]
+        expanded.update(c.pk for c in nested)
+        pending = set().union(*(get_nested_cohort_ids(c) for c in nested)) - seen
+    return frozenset(expanded)
 
 
 @frozen

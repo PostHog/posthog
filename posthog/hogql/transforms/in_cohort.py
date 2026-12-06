@@ -5,7 +5,7 @@ from posthog.hogql.base import _T_AST
 from posthog.hogql.constants import HogQLDialect
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.errors import QueryError
-from posthog.hogql.escape_sql import escape_clickhouse_string
+from posthog.hogql.functions.cohort import find_cohort, inline_cohort_query
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.resolver import ResolverFactory, resolve_types
 from posthog.hogql.visitor import TraversingVisitor, clone_expr
@@ -97,8 +97,6 @@ class MultipleInCohortResolver(TraversingVisitor):
     def _resolve_cohorts(
         self, compare_operations: list[ast.CompareOperation]
     ) -> list[tuple[int, StaticOrDynamic, int]]:
-        from products.cohorts.backend.models.cohort import Cohort
-
         cohorts: list[tuple[int, StaticOrDynamic, int]] = []
 
         for node in compare_operations:
@@ -106,41 +104,10 @@ class MultipleInCohortResolver(TraversingVisitor):
             if not isinstance(arg, ast.Constant):
                 raise QueryError("IN COHORT only works with constant arguments", node=arg)
 
-            if (isinstance(arg.value, int) or isinstance(arg.value, float)) and not isinstance(arg.value, bool):
-                int_cohorts = Cohort.objects.filter(
-                    id=int(arg.value), team__project_id=self.context.project_id, deleted=False
-                ).values_list("id", "is_static", "version")
-                if len(int_cohorts) == 1:
-                    if node.op == ast.CompareOperationOp.NotInCohort:
-                        raise QueryError("NOT IN COHORT is not supported by this cohort mode")
-
-                    id = int_cohorts[0][0]
-                    is_static = int_cohorts[0][1]
-                    version = int_cohorts[0][2] or 0
-
-                    cohorts.append((id, "static" if is_static else "dynamic", version))
-                    continue
-                raise QueryError(f"Could not find cohort with ID {arg.value}", node=arg)
-
-            if isinstance(arg.value, str):
-                str_cohorts = Cohort.objects.filter(
-                    name=arg.value, team__project_id=self.context.project_id, deleted=False
-                ).values_list("id", "is_static", "version")
-                if len(str_cohorts) == 1:
-                    if node.op == ast.CompareOperationOp.NotInCohort:
-                        raise QueryError("NOT IN COHORT is not supported by this cohort mode")
-
-                    id = str_cohorts[0][0]
-                    is_static = str_cohorts[0][1]
-                    version = str_cohorts[0][2] or 0
-
-                    cohorts.append((id, "static" if is_static else "dynamic", version))
-                    continue
-                elif len(str_cohorts) > 1:
-                    raise QueryError(f"Found multiple cohorts with name '{arg.value}'", node=arg)
-                raise QueryError(f"Could not find a cohort with the name '{arg.value}'", node=arg)
-
-            raise QueryError("cohort() takes exactly one string or integer argument", node=arg)
+            if node.op == ast.CompareOperationOp.NotInCohort:
+                raise QueryError("NOT IN COHORT is not supported by this cohort mode")
+            reference = find_cohort(arg, self.context)
+            cohorts.append((reference.id, "static" if reference.is_static else "dynamic", reference.version or 0))
 
         return cohorts
 
@@ -149,7 +116,7 @@ class MultipleInCohortResolver(TraversingVisitor):
         cohorts: list[tuple[int, StaticOrDynamic, int]],
         select: ast.SelectQuery,
         compare_operations: list[ast.CompareOperation],
-    ):
+    ) -> None:
         must_add_join = True
         last_join = select.select_from
 
@@ -163,8 +130,6 @@ class MultipleInCohortResolver(TraversingVisitor):
                 break
 
         if must_add_join:
-            from posthog.hogql.functions.cohort import inline_cohort_query
-
             static_cohorts = list(filter(lambda cohort: cohort[1] == "static", cohorts))
             dynamic_cohorts = list(filter(lambda cohort: cohort[1] == "dynamic", cohorts))
 
@@ -310,58 +275,21 @@ class InCohortResolver(TraversingVisitor):
         super().visit_select_query(node)
         self.stack.pop()
 
-    def visit_compare_operation(self, node: ast.CompareOperation):
+    def visit_compare_operation(self, node: ast.CompareOperation) -> None:
         if node.op == ast.CompareOperationOp.InCohort or node.op == ast.CompareOperationOp.NotInCohort:
             arg = node.right
             if not isinstance(arg, ast.Constant):
                 raise QueryError("IN COHORT only works with constant arguments", node=arg)
-            from products.cohorts.backend.models.cohort import Cohort
 
-            if (isinstance(arg.value, int) or isinstance(arg.value, float)) and not isinstance(arg.value, bool):
-                cohorts = Cohort.objects.filter(
-                    id=int(arg.value), team__project_id=self.context.project_id, deleted=False
-                ).values_list("id", "is_static", "version", "name")
-                if len(cohorts) == 1:
-                    self.context.add_notice(
-                        start=arg.start,
-                        end=arg.end,
-                        message=f"Cohort #{cohorts[0][0]} can also be specified as {escape_clickhouse_string(cohorts[0][3])}",
-                        fix=escape_clickhouse_string(cohorts[0][3]),
-                    )
-                    self._add_join_for_cohort(
-                        cohort_id=cohorts[0][0],
-                        is_static=cohorts[0][1],
-                        version=cohorts[0][2],
-                        compare=node,
-                        select=self.stack[-1],
-                        negative=node.op == ast.CompareOperationOp.NotInCohort,
-                    )
-                    return
-                raise QueryError(f"Could not find cohort with ID {arg.value}", node=arg)
-
-            if isinstance(arg.value, str):
-                cohorts2 = Cohort.objects.filter(
-                    name=arg.value, team__project_id=self.context.project_id, deleted=False
-                ).values_list("id", "is_static", "version")
-                if len(cohorts2) == 1:
-                    self.context.add_notice(
-                        start=arg.start,
-                        end=arg.end,
-                        message=f"Searching for cohort by name. Replace with numeric ID {cohorts2[0][0]} to protect against renaming.",
-                        fix=str(cohorts2[0][0]),
-                    )
-                    self._add_join_for_cohort(
-                        cohort_id=cohorts2[0][0],
-                        is_static=cohorts2[0][1],
-                        version=cohorts2[0][2],
-                        compare=node,
-                        select=self.stack[-1],
-                        negative=node.op == ast.CompareOperationOp.NotInCohort,
-                    )
-                    return
-                elif len(cohorts2) > 1:
-                    raise QueryError(f"Found multiple cohorts with name '{arg.value}'", node=arg)
-                raise QueryError(f"Could not find a cohort with the name '{arg.value}'", node=arg)
+            reference = find_cohort(arg, self.context)
+            self._add_join_for_cohort(
+                cohort_id=reference.id,
+                is_static=reference.is_static,
+                version=reference.version,
+                compare=node,
+                select=self.stack[-1],
+                negative=node.op == ast.CompareOperationOp.NotInCohort,
+            )
         else:
             self.visit(node.left)
             self.visit(node.right)
@@ -374,8 +302,7 @@ class InCohortResolver(TraversingVisitor):
         select: ast.SelectQuery,
         compare: ast.CompareOperation,
         negative: bool,
-    ):
-        from posthog.hogql.functions.cohort import inline_cohort_query
+    ) -> None:
         from posthog.hogql.transforms.flag_calls_union import require_union_readable
         from posthog.hogql.transforms.lazy_tables import resolve_lazy_tables
 

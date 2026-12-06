@@ -295,7 +295,60 @@ def queried_access_controlled_resources(
 
     `_catalog` carries the warehouse reads and the saved views already walked into nested calls. Each
     view is walked once per fingerprint: its scopes join the top-level result the first time, so a
-    later path to it adds nothing, and views that reference each other end."""
+    later path to it adds nothing, and views that reference each other end.
+
+    A query that may read cohort membership also reads "cohort", because the membership guard drops the rows of
+    cohorts the user can't read. A structured query that reads warehouse data counts too, because a saved view it
+    names can read membership and only HogQL view references are walked.
+    """
+    effective_modifiers = modifiers if modifiers is not None else team.modifiers
+    scopes = _queried_table_resources(
+        query, team, bypassed_scopes=bypassed_scopes, modifiers=effective_modifiers, _catalog=_catalog
+    )
+    if scopes is not None and _may_read_cohort_membership([query, effective_modifiers], team.test_account_filters):
+        scopes = {*scopes, "cohort"}
+    return scopes
+
+
+def _may_read_cohort_membership(value: object, test_account_filters: object = None) -> bool:
+    """Whether a query may read cohort membership. Any string value that mentions a cohort counts, so HogQL such as
+    `IN COHORT`, `cohort()` or `cohort_people` counts in any expression field, and so does a cohort property filter or
+    breakdown. A saved action counts because its steps can filter on a cohort. Field names are not read, because default fields such as
+    `cohortLabelStartIndex` name no cohort."""
+    if isinstance(value, BaseModel):
+        value = value.__dict__
+    if isinstance(value, str):
+        # HogQL drops a `\0` escape from a quoted name, so `co\0hort` names `cohort`. Every other escape decodes to a
+        # character that is not a letter.
+        lowered = value.replace("\\0", "").lower()
+        return "cohort" in lowered or "matchesaction" in lowered
+    if isinstance(value, (list, tuple)):
+        return any(_may_read_cohort_membership(item, test_account_filters) for item in value)
+    if not isinstance(value, dict):
+        return False
+    if (value.get("filterTestAccounts") or value.get("filter_test_accounts")) and _may_read_cohort_membership(
+        test_account_filters
+    ):
+        return True
+    if (
+        value.get("type") == "actions"
+        or value.get("event_type") == "actions"
+        or str(value.get("kind") or "").endswith("ActionsNode")
+        or value.get("actionId") is not None
+    ):
+        return True
+    return any(_may_read_cohort_membership(field, test_account_filters) for field in value.values())
+
+
+def _queried_table_resources(
+    query: BaseModel,
+    team: "Team",
+    *,
+    bypassed_scopes: frozenset[str],
+    modifiers: HogQLQueryModifiers | None,
+    _catalog: Optional[_WarehouseCatalog],
+) -> Optional[set[str]]:
+    """The scopes of the access-controlled tables a query reads, with None when the query is malformed or unparseable."""
 
     # Deferred to break the query_runner -> this module -> hogql import cycle.
     from posthog.hogql.database.schema.system import access_controlled_system_tables  # noqa: PLC0415
@@ -308,9 +361,7 @@ def queried_access_controlled_resources(
 
     # The macro can read tables through encoded actor queries, actions, and cohorts. Until those
     # references are expanded here, conservatively partition on every access-control scope.
-    if _contains_insight_selection(
-        [query, modifiers if modifiers is not None else team.modifiers], team.test_account_filters
-    ):
+    if _contains_insight_selection([query, modifiers], team.test_account_filters):
         return None
 
     if getattr(query, "kind", None) == "AccountsTableQuery":
@@ -435,9 +486,10 @@ def queried_access_controlled_resources(
 
         return _with_fallback_parents(scopes, bypassed_scopes) - (bypassed_scopes - scopes_from_system_tables)
 
-    # Structured queries can reference warehouse tables without a HogQLQuery in their tree.
+    # Structured queries can reference warehouse tables without a HogQLQuery in their tree. A saved view
+    # named there is not walked, and its definition can read cohort membership.
     return (
-        _with_fallback_parents({"warehouse_table", "warehouse_view"}, bypassed_scopes) - bypassed_scopes
+        (_with_fallback_parents({"warehouse_table", "warehouse_view"}, bypassed_scopes) - bypassed_scopes) | {"cohort"}
         if _references_data_warehouse(query)
         else set()
     )
