@@ -1,12 +1,10 @@
-import { useState } from 'react'
-
 import { IconEye, IconHide, IconRefresh } from '@posthog/icons'
 import { Button, Card, CardContent, Item, ItemActions, ItemContent, ItemDescription, Skeleton } from '@posthog/quill'
 
 import { CodeSnippet } from 'lib/components/CodeSnippet'
 import { TZLabel } from 'lib/components/TZLabel'
 
-import { maskSecret } from '../../maskSecret'
+import { useRevealableSecret } from '../../useRevealableSecret'
 import { QuillSettingsSubsection } from '../QuillSettingsSubsection/QuillSettingsSubsection'
 
 export function QuillIdentityVerificationSecret({
@@ -30,8 +28,7 @@ export function QuillIdentityVerificationSecret({
     onRotate: () => void
     onExpirePrevious: () => void
 }): JSX.Element {
-    // Masked by default so screen shares, screenshots and agents reading the page don't pick it up.
-    const [revealed, setRevealed] = useState(false)
+    const { displayedSecret, copyValue, revealed, toggleRevealed, toggleLabel } = useRevealableSecret(secret)
 
     return (
         <QuillSettingsSubsection
@@ -65,9 +62,9 @@ export function QuillIdentityVerificationSecret({
                                             <Button
                                                 size="icon"
                                                 data-attr="conversations-toggle-signing-secret-visibility"
-                                                onClick={() => setRevealed(!revealed)}
-                                                aria-label={revealed ? 'Hide secret' : 'Reveal secret'}
-                                                tooltip={revealed ? 'Hide secret' : 'Reveal secret'}
+                                                onClick={toggleRevealed}
+                                                aria-label={toggleLabel}
+                                                tooltip={toggleLabel}
                                             >
                                                 {revealed ? <IconHide /> : <IconEye />}
                                             </Button>
@@ -91,9 +88,9 @@ export function QuillIdentityVerificationSecret({
                                 }
                                 className={secret ? '' : 'text-muted-foreground'}
                                 thing="Identity verification secret"
-                                copyValue={secret ?? undefined}
+                                copyValue={copyValue}
                             >
-                                {(secret && (revealed ? secret : maskSecret(secret))) ||
+                                {displayedSecret ||
                                     'No secret yet. Generate one with the button on the right to enable identity verification.'}
                             </CodeSnippet>
 

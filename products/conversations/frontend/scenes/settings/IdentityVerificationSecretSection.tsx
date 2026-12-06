@@ -1,5 +1,4 @@
 import { useActions, useValues } from 'kea'
-import { useState } from 'react'
 
 import { IconEye, IconHide, IconRefresh } from '@posthog/icons'
 import { LemonBanner, LemonCard, LemonSkeleton } from '@posthog/lemon-ui'
@@ -14,7 +13,7 @@ import { teamLogic } from 'scenes/teamLogic'
 import { SceneSection } from '~/layout/scenes/components/SceneSection'
 
 import { QuillIdentityVerificationSecret } from '../../components/QuillIdentityVerificationSecret/QuillIdentityVerificationSecret'
-import { maskSecret } from '../../maskSecret'
+import { useRevealableSecret } from '../../useRevealableSecret'
 import { signingSecretLogic } from './signingSecretLogic'
 
 export function IdentityVerificationSecretSection(): JSX.Element {
@@ -22,10 +21,8 @@ export function IdentityVerificationSecretSection(): JSX.Element {
     const { rotateSigningSecret, loadSigningSecret, expirePreviousSecret } = useActions(signingSecretLogic)
     const { isTeamTokenResetAvailable } = useValues(teamLogic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
-    // Masked by default so screen shares, screenshots and agents reading the page don't pick it up.
-    const [revealed, setRevealed] = useState(false)
-
     const secret = signingSecret?.secret ?? null
+    const { displayedSecret, copyValue, revealed, toggleRevealed, toggleLabel } = useRevealableSecret(secret)
     // Null once the window lapses: the API only reports an active grace window.
     const previousSecretValidUntil = signingSecret?.previous_secret_valid_until ?? null
 
@@ -100,8 +97,8 @@ export function IdentityVerificationSecretSection(): JSX.Element {
                                             icon={revealed ? <IconHide /> : <IconEye />}
                                             size="xsmall"
                                             data-attr="conversations-toggle-signing-secret-visibility"
-                                            onClick={() => setRevealed(!revealed)}
-                                            tooltip={revealed ? 'Hide secret' : 'Reveal secret'}
+                                            onClick={toggleRevealed}
+                                            tooltip={toggleLabel}
                                         />
                                     ) : null}
                                     <LemonButton
@@ -121,9 +118,9 @@ export function IdentityVerificationSecretSection(): JSX.Element {
                             }
                             className={secret ? '' : 'text-muted'}
                             thing="Identity verification secret"
-                            copyValue={secret ?? undefined}
+                            copyValue={copyValue}
                         >
-                            {(secret && (revealed ? secret : maskSecret(secret))) ||
+                            {displayedSecret ||
                                 'No secret yet. Generate one with the button on the right to enable identity verification.'}
                         </CodeSnippet>
 
