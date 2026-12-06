@@ -1071,6 +1071,8 @@ DATAFORSEO_PASSWORD = get_from_env("DATAFORSEO_PASSWORD", "")
 DATAFORSEO_EGRESS_PER_MINUTE_BUDGET = get_from_env("DATAFORSEO_EGRESS_PER_MINUTE_BUDGET", 60, type_cast=int)
 DATAFORSEO_EGRESS_HOURLY_BUDGET = get_from_env("DATAFORSEO_EGRESS_HOURLY_BUDGET", 2000, type_cast=int)
 DATAFORSEO_EGRESS_DAILY_BUDGET = get_from_env("DATAFORSEO_EGRESS_DAILY_BUDGET", 10000, type_cast=int)
+# One project's daily share of the account: two full runs of a 100-prompt set on five engines. 0 sends none.
+DATAFORSEO_EGRESS_PROJECT_DAILY_BUDGET = get_from_env("DATAFORSEO_EGRESS_PROJECT_DAILY_BUDGET", 1000, type_cast=int)
 
 ####
 # TypeSafe (System One judgments from the Jev model, see posthog/egress/typesafe/)
