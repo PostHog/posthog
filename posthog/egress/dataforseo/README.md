@@ -10,22 +10,26 @@ This is not the data warehouse source in `products/warehouse_sources/sources/dat
 
 DataForSEO allows up to 10,000 calls a minute, and up to 30 simultaneous requests per account.
 A live call can take up to 120 seconds, so the simultaneous cap binds long before the per-minute one.
+A rate window counts request starts and cannot see a call still running, so `dataforseo_request` also holds a slot from `ACCOUNT_IN_FLIGHT` for the whole request.
+The account has 30 slots, and the default reserve applies to them too: a `BATCH` call needs one of the first 21, a `NORMAL` call one of the first 27.
+A call that finds no free slot raises `DataForSEOEgressBudgetExhausted`, as does every call while Redis cannot count the slots, so an outage never grants a fresh local allowance.
 The budget is an operator ceiling read from settings at acquire time:
 
-- `DATAFORSEO_EGRESS_PER_MINUTE_BUDGET` (default 60). With the default reserve, a `BATCH` caller gets 42 calls a minute, which at about 25 seconds a call keeps fewer than 30 requests in flight.
+- `DATAFORSEO_EGRESS_PER_MINUTE_BUDGET` (default 60) spreads calls over the minute.
 - `DATAFORSEO_EGRESS_HOURLY_BUDGET` (default 2,000) caps what a runaway caller can spend before anyone notices.
 - `DATAFORSEO_EGRESS_DAILY_BUDGET` (default 10,000, about \$40 at the live price) caps a day's spend.
 
 These are the account's limits. A `BATCH` caller stops at 70% of each window under the default reserve: 42 calls a minute, 1,400 an hour and 7,000 a day. The rest is held for a `NORMAL` caller.
 
 Every call is billed, so these numbers cap a bill as much as a rate.
+`dataforseo_request` accepts only a live endpoint with one task and no pixel rankings, so one budget unit is one billed task.
 The account's daily cost limit, set in the DataForSEO dashboard, is the hard stop: a call past it fails with status `40203`.
 
 ## Lanes and callers
 
 The default reserve ladder applies, and `dataforseo_request` defaults to `BATCH`.
 No caller exists yet. A caller passes its lane explicitly and is listed here.
-Nothing in this domain runs `CRITICAL`, because the keyword sent is a prompt a project wrote.
+`dataforseo_request` refuses `CRITICAL`, because a call on that lane is never shed and the keyword sent is a prompt a project wrote.
 
 ## Rate-limit headers
 

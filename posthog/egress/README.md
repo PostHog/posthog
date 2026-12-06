@@ -89,6 +89,13 @@ It is **advisory**: `acquire`/`consume_sync` remain the only authority on whethe
 And it is not a wait-for-reset: these are sliding windows, which free continuously, so waiting for a reset would idle for a whole window to get budget that was arriving all along.
 A store failure answers 0 rather than raising, because pacing sits in front of every gated call and the in-memory fallback's headroom is one process's, not the shared budget's.
 
+### Requests in flight
+
+A vendor that limits simultaneous requests needs more than a rate window, which counts request starts and cannot see a slow call still running.
+`limiter/in_flight.py` holds a slot in Redis for the whole request, as a lease that expires on its own if the worker dies.
+A domain returns a slot from the `_in_flight_slot` hook of `EgressClient` and raises its `EgressBudgetExhausted` subclass when none is free (see `dataforseo/`).
+The slots follow the same lane reserve as the rate budget, and they fail closed when Redis cannot answer.
+
 ### Budgets (policies)
 
 A budget is a `RatePolicy`: one or more `(count, period_seconds)` limits enforced _together_, so a policy can cap the hour and smooth per-minute bursts on the same key.

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
@@ -162,8 +163,9 @@ class _SyncEgressTransport(_EgressHooks):
             set_status_on_exception=False,
         ) as span:
             try:
-                self._before_request(scope, source, priority, url)
-                response = sender.request(method, url, headers=request_headers, timeout=timeout, **kwargs)
+                with self._in_flight_slot(scope, priority):
+                    self._before_request(scope, source, priority, url)
+                    response = sender.request(method, url, headers=request_headers, timeout=timeout, **kwargs)
             except EgressBudgetExhausted:
                 # A shed call is the limiter working as designed, not a failed request.
                 raise
@@ -181,6 +183,12 @@ class _SyncEgressTransport(_EgressHooks):
                 span, getattr(response, "url", None), getattr(response, "status_code", None)
             )
             return response
+
+    def _in_flight_slot(self, scope: str | None, priority: Priority) -> AbstractContextManager[None]:
+        """Held for the whole request, from before the budget draw until the response arrives. A domain whose
+        vendor limits simultaneous requests returns a slot from :mod:`posthog.egress.limiter.in_flight`, and raises
+        its ``EgressBudgetExhausted`` subclass when none is free."""
+        return nullcontext()
 
     def _before_request(self, scope: str | None, source: str, priority: Priority, url: str) -> None:
         pass

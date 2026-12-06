@@ -22,6 +22,11 @@ def flagged_fstring_url(path: str):
     return requests.request("POST", f"https://api.dataforseo.com/v3/{path}")
 
 
+def flagged_mixed_case_host(task: dict):
+    # ruleid: dataforseo-api-calls-go-through-egress
+    return requests.post("https://API.DataForSEO.com/v3/serp/google/ai_mode/live/advanced", json=[task])
+
+
 def flagged_keyword_url():
     # ruleid: dataforseo-api-calls-go-through-egress
     return requests.get(url="https://api.dataforseo.com/v3/appendix/user_data")
@@ -60,6 +65,11 @@ async def flagged_aiohttp():
     async with aiohttp.ClientSession() as session:
         # ruleid: dataforseo-api-calls-go-through-egress-wide
         return await session.post("https://api.dataforseo.com/v3/serp/google/ai_mode/live/advanced")
+
+
+def flagged_mixed_case_httpx():
+    # ruleid: dataforseo-api-calls-go-through-egress-wide
+    return httpx.post("https://Api.DataForSEO.com/v3/serp/google/ai_mode/live/advanced")
 
 
 def flagged_urlopen():

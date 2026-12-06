@@ -20,7 +20,7 @@ rules:
                 - pattern: requests.request($METHOD, $URL, ...)
           - metavariable-regex:
                 metavariable: $URL
-                regex: .*api\.dataforseo\.com.*
+                regex: (?i).*api\.dataforseo\.com.*
       paths:
           include:
               - common/**/*.py
@@ -50,9 +50,9 @@ rules:
       patterns:
           - pattern-either:
                 - pattern: |
-                      "=~/api\.dataforseo\.com/"
+                      "=~/(?i)api\.dataforseo\.com/"
                 - pattern: |
-                      f"=~/api\.dataforseo\.com/"
+                      f"=~/(?i)api\.dataforseo\.com/"
           - pattern-not-inside: requests.$METHOD(...)
       paths:
           include:
