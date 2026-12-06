@@ -832,9 +832,9 @@ class TestTransactionalEmail(APIBaseTest):
 
         assert response.status_code == expected_status
         refuses_the_recipient = pipeline_code in ("recipient_suppressed", "recipient_unreachable")
-        assert [event.get("recipient_domain") for event in analytics.properties_of("transactional email api send")] == [
-            "mail.example.com" if refuses_the_recipient else None
-        ]
+        assert [
+            event.get("recipient_provider") for event in analytics.properties_of("transactional email api send")
+        ] == ["other" if refuses_the_recipient else None]
         assert _sandbox_fallbacks("recipient_not_member") == refusals_before
         assert response.json()["code"] == expected_code
         setup_url = f"{settings.SITE_URL}/project/{self.team.id}/workflows/channels/email/new"

@@ -591,7 +591,7 @@ class TestTransactionalEmailBatch(APIBaseTest):
         }
         assert (refused["error"]["status"], refused["error"]["retryable"]) == (single.status_code, False)
 
-    def test_a_refused_recipient_logs_its_lowercased_domain(self, mock_post, _flag, capture):
+    def test_a_refused_recipient_logs_only_a_big_webmail_provider_by_name(self, mock_post, _flag, capture):
         analytics = FakeAnalytics()
         capture.side_effect = analytics.capture
         mock_post.return_value = _batch_answer(
@@ -600,18 +600,18 @@ class TestTransactionalEmailBatch(APIBaseTest):
             {"status": 422, "body": {"error": "recipient_unreachable", "invocation_id": self._id("key-2")}},
         )
         recipients = self._recipients(3)
-        recipients[1]["to"], recipients[2]["to"] = "user1@Bounced.example.com", "user2@no-mail.example.org"
+        recipients[1]["to"], recipients[2]["to"] = "user1@GMail.com", "user2@no-mail.example.org"
 
         response = self._batch("template", recipients)
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert [
-            (event["outcome"], event.get("error_code"), event.get("recipient_domain"))
+            (event["outcome"], event.get("error_code"), event.get("recipient_provider"))
             for event in analytics.properties_of(SEND_EVENT)
         ] == [
             ("queued", None, None),
-            ("rejected", "recipient_suppressed", "bounced.example.com"),
-            ("rejected", "recipient_unreachable", "no-mail.example.org"),
+            ("rejected", "recipient_suppressed", "gmail"),
+            ("rejected", "recipient_unreachable", "other"),
         ]
 
     @parameterized.expand(RECIPIENT_REFUSALS)

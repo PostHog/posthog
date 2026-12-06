@@ -46,6 +46,7 @@ from posthog.api.shared import UserBasicSerializer
 from posthog.auth import ProjectSecretAPIKeyAuthentication, ProjectSecretAPIKeyUser, SessionAuthentication
 from posthog.event_usage import get_event_source, get_mcp_properties, groups, report_user_action, sanitize_header_value
 from posthog.exceptions_capture import capture_exception
+from posthog.inbox_providers import known_inbox_provider
 from posthog.integrations import IntegrationManager, IntegrationNotFound
 from posthog.models import ProjectSecretAPIKey, User
 from posthog.models.tag import tagify
@@ -2019,10 +2020,11 @@ def _lead_hours(lead: timedelta) -> float:
 
 
 def refused_recipient_properties(error: TransactionalEmailError, to: str) -> dict[str, Any]:
-    # The address stays out of analytics, but its domain shows whether a run of refusals was test data.
+    # A custom domain can identify the person, so only the big webmail providers are named.
     if error.code not in ("recipient_suppressed", "recipient_unreachable") or "@" not in to:
         return {}
-    return {"recipient_domain": to.rpartition("@")[2].lower()}
+    provider = known_inbox_provider(to)
+    return {"recipient_provider": provider.value if provider else "other"}
 
 
 def _distinct_id(data: Mapping[str, Any]) -> str | None:
