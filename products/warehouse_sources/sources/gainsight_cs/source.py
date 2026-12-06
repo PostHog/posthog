@@ -8,15 +8,18 @@ from products.warehouse_sources.sources.gainsight_cs.gainsight_cs import (
     GainsightCsResumeConfig,
     gainsight_cs_cta_configuration_source,
     gainsight_cs_cta_task_source,
+    gainsight_cs_customer_goal_source,
     gainsight_cs_source,
     parse_custom_objects,
     resolve_object_name,
     validate_credentials as validate_gainsight_cs_credentials,
     validate_cta_configuration_access,
+    validate_customer_goal_access,
 )
 from products.warehouse_sources.sources.gainsight_cs.settings import (
     CTA_CONFIGURATION,
     CTA_TASK,
+    CUSTOMER_GOAL,
     ENDPOINTS,
     GAINSIGHT_CS_OBJECTS,
     GSID,
@@ -99,6 +102,9 @@ class GainsightCsSource(ResumableSource[GainsightCsSourceConfig, GainsightCsResu
         if schema_name == CTA_CONFIGURATION:
             return validate_cta_configuration_access(config.domain, config.access_key, team_id)
 
+        if schema_name == CUSTOMER_GOAL:
+            return validate_customer_goal_access(config.domain, config.access_key, team_id)
+
         if schema_name is None:
             object_name = CREDENTIAL_PROBE_OBJECT
         else:
@@ -125,6 +131,14 @@ class GainsightCsSource(ResumableSource[GainsightCsSourceConfig, GainsightCsResu
 
         if inputs.schema_name == CTA_TASK:
             return gainsight_cs_cta_task_source(
+                domain=config.domain,
+                access_key=config.access_key,
+                team_id=inputs.team_id,
+                resumable_source_manager=resumable_source_manager,
+            )
+
+        if inputs.schema_name == CUSTOMER_GOAL:
+            return gainsight_cs_customer_goal_source(
                 domain=config.domain,
                 access_key=config.access_key,
                 team_id=inputs.team_id,
