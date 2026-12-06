@@ -1,3 +1,14 @@
+---
+covers:
+  api_routes:
+    - projects:hog_flows
+    - projects:broadcast_audience_suggestions
+    - projects:workflow_people_imports
+  scenes:
+    - Broadcasts
+    - Broadcast
+---
+
 # Broadcasts
 
 The user sends a one-time, scheduled or recurring message to an audience, through a five-step wizard: Recipients, Goal, Content, Schedule, Review.
