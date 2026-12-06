@@ -336,7 +336,8 @@ const ExperimentsTable = ({
                 if (!tags || tags.length === 0) {
                     return null
                 }
-                return <ObjectTags tags={tags} staticOnly />
+                // The Name column takes 40% of the table, so without a minimum this cell shrinks to one tag per line
+                return <ObjectTags tags={tags} staticOnly className="min-w-32" />
             },
         } as LemonTableColumn<Experiment, keyof Experiment | undefined>,
         createdByColumn<Experiment>() as LemonTableColumn<Experiment, keyof Experiment | undefined>,
