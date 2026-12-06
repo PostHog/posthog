@@ -139,6 +139,15 @@ export const AutoresearchCreateBody = /* @__PURE__ */ zod.object({
         .describe(
             "Reasoning effort for the training agent, such as 'low', 'medium' or 'high'. It must be one the model supports, and without agent_model it is checked against the default model. Null or omitted uses the autoresearch default, medium. Higher effort costs more per training run."
         ),
+    research_mode: zod
+        .enum(['search', 'refresh', 'waiting_for_outcomes', 'needs_attention'])
+        .describe(
+            '\* `search` - Search\n\* `refresh` - Refresh\n\* `waiting_for_outcomes` - Waiting for outcomes\n\* `needs_attention` - Needs attention'
+        )
+        .optional()
+        .describe(
+            "Update only. What the next scheduled research run is: 'search' (the agent's full search, which costs a full run of iterations_per_run), 'refresh' (only refit the current model on fresh data, 1 iteration per run) or 'needs_attention' (no scheduled research until a person changes it). 'waiting_for_outcomes' cannot be set by a person. A mode you set is never changed by the agent or by PostHog, except that 'search' hands the choice back to the agent's verdicts from the next run.\n\n\* `search` - Search\n\* `refresh` - Refresh\n\* `waiting_for_outcomes` - Waiting for outcomes\n\* `needs_attention` - Needs attention"
+        ),
     success_auc: zod
         .number()
         .min(autoresearchCreateBodySuccessAucMin)
@@ -401,6 +410,31 @@ export const AutoresearchTrainingRunsCompleteCreateBody = /* @__PURE__ */ zod
             .describe(
                 'Short id of the report notebook you built for this run. Stored in the run summary only if the notebook exists in this project; an unknown id is dropped and does not fail the completion.'
             ),
+        verdict: zod
+            .union([
+                zod
+                    .enum(['continue', 'refresh_only', 'wait_for_outcomes', 'needs_attention'])
+                    .describe(
+                        '\* `continue` - Continue\n\* `refresh_only` - Refresh only\n\* `wait_for_outcomes` - Wait for outcomes\n\* `needs_attention` - Needs attention'
+                    ),
+                zod.null(),
+            ])
+            .optional()
+            .describe(
+                "Your advice on what this pipeline's research should do next: 'continue' (the search still finds gains or has more to try), 'refresh_only' (the search is finished; keep the model fresh with retrains), 'wait_for_outcomes' (nothing more can be learned until realized results arrive) or 'needs_attention' (the data or the definition has a problem that training cannot fix). The backend checks it against its own data and sets the pipeline's research mode only when the data supports it, and never on a run started by hand or by an external agent. An unknown value is dropped and does not fail the completion.\n\n\* `continue` - Continue\n\* `refresh_only` - Refresh only\n\* `wait_for_outcomes` - Wait for outcomes\n\* `needs_attention` - Needs attention"
+            ),
+        verdict_reason: zod
+            .string()
+            .nullish()
+            .describe(
+                'One or two plain sentences on why you chose the verdict, at most 300 characters. Longer text is cut, not rejected. Ignored without a verdict.'
+            ),
+        verdict_next_run_in_days: zod
+            .number()
+            .nullish()
+            .describe(
+                'Optional: in how many days the next research run is worth starting. A suggestion the backend clamps; a value below 1 is dropped and one above 365 is cut. Ignored without a verdict.'
+            ),
     })
     .describe('Input for finalizing a training run. The backend selects\/promotes the champion.')
 
@@ -661,6 +695,15 @@ export const AutoresearchUpdateBody = /* @__PURE__ */ zod.object({
         .describe(
             "Reasoning effort for the training agent, such as 'low', 'medium' or 'high'. It must be one the model supports, and without agent_model it is checked against the default model. Null or omitted uses the autoresearch default, medium. Higher effort costs more per training run."
         ),
+    research_mode: zod
+        .enum(['search', 'refresh', 'waiting_for_outcomes', 'needs_attention'])
+        .describe(
+            '\* `search` - Search\n\* `refresh` - Refresh\n\* `waiting_for_outcomes` - Waiting for outcomes\n\* `needs_attention` - Needs attention'
+        )
+        .optional()
+        .describe(
+            "Update only. What the next scheduled research run is: 'search' (the agent's full search, which costs a full run of iterations_per_run), 'refresh' (only refit the current model on fresh data, 1 iteration per run) or 'needs_attention' (no scheduled research until a person changes it). 'waiting_for_outcomes' cannot be set by a person. A mode you set is never changed by the agent or by PostHog, except that 'search' hands the choice back to the agent's verdicts from the next run.\n\n\* `search` - Search\n\* `refresh` - Refresh\n\* `waiting_for_outcomes` - Waiting for outcomes\n\* `needs_attention` - Needs attention"
+        ),
     success_auc: zod
         .number()
         .min(autoresearchUpdateBodySuccessAucMin)
@@ -817,6 +860,15 @@ export const AutoresearchPartialUpdateBody = /* @__PURE__ */ zod.object({
         .nullish()
         .describe(
             "Reasoning effort for the training agent, such as 'low', 'medium' or 'high'. It must be one the model supports, and without agent_model it is checked against the default model. Null or omitted uses the autoresearch default, medium. Higher effort costs more per training run."
+        ),
+    research_mode: zod
+        .enum(['search', 'refresh', 'waiting_for_outcomes', 'needs_attention'])
+        .describe(
+            '\* `search` - Search\n\* `refresh` - Refresh\n\* `waiting_for_outcomes` - Waiting for outcomes\n\* `needs_attention` - Needs attention'
+        )
+        .optional()
+        .describe(
+            "Update only. What the next scheduled research run is: 'search' (the agent's full search, which costs a full run of iterations_per_run), 'refresh' (only refit the current model on fresh data, 1 iteration per run) or 'needs_attention' (no scheduled research until a person changes it). 'waiting_for_outcomes' cannot be set by a person. A mode you set is never changed by the agent or by PostHog, except that 'search' hands the choice back to the agent's verdicts from the next run.\n\n\* `search` - Search\n\* `refresh` - Refresh\n\* `waiting_for_outcomes` - Waiting for outcomes\n\* `needs_attention` - Needs attention"
         ),
     success_auc: zod
         .number()

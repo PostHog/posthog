@@ -12,10 +12,10 @@ from rest_framework import status
 from posthog.models import ObjectMediaPreview, Team, UploadedMedia, User
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
-from posthog.session_recordings.models.session_recording import SessionRecording
 
 from products.event_definitions.backend.models import EventDefinition
 from products.exports.backend.models.exported_asset import ExportedAsset
+from products.session_replay.backend.models.session_recording import SessionRecording
 
 
 class TestObjectMediaPreviewAPI(APIBaseTest):

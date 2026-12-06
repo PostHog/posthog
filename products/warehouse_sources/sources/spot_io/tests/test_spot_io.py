@@ -200,3 +200,25 @@ class TestSpotIoEventsAndNodes:
             {"instanceId": "i-2", "ocean_cluster_id": "o-2"},
         ]
         assert all(request.param("accountId") == "act-1" for request in result.requests)
+
+    def test_stateful_node_costs_carry_node_id_and_cost_window(self) -> None:
+        cost = {"running": {"value": 4, "unit": "hours"}, "costs": {"actual": 0.5, "potential": 1.25}}
+        script = [
+            _items({"id": "smi-1", "name": "node one"}, {"id": "smi-2", "name": "node two"}),
+            _items(cost),
+            _items(),
+        ]
+
+        with time_machine.travel(datetime(2026, 11, 8, 12, 0, tzinfo=UTC), tick=False):
+            result = _run("stateful_node_costs", script, account_id="act-1")
+
+        assert result.paths == [
+            "/aws/ec2/managedInstance",
+            "/aws/ec2/managedInstance/smi-1/costs",
+            "/aws/ec2/managedInstance/smi-2/costs",
+        ]
+        assert result.rows == [{**cost, "stateful_node_id": "smi-1", "stateful_node_name": "node one"}]
+        for child in result.requests[1:]:
+            assert child.param("accountId") == "act-1"
+            assert child.param("fromDate") == "2026-10-09T12:00:00.000Z"
+            assert child.param("toDate") == "2026-11-08T12:00:00.000Z"

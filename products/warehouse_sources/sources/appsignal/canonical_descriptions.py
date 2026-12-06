@@ -402,4 +402,23 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "pod_uptime_seconds": "Pod uptime in seconds.",
         },
     },
+    "kubernetes_pod_overviews": {
+        "description": "Metadata and status of a Kubernetes pod (labels, owner references, containers): the latest snapshot AppSignal recorded for the pod in each hourly bucket. Join onto kubernetes_pods on timestamp, pod_namespace and pod_name for resource usage.",
+        "docs_url": "https://docs.appsignal.com/api/v2/reference/kubernetes/pods/overview",
+        "columns": {
+            "timestamp": "Start of the hourly bucket the snapshot was read for.",
+            "snapshot_timestamp": "Time of the metrics snapshot.",
+            "node_name": "Name of the node the pod runs on.",
+            "pod_name": "Name of the pod.",
+            "pod_namespace": "Kubernetes namespace the pod belongs to.",
+            "pod_uuid": "Unique pod identifier.",
+            "phase": "Pod lifecycle phase: Running, Succeeded, Pending, Failed or Unknown.",
+            "labels": "Kubernetes labels attached to the pod.",
+            "owner_references": "Owner references of the pod, such as its Deployment or ReplicaSet.",
+            "containers": "Containers in the pod, with their name, status, exit code and reason.",
+            "state": "Pod state derived from its phase and container statuses.",
+            "pod_restart_count": "Total number of container restarts for the pod.",
+            "pod_uptime_seconds": "Pod uptime in seconds.",
+        },
+    },
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { PostHogApiError } from '@/lib/errors'
-import { GENERATED_TOOLS } from '@/tools/generated/replay'
+import { GENERATED_TOOLS } from '@/tools/generated/session_replay'
 import type { Context } from '@/tools/types'
 
 const recordingUrl = 'https://us.posthog.com/api/projects/42/session_recordings/session-123/'

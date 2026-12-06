@@ -12,10 +12,10 @@ function isTyping(target: EventTarget | null): boolean {
 /** Cmd or Ctrl+Z undoes, and Shift+Z or Y redoes, unless the person is typing in a field. */
 export function useUndoShortcut(
     history: DashboardController['history'] | undefined,
-    can: (action: DashboardAction) => boolean
+    isAbleTo: (action: DashboardAction) => boolean
 ): void {
     useEffect(() => {
-        if (!history || !can('undo')) {
+        if (!history || !isAbleTo('undo')) {
             return
         }
         const onKeyDown = (event: KeyboardEvent): void => {
@@ -25,7 +25,7 @@ export function useUndoShortcut(
             }
             event.preventDefault()
             if (key === 'y' || event.shiftKey) {
-                if (can('redo')) {
+                if (isAbleTo('redo')) {
                     history.onRedo()
                 }
             } else {
@@ -34,5 +34,5 @@ export function useUndoShortcut(
         }
         window.addEventListener('keydown', onKeyDown)
         return () => window.removeEventListener('keydown', onKeyDown)
-    }, [history, can])
+    }, [history, isAbleTo])
 }

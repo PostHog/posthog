@@ -18,7 +18,13 @@ _TODAY_WINDOW = "2026-07-15T00:00:00Z,2026-07-16T00:00:00Z"
 _SNAPSHOT_PRIMARY_KEYS = {
     "request_sizing_recommendations": ["clusterID", "namespace", "controllerKind", "controllerName", "containerName"],
     "audit_events": ["key"],
+    "cluster_sizing_recommendations": ["key"],
+    "abandoned_workloads": ["clusterId", "namespace", "pod"],
+    "budgets": ["id"],
+    "cost_forecasts": ["dataset", "key", "window_start"],
 }
+
+_FORECAST_DATASETS = ["allocation", "assets", "cloudcost"]
 
 
 def _driver(host: str = "https://k.example.com") -> SourceDriver:
@@ -172,6 +178,9 @@ class TestGetRows:
             # Snapshot endpoints ignore the saved day and query their fixed lookback, or no window at all.
             ("request_sizing_recommendations", "/model/savings/requestSizingV2", None, "7d", None),
             ("audit_events", "/model/audit/events", None, None, None),
+            ("cluster_sizing_recommendations", "/model/savings/clusterSizingETL", None, "7d", None),
+            ("abandoned_workloads", "/model/savings/abandonedWorkloads", None, None, None),
+            ("budgets", "/model/budgets", None, None, None),
         ],
     )
     def test_endpoint_path_and_params(
@@ -307,6 +316,128 @@ class TestGetRows:
         assert [row["key"] for row in result.rows] == [expected_key]
         assert result.rows[0]["eventType"] == event["eventType"]
 
+    @pytest.mark.parametrize(
+        "endpoint, body, expected_rows",
+        [
+            # Cluster sizing is an object keyed by cluster id.
+            (
+                "cluster_sizing_recommendations",
+                {
+                    "code": 200,
+                    "data": {
+                        "cluster-one": {"recommendations": {"single": {"monthlySavings": 2.5}}},
+                        "cluster-two": None,
+                    },
+                },
+                [{"key": "cluster-one", "recommendations": {"single": {"monthlySavings": 2.5}}}],
+            ),
+            ("cluster_sizing_recommendations", {"code": 200, "data": None}, []),
+            # Abandoned workloads documents a bare list, so both it and the envelope are accepted.
+            (
+                "abandoned_workloads",
+                [{"pod": "web-1", "namespace": "shop", "clusterId": "c1", "monthlySavings": 3.0}, None],
+                [{"pod": "web-1", "namespace": "shop", "clusterId": "c1", "monthlySavings": 3.0}],
+            ),
+            (
+                "abandoned_workloads",
+                {"code": 200, "data": [{"pod": "web-1", "namespace": "shop", "clusterId": "c1"}]},
+                [{"pod": "web-1", "namespace": "shop", "clusterId": "c1"}],
+            ),
+            # Webhook URLs are dropped from budget actions; the rest of the action is kept.
+            (
+                "budgets",
+                {
+                    "code": 200,
+                    "data": [
+                        {
+                            "id": "b1",
+                            "spendLimit": 100,
+                            "actions": [
+                                {
+                                    "percentage": 80,
+                                    "emails": ["ops@example.com"],
+                                    "slackWebhooks": ["https://hooks.example.com/slack/fake"],
+                                    "msTeamsWebhooks": ["https://hooks.example.com/teams/fake"],
+                                    "lastFired": "",
+                                },
+                            ],
+                        },
+                        {"id": "b2", "spendLimit": 50, "actions": None},
+                    ],
+                },
+                [
+                    {
+                        "id": "b1",
+                        "spendLimit": 100,
+                        "actions": [{"percentage": 80, "emails": ["ops@example.com"], "lastFired": ""}],
+                    },
+                    {"id": "b2", "spendLimit": 50, "actions": None},
+                ],
+            ),
+        ],
+    )
+    def test_snapshot_rows_are_shaped_per_endpoint(
+        self, endpoint: str, body: Any, expected_rows: list[dict[str, Any]]
+    ) -> None:
+        result = _driver().run(endpoint, [ScriptedResponse(json=body)])
+
+        assert result.raised is None
+        assert result.rows == expected_rows
+        assert len(result.requests) == 1
+
+    def test_cost_forecasts_walk_each_dataset_and_flatten_daily_predictions(self) -> None:
+        def prediction(day: str, cost: float) -> dict[str, Any]:
+            return {
+                "predictedCost": cost,
+                "confidenceInterval": {
+                    "confidenceLevel": 0.75,
+                    "lowerConfidenceLimit": 1.0,
+                    "upperConfidenceLimit": 9.0,
+                },
+                "window": {"start": f"{day}T00:00:00Z", "end": f"{day}T23:59:59Z"},
+            }
+
+        forecast = {
+            "arima/type": {
+                "TotalPredictedCost": 7.0,
+                "aggregate": "type",
+                "model": "arima",
+                "status": "trained",
+                "predictions": {
+                    "all": [
+                        prediction("2026-07-16", 3.0),
+                        prediction("2026-07-17", 4.0),
+                        # A prediction without a window has no day to key on.
+                        {"predictedCost": 1.0, "window": {}},
+                        None,
+                    ],
+                },
+            },
+            "untrained/type": {"status": "training", "predictions": None},
+        }
+        result = _driver().run(
+            "cost_forecasts",
+            [
+                ScriptedResponse(json={"code": 200, "data": forecast}),
+                ScriptedResponse(json={"code": 200, "data": {}}),
+                ScriptedResponse(json={"code": 200, "data": forecast}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == [f"/forecasting/forecast/{dataset}" for dataset in _FORECAST_DATASETS]
+        assert all(request.param("predictionWindow") == "30d" for request in result.requests)
+        assert [
+            (row["dataset"], row["key"], row["name"], row["window_start"], row["predictedCost"], row["model"])
+            for row in result.rows
+        ] == [
+            ("allocation", "arima/type/all", "all", "2026-07-16T00:00:00Z", 3.0, "arima"),
+            ("allocation", "arima/type/all", "all", "2026-07-17T00:00:00Z", 4.0, "arima"),
+            ("cloudcost", "arima/type/all", "all", "2026-07-16T00:00:00Z", 3.0, "arima"),
+            ("cloudcost", "arima/type/all", "all", "2026-07-17T00:00:00Z", 4.0, "arima"),
+        ]
+        assert "predictions" not in result.rows[0]
+
     @pytest.mark.parametrize("endpoint", ["allocation_by_namespace", "audit_events"])
     def test_api_key_over_plain_http_raises_before_any_request(self, endpoint: str) -> None:
         result = _driver("http://kubecost.example.com").run(endpoint, [])
@@ -323,6 +454,10 @@ class TestGetRows:
             ("allocation_by_namespace", {"message": "bad request"}),
             ("audit_events", {"code": 400, "message": "bad request"}),
             ("request_sizing_recommendations", {"code": 400, "message": "bad request"}),
+            # These snapshots document the envelope, so a bare body is an error, not an empty table.
+            ("cluster_sizing_recommendations", {"message": "bad request"}),
+            ("budgets", {"message": "bad request"}),
+            ("cost_forecasts", {"message": "bad request"}),
         ],
     )
     def test_error_envelope_raises(self, endpoint: str, body: dict[str, Any]) -> None:
@@ -378,7 +513,8 @@ class TestKubecostSourceResponse:
 
     @pytest.mark.parametrize("endpoint, expected_primary_keys", list(_SNAPSHOT_PRIMARY_KEYS.items()))
     def test_snapshot_response_metadata(self, endpoint: str, expected_primary_keys: list[str]) -> None:
-        result = _driver().run(endpoint, [ScriptedResponse(json={"code": 200, "data": []})])
+        requests = len(_FORECAST_DATASETS) if endpoint == "cost_forecasts" else 1
+        result = _driver().run(endpoint, [ScriptedResponse(json={"code": 200, "data": []})] * requests)
 
         assert result.raised is None
         response = result.response

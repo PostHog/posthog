@@ -1019,6 +1019,9 @@ class AutoresearchTrainingRunViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewS
                 reader_summary=data.get("reader_summary"),
                 headline=data.get("headline"),
                 next_steps=data.get("next_steps"),
+                verdict=data.get("verdict"),
+                verdict_reason=data.get("verdict_reason"),
+                verdict_next_run_in_days=data.get("verdict_next_run_in_days"),
             )
         except TrainingRunNotFound:
             raise NotFound("Training run not found.")
@@ -1295,6 +1298,8 @@ class AutoresearchSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericView
                 priority=data.get("priority", "consider"),
                 # The permission class rejects anonymous callers, so this is always a real user.
                 created_by=cast(User, request.user),
+                from_training_agent=is_sandbox_origin_request(request)
+                and _is_training_agent_sandbox(request, self.team_id),
             )
         except PipelineNotFound as exc:
             raise NotFound(str(exc)) from exc

@@ -20,10 +20,10 @@ import { setupExpressApp } from '~/common/api/router'
 import { KAFKA_CDP_INTAKE_WORKFLOW_WEBHOOK, KAFKA_HOG_INVOCATION_RESULTS } from '~/common/config/kafka-topics'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresUse } from '~/common/utils/db/postgres'
-import { parseJSON } from '~/common/utils/json-parse'
 import * as posthogUtils from '~/common/utils/posthog'
 import { UUIDT } from '~/common/utils/utils'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
+import { sentInternalEvent } from '~/tests/helpers/internal-capture'
 import { setTeamQuotaLimited } from '~/tests/helpers/quota-limits'
 import { createTestTeamFixture } from '~/tests/helpers/sql'
 import { Hub, Team } from '~/types'
@@ -322,8 +322,8 @@ describe('SourceWebhooksConsumer', () => {
                 expect(mockInternalFetch).toHaveBeenCalledTimes(1)
                 const internalEvents = mockInternalFetch.mock.calls[0][1]
 
-                expect(parseJSON(internalEvents.body)).toMatchObject({
-                    api_key: team.api_token,
+                expect(sentInternalEvent(internalEvents)).toMatchObject({
+                    token: team.api_token,
                     event: 'my-event',
                     distinct_id: 'test-distinct-id',
                     properties: {
@@ -333,7 +333,7 @@ describe('SourceWebhooksConsumer', () => {
                         capture_internal: true,
                     },
                 })
-                expect(internalEvents.headers).toEqual({ 'Content-Type': 'application/json' })
+                expect(internalEvents.headers).toMatchObject({ 'Content-Type': 'application/json' })
                 expect(internalEvents.method).toBe('POST')
             })
 

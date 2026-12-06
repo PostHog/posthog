@@ -100,4 +100,53 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "deliveryIndex": "Position of the row among deliveries with the same monitor, timestamp and state. Added by PostHog to keep rows unique.",
         },
     },
+    "labels": {
+        "description": "Labels in the Axiom organization. Datasets, monitors, and dashboards reference them in labelIds.",
+        "docs_url": "https://axiom.co/docs/restapi/endpoints/getLabels",
+        "columns": {
+            "id": "Unique label identifier.",
+            "name": "Label name.",
+            "description": "Label description.",
+            "color": "Display color of the label.",
+            "resources_count": "Number of dashboards, monitors, datasets, and notifiers that have the label.",
+        },
+    },
+    "roles": {
+        "description": "Custom roles in the Axiom organization, with their capabilities. Built-in roles are not included.",
+        "docs_url": "https://axiom.co/docs/restapi/endpoints/listRoles",
+        "columns": {
+            "id": "Unique role identifier.",
+            "name": "Unique role name.",
+            "description": "Purpose and scope of the role.",
+            "members": "IDs of the users assigned the role directly.",
+            "orgCapabilities": "Permissions the role grants on organization resources.",
+            "datasetCapabilities": "Permissions the role grants on datasets, by dataset name.",
+            "viewCapabilities": "Permissions the role grants on views, by view name.",
+        },
+    },
+    "views": {
+        "description": "Saved dataset views in the Axiom organization, including views that other organizations share with it.",
+        "docs_url": "https://axiom.co/docs/restapi/endpoints/getViews",
+        "columns": {
+            "name": "Name of the view. It identifies the view and is used to query it like a dataset.",
+            "description": "View description.",
+            "aplQuery": "APL query that defines the view.",
+            "datasets": "Datasets the view queries.",
+            "edgeDeployment": "Region of the source datasets.",
+            "sharedByOrg": "ID of the organization that shared the view, if it is shared.",
+            "sharedByOrgName": "Name of the organization that shared the view, if it is shared.",
+        },
+    },
+    "dataset_fields": {
+        "description": "Fields in the schema of each Axiom dataset. Metrics datasets are not included.",
+        "docs_url": "https://axiom.co/docs/restapi/endpoints/getFieldsForDataset",
+        "columns": {
+            "datasetId": "ID of the dataset that has the field. Matches id on datasets. Added by PostHog.",
+            "name": "Name of the field.",
+            "type": "Type of the field.",
+            "unit": "Unit of the field.",
+            "description": "Description of the field.",
+            "hidden": "Whether the field is hidden.",
+        },
+    },
 }

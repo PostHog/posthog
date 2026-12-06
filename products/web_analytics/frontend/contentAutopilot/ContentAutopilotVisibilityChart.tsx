@@ -37,7 +37,7 @@ const POSITION_CONFIG: TimeSeriesLineChartConfig = {
 const TITLES: Record<PromptVisibilityMetric, string> = {
     mentioned: 'Visibility',
     cited: 'Cited as a source',
-    position: 'Average position when cited',
+    position: 'Average citation position',
 }
 
 const EMPTY: Record<PromptVisibilityMetric, string> = {
@@ -49,7 +49,7 @@ const EMPTY: Record<PromptVisibilityMetric, string> = {
 const OPTIONS: { value: PromptVisibilityMetric; label: string }[] = [
     { value: 'mentioned', label: 'Visibility' },
     { value: 'cited', label: 'Cited' },
-    { value: 'position', label: 'Position' },
+    { value: 'position', label: 'Citation position' },
 ]
 
 /** One line per answer engine for the chosen metric, with a way to open the same numbers as an insight. */

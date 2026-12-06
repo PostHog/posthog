@@ -8,7 +8,7 @@ from django.utils import timezone
 from parameterized import parameterized
 from rest_framework import status
 
-from posthog.api.file_system.ranked_search import MAX_TOKENS, FileSystemRankedSearch
+from posthog.api.file_system.ranked_search import ID_MATCH_LIMIT, MAX_TOKENS, FileSystemRankedSearch
 from posthog.models import Team
 from posthog.models.file_system.file_system import FileSystem, split_path
 from posthog.models.file_system.file_system_view_log import FileSystemViewLog
@@ -136,6 +136,42 @@ class TestFileSystemRankedSearch(APIBaseTest):
         self.assertEqual(self._names(data), expected)
         self.assertFalse(data["matched_all_words"])
         self.assertEqual(data["matched_words"], matched_words)
+
+    @parameterized.expand(
+        [
+            ("bare_number", "4821", ["Checkout redesign", "Revenue 4821"]),
+            ("leading_hash", "#4821", ["Checkout redesign", "Revenue 4821"]),
+            ("number_and_a_word_is_not_an_id", "4821 revenue", ["Revenue 4821"]),
+        ]
+    )
+    def test_finds_an_experiment_by_id_before_name_matches(self, _name: str, search: str, expected: list[str]) -> None:
+        self._create("Unfiled/Experiments/Checkout redesign", type="experiment", ref="4821")
+        self._create("Unfiled/Insights/Revenue 4821", type="insight", ref="abc", days_ago=1)
+        self._create("Unfiled/Insights/Pricing", type="insight", ref="4821")
+        other_team = Team.objects.create(organization=self.organization, name="Other project")
+        FileSystem.objects.create(team=other_team, path="Unfiled/Experiments/Other", type="experiment", ref="4821")
+
+        data = self._search(search)
+
+        self.assertEqual(self._names(data), expected)
+        self.assertTrue(data["matched_all_words"])
+
+    def test_id_matches_are_bounded_and_skip_shortcuts(self) -> None:
+        for index in range(ID_MATCH_LIMIT + 2):
+            self._create(f"Unfiled/Experiments/Copy {index}", type="experiment", ref="4821", days_ago=index)
+        FileSystem.objects.create(
+            team=self.team,
+            path="Shortcuts/Checkout",
+            type="experiment",
+            ref="4821",
+            shortcut=True,
+            created_by=self.user,
+        )
+
+        data = self._search("4821")
+
+        self.assertEqual(len(data["results"]), ID_MATCH_LIMIT)
+        self.assertFalse(any(item["entry"]["shortcut"] for item in data["results"]))
 
     def test_frecency_breaks_ties_between_equal_matches(self) -> None:
         self._create("Unfiled/Dashboards/Home", type="dashboard", ref="1", days_ago=1)

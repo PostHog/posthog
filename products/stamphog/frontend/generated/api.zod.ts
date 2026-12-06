@@ -10,6 +10,36 @@
 import * as zod from 'zod'
 
 /**
+ * Change the project's auto-approval settings. Only the fields sent change. Needs the manager level, because Broadcast decides who gets asked to review.
+ */
+export const codeReviewApprovalsProjectSettingsPartialUpdateBodyBroadcastSlackChannelIdMax = 64
+
+export const codeReviewApprovalsProjectSettingsPartialUpdateBodyBroadcastSlackChannelNameMax = 255
+
+export const CodeReviewApprovalsProjectSettingsPartialUpdateBody = /* @__PURE__ */ zod.object({
+    broadcast_enabled: zod
+        .boolean()
+        .optional()
+        .describe(
+            'Whether every repository of the project may send pull requests to broadcast_slack_channel_id for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. A repository with broadcast_enabled set to false stays out, and one set to true uses its own channel. Turning it on needs a channel. Defaults to false.'
+        ),
+    broadcast_slack_channel_id: zod
+        .string()
+        .max(codeReviewApprovalsProjectSettingsPartialUpdateBodyBroadcastSlackChannelIdMax)
+        .optional()
+        .describe(
+            "Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests of the project's repositories that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set."
+        ),
+    broadcast_slack_channel_name: zod
+        .string()
+        .max(codeReviewApprovalsProjectSettingsPartialUpdateBodyBroadcastSlackChannelNameMax)
+        .optional()
+        .describe(
+            "Display name of the Slack channel in broadcast_slack_channel_id, without the '#'. Letters, digits, '-' and '_' only, up to 80 characters, like a Slack channel name. Shown in replies only, so a stale name does not change where requests go."
+        ),
+})
+
+/**
  * Per-repository auto-approval settings: enable or disable review, GitHub App installation, policy overrides.
  */
 export const codeReviewApprovalsRepositoriesCreateBodyRoutingForkLabelsMaxOne = 50
@@ -69,16 +99,16 @@ export const CodeReviewApprovalsRepositoriesCreateBody = /* @__PURE__ */ zod
             ),
         broadcast_enabled: zod
             .boolean()
-            .optional()
+            .nullish()
             .describe(
-                'Whether `stamp --allow-broadcast` and review requests with allow_broadcast set to true may ask people to review. When auto-approval does not approve the pull request, it posts the pull request to broadcast_slack_channel_id. Turning it on needs a channel. Defaults to false.'
+                "Whether this repository's pull requests may go to a Slack channel for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. Null, the default, follows the project settings. True uses this repository's own broadcast_slack_channel_id instead and needs one. False keeps the repository out even when the project turns Broadcast on."
             ),
         broadcast_slack_channel_id: zod
             .string()
             .max(codeReviewApprovalsRepositoriesCreateBodyBroadcastSlackChannelIdMax)
             .optional()
             .describe(
-                "Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set."
+                "Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. Used only while broadcast_enabled is true. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set."
             ),
         broadcast_slack_channel_name: zod
             .string()
@@ -152,16 +182,16 @@ export const CodeReviewApprovalsRepositoriesUpdateBody = /* @__PURE__ */ zod
             ),
         broadcast_enabled: zod
             .boolean()
-            .optional()
+            .nullish()
             .describe(
-                'Whether `stamp --allow-broadcast` and review requests with allow_broadcast set to true may ask people to review. When auto-approval does not approve the pull request, it posts the pull request to broadcast_slack_channel_id. Turning it on needs a channel. Defaults to false.'
+                "Whether this repository's pull requests may go to a Slack channel for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. Null, the default, follows the project settings. True uses this repository's own broadcast_slack_channel_id instead and needs one. False keeps the repository out even when the project turns Broadcast on."
             ),
         broadcast_slack_channel_id: zod
             .string()
             .max(codeReviewApprovalsRepositoriesUpdateBodyBroadcastSlackChannelIdMax)
             .optional()
             .describe(
-                "Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set."
+                "Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. Used only while broadcast_enabled is true. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set."
             ),
         broadcast_slack_channel_name: zod
             .string()
@@ -239,16 +269,16 @@ export const CodeReviewApprovalsRepositoriesPartialUpdateBody = /* @__PURE__ */ 
             ),
         broadcast_enabled: zod
             .boolean()
-            .optional()
+            .nullish()
             .describe(
-                'Whether `stamp --allow-broadcast` and review requests with allow_broadcast set to true may ask people to review. When auto-approval does not approve the pull request, it posts the pull request to broadcast_slack_channel_id. Turning it on needs a channel. Defaults to false.'
+                "Whether this repository's pull requests may go to a Slack channel for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. Null, the default, follows the project settings. True uses this repository's own broadcast_slack_channel_id instead and needs one. False keeps the repository out even when the project turns Broadcast on."
             ),
         broadcast_slack_channel_id: zod
             .string()
             .max(codeReviewApprovalsRepositoriesPartialUpdateBodyBroadcastSlackChannelIdMax)
             .optional()
             .describe(
-                "Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set."
+                "Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. Used only while broadcast_enabled is true. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set."
             ),
         broadcast_slack_channel_name: zod
             .string()

@@ -19,6 +19,7 @@ from prometheus_client import Counter
 
 from posthog.caching.login_device_cache import check_and_cache_login_device
 from posthog.constants import AUTH_BACKEND_DISPLAY_NAMES
+from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import (
     get_original_user_from_session,
@@ -37,7 +38,12 @@ from posthog.models.activity_logging.activity_log import (
     field_name_overrides,
     log_activity,
 )
-from posthog.models.activity_logging.model_activity import get_current_trigger, get_current_user, get_was_impersonated
+from posthog.models.activity_logging.model_activity import (
+    get_current_trigger,
+    get_current_user,
+    get_was_impersonated,
+    is_owner_logging_tag_changes,
+)
 from posthog.models.activity_logging.personal_api_key_utils import (
     log_personal_api_key_activity,
     log_personal_api_key_scope_change,
@@ -60,6 +66,8 @@ from posthog.session.models import Session
 from posthog.utils import get_ip_address, get_short_user_agent
 
 logger = structlog.get_logger(__name__)
+oidc_logger = structlog.get_logger("posthog.auth.oidc")
+OIDC_LOGIN_CONFIG_ATTR = "oidc_login_config"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -68,6 +76,12 @@ class UserLoginContext(ActivityContextBase):
     ip_address: str
     user_agent: str
     reauth: bool
+
+
+@frozen(slots=False)
+class OIDCUserLoginContext(UserLoginContext):
+    identity_provider_config_id: str
+    issuer_url: str
 
 
 @dataclasses.dataclass(frozen=True)
@@ -177,9 +191,34 @@ def log_login_activity(
 
     organization_id = user.current_organization_id
 
+    if login_method == "OIDC":
+        oidc_logger.info(
+            "oidc_sign_in_succeeded",
+            user_id=user.id,
+            identity_provider_config_id=request.session.get("oidc_config_id"),
+            organization_id=request.session.get("oidc_organization_id"),
+            reauth=reauth,
+        )
+
     if organization_id is None:
         logger.info("Skipping login activity log - user has no organization", user_id=user.id)
         return
+
+    context = UserLoginContext(
+        login_method=login_method,
+        ip_address=get_ip_address(request),
+        user_agent=get_short_user_agent(request),
+        reauth=reauth,
+    )
+    oidc_config = getattr(request, OIDC_LOGIN_CONFIG_ATTR, None)
+    if login_method == "OIDC" and isinstance(oidc_config, IdentityProviderConfig):
+        # Login rows belong to the user's current organization, which can differ from the provider's.
+        if oidc_config.organization_id == organization_id:
+            context = OIDCUserLoginContext(
+                **dataclasses.asdict(context),
+                identity_provider_config_id=str(oidc_config.id),
+                issuer_url=oidc_config.oidc_issuer_url,
+            )
 
     log_activity(
         organization_id=organization_id,
@@ -191,12 +230,7 @@ def log_login_activity(
         detail=Detail(
             name=user.email,
             changes=[],
-            context=UserLoginContext(
-                login_method=login_method,
-                ip_address=get_ip_address(request),
-                user_agent=get_short_user_agent(request),
-                reauth=reauth,
-            ),
+            context=context,
         ),
         was_impersonated=was_impersonated,
     )
@@ -671,16 +705,16 @@ RELATED_OBJECT_ACTIVITY_LOGGERS: dict[str, RelatedObjectActivityLogger] = {
 
 @mutable_receiver(model_activity_signal, sender=TaggedItem)
 def handle_tagged_item_change(
-    sender,
-    scope,
-    before_update,
-    after_update,
-    activity,
-    user,
-    was_impersonated=False,
+    sender: type[TaggedItem],
+    scope: ActivityScope,
+    before_update: TaggedItem | None,
+    after_update: TaggedItem | None,
+    activity: str,
+    user: User | None,
+    was_impersonated: bool = False,
     log_entries: list[LogActivityEntry] | None = None,
-    **kwargs,
-):
+    **kwargs: object,
+) -> None:
     def record_activity(**entry: Unpack[LogActivityEntry]) -> None:
         if log_entries is not None:
             log_entries.append(entry)
@@ -742,7 +776,7 @@ def handle_tagged_item_change(
     # Mirror the tag change onto the related object's own activity stream
     # (e.g. so a tag added to a Ticket shows up on that ticket's timeline).
     related_logger = RELATED_OBJECT_ACTIVITY_LOGGERS.get(related_object.type or "")
-    if related_logger and related_object.id:
+    if related_logger and related_object.id and not is_owner_logging_tag_changes():
         tag_action: Literal["created", "deleted", "changed"] = (
             "created" if activity == "created" else "changed" if activity == "updated" else "deleted"
         )

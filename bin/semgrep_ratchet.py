@@ -9,9 +9,16 @@ when a file has more findings than its baseline count (new debt), and also when 
 A file that semgrep reports an error for (a timeout, a parse error) can have missing findings, so
 the check does not call its line stale, and `--update` does not lower its line.
 
+The rule is intrafile and the counts are per file, so a file the diff does not touch cannot move
+its own count. A pull request can therefore scan only the files it changes and judge only those:
+`--scanned` names the paths the scan covered, and a baseline line outside that set is left alone
+instead of reading as a migration. A path in the list that no longer exists (a deleted file) is
+still judged at zero findings, so its baseline line has to go with the file.
+
     semgrep --config <rule>.yaml --json --output findings.json <paths>
     bin/semgrep_ratchet.py --findings findings.json --baseline <baseline>.txt
     bin/semgrep_ratchet.py --findings findings.json --baseline <baseline>.txt --update
+    bin/semgrep_ratchet.py --findings findings.json --baseline <baseline>.txt --scanned scanned.txt
 """
 
 import sys
@@ -63,12 +70,24 @@ def parse_baseline(text: str) -> dict[str, int]:
 
 
 def compare(
-    findings: Counter[str], baseline: dict[str, int], incomplete: frozenset[str] = frozenset()
+    findings: Counter[str],
+    baseline: dict[str, int],
+    incomplete: frozenset[str] = frozenset(),
+    scanned: frozenset[str] | None = None,
 ) -> RatchetResult:
+    """Judge findings against the baseline.
+
+    `scanned` restricts the judgment to the paths the scan covered. A finding outside that set is
+    still judged, so a scan that reaches further than it declared fails loudly instead of being
+    dropped.
+    """
     over: dict[str, tuple[int, int]] = {}
     stale: dict[str, tuple[int, int]] = {}
     unchecked: dict[str, tuple[int, int]] = {}
-    for path in sorted(set(findings) | set(baseline)):
+    paths = set(findings) | set(baseline)
+    if scanned is not None:
+        paths &= scanned | set(findings)
+    for path in sorted(paths):
         found, allowed = findings.get(path, 0), baseline.get(path, 0)
         if found > allowed:
             over[path] = (found, allowed)
@@ -95,8 +114,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--findings", type=Path, required=True, help="semgrep --json output")
     parser.add_argument("--baseline", type=Path, required=True, help="the checked-in baseline file")
+    parser.add_argument(
+        "--scanned",
+        type=Path,
+        help="one path per line: judge only these, because the scan covered nothing else",
+    )
     parser.add_argument("--update", action="store_true", help="rewrite the baseline from the findings")
     args = parser.parse_args(argv)
+    # A partial scan cannot write the whole baseline: the files it did not cover would vanish.
+    if args.update and args.scanned:
+        parser.error("--update cannot be combined with --scanned; rewrite the baseline from a full scan")
 
     semgrep_output = json.loads(args.findings.read_text())
     incomplete = error_paths(semgrep_output)
@@ -112,13 +139,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Wrote {sum(findings.values())} findings in {len(findings)} files to {args.baseline}")
         return 0
 
-    result = compare(findings, baseline, incomplete)
+    scanned = frozenset(line for line in args.scanned.read_text().splitlines() if line) if args.scanned else None
+    if scanned is not None:
+        skipped = len(set(baseline) - (scanned | set(findings)))
+        print(f"Scan covered {len(scanned)} path(s). {skipped} baseline file(s) outside it are not judged.")
+    result = compare(findings, baseline, incomplete, scanned)
     for path, (found, allowed) in result.unchecked.items():
         print(
             f"Warning: semgrep reported an error for {path}, so its {found} findings (baseline: {allowed}) are not checked."
         )
     if result.ok:
-        print(f"{sum(findings.values())} findings in {len(findings)} files. They match {args.baseline}.")
+        compared = "the paths scanned" if scanned is not None else args.baseline
+        print(f"{sum(findings.values())} findings in {len(findings)} files. They match {compared}.")
         return 0
 
     if result.over:

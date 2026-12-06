@@ -229,6 +229,29 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "metadata": "Build state and diagnostic information. Only a status of ready or failed is stable.",
         },
     },
+    "chat_sessions": {
+        "description": "LlamaCloud chat sessions in the project, one row per session with the token usage and status of its last run.",
+        "docs_url": "https://developers.llamaindex.ai/cloud-api-reference/",
+        "columns": {
+            "session_id": "Unique identifier for the chat session.",
+            "generated_title": "Title generated from the first user message of the session.",
+            "last_updated_at": "Timestamp when the session was last updated.",
+            "job_metadata": "Token usage, turn count, duration and error state of the most recent run. Null if the session has not run.",
+            "index_ids": "Identifiers of the indexes the session is bound to. Null on unbound sessions.",
+            "shared_access": "What the share link of the session grants: read_only (transcript only) or query (viewers can ask new questions).",
+        },
+    },
+    "organizations": {
+        "description": "LlamaCloud organizations the API key can access, used to resolve the organization ids on projects and usage.",
+        "docs_url": "https://developers.llamaindex.ai/cloud-api-reference/",
+        "columns": {
+            "id": "Unique identifier for the organization.",
+            "created_at": "Timestamp when the organization was created.",
+            "updated_at": "Timestamp when the organization was last updated.",
+            "name": "Display name of the organization.",
+            "metadata": "Additional organization metadata.",
+        },
+    },
     "usage_metrics": {
         "description": "Per-day usage aggregates with credit consumption across LlamaCloud products.",
         "docs_url": "https://developers.llamaindex.ai/python/cloud/api_reference/usage-metrics",

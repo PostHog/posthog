@@ -6,11 +6,11 @@ import structlog
 
 from posthog.ph_client import ph_scoped_capture
 from posthog.settings import HOGQL_INCREASED_MAX_EXECUTION_TIME
-from posthog.temporal.session_replay.rasterize_recording.types import RASTERIZE_WORKFLOW_TIMEOUT
 
 from products.exports.backend.analytics import capture_export_event
 from products.exports.backend.facade.api import EXPORT_WORKFLOW_TIMEOUT
-from products.exports.backend.facade.exporters import is_product_export
+from products.exports.backend.facade.contracts import RENDERED_EXPORT_FORMATS
+from products.exports.backend.facade.exporters import get_asset_renderer, is_product_export
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.exports.backend.tasks.failure_handler import FAILURE_TYPE_TIMEOUT_GENERATION
 
@@ -33,8 +33,9 @@ def stuck_export_threshold(instance: ExportedAsset) -> timedelta:
     envelope, product-owned exports get the export workflow's, and everything else gets the HogQL
     query timeout it inherits from the Celery exporter.
     """
-    if instance.is_rasterized_export:
-        return RASTERIZE_WORKFLOW_TIMEOUT
+    renderer = get_asset_renderer(instance.export_format)
+    if renderer is not None:
+        return renderer.timeout
     if is_product_export(export_format=instance.export_format, kind=instance.export_kind):
         return EXPORT_WORKFLOW_TIMEOUT
     return timedelta(seconds=HOGQL_INCREASED_MAX_EXECUTION_TIME)
@@ -59,7 +60,11 @@ def fail_stuck_video_exports() -> int:
     Those rows otherwise stay indistinguishable from a render still in progress, for as long as they
     exist.
     """
-    cutoff = now() - RASTERIZE_WORKFLOW_TIMEOUT - _STUCK_EXPORT_GRACE
+    timeouts = [r.timeout for f in RENDERED_EXPORT_FORMATS if (r := get_asset_renderer(f)) is not None]
+    if not timeouts:
+        logger.error("stuck_video_exports_skipped_without_renderer")
+        return 0
+    cutoff = now() - max(timeouts) - _STUCK_EXPORT_GRACE
     # Cross-team by design: a beat task with no request context, sweeping every team's exports.
     stuck = (
         ExportedAsset.objects.filter(
