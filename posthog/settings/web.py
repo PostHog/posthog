@@ -1599,6 +1599,7 @@ AEO_ANTHROPIC_MODEL = get_from_env("AEO_ANTHROPIC_MODEL", "claude-sonnet-5")
 # Setup's site research and prompt writing. A faster model than the Claude engine's, since a person waits on it.
 AEO_SETUP_MODEL = get_from_env("AEO_SETUP_MODEL", "claude-haiku-5-5")
 AEO_OPENAI_MODEL = get_from_env("AEO_OPENAI_MODEL", "gpt-6-luna")
+AEO_GEMINI_MODEL = get_from_env("AEO_GEMINI_MODEL", "gemini-4-neon")
 # One fixed market for every project, so nothing about a project reaches DataForSEO. 2840 is the United States.
 AEO_DATAFORSEO_LOCATION_CODE = get_from_env("AEO_DATAFORSEO_LOCATION_CODE", 2840, type_cast=int)
 AEO_DATAFORSEO_LANGUAGE_CODE = get_from_env("AEO_DATAFORSEO_LANGUAGE_CODE", "en")

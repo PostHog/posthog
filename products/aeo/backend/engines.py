@@ -45,6 +45,7 @@ AI_VISIBILITY_AI_PRODUCT = "ai_visibility"
 CLAUDE_WEB_SEARCH = "claude-web-search"
 OPENAI_WEB_SEARCH = "openai-web-search"
 OPENAI_NO_SEARCH = "openai-no-search"
+GEMINI_NO_SEARCH = "gemini-no-search"
 # Answered by DataForSEO from the assistant's consumer app or page (see dataforseo.py).
 CHATGPT_APP = "chatgpt-app"
 GOOGLE_AI_MODE = "google-ai-mode"
@@ -507,34 +508,42 @@ def _request_error(e: requests.RequestException) -> str:
 class ClaudeWebSearchEngine:
     """Claude with Anthropic's native web_search server tool, via the AI gateway."""
 
+    name = CLAUDE_WEB_SEARCH
+    mode = CheckMode.WEB_SEARCH
+
     def __init__(self, model: str | None = None) -> None:
-        self.model = model or settings.AEO_ANTHROPIC_MODEL
-        self.mode = CheckMode.WEB_SEARCH
-        self.name = CLAUDE_WEB_SEARCH
+        self.model = model or self._default_model()
         gateway = resolve_ai_gateway_config()
         if gateway is None:
             raise ValueError("AI gateway is not configured (AI_GATEWAY_URL / AI_GATEWAY_API_KEY)")
         self._gateway = gateway
         self._sessions = _gateway_sessions()
 
+    def _default_model(self) -> str:
+        return settings.AEO_ANTHROPIC_MODEL
+
+    def _tools(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "type": ANTHROPIC_WEB_SEARCH_TOOL_TYPE,
+                "name": "web_search",
+                "max_uses": MAX_WEB_SEARCHES_PER_PROMPT,
+                # This tool version runs searches from code execution by default. Claude then reads
+                # the results through encrypted stdout, and the answer text carries no citations.
+                # Direct calls attach web_search_result_location citations, and they keep the tool
+                # eligible for zero data retention.
+                "allowed_callers": ["direct"],
+            }
+        ]
+
     def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck:
         payload: dict[str, Any] = {
             "model": self.model,
             "max_tokens": CLAUDE_MAX_OUTPUT_TOKENS,
             "messages": [{"role": "user", "content": prompt}],
-            "tools": [
-                {
-                    "type": ANTHROPIC_WEB_SEARCH_TOOL_TYPE,
-                    "name": "web_search",
-                    "max_uses": MAX_WEB_SEARCHES_PER_PROMPT,
-                    # This tool version runs searches from code execution by default. Claude then reads
-                    # the results through encrypted stdout, and the answer text carries no citations.
-                    # Direct calls attach web_search_result_location citations, and they keep the tool
-                    # eligible for zero data retention.
-                    "allowed_callers": ["direct"],
-                }
-            ],
         }
+        if tools := self._tools():
+            payload["tools"] = tools
         headers = gateway_request_headers(
             self._gateway, trace_id=trace_id, properties=custom_properties, anthropic=True
         )
@@ -551,6 +560,21 @@ class ClaudeWebSearchEngine:
 
     def _check(self, trace_id: str, *, error: str) -> CitationCheck:
         return CitationCheck(engine=self.name, model=self.model, mode=self.mode, trace_id=trace_id, error=error)
+
+
+class GeminiNoSearchEngine(ClaudeWebSearchEngine):
+    """Gemini through the gateway's Anthropic-format /messages path, which the gateway translates to Gemini's
+    generateContent. It never searches: Google's search grounding terms forbid storing and analysing the results,
+    so the gateway does not offer the tool."""
+
+    name = GEMINI_NO_SEARCH
+    mode = CheckMode.NO_SEARCH
+
+    def _default_model(self) -> str:
+        return settings.AEO_GEMINI_MODEL
+
+    def _tools(self) -> list[dict[str, Any]]:
+        return []
 
 
 def _post_gateway_responses(
@@ -710,6 +734,15 @@ ENGINE_SPECS: tuple[EngineSpec, ...] = (
         default_enabled=False,
         build=lambda: OpenAIWebSearchEngine(search=False),
         is_configured=_gateway_configured,
+    ),
+    EngineSpec(
+        engine=GEMINI_NO_SEARCH,
+        mode=CheckMode.NO_SEARCH,
+        default_enabled=False,
+        build=GeminiNoSearchEngine,
+        is_configured=_gateway_configured,
+        # Part of the same closed alpha as the DataForSEO engines, though it runs on the gateway.
+        feature_flag=AEO_DATAFORSEO_ENGINES_FLAG,
     ),
     _dataforseo_spec(CHATGPT_APP),
     _dataforseo_spec(GOOGLE_AI_MODE),
