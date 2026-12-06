@@ -303,7 +303,9 @@ describe('CdpDeadLetterService', () => {
         }
 
         await expect(produceIntakeBatch(service, last)).rejects.toThrow(error)
-        expect(parkedRuns(CDP_INTAKE_DLQ_OUTPUT)).toEqual(runIds(runs.flatMap(({ failing }) => failing)))
+        const parked = runIds(runs.flatMap(({ failing }) => failing))
+        expect(parkedRuns(CDP_INTAKE_DLQ_OUTPUT)).toEqual(parked)
+        expect(produce).toHaveBeenCalledTimes(parked.length)
     })
 
     it.each<{ name: string; batches: IntakeBatch[]; ratio?: number }>([
