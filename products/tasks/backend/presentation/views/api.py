@@ -1418,8 +1418,12 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     @action(detail=False, methods=["get"], url_path="models", required_scopes=["task:read"])
     def models(self, request, **kwargs):
         plan_pin = FREE_TIER_PIN_KEY if posthog_code_plan(self.team) == "free" else TASK_RUN_GATEWAY_PRODUCT
-        choices = plan_model_choices(
-            TASK_RUN_GATEWAY_PRODUCT, plan_pin, include_unoffered=request.validated_query_data["include_unoffered"]
+        choices = tuple(
+            choice
+            for choice in plan_model_choices(
+                TASK_RUN_GATEWAY_PRODUCT, plan_pin, include_unoffered=request.validated_query_data["include_unoffered"]
+            )
+            if get_model_access_error(choice.model, distinct_id=request.user.distinct_id) is None
         )
         return Response(
             ModelCatalogueResponseSerializer({"models": choices, "cost_baseline": cost_baseline_label()}).data

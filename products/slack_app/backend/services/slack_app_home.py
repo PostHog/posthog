@@ -259,10 +259,18 @@ def _picker_model(choice: ModelChoice) -> PickerModel:
     )
 
 
-def get_picker_choices() -> tuple[PickerAdapter, ...]:
-    """The runtime → model tree the modal offers, retired models left out.
+def _may_offer(model: str, viewer: User | None) -> bool:
+    from products.tasks.backend.facade.run_config import (  # noqa: PLC0415 — keep tasks deps off the slack_app import path
+        get_model_access_error,
+    )
 
-    Adapters with no models are omitted entirely.
+    return get_model_access_error(model, distinct_id=viewer.distinct_id if viewer else None) is None
+
+
+def get_picker_choices(viewer: User | None = None) -> tuple[PickerAdapter, ...]:
+    """The runtime → model tree the modal offers the viewer, retired models left out.
+
+    Models the viewer's account can't use are left out too. Adapters with no models are omitted entirely.
     """
     return tuple(
         PickerAdapter(
@@ -270,19 +278,21 @@ def get_picker_choices() -> tuple[PickerAdapter, ...]:
             label=group.label,
             models=tuple(_picker_model(choice) for choice in group.choices),
         )
-        for group in group_by_runtime(offered_model_choices())
+        for group in group_by_runtime(
+            tuple(choice for choice in offered_model_choices() if _may_offer(choice.model, viewer))
+        )
     )
 
 
-def _models_for(runtime_adapter: str, keep: str | None = None) -> tuple[PickerModel, ...]:
+def _models_for(runtime_adapter: str, keep: str | None = None, viewer: User | None = None) -> tuple[PickerModel, ...]:
     """The models the modal's model dropdown offers for one runtime.
 
     ``keep`` names a model to list even where the catalog retired it, so someone whose
     stored preference is on one still sees it selected, and saving the modal does not
-    quietly move them off it.
+    quietly move them off it. A model the viewer's account can't use is never kept.
     """
-    models = next((adapter.models for adapter in get_picker_choices() if adapter.value == runtime_adapter), ())
-    if not keep or any(model.value == keep for model in models):
+    models = next((adapter.models for adapter in get_picker_choices(viewer) if adapter.value == runtime_adapter), ())
+    if not keep or any(model.value == keep for model in models) or not _may_offer(keep, viewer):
         return models
     retained = next(
         (
@@ -295,9 +305,9 @@ def _models_for(runtime_adapter: str, keep: str | None = None) -> tuple[PickerMo
     return (*models, _picker_model(retained)) if retained else models
 
 
-def _runtime_adapter_options() -> tuple[tuple[str, str], ...]:
+def _runtime_adapter_options(viewer: User | None = None) -> tuple[tuple[str, str], ...]:
     """Return `(value, label)` pairs for the modal's runtime dropdown."""
-    return tuple((a.value, a.label) for a in get_picker_choices())
+    return tuple((a.value, a.label) for a in get_picker_choices(viewer))
 
 
 @dataclass(frozen=True)
@@ -1583,6 +1593,7 @@ def render_edit_modal(
     *,
     current: AIPreferences,
     supported_efforts: list[str] | None = None,
+    viewer: User | None = None,
 ) -> dict:
     """Build the Block Kit modal payload for editing your personal preferences.
 
@@ -1593,7 +1604,7 @@ def render_edit_modal(
     `block_actions` on runtime_adapter / model change to fill it in.
     """
 
-    runtime_pairs = _runtime_adapter_options()
+    runtime_pairs = _runtime_adapter_options(viewer)
     runtime_options = [
         {
             "text": {"type": "plain_text", "text": label, "emoji": True},
@@ -1629,7 +1640,7 @@ def render_edit_modal(
                     else {}
                 ),
             }
-            for model in _models_for(current.runtime_adapter, keep=current.model)
+            for model in _models_for(current.runtime_adapter, keep=current.model, viewer=viewer)
         ]
         if model_options:
             model_element: dict[str, Any] = {
@@ -2101,16 +2112,17 @@ def _is_admin(slack: SlackIntegration, integration: WorkspaceIntegration, slack_
 def _open_edit_modal(integration: WorkspaceIntegration, slack_user_id: str, *, trigger_id: str) -> None:
     current = _stored_personal_preferences(integration, slack_user_id)
     supported = _supported_efforts(current.runtime_adapter, current.model)
+    viewer = _resolve_home_user(integration, slack_user_id)
     slack = SlackIntegration(integration)
 
     # No models available (gateway down / misconfigured) — opening a modal
     # with an empty dropdown crashes Slack's validation. Show an info modal
     # instead so the user gets a clear message and doesn't see a silent
     # no-op click.
-    if not _runtime_adapter_options():
+    if not _runtime_adapter_options(viewer):
         view = _render_unavailable_modal()
     else:
-        view = render_edit_modal(current=current, supported_efforts=supported)
+        view = render_edit_modal(current=current, supported_efforts=supported, viewer=viewer)
 
     try:
         slack.client.views_open(trigger_id=trigger_id, view=view)
@@ -2151,7 +2163,8 @@ def _update_modal_after_input_change(payload: dict, integration: WorkspaceIntegr
     current = _drop_invalidated_selections(*parse_modal_submission(view))
     supported = _supported_efforts(current.runtime_adapter, current.model)
 
-    updated_view = render_edit_modal(current=current, supported_efforts=supported)
+    viewer = _resolve_home_user(integration, (payload.get("user") or {}).get("id", ""))
+    updated_view = render_edit_modal(current=current, supported_efforts=supported, viewer=viewer)
 
     slack = SlackIntegration(integration)
     try:

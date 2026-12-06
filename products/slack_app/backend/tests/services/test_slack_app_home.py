@@ -1424,6 +1424,29 @@ class TestRenderEditModal:
         assert option_values
         assert all(v.startswith("gpt-") for v in option_values)
 
+    @pytest.mark.parametrize(
+        "stored_model,viewer_distinct_id,offered",
+        [
+            pytest.param(None, "in-rollout", True, id="viewer_in_the_rollout"),
+            pytest.param(None, "outside-rollout", False, id="viewer_outside_the_rollout"),
+            pytest.param(None, None, False, id="viewer_with_no_linked_account"),
+            pytest.param("claude-opus-5", "in-rollout", True, id="stored_preference_in_the_rollout"),
+            pytest.param("claude-opus-5", "outside-rollout", False, id="stored_preference_outside_the_rollout"),
+        ],
+    )
+    def test_a_gated_model_is_offered_only_to_a_viewer_in_its_rollout(self, stored_model, viewer_distinct_id, offered):
+        viewer = User(distinct_id=viewer_distinct_id) if viewer_distinct_id else None
+        with patch(
+            "products.tasks.backend.facade.run_config.get_model_access_error",
+            side_effect=lambda model, *, distinct_id: (
+                None if model != "claude-opus-5" or distinct_id == "in-rollout" else "not available for your account"
+            ),
+        ):
+            view = render_edit_modal(current=AIPreferences(runtime_adapter="claude", model=stored_model), viewer=viewer)
+        model_block = _find_block(view, MODAL_BLOCK_MODEL)
+        assert model_block
+        assert ("claude-opus-5" in [o["value"] for o in model_block["element"]["options"]]) is offered
+
     def test_model_options_carry_the_cost_of_a_priced_model(self):
         view = render_edit_modal(current=AIPreferences(runtime_adapter="claude"))
         model_block = _find_block(view, MODAL_BLOCK_MODEL)
@@ -1795,6 +1818,28 @@ class TestEditPersonalAction:
         view = mock_slack_client.views_open.call_args.kwargs["view"]
         assert view["callback_id"] == EDIT_MODAL_PERSONAL_CALLBACK_ID
 
+    def test_opens_modal_with_the_runtimes_the_viewer_may_use(self, slack_integration, mock_slack_client, flag_on):
+        user = User.objects.create_and_join(slack_integration.team.organization, "mapped@example.com", None)
+        SlackUserProfileCache.objects.create(
+            integration=slack_integration, slack_user_id="U001", email="mapped@example.com"
+        )
+        payload = _block_action_payload(
+            action_id=ACTION_EDIT_PERSONAL,
+            slack_user_id="U001",
+            trigger_id="trig.1",
+        )
+        with patch(
+            "products.tasks.backend.facade.run_config.get_model_access_error",
+            side_effect=lambda model, *, distinct_id: (
+                "not available for your account" if model.startswith("gpt-") else None
+            ),
+        ) as access_error:
+            handle_ai_preferences_block_action(payload, payload["actions"][0])
+        runtime_block = _find_block(mock_slack_client.views_open.call_args.kwargs["view"], MODAL_BLOCK_RUNTIME_ADAPTER)
+        assert runtime_block
+        assert [o["value"] for o in runtime_block["element"]["options"]] == ["claude"]
+        assert {call.kwargs["distinct_id"] for call in access_error.call_args_list} == {user.distinct_id}
+
 
 class TestResetPersonal:
     def test_mapped_viewer_reset_clears_central_config(self, slack_integration, mock_slack_client, flag_on):
@@ -2089,6 +2134,40 @@ class TestPersonalSubmit:
 
 
 class TestModalRerender:
+    @pytest.mark.parametrize("in_rollout", [True, False], ids=["viewer_in_the_rollout", "viewer_outside_the_rollout"])
+    def test_rerender_offers_a_gated_model_only_to_a_viewer_in_its_rollout(
+        self, slack_integration, mock_slack_client, flag_on, in_rollout
+    ):
+        user = User.objects.create_and_join(slack_integration.team.organization, "mapped@example.com", None)
+        SlackUserProfileCache.objects.create(
+            integration=slack_integration, slack_user_id="U001", email="mapped@example.com"
+        )
+        payload: dict[str, Any] = {
+            "type": "block_actions",
+            "team": {"id": SLACK_WORKSPACE_ID},
+            "user": {"id": "U001"},
+            "actions": [{"action_id": MODAL_ACTION_RUNTIME_ADAPTER}],
+            "view": {
+                "id": "V1",
+                "hash": "H1",
+                "callback_id": EDIT_MODAL_PERSONAL_CALLBACK_ID,
+                "state": {"values": _modal_state(runtime_adapter="claude")},
+            },
+        }
+        with patch(
+            "products.tasks.backend.facade.run_config.get_model_access_error",
+            side_effect=lambda model, *, distinct_id: (
+                None
+                if model != "claude-opus-5" or (in_rollout and distinct_id == user.distinct_id)
+                else "not available for your account"
+            ),
+        ):
+            handle_ai_preferences_block_action(payload, payload["actions"][0])
+
+        model_block = _find_block(mock_slack_client.views_update.call_args.kwargs["view"], MODAL_BLOCK_MODEL)
+        assert model_block
+        assert ("claude-opus-5" in [o["value"] for o in model_block["element"]["options"]]) is in_rollout
+
     def test_switching_runtime_drops_the_other_runtime_model(self, slack_integration, mock_slack_client, flag_on):
         # Runtime just flipped to Claude; Slack still reports the Codex model and its
         # effort in view state. Both have to be gone from the re-rendered modal.
