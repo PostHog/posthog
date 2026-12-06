@@ -267,6 +267,10 @@ def _may_offer(model: str, viewer: User | None) -> bool:
     return get_model_access_error(model, distinct_id=viewer.distinct_id if viewer else None) is None
 
 
+def _offered_to(viewer: User | None) -> tuple[ModelChoice, ...]:
+    return tuple(choice for choice in offered_model_choices() if _may_offer(choice.model, viewer))
+
+
 def get_picker_choices(viewer: User | None = None) -> tuple[PickerAdapter, ...]:
     """The runtime → model tree the modal offers the viewer, retired models left out.
 
@@ -278,9 +282,7 @@ def get_picker_choices(viewer: User | None = None) -> tuple[PickerAdapter, ...]:
             label=group.label,
             models=tuple(_picker_model(choice) for choice in group.choices),
         )
-        for group in group_by_runtime(
-            tuple(choice for choice in offered_model_choices() if _may_offer(choice.model, viewer))
-        )
+        for group in group_by_runtime(_offered_to(viewer))
     )
 
 
@@ -2297,6 +2299,10 @@ def set_personal_model(integration: WorkspaceIntegration, slack_user_id: str, mo
         model=model,
         reasoning_effort=None,
     )
+
+
+def offered_personal_models(integration: WorkspaceIntegration, slack_user_id: str) -> tuple[ModelChoice, ...]:
+    return _offered_to(_resolve_home_user(integration, slack_user_id))
 
 
 def has_personal_model(integration: WorkspaceIntegration, slack_user_id: str) -> bool:

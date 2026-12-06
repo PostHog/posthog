@@ -355,7 +355,7 @@ def test_a_model_that_cannot_be_saved_tells_the_person_why(org_team_user) -> Non
     model = "claude-opus-example"
 
     with (
-        patch(f"{MODEL_STEP}.offered_model_choices", return_value=[MagicMock(model=model)]),
+        patch(f"{MODEL_STEP}.offered_personal_models", return_value=[MagicMock(model=model)]),
         patch(f"{MODEL_STEP}.set_personal_model", side_effect=ValidationError("Link your PostHog account first.")),
         patch(f"{CLICKS}.request_onboarding") as refresh,
         patch(f"{CLICKS}.post_response_url") as reply,
@@ -366,6 +366,27 @@ def test_a_model_that_cannot_be_saved_tells_the_person_why(org_team_user) -> Non
 
     assert reply.call_args.args[1]["text"] == "Link your PostHog account first."
     assert reply.call_args.args[1]["response_type"] == "ephemeral"
+    refresh.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_a_model_the_person_is_not_offered_cannot_be_picked(org_team_user) -> None:
+    _, team, _ = org_team_user
+    integration = _install(team)
+
+    with (
+        patch(
+            f"{MODEL_STEP}.offered_personal_models", return_value=[MagicMock(model="claude-sonnet-example")]
+        ) as offered,
+        patch(f"{MODEL_STEP}.set_personal_model") as save,
+        patch(f"{CLICKS}.request_onboarding") as refresh,
+        patch(f"{CLICKS}.post_response_url") as reply,
+    ):
+        handle_onboarding_action(_click(integration, "slack_onboarding:model", model="claude-opus-example"))
+
+    offered.assert_called_once_with(integration, SLACK_USER_ID)
+    assert reply.call_args.args[1]["text"] == "That model is no longer available. Pick another one."
+    save.assert_not_called()
     refresh.assert_not_called()
 
 

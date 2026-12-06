@@ -94,6 +94,7 @@ from products.slack_app.backend.services.slack_app_home import (
     handle_ai_preferences_block_action,
     handle_app_home_opened,
     handle_app_home_view_submission,
+    offered_personal_models,
     parse_modal_submission,
     render_edit_modal,
     render_home_view,
@@ -1839,6 +1840,36 @@ class TestEditPersonalAction:
         assert runtime_block
         assert [o["value"] for o in runtime_block["element"]["options"]] == ["claude"]
         assert {call.kwargs["distinct_id"] for call in access_error.call_args_list} == {user.distinct_id}
+
+
+class TestOfferedPersonalModels:
+    @pytest.mark.parametrize(
+        "linked,in_rollout,offered",
+        [
+            pytest.param(True, True, True, id="viewer_in_the_rollout"),
+            pytest.param(True, False, False, id="viewer_outside_the_rollout"),
+            pytest.param(False, True, False, id="viewer_with_no_posthog_account"),
+        ],
+    )
+    def test_a_gated_model_is_offered_only_to_a_viewer_in_its_rollout(
+        self, slack_integration, linked, in_rollout, offered
+    ):
+        user = User.objects.create_and_join(slack_integration.team.organization, "mapped@example.com", None)
+        if linked:
+            SlackUserProfileCache.objects.create(
+                integration=slack_integration, slack_user_id="U001", email="mapped@example.com"
+            )
+        with patch(
+            "products.tasks.backend.facade.run_config.get_model_access_error",
+            side_effect=lambda model, *, distinct_id: (
+                None
+                if model != "claude-opus-5" or (in_rollout and distinct_id == user.distinct_id)
+                else "not available for your account"
+            ),
+        ):
+            models = [choice.model for choice in offered_personal_models(slack_integration, "U001")]
+        assert models
+        assert ("claude-opus-5" in models) is offered
 
 
 class TestResetPersonal:
