@@ -482,7 +482,9 @@ def _raise_rejection(rejection: ScoutRunRejection) -> None:
         raise exceptions.PermissionDenied(detail=rejection.detail)
     if rejection.kind is ScoutRunRejectionKind.CONFLICT:
         raise Conflict(detail=rejection.detail)
-    raise exceptions.Throttled(detail=rejection.detail)
+    # The gate's reason is the body's `code`, so a client can tell a spent budget or limit, which a retry
+    # does not clear, from DRF's generic `throttled`.
+    raise exceptions.Throttled(detail=rejection.detail, code=rejection.reason)
 
 
 def _reject_if_manual_run_suppressed(team_id: int) -> None:
