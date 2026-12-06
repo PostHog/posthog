@@ -253,6 +253,8 @@ class HogQLQueryExecutor:
     resolver_factory: Optional[ResolverFactory] = None
     refresh_stale_view_columns: bool = True
     returned_row_limit: int | None = None
+    # False for a caller that pinned the sessions table version, so the project's settings cannot change it.
+    fall_back_to_sessions_v2: bool = True
 
     __uninitialized_context: ClassVar[HogQLContext] = HogQLContext()
 
@@ -311,7 +313,7 @@ class HogQLQueryExecutor:
 
     def _fall_back_to_sessions_v2_for_v2_only_fields(self) -> None:
         # A query written against v2 keeps reading v2 when v3 is only the new-organization default.
-        if self.query_modifiers.sessionTableVersion != SessionTableVersion.V3:
+        if not self.fall_back_to_sessions_v2 or self.query_modifiers.sessionTableVersion != SessionTableVersion.V3:
             return
         filters = self.filters.model_dump_json() if self.filters is not None else ""
         if not references_sessions_v2_only_field(self.select_query) and not any(

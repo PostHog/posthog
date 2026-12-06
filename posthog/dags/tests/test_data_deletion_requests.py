@@ -407,20 +407,28 @@ def test_hogql_event_deletion_executor_wraps_compiled_select_and_uses_dedicated_
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("flag_at_execution", "team_modifiers_at_execution"),
+    ("team_modifiers_at_submission", "flag_at_execution", "team_modifiers_at_execution", "query_condition"),
     [
-        pytest.param(False, None, id="new_org_flag_turned_off"),
-        pytest.param(True, {"sessionTableVersion": "v2"}, id="project_pins_v2"),
+        pytest.param({}, False, None, "", id="new_org_flag_turned_off"),
+        pytest.param({}, True, {"sessionTableVersion": "v2"}, "", id="project_pins_v2"),
+        pytest.param(
+            {"sessionTableVersion": "v3"},
+            True,
+            {},
+            " AND properties.$vitals_lcp > 0",
+            id="project_unpins_v3_on_a_query_with_a_v2_only_field",
+        ),
     ],
 )
 def test_query_deletion_executes_on_the_sessions_table_it_was_submitted_on(
-    team, user, flag_at_execution, team_modifiers_at_execution
+    team, user, team_modifiers_at_submission, flag_at_execution, team_modifiers_at_execution, query_condition
 ):
     team.organization.created_at = datetime(2026, 11, 10, tzinfo=UTC)
     team.organization.save()
     team.created_at = datetime(2026, 11, 10, tzinfo=UTC)
+    team.modifiers = team_modifiers_at_submission
     team.save()
-    query = "SELECT uuid FROM events WHERE session.$entry_utm_source = 'newsletter'"
+    query = f"SELECT uuid FROM events WHERE session.$entry_utm_source = 'newsletter'{query_condition}"
 
     with (
         patch("posthog.hogql.modifiers.is_cloud", return_value=True),
