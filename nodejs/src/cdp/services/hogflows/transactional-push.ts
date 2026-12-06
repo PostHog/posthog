@@ -15,6 +15,9 @@ export const TRANSACTIONAL_PUSH_EVENT = '$transactional_push'
 // Never change it: a retry inside the claim's window would get another run id and send a second time.
 export const TRANSACTIONAL_PUSH_RUN_SCOPE = 'transactional-push'
 
+// Django caps a push's message data at 1 MiB, so anything near the intake's 1.5 MiB limit didn't come through Django.
+export const TRANSACTIONAL_PUSH_MAX_BODY_BYTES = 1.25 * 1024 * 1024
+
 // Longer than a token lives, clock tolerance included, so a token can't be used a second time before it expires.
 const TOKEN_USE_TTL_SECONDS = 10 * 60
 

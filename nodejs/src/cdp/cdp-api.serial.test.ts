@@ -7582,10 +7582,13 @@ describe('CDP API', () => {
             expect(retry.body).toEqual({ status: 'queued', invocation_id: first.body.invocation_id, replayed: true })
         })
 
-        it('answers 413 for a push too large for the intake topic', async () => {
+        it.each([
+            ['too large for the intake topic once sealed', 1.2 * 1024 * 1024],
+            ['too large to read before it is sealed', 2 * 1024 * 1024],
+        ])('answers 413 for a push %s', async (_name, bytes) => {
             const hogFlow = await insertHogFlow(pushFlow())
 
-            const res = await send(hogFlow.id, { ...body, variables: { order_id: 'x'.repeat(2 * 1024 * 1024) } })
+            const res = await send(hogFlow.id, { ...body, variables: { order_id: 'x'.repeat(bytes) } })
 
             expect([res.status, res.body]).toEqual([413, { error: 'message_too_large' }])
             expect(produced()).toEqual([])
