@@ -85,6 +85,7 @@ import {
     RecipientTokensService,
     preferencesTokenSourceForInvocation,
 } from './recipient-tokens.service'
+import type { TestSenderMembership, TestSenderMembershipCheck } from './sandbox/sandbox-code-send'
 import {
     MessageHeader,
     SesEmail,
@@ -297,6 +298,9 @@ function sentStatusReason(
     }
     return isClickTrackingEnabled(invocation) ? undefined : 'clicks_untracked'
 }
+
+// The most addresses SES delivers one email to.
+const MAX_SES_DESTINATIONS = 50
 
 const isRealWorkflowSend = (invocation: CyclotronJobInvocationHogFunction, isTest: boolean): boolean =>
     !isTest && 'hogFlow' in invocation
@@ -669,7 +673,12 @@ type EmailSendSkip = {
     kind: 'skip'
     logLevel: 'info' | 'warn' | 'error'
     reason: string
-    metricName: 'email_suspended' | 'email_paused' | 'email_missing_recipient' | 'email_suppressed'
+    metricName:
+        | 'email_suspended'
+        | 'email_paused'
+        | 'email_missing_recipient'
+        | 'email_suppressed'
+        | 'email_sandbox_blocked'
     statusReason: EmailSkipReason
     marksRunSkipped: boolean
     blockedSendReport: 'missing_recipient' | null
@@ -711,7 +720,8 @@ export class EmailService {
         private messageAssetsService?: MessageAssetsService,
         private workflowEmailRateLimiter: RateLimiterService | null = null,
         private teamEmailRateLimiter: RateLimiterService | null = null,
-        private attachmentStore: AttachmentStore | null = null
+        private attachmentStore: AttachmentStore | null = null,
+        private testSenderMembership: TestSenderMembershipCheck | null = null
     ) {
         this.sesTransport = this.sesConfig.sesRegion
             ? new SesTransport({
@@ -1147,6 +1157,21 @@ export class EmailService {
         return result
     }
 
+    // A send accepted on the PostHog test sender only reaches members, even after its step moved to a verified sender.
+    // It checks the addresses delivery sends to, so a display name can't stand in for a member's address.
+    private async testSenderMembershipOf(
+        teamId: number,
+        params: CyclotronInvocationQueueParametersEmailType
+    ): Promise<TestSenderMembership> {
+        const recipients = [...new Set(deliveredRecipients(params).map((email) => email.trim().toLowerCase()))].filter(
+            Boolean
+        )
+        if (!this.testSenderMembership || !recipients.length || recipients.length > MAX_SES_DESTINATIONS) {
+            return 'not_member'
+        }
+        return this.testSenderMembership(teamId, recipients)
+    }
+
     private async decideSend(
         invocation: CyclotronJobInvocationHogFunction,
         params: CyclotronInvocationQueueParametersEmailType,
@@ -1208,6 +1233,29 @@ export class EmailService {
                     // one that delivered nothing. Mirrors the pre-send opt-out and bounce skip paths.
                     marksRunSkipped: true,
                     blockedSendReport: null,
+                }
+            }
+
+            if (invocation.state.testSenderMembersOnly) {
+                const membership = await this.testSenderMembershipOf(invocation.teamId, params)
+                if (membership === 'unavailable') {
+                    return {
+                        kind: 'error',
+                        error: new Error(
+                            'Could not check that every recipient is a member of the organization, so the email was not sent'
+                        ),
+                    }
+                }
+                if (membership === 'not_member') {
+                    return {
+                        kind: 'skip',
+                        logLevel: 'info',
+                        reason: 'Skipping send: the PostHog test sender accepted this email, and a recipient is not a member of the organization.',
+                        metricName: 'email_sandbox_blocked',
+                        statusReason: 'sandbox_recipient_not_member',
+                        marksRunSkipped: true,
+                        blockedSendReport: null,
+                    }
                 }
             }
 

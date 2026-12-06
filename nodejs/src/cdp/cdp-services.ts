@@ -608,7 +608,8 @@ export function createCdpCoreServices(
         messageAssetsService,
         workflowEmailRateLimiter,
         teamEmailRateLimiter,
-        attachmentStore
+        attachmentStore,
+        testSenderMembershipCheck(deps.postgres, config.SES_SANDBOX_TENANT_NAME)
     )
     const recipientTokensService = new RecipientTokensService(config.ENCRYPTION_SALT_KEYS, config.SITE_URL)
     const hogInputsService = new HogInputsService(deps.integrationManager, recipientTokensService, deps.encryptedFields)
@@ -698,7 +699,6 @@ export function createCdpCoreServices(
         cdpUsageReporter,
         {
             awaitedStepsEnabled: config.CDP_HOGFLOW_AWAITED_STEPS_ENABLED,
-            testSenderMembership: testSenderMembershipCheck(deps.postgres, config.SES_SANDBOX_TENANT_NAME),
             sandboxEmail: {
                 enabled: config.WORKFLOWS_SANDBOX_SENDER_ENABLED,
                 send: deps.sandboxEmail

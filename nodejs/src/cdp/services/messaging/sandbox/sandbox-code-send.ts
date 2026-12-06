@@ -2,7 +2,6 @@ import { HogFlow } from '~/cdp/schema/hogflow'
 import { PostgresRouter } from '~/common/utils/db/postgres'
 
 import { IntegrationType } from '../../../types'
-import type { TestSenderMembershipCheck } from '../../hogflows/actions/hog_function'
 import { AcceptedSend } from '../../hogflows/transactional-email'
 import { SandboxAuthorization, readSandboxAuthorizations } from './sandbox-authorization'
 import { admitTenant } from './sandbox-tenant-admission'
@@ -108,6 +107,9 @@ function refusalOf(authorization: SandboxAuthorization): SandboxCodeSendRefusal 
     const tenant = admitTenant(authorization.tenant, new Date())
     return !tenant.ok && tenant.reason === 'tenant_paused' ? 'sandbox_sender_unavailable' : null
 }
+
+export type TestSenderMembership = 'member' | 'not_member' | 'unavailable'
+export type TestSenderMembershipCheck = (teamId: number, recipients: string[]) => Promise<TestSenderMembership>
 
 export function testSenderMembershipCheck(db: PostgresRouter, tenantName: string): TestSenderMembershipCheck {
     return async (teamId, recipients) => {

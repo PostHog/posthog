@@ -46,7 +46,7 @@ import {
     sendsOnSandboxSender,
 } from './actions/email_sandbox'
 import { ExitHandler } from './actions/exit.handler'
-import { HogFunctionHandler, TestSenderMembershipCheck } from './actions/hog_function'
+import { HogFunctionHandler } from './actions/hog_function'
 import { RandomCohortBranchHandler } from './actions/random_cohort_branch'
 import { SlackAppLookup, TriggerHandler } from './actions/trigger.handler'
 import { WaitUntilTimeWindowHandler } from './actions/wait_until_time_window'
@@ -179,7 +179,6 @@ export class HogFlowExecutorService {
         usageReporter?: CdpUsageReporterService,
         options: {
             awaitedStepsEnabled?: boolean
-            testSenderMembership?: TestSenderMembershipCheck
             sandboxEmail?: {
                 enabled: boolean
                 send?: SandboxEmailStep | null
@@ -205,8 +204,7 @@ export class HogFlowExecutorService {
             emailValidationService,
             'email',
             emailStatusService,
-            usageReporter,
-            { testSenderMembership: options.testSenderMembership }
+            usageReporter
         )
         const hogFunctionSmsHandler = new HogFunctionHandler(
             hogFlowFunctionsService,

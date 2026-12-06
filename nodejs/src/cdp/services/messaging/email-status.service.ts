@@ -68,6 +68,7 @@ export type EmailSkipReason =
     | 'missing_recipient'
     | 'recipient_opted_out'
     | 'frequency_capped'
+    | 'sandbox_recipient_not_member'
 
 export type RefusedSendReason = EmailSkipReason | 'transactional_email_paused' | 'sandbox_recipient_not_member'
 
@@ -293,11 +294,7 @@ export class EmailStatusService {
 
     // A skipped send has no later status, so it is recorded as failed. Otherwise the message stays
     // queued, and the caller never learns that the email did not go out.
-    queueSkippedSend(
-        invocation: CyclotronJobInvocationHogFunction,
-        reason: EmailSkipReason | 'sandbox_recipient_not_member',
-        isTest: boolean
-    ): void {
+    queueSkippedSend(invocation: CyclotronJobInvocationHogFunction, reason: EmailSkipReason, isTest: boolean): void {
         if (isTest || !isTransactionalEmailSend(invocation)) {
             return
         }

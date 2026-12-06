@@ -25,7 +25,6 @@ import { isLiquidRenderTimeout } from '../../hog-inputs.service'
 import { getEmailQueuePriority } from '../../messaging/email-priority'
 import { EmailSkipReason, EmailStatusService } from '../../messaging/email-status.service'
 import { EmailValidationService } from '../../messaging/email-validation.service'
-import { extractEmailsFromAddressList } from '../../messaging/email.service'
 import {
     FrequencyCapCheck,
     FrequencyCapLine,
@@ -100,11 +99,6 @@ const WORKFLOW_USAGE_KEYS = {
 } as const
 
 type Action = Extract<HogFlowAction, { type: FunctionActionType }>
-
-export type TestSenderMembership = 'member' | 'not_member' | 'unavailable'
-export type TestSenderMembershipCheck = (teamId: number, recipients: string[]) => Promise<TestSenderMembership>
-// The most addresses one email reaches through SES.
-const MAX_TEST_SENDER_RECIPIENTS = 50
 
 type AwaitingResume = NonNullable<NonNullable<HogFlowInvocationContext['currentAction']>['awaitingResume']>
 
@@ -228,7 +222,7 @@ export class HogFunctionHandler implements ActionHandler {
         // handlers for other channels pass null.
         private emailStatusService: EmailStatusService | null,
         private usageReporter?: Pick<CdpUsageReporterService, 'reportBillableInvocation'>,
-        private options: { awaitedStepsEnabled?: boolean; testSenderMembership?: TestSenderMembershipCheck } = {}
+        private options: { awaitedStepsEnabled?: boolean } = {}
     ) {}
 
     async execute({
@@ -558,56 +552,11 @@ export class HogFunctionHandler implements ActionHandler {
     private recordSkippedEmail(
         invocation: CyclotronJobInvocationHogFunction,
         action: Action,
-        reason: EmailSkipReason | 'sandbox_recipient_not_member',
+        reason: EmailSkipReason,
         hogExecutorOptions?: HogExecutorExecuteAsyncOptions
     ): void {
         if (action.type === 'function_email') {
             this.emailStatusService?.queueSkippedSend(invocation, reason, hogExecutorOptions?.isTest ?? false)
-        }
-    }
-
-    // A send accepted on the test sender only goes to members of the organization, even when its step moved to a
-    // verified sender while the run waited. A failed lookup stops the send.
-    private async refusedOutsideTestSenderMembers(
-        invocation: CyclotronJobInvocationHogFunction,
-        action: Action,
-        hogExecutorOptions?: HogExecutorExecuteAsyncOptions
-    ): Promise<(CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction> & { skipped: true }) | null> {
-        const email = invocation.state.globals.inputs?.email
-        const to = email?.to?.email
-        const recipients = [
-            ...(typeof to === 'string' && to.trim() ? [to] : []),
-            ...extractEmailsFromAddressList(email?.cc),
-            ...extractEmailsFromAddressList(email?.bcc),
-        ]
-        const unique = [...new Set(recipients.map((recipient) => recipient.trim().toLowerCase()))]
-        const check = this.options.testSenderMembership
-        const membership: TestSenderMembership =
-            unique.length && unique.length <= MAX_TEST_SENDER_RECIPIENTS && check
-                ? await check(invocation.teamId, unique)
-                : 'not_member'
-        if (membership === 'member') {
-            return null
-        }
-        if (membership === 'unavailable') {
-            throw new Error(
-                'Could not check that the recipient is a member of the organization, so the email was not sent'
-            )
-        }
-        const message =
-            'Skipping send: the PostHog test sender accepted this email, and a recipient is not a member of the organization.'
-        this.recordSkippedEmail(invocation, action, 'sandbox_recipient_not_member', hogExecutorOptions)
-        return {
-            finished: true,
-            skipped: true,
-            emailSendResult: { status: 'skipped', reason: message },
-            invocation,
-            logs: [{ level: 'info', timestamp: DateTime.now(), message }],
-            metrics: [],
-            capturedPostHogEvents: [],
-            warehouseWebhookPayloads: [],
-            messageAssets: [],
-            conversionWatchers: [],
         }
     }
 
@@ -636,22 +585,6 @@ export class HogFunctionHandler implements ActionHandler {
                     variables: invocation.state.variables,
                 })
         )
-
-        if (
-            invocation.state.testSenderMembersOnly &&
-            !hogExecutorOptions?.isTest &&
-            (action.type === 'function_email' ||
-                (await this.hogFlowFunctionsService.templateSendsEmail(action.config.template_id)))
-        ) {
-            const refused = await this.refusedOutsideTestSenderMembers(
-                hogFunctionInvocation,
-                action,
-                hogExecutorOptions
-            )
-            if (refused) {
-                return refused
-            }
-        }
 
         const skipReason = await instrumentFn(
             { key: 'hogFlow.action.hogFunction.recipientPreferences', sendException: false },

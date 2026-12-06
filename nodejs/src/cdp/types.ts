@@ -510,6 +510,7 @@ export type CyclotronJobInvocationHogFunctionContext = {
     actionStepCount?: number
     customerTaskIdempotencyVersion?: 1
     send?: QueuedSend
+    testSenderMembersOnly?: true
     scheduledAt?: string
     // Copied from the workflow state, like `send`, so the email step can measure the send's wait from its acceptance.
     acceptedAt?: string
