@@ -19,13 +19,14 @@ export function ImportTestSenderNextStep({
     const { isSending, result, testSenderTemplateId } = useValues(logic)
     const { sendTest } = useActions(logic)
     if (!testSenderTemplateId) {
-        return null
+        // A test refused because the template moved off the test sender still says why.
+        return result && 'error' in result ? <div className="text-sm text-danger">{result.error}</div> : null
     }
     return (
         <div className="space-y-2" data-attr={`${provider.key}-import-test-sender`}>
             <LemonBanner type="warning">
-                The transactional templates use the PostHog test sender, so they only reach members of your
-                organization. Once you verify your sending domain, they move to it on their own.
+                The transactional templates use the PostHog test sender, so they only reach members of your organization
+                with a verified email address. Once you verify your sending domain, they move to it on their own.
             </LemonBanner>
             <div className="flex flex-wrap gap-2">
                 <LemonButton

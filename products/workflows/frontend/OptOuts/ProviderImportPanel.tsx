@@ -104,7 +104,7 @@ function ImportStepPicker({ provider }: { provider: ImportProviderOptionApi }): 
                                 data-attr={`${provider.key}-import-step-${step.key}-no-sender`}
                             >
                                 {canAdoptSandbox
-                                    ? 'PostHog has no verified email sender, so transactional messages use the PostHog test sender. It only reaches members of your organization until you verify a domain.'
+                                    ? 'PostHog has no verified email sender, so transactional messages use the PostHog test sender. It only reaches members of your organization with a verified email address until you verify a domain.'
                                     : "PostHog has no verified email sender, so transactional messages won't be imported. Add and verify a sending domain first."}
                             </div>
                         )}

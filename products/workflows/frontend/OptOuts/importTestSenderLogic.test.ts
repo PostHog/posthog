@@ -102,6 +102,31 @@ describe('importTestSenderLogic', () => {
         expect(logic.values.result).toEqual({ sentTo: userLogic.values.user?.email })
     })
 
+    it('sends nothing once the template moved to a verified domain after the card loaded', async () => {
+        let stillOnTestSender = true
+        useMocks({
+            get: {
+                '/api/projects/:team_id/messaging_templates/still/': () => [
+                    200,
+                    template('still', stillOnTestSender, 'Hi'),
+                ],
+            },
+        })
+        logic = importTestSenderLogic({ templateIds: ['still'] })
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.testSenderTemplateId).toEqual('still')
+        stillOnTestSender = false
+
+        await expectLogic(logic, () => logic.actions.sendTest()).toFinishAllListeners()
+
+        expect(sendBodies).toEqual([])
+        expect(logic.values.result).toEqual({
+            error: 'This template now sends from your verified domain, so no test was sent.',
+        })
+        expect(logic.values.testSenderTemplateId).toBeNull()
+    })
+
     it('finds nothing once every imported template has moved to a verified domain', async () => {
         logic = importTestSenderLogic({ templateIds: ['moved'] })
         logic.mount()

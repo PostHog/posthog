@@ -152,6 +152,15 @@ export const importTestSenderLogic = kea<importTestSenderLogicType>([
                 return
             }
             try {
+                // The template moves to a verified domain once one is verified, and a test must not send from it.
+                const current = await messagingTemplatesRetrieve(String(values.currentTeamIdStrict), template.id)
+                if (!current.sends_from_test_sender) {
+                    actions.sendTestFinished({
+                        error: 'This template now sends from your verified domain, so no test was sent.',
+                    })
+                    actions.loadTestSenderTemplate()
+                    return
+                }
                 await messagingTemplatesSendCreate(String(values.currentTeamIdStrict), template.id, {
                     to,
                     message_data: template.messageData,

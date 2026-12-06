@@ -263,8 +263,8 @@ def _test_sender_note(from_email: str) -> str:
     domain = from_email.rpartition("@")[2]
     moves = f"Once you verify {domain}" if domain else "Once you verify a sending domain"
     return (
-        "This template sends from the PostHog test sender, so it only reaches members of your organization. "
-        f"{moves}, it moves there on its own."
+        "This template sends from the PostHog test sender, so it only reaches members of your organization with a "
+        f"verified email address. {moves}, it moves there on its own."
     )
 
 
