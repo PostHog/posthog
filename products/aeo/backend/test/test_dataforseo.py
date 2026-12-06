@@ -1,4 +1,5 @@
 import json
+import time
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -16,7 +17,16 @@ from posthog.egress.dataforseo.transport import DATAFORSEO_API_URL, DataForSEOEg
 from posthog.models.organization import Organization
 from posthog.models.team import Team
 
-from products.aeo.backend.dataforseo import ENDPOINTS, LiveResult, answer_markdown, build_engine, post_live, source_urls
+from products.aeo.backend.dataforseo import (
+    ENDPOINTS,
+    LiveResult,
+    _without_highlights,
+    answer_markdown,
+    build_engine,
+    parse_ai_overview,
+    post_live,
+    source_urls,
+)
 from products.aeo.backend.engine_settings import list_engine_settings, update_engine_setting
 from products.aeo.backend.engines import (
     CHATGPT_APP,
@@ -308,6 +318,21 @@ def test_a_dataforseo_engine_sends_only_the_prompt_and_the_market(engine: str, p
         ("prompt_longer_than_the_engine_takes", GOOGLE_AI_MODE, "q" * 701, None, "prompt_too_long", 0, None),
         # Organic search bills five times for a search operator, so the prompt is not sent.
         ("search_operator", GOOGLE_AI_OVERVIEW, "best storage site:example.com", None, "search_operator", 0, None),
+        ("file_type_alias", GOOGLE_AI_OVERVIEW, "storage comparison ext:pdf", None, "search_operator", 0, None),
+        ("related_operator", GOOGLE_AI_OVERVIEW, "related:example.com", None, "search_operator", 0, None),
+        (
+            "all_in_title_with_a_space",
+            GOOGLE_AI_OVERVIEW,
+            "allintitle: renewable energy",
+            None,
+            "search_operator",
+            0,
+            None,
+        ),
+        ("date_operator", GOOGLE_AI_OVERVIEW, "storage reviews before:2025", None, "search_operator", 0, None),
+        ("source_operator", GOOGLE_AI_OVERVIEW, "storage source:example.com", None, "search_operator", 0, None),
+        # Without a search result the reply cannot say whether Google showed an overview.
+        ("overview_without_a_search_result", GOOGLE_AI_OVERVIEW, "q?", envelope(result=None), "no_result", 1, 0.004),
     ]
 )
 def test_a_dataforseo_check_that_did_not_answer_is_a_failed_check(
@@ -321,6 +346,69 @@ def test_a_dataforseo_check_that_did_not_answer_is_a_failed_check(
         assert len(dataforseo.calls) == calls
     assert check.error is not None and check.error.startswith(error)
     assert check.cost_usd == cost
+
+
+@parameterized.expand([("label_with_a_colon", "Link: compare these storage tools"), ("id_in_prose", "my user id: 42")])
+def test_a_colon_in_prose_is_not_a_search_operator(_name: str, prompt: str) -> None:
+    with responses.RequestsMock() as dataforseo:
+        dataforseo.add(
+            responses.POST,
+            f"{DATAFORSEO_API_URL}{ENDPOINTS[GOOGLE_AI_OVERVIEW].path}",
+            json=envelope(result=[{"items": []}]),
+        )
+
+        check = build_engine(GOOGLE_AI_OVERVIEW).run(prompt, trace_id="trace-1", custom_properties={"team_id": "4242"})
+
+        assert len(dataforseo.calls) == 1
+    assert check.error is None
+
+
+def test_an_overview_with_malformed_lists_parses_to_what_it_can_read() -> None:
+    parsed = parse_ai_overview(
+        {"items": [{"type": "ai_overview", "markdown": "An overview.", "items": [{"components": True}]}]}
+    )
+
+    assert parsed.answer_text == "An overview." and parsed.cited_urls == []
+
+
+def test_an_overview_cites_its_component_sources_and_drops_only_google_redirects() -> None:
+    parsed = parse_ai_overview(
+        {
+            "items": [
+                {
+                    "type": "ai_overview",
+                    "markdown": "An overview.",
+                    "items": [
+                        {
+                            "references": [{"url": "https://a.example.com/1"}],
+                            "components": [{"references": [{"url": "https://b.example.com/2"}]}],
+                        }
+                    ],
+                    "references": [
+                        {"url": "https://Www.Google.com/url?q=https://hidden.example.com"},
+                        {"url": "https://google.example.org/url"},
+                        {"url": "https://[malformed/url"},
+                    ],
+                }
+            ]
+        }
+    )
+
+    assert parsed.cited_urls == [
+        "https://a.example.com/1",
+        "https://b.example.com/2",
+        "https://google.example.org/url",
+    ]
+
+
+def test_highlight_cleanup_takes_one_pass_over_a_long_run_of_spaces() -> None:
+    text = "a" + " " * 100_000 + "b [Highlight end]."
+    started = time.perf_counter()
+
+    cleaned = _without_highlights(text)
+
+    assert cleaned == "a b."
+    assert time.perf_counter() - started < 1
 
 
 def test_a_dataforseo_engine_revoked_while_it_waits_to_retry_sends_nothing_more() -> None:
@@ -430,6 +518,16 @@ def test_outside_the_flag_a_dataforseo_engine_is_not_listed_and_cannot_be_turned
     alpha_engines = set(ENDPOINTS)
     assert not listed & alpha_engines
     assert {engine: inside[engine] for engine in alpha_engines} == dict.fromkeys(alpha_engines, False)
+
+
+def test_a_run_started_by_hand_sends_nothing_without_the_organizations_ai_approval(team: Team) -> None:
+    team.organization.is_ai_data_processing_approved = False
+    team.organization.save(update_fields=["is_ai_data_processing_approved"])
+    with responses.RequestsMock() as dataforseo:
+        summary, checks = run_citation_checks(team, engines=[build_engine(GOOGLE_AI_MODE)], record=False)
+
+        assert len(dataforseo.calls) == 0
+    assert checks == [] and summary.error is not None and "not approved" in summary.error
 
 
 @pytest.mark.parametrize(

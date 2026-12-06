@@ -261,9 +261,12 @@ class DataForSEOEndpoint:
     refuse_search_operators: bool = False
 
 
+# An operator with its operand attached, such as `site:example.com`. Prose such as "Link: see below" has a space
+# after the colon and is not an operator, but the `allin` operators take the words after a space as their operand.
 _SEARCH_OPERATOR = re.compile(
-    r"\b(?:allinanchor|allintext|allintitle|allinurl|cache|define|definition|filetype|id|inanchor|info|intext|"
-    r"intitle|inurl|link|site):",
+    r"\b(?:allinanchor|allinpostauthor|allintext|allintitle|allinurl):|"
+    r"\b(?:after|around|before|blogurl|cache|daterange|define|definition|ext|filetype|id|inanchor|info|inpostauthor|"
+    r"inposttitle|intext|intitle|inurl|link|loc|location|map|movie|related|site|source|stocks|weather):(?=\S)",
     re.IGNORECASE,
 )
 
@@ -311,6 +314,9 @@ class DataForSEOEngine:
         if live.error is not None:
             logger.warning("aeo_dataforseo_check_failed", engine=self.name, error=live.error)
             return self._failed(live.error, cost_usd=live.cost_usd)
+        if not endpoint.answer_required and not isinstance((live.result or {}).get("items"), list):
+            # An absent answer counts only on a whole search result, or a broken reply would read as "no overview".
+            return self._failed("no_result: the result holds no search results", cost_usd=live.cost_usd)
         parsed = endpoint.parse(live.result or {})
         if endpoint.answer_required and not parsed.answer_text:
             return self._failed("no_answer: the result holds no answer", cost_usd=live.cost_usd)
@@ -344,17 +350,43 @@ def parse_llm_scraper(result: dict[str, Any]) -> ParsedAnswer:
 
 
 # Google marks the passage it highlights, sometimes inside a code span: "` [Highlight start] Braze [Highlight end] `".
-_HIGHLIGHT_END_BEFORE_PUNCTUATION = re.compile(r"[ \t]*\[Highlight end\][ \t]*`?[ \t]*(?=[,.;:!?)])")
-_HIGHLIGHT_MARKER = re.compile(r"`?[ \t]*\[Highlight (?:start|end)\][ \t]*`?")
+# The markers are found as literals and the padding around each is trimmed piece by piece, so a long run of spaces
+# costs one pass.
+_HIGHLIGHT_MARKER = re.compile(r"\[Highlight (?:start|end)\]")
+_MARKER_PADDING = " \t`"
+_CLOSING_PUNCTUATION = ",.;:!?)"
 _INNER_SPACES = re.compile(r"(?<=\S)[ \t]{2,}(?=\S)")
 # Google hides some sources behind an opaque redirect, whose target only a fetch would reveal. Counting it would cite
 # google.com in place of the page.
-_GOOGLE_REDIRECT = re.compile(r"^https?://(?:www\.)?google\.[a-z.]+/(?:goto|url)\b")
+_GOOGLE_HOST = re.compile(r"google\.(?:com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})")
+_GOOGLE_REDIRECT_PATHS = frozenset({"/url", "/goto"})
+
+
+def _is_cited_page(url: str) -> bool:
+    """False for a Google redirect, and for a link that does not parse, which recording the check would trip on."""
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").removeprefix("www.")
+    except ValueError:
+        return False
+    return not (_GOOGLE_HOST.fullmatch(host) and parsed.path.lower() in _GOOGLE_REDIRECT_PATHS)
 
 
 def _without_highlights(text: str) -> str:
-    text = _HIGHLIGHT_END_BEFORE_PUNCTUATION.sub("", text)
-    return _INNER_SPACES.sub(" ", _HIGHLIGHT_MARKER.sub(" ", text))
+    pieces = _HIGHLIGHT_MARKER.split(text)
+    last = len(pieces) - 1
+    trimmed = [piece.lstrip(_MARKER_PADDING) if index else piece for index, piece in enumerate(pieces)]
+    trimmed = [piece.rstrip(_MARKER_PADDING) if index < last else piece for index, piece in enumerate(trimmed)]
+    joined = trimmed[0]
+    parts = [joined]
+    for piece in trimmed[1:]:
+        parts.append("" if not piece or piece[0] in _CLOSING_PUNCTUATION else " ")
+        parts.append(piece)
+    return _INNER_SPACES.sub(" ", "".join(parts))
+
+
+def _list(value: object) -> list[Any]:
+    return value if isinstance(value, list) else []
 
 
 def parse_ai_overview(result: dict[str, Any]) -> ParsedAnswer:
@@ -362,17 +394,22 @@ def parse_ai_overview(result: dict[str, Any]) -> ParsedAnswer:
     reading order, and the item's own `references` add the ones that back the overview as a whole."""
     texts: list[str] = []
     cited: list[str] = []
-    for item in result.get("items") or []:
+    for item in _list(result.get("items")):
         if not isinstance(item, dict) or item.get("type") != "ai_overview":
             continue
         texts.append(_without_highlights(answer_markdown(item.get("markdown"))))
-        for element in item.get("items") or []:
-            if isinstance(element, dict):
-                cited.extend(source_urls(element.get("references")))
+        for element in _list(item.get("items")):
+            if not isinstance(element, dict):
+                continue
+            cited.extend(source_urls(element.get("references")))
+            # An expanded element splits into components, each with references of its own.
+            for component in _list(element.get("components")):
+                if isinstance(component, dict):
+                    cited.extend(source_urls(component.get("references")))
         cited.extend(source_urls(item.get("references")))
     return ParsedAnswer(
         answer_text="\n\n".join(text for text in texts if text),
-        cited_urls=_dedupe_urls([url for url in cited if not _GOOGLE_REDIRECT.match(url)]),
+        cited_urls=_dedupe_urls([url for url in cited if _is_cited_page(url)]),
     )
 
 
