@@ -301,6 +301,7 @@ function sentStatusReason(
 
 // The most addresses SES delivers one email to.
 const MAX_SES_DESTINATIONS = 50
+const MAX_COPY_LIST_LENGTH = MAX_SES_DESTINATIONS * 320
 
 // Null for an address with quotes or spaces, which can name a different mailbox than the one checked.
 function plainAddressOf(address: string | undefined): string | null {
@@ -1008,6 +1009,10 @@ export class EmailService {
         teamId: number,
         params: CyclotronInvocationQueueParametersEmailType
     ): Promise<TestSenderMembership> {
+        // The address parser is slow on a long malformed list, so a list too long for 50 addresses isn't parsed.
+        if ((params.cc?.length ?? 0) + (params.bcc?.length ?? 0) > MAX_COPY_LIST_LENGTH) {
+            return 'not_member'
+        }
         const recipients = [
             params.to.email,
             ...[...parseMailboxList(params.cc), ...parseMailboxList(params.bcc)].map(({ email }) => email),
