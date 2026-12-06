@@ -2,7 +2,7 @@ from django.db.models import Q, QuerySet
 
 from posthog.models.comment import Comment
 
-from products.conversations.backend.models.constants import TicketMessageType
+from products.conversations.backend.models.constants import WORKFLOW_AUTHOR_TYPE, TicketMessageType
 
 # Ticket messages are stored as comments under this scope.
 TICKET_MESSAGE_SCOPE = "conversations_ticket"
@@ -11,6 +11,33 @@ TICKET_MESSAGE_SCOPE = "conversations_ticket"
 PUBLIC_HUMAN_AUTHOR_TYPES = ("support", "human")
 
 AI_DRAFT_PERSIST_AS = frozenset({"reply", "clarification"})
+
+
+def is_private_message(item_context: dict | None) -> bool:
+    """Check if a message is marked as private."""
+    if not isinstance(item_context, dict):
+        return False
+    return item_context.get("is_private", False) is True
+
+
+def is_outbound_reply(item_context: dict | None, created_by_id: int | None) -> bool:
+    """True for messages that should be delivered to the customer's channel.
+
+    This includes human team replies (has created_by, non-customer, non-private) and
+    public AI replies (author_type == "AI" with is_private == False).
+    """
+    if not isinstance(item_context, dict):
+        return False
+    if is_private_message(item_context):
+        return False
+    author_type = item_context.get("author_type")
+    if created_by_id and author_type != "customer":
+        return True
+    # No created_by: only these authors are team replies. A workflow message with any other
+    # type would be stored and never delivered.
+    if author_type in ("AI", WORKFLOW_AUTHOR_TYPE):
+        return True
+    return False
 
 
 def ticket_message_type(item_context: object, created_by_id: int | None) -> TicketMessageType:
@@ -31,7 +58,7 @@ def ticket_message_type(item_context: object, created_by_id: int | None) -> Tick
 
 def public_ticket_message_context() -> Q:
     # isnull keeps comments with no is_private key, because ~Q alone drops SQL NULL.
-    # signals._is_private_message treats anything but boolean True as public.
+    # is_private_message treats anything but boolean True as public.
     return ~Q(item_context__is_private=True) | Q(item_context__is_private__isnull=True)
 
 
