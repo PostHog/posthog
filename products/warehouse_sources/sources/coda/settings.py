@@ -88,6 +88,11 @@ CODA_ENDPOINTS: dict[str, CodaEndpointConfig] = {
     "packs": CodaEndpointConfig(
         name="packs",
     ),
+    # Review submissions fan out over packs; the row carries its pack id.
+    "pack_reviews": CodaEndpointConfig(
+        name="pack_reviews",
+        primary_keys=["packId", "packReviewId"],
+    ),
 }
 
 ENDPOINTS = tuple(CODA_ENDPOINTS.keys())
