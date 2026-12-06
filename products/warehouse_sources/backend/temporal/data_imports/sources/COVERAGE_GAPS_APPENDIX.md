@@ -13062,10 +13062,10 @@ Diffed against: <https://docs.schematichq.com/llms.txt>
 - [x] `Feature usage history (GET /feature-usage-history)` — Usage over time per company and feature, for trends and overage analysis (high)
 - [ ] `Events (GET /events)` — Raw usage events sent to Schematic, the source behind metered features (medium). Skipped: the endpoint has no server-side time filter and no sort parameter, and it keeps 365 days of events, including every flag check, so each sync would read the full year again. `feature_usage_history` gives the daily totals.
 - [x] `Billing credits (GET /billing/credits)` — Credit definitions used in credit-based pricing (medium)
-- [ ] `Company credit grants (GET /billing/credits/grants/company/list)` — Credits granted to each company, with balance and expiry (medium)
-- [ ] `Credit bundles (GET /billing/credits/bundles)` — Purchasable credit packs (low)
-- [ ] `Plan credit grants (GET /billing/credits/plan-grants)` — Credits that each plan grants, a link between plans and credits (low)
-- [ ] `Account members (GET /account-members)` — Schematic dashboard users in the account (low)
+- [x] `Company credit grants (GET /billing/credits/grants/company/list)` — Credits granted to each company, with balance and expiry (medium)
+- [x] `Credit bundles (GET /billing/credits/bundles)` — Purchasable credit packs (low)
+- [x] `Plan credit grants (GET /billing/credits/plan-grants)` — Credits that each plan grants, a link between plans and credits (low)
+- [x] `Account members (GET /account-members)` — Schematic dashboard users in the account (low)
 
 Note: Read the docs index at docs.schematichq.com/llms.txt and checked the HTTP method and path on each reference page. The index lists 19 list endpoints; the billing pages in our docs list were not in the index, so billing invoices and subscriptions could not be checked. Feature usage and history may need per-company filters. API keys and data exports were left out.
 
