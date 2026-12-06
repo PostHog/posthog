@@ -12,6 +12,7 @@ hardening swaps them for the RS256 sandbox event-ingest JWTs used by PostHog Des
 """
 
 import hmac
+import json
 import time
 import uuid
 import hashlib
@@ -517,6 +518,9 @@ def fetch_sql_v2_page(notebook: Notebook, user: User | None, run: NotebookNodeRu
     return response.json()
 
 
+_INTERRUPT_ACK_MAX_BYTES = 4096
+
+
 def interrupt_sql_v2_run(notebook: Notebook, user: User | None, run: NotebookNodeRun) -> bool:
     """Ask the kernel-server to interrupt a run; return whether the kernel knew the run.
 
@@ -537,14 +541,25 @@ def interrupt_sql_v2_run(notebook: Notebook, user: User | None, run: NotebookNod
             headers=_sandbox_auth_headers(runtime.server_connect_token, command_token),
             timeout=_INTERRUPT_POST_TIMEOUT_SECONDS,
             allow_redirects=False,
+            # The acknowledgement is a few bytes, and the sandbox runs user code, so read no more than that.
+            stream=True,
         )
     except requests.RequestException as exc:
         raise SQLV2KernelNotRunning() from exc
-    if response.status_code != 200:
-        raise SQLV2KernelNotRunning()
     try:
-        body = response.json()
+        if response.status_code != 200:
+            raise SQLV2KernelNotRunning()
+        try:
+            raw = response.raw.read(_INTERRUPT_ACK_MAX_BYTES + 1, decode_content=True)
+        except Exception as exc:
+            raise SQLV2KernelNotRunning() from exc
+    finally:
+        response.close()
+    try:
+        body = json.loads(raw) if len(raw) <= _INTERRUPT_ACK_MAX_BYTES else None
     except ValueError:
+        body = None
+    if not isinstance(body, dict):
         return True
     # A pre-run-scoped kernel-server omits `known`; treat its interrupt as delivered.
     return bool(body.get("known", True))

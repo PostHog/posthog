@@ -2003,7 +2003,7 @@ class TestSQLV2RunInterrupt(APIBaseTest):
     @patch("products.notebooks.backend.sql_v2.requests.post")
     def test_interrupt_posts_run_scoped_command_to_kernel(self, mock_post):
         mock_post.return_value.status_code = 200
-        mock_post.return_value.json.return_value = {"interrupted": True, "known": True}
+        mock_post.return_value.raw.read.return_value = b'{"interrupted": true, "known": true}'
         runtime = self._create_runtime()
 
         response = self.client.post(self._url(str(self.node_run.id)))
@@ -2066,7 +2066,7 @@ class TestSQLV2RunInterrupt(APIBaseTest):
         # Dispatch may still be in flight (Temporal): nothing was stopped, so the run must
         # not be marked terminal and the client is told to retry.
         mock_post.return_value.status_code = 200
-        mock_post.return_value.json.return_value = {"interrupted": False, "known": False}
+        mock_post.return_value.raw.read.return_value = b'{"interrupted": false, "known": false}'
         self._create_runtime()
 
         response = self.client.post(self._url(str(self.node_run.id)))
