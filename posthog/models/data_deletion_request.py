@@ -890,7 +890,9 @@ def _fetch_stats(team_id: int, extra_filter: str, params: dict, *, user_id: int 
               AND p.active
             """,
             params,
-            team_id=team_id,
+            # No team_id: it would send a project that reads events_json to the events cluster,
+            # which has no local sharded_events. The query tags above still name the team.
+            team_id=None,
             readonly=True,
             workload=Workload.OFFLINE,
             ch_user=ClickHouseUser.META,
@@ -1001,7 +1003,8 @@ def refresh_deletion_stats(request: "DataDeletionRequest", *, user_id: int | Non
     return stats
 
 
-def _count_via_sync_execute(team_id: int, sql: str, params: dict) -> int:
+def _count_via_sync_execute(team_id: int | None, sql: str, params: dict) -> int:
+    """Run a count. ``team_id`` picks the cluster: None keeps the query on the main cluster."""
     from posthog.clickhouse.client import sync_execute
     from posthog.clickhouse.client.connection import ClickHouseUser
     from posthog.clickhouse.workload import Workload
@@ -1024,8 +1027,9 @@ def count_pending_hogql_event_removals(request: "DataDeletionRequest") -> int:
         workload=Workload.OFFLINE,
         query_type="data_deletion_request_verify_queued",
     ):
+        # The queue table lives on the main cluster only, so the team must not route this query.
         return _count_via_sync_execute(
-            request.team_id,
+            None,
             f"SELECT count() FROM {ADHOC_EVENTS_DELETION_TABLE} FINAL "
             "WHERE team_id = %(team_id)s AND data_deletion_request_id = %(request_id)s AND is_deleted = 0",
             {"team_id": request.team_id, "request_id": str(request.pk)},
@@ -1063,7 +1067,8 @@ def count_adhoc_event_deletion_backlog(team_id: int) -> AdhocEventDeletionBacklo
             f"SELECT count(), countIf(team_id = %(team_id)s) FROM {ADHOC_EVENTS_DELETION_TABLE} FINAL "
             "WHERE is_deleted = 0",
             {"team_id": team_id},
-            team_id=team_id,
+            # The queue table lives on the main cluster only, so the team must not route this query.
+            team_id=None,
             readonly=True,
             workload=Workload.OFFLINE,
             ch_user=ClickHouseUser.META,

@@ -824,6 +824,33 @@ def test_verify_queued_query_backed_request_counts_pending_queue_rows(team):
     query, params = execute.call_args_list[0].args
     assert "adhoc_events_deletion FINAL" in query
     assert params == {"team_id": team.pk, "request_id": str(request.pk)}
+    assert execute.call_args_list[0].kwargs["team_id"] is None
+
+
+def test_event_removal_stats_count_parts_on_the_main_cluster():
+    # A team_id on the connection sends a project that reads events_json to the events cluster, which has
+    # no local sharded_events for the parts query to read.
+    request = DataDeletionRequest(**_base_kwargs(events=["$pageview"]))
+    now = datetime.now()
+
+    with patch("posthog.clickhouse.client.sync_execute", side_effect=[[(5, 1, now, now)], [(1, 10, 20)]]) as execute:
+        stats = ddr.fetch_event_deletion_stats(request)
+
+    events_call, parts_call = execute.call_args_list
+    assert "FROM events" in events_call.args[0]
+    assert events_call.kwargs["team_id"] == TEAM_ID
+    assert "FROM sharded_events" in parts_call.args[0]
+    assert parts_call.kwargs["team_id"] is None
+    assert (stats["count"], stats["part_count"]) == (5, 1)
+
+
+def test_adhoc_event_deletion_backlog_is_counted_on_the_main_cluster():
+    with patch("posthog.clickhouse.client.sync_execute", return_value=[(7, 3)]) as execute:
+        backlog = ddr.count_adhoc_event_deletion_backlog(TEAM_ID)
+
+    assert backlog == ddr.AdhocEventDeletionBacklog(total=7, for_team=3)
+    assert execute.call_args.args[1] == {"team_id": TEAM_ID}
+    assert execute.call_args.kwargs["team_id"] is None
 
 
 @pytest.mark.parametrize("has_creator", [True, False], ids=["counts_selected_uuids", "refuses_without_creator"])
