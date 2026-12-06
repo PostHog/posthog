@@ -141,9 +141,11 @@ from posthog.hogql.database.database import (
     NO_PRODUCT_ACCESS_LABEL_VALUE,
     PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX,
     PRODUCT_RESOURCE_TABLES,
+    RESTRICTED_PROPERTIES_RECORDED_QUERY_STATUS_LABEL,
     SHARED_LINK_QUERY_STATUS_LABEL_PREFIX,
     Database,
     readable_product_resources,
+    restricted_property_query_status_label,
 )
 from posthog.hogql.database.request_scope import building_alone
 from posthog.hogql.modifiers import create_default_modifiers_for_user
@@ -2335,8 +2337,9 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
 
     def async_query_status_labels(self, user: Any) -> list[str] | None:
         """The runner's own labels, plus one for each product (logs, tracing, metrics) whose tables the
-        submitter could read. The stored result can hold rows from any of them, so reading it back by id
-        needs the same product access. A shared link's results name the share instead, which authorized them."""
+        submitter could read and one for each property hidden from them. The stored result can hold rows
+        from any of those products and every other property, so reading it back by id needs the same access.
+        A shared link's results name the share instead, which authorized them."""
         labels = list(self.query_status_labels() or [])
         if isinstance(user, SharedLinkUser):
             labels.append(f"{SHARED_LINK_QUERY_STATUS_LABEL_PREFIX}{user.sharing_configuration.pk}")
@@ -2351,6 +2354,15 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
                 f"{PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX}{resource}"
                 for resource in (sorted(readable) or [NO_PRODUCT_ACCESS_LABEL_VALUE])
             )
+            from products.access_control.backend.property_access_control import (
+                get_restricted_properties_with_group_type_index_for_team,
+            )
+
+            restricted = get_restricted_properties_with_group_type_index_for_team(
+                user=user if isinstance(user, User | SyntheticUser) else None, team=self.team
+            )
+            labels.extend(restricted_property_query_status_label(r) for r in sort_restricted_properties(restricted))
+            labels.append(RESTRICTED_PROPERTIES_RECORDED_QUERY_STATUS_LABEL)
         return labels or None
 
     def _reads_events_route(self) -> bool:
@@ -3530,7 +3542,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             payload["restricted_properties"] = restricted
             # A cache hit skips masking. Bump this when masking expands to new tables or mirror columns
             # so restricted results cached before that change are invalidated.
-            payload["property_access_control_version"] = 3
+            payload["property_access_control_version"] = 4
 
         # Vary the cache key by the events-retention floor: a cache hit returns before the printer applies the floor,
         # so without this a result cached pre-enforcement (or at a longer period) would keep surfacing events past
@@ -4057,6 +4069,9 @@ class AnalyticsQueryRunner(QueryRunner, Generic[AR]):
             # including when the resource is denied without any object-level rules. Partition by principal
             # whenever access control narrows the query.
             payload["restricted_for_user"] = user_access_control.user.pk
+            # A cache hit skips the guard. Bump this when the guard starts to cover queries it missed, so
+            # results cached before that change are invalidated.
+            payload["access_control_guard_version"] = 2
 
         return payload
 
