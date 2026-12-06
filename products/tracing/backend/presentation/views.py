@@ -43,6 +43,8 @@ from posthog.schema import (
     TraceSpansQueryResponse,
 )
 
+from posthog.hogql.errors import ExposedHogQLError
+
 from posthog.api.documentation import _FallbackSerializer
 from posthog.api.mixins import PydanticModelMixin, ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
@@ -1409,6 +1411,13 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
         if isinstance(filter_group, dict):
             return filter_group
         return {"type": "AND", "values": []}
+
+    def handle_exception(self, exc: Exception) -> Response:
+        # A HogQL error describes the caller's query, such as a regex RE2 rejects, so it is a 400
+        # like the generic query API returns, not a 500 reported to error tracking.
+        if isinstance(exc, ExposedHogQLError):
+            exc = DRFValidationError(str(exc), getattr(exc, "code_name", None))
+        return super().handle_exception(exc)
 
     @staticmethod
     def _query_body(data: object) -> dict:
