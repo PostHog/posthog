@@ -679,8 +679,10 @@ def _keep_template_sender(template: MessageTemplate, sender_id: int | None) -> N
     draft_sender = _template_sender(draft_email) if isinstance(draft_email, dict) else {}
     # A draft saved on the test sender would otherwise fail to publish once the email has its own sender.
     if draft_sender.get("email") and not draft_sender.get("integrationId"):
-        draft = {**draft_email, "from": {**draft_sender, "integrationId": sender_id}}
-        fields["draft_content"] = {**template.draft_content, "email": draft}
+        draft_sender_id = _sender_id_for(template.team_id, draft_sender["email"])
+        if draft_sender_id is not None:
+            draft = {**draft_email, "from": {**draft_sender, "integrationId": draft_sender_id}}
+            fields["draft_content"] = {**template.draft_content, "email": draft}
     MessageTemplate.objects.filter(team_id=template.team_id, id=template.id).update(**fields)
     # An open editor still holds the test sender, and a save from it would fail, so it is told to refresh.
     transaction.on_commit(lambda: _announce_template_edited(template, updated_at))
@@ -699,12 +701,11 @@ def _announce_template_edited(template: MessageTemplate, updated_at: datetime) -
         logger.warning("transactional_email_test_sender_move_not_announced", template_id=str(template.id), error=str(e))
 
 
-def _has_sender_for(team_id: int, address: str) -> bool:
+def _sender_id_for(team_id: int, address: str) -> int | None:
     try:
-        code_send_sender_id(team_id=team_id, email=address or None)
+        return code_send_sender_id(team_id=team_id, email=address or None)
     except (TransactionalEmailSenderUnavailable, TransactionalEmailSenderRequired):
-        return False
-    return True
+        return None
 
 
 def move_test_sender_emails(team_id: int) -> int:
@@ -720,7 +721,7 @@ def move_test_sender_emails(team_id: int) -> int:
     for template_id, content in templates:
         address = _template_sender((content or {}).get("email") or {}).get("email") or ""
         # Only an email that can move is saved, so a verification doesn't write a version for every other one.
-        if not _has_sender_for(team_id, address):
+        if _sender_id_for(team_id, address) is None:
             continue
         try:
             with transaction.atomic():

@@ -2992,6 +2992,9 @@ class TestTransactionalEmail(APIBaseTest):
         MessageTemplate.objects.filter(id=templates["welcome"].id).update(
             draft_content={"email": {"subject": "Draft", "from": {"email": "hello@example.org"}}}
         )
+        MessageTemplate.objects.filter(id=templates["billing"].id).update(
+            draft_content={"email": {"subject": "Draft", "from": {"email": "billing@example.net"}}}
+        )
         sender = Integration.objects.create(
             team=self.team,
             kind="email",
@@ -3030,6 +3033,9 @@ class TestTransactionalEmail(APIBaseTest):
         # A draft saved before the move still publishes, because it moves too.
         draft = MessageTemplate.objects.get(id=templates["welcome"].id).draft_content
         assert draft["email"]["from"] == {"email": "hello@example.org", "integrationId": sender.id}
+        # A draft on a domain with no verified sender keeps its address rather than borrowing another domain's sender.
+        other_draft = MessageTemplate.objects.get(id=templates["billing"].id).draft_content
+        assert other_draft["email"]["from"] == {"email": "billing@example.net"}
 
     @override_settings(WORKFLOWS_SANDBOX_EMAIL_RUNTIME_ENABLED=True)
     def test_only_a_test_sender_template_keeps_an_address_without_a_sender(self, mock_post, _flag, _capture):
