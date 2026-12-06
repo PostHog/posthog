@@ -568,7 +568,7 @@ class TestMetricSuggestionAPI(APIBaseTest):
             listed = self.client.get(self.url)
             refreshed = self.client.post(f"{self.url}refresh/")
 
-        assert listed.json() == {"enabled": False, "results": []}
+        assert listed.json() == {"enabled": False, "query_access": False, "results": []}
         assert refreshed.status_code == status.HTTP_404_NOT_FOUND
         assert self.temporal.start_workflow.await_count == 0
         assert [item.id for item in suggested_metrics(self.team.id)] == [suggestion.id]
@@ -784,7 +784,7 @@ class TestMetricSuggestionAPI(APIBaseTest):
         with patch(_UI_FLAG, return_value=True):
             response = self.client.get(self.url)
 
-        assert response.json() == {"enabled": True, "results": []}
+        assert response.json() == {"enabled": True, "query_access": True, "results": []}
         create_database.assert_not_called()
 
     @parameterized.expand(
@@ -973,4 +973,4 @@ class TestMetricSuggestionAPI(APIBaseTest):
         with patch(_UI_FLAG, return_value=True):
             listed = self.client.get(url, **headers)
 
-        assert listed.json() == {"enabled": True, "results": []}
+        assert listed.json() == {"enabled": True, "query_access": False, "results": []}

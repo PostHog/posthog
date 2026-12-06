@@ -45,7 +45,7 @@ export function CatalogSuggestedMetrics(): JSX.Element | null {
             />
         )
     }
-    if (listState !== 'shown' && listState !== 'empty') {
+    if (listState !== 'shown' && listState !== 'empty' && listState !== 'no_query_access') {
         return null
     }
 
@@ -61,10 +61,15 @@ export function CatalogSuggestedMetrics(): JSX.Element | null {
                     </Text>
                 )
             }
-            actions={<RefreshButton />}
+            actions={listState === 'no_query_access' ? null : <RefreshButton />}
             dataAttr={DATA_ATTR}
         >
-            {listState === 'empty' ? (
+            {listState === 'no_query_access' ? (
+                <Text size="sm" variant="muted" render={<p className="m-0" />}>
+                    Suggested metrics come from this project's queries, so you need query access to see them. Ask a
+                    project admin for access.
+                </Text>
+            ) : listState === 'empty' ? (
                 <Text size="sm" variant="muted" render={<p className="m-0" />}>
                     No suggested metrics yet. A weekly run looks for measures that people in this project compute often.
                 </Text>

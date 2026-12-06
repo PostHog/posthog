@@ -807,15 +807,21 @@ class MetricSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         """The project's proposed metrics that you may see. enabled says whether proposed metrics are on for you."""
         user = cast(User, request.user)
         if not api.proposed_metrics_enabled(user, self.team):
-            return Response(MetricSuggestionListSerializer({"enabled": False, "results": []}).data)
+            return Response(
+                MetricSuggestionListSerializer({"enabled": False, "query_access": False, "results": []}).data
+            )
         # A person without query access sees no suggestions, so the list stays on and holds none.
         if not self._may_query_every_environment(request):
-            return Response(MetricSuggestionListSerializer({"enabled": True, "results": []}).data)
+            return Response(
+                MetricSuggestionListSerializer({"enabled": True, "query_access": False, "results": []}).data
+            )
         entries = api.metric_suggestion_entries_for_reader(
             self.team_id,
             lambda: api.project_usage_reader(self.team, user, self.user_access_control, _token_scopes(request)),
         )
-        return Response(MetricSuggestionListSerializer({"enabled": True, "results": entries}).data)
+        return Response(
+            MetricSuggestionListSerializer({"enabled": True, "query_access": True, "results": entries}).data
+        )
 
     @action(
         detail=False,

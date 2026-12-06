@@ -742,6 +742,10 @@ class MetricSuggestionListSerializer(serializers.Serializer):
         help_text="Whether proposed metrics are on for you. When false, results is empty and the refresh "
         "endpoint returns 404."
     )
+    query_access = serializers.BooleanField(
+        help_text="Whether you may query this project. When false, results is empty and the refresh endpoint "
+        "returns 403. False when enabled is false."
+    )
     results = MetricSuggestionEntrySerializer(
         many=True,
         help_text="The project's proposed metrics from the latest run, one entry per name, best first. "

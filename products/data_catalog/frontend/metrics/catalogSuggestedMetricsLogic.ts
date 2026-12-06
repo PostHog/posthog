@@ -35,7 +35,7 @@ export interface SuggestedMetricRow extends ProposedMetricApi {
  * What the Suggested list shows. Until the first answer, the page does not know whether the list is on for the
  * person, and most people do not have it, so `loading` shows nothing rather than a skeleton that would flash.
  */
-export type SuggestedListState = 'loading' | 'failed' | 'off' | 'empty' | 'hidden' | 'shown'
+export type SuggestedListState = 'loading' | 'failed' | 'off' | 'no_query_access' | 'empty' | 'hidden' | 'shown'
 
 /** One page of the table. The page holds whole entries, so `total` and `pageCount` count entries, not rows. */
 export interface SuggestedMetricsPage {
@@ -270,6 +270,9 @@ export const catalogSuggestedMetricsLogic = kea<catalogSuggestedMetricsLogicType
                 }
                 if (!suggestions.enabled) {
                     return 'off'
+                }
+                if (!suggestions.query_access) {
+                    return 'no_query_access'
                 }
                 if (visibleEntries.length > 0) {
                     return 'shown'

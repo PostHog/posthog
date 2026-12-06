@@ -35,6 +35,7 @@ const entry = (name: string, description: string, people: number, variants: numb
 
 const SUGGESTIONS: MetricSuggestionListApi = {
     enabled: true,
+    query_access: true,
     results: [
         entry('purchaseRevenue', 'Total purchase amount across all customers.', 9, 3),
         entry('trialStarts', 'How many teams start a trial.', 3),
@@ -107,8 +108,9 @@ describe('catalogSuggestedMetricsLogic', () => {
     })
 
     it.each([
-        ['off for the person', { enabled: false, results: [] }, 'off'],
-        ['on with no suggestions', { enabled: true, results: [] }, 'empty'],
+        ['off for the person', { enabled: false, query_access: false, results: [] }, 'off'],
+        ['on with no suggestions', { enabled: true, query_access: true, results: [] }, 'empty'],
+        ['on without query access', { enabled: true, query_access: false, results: [] }, 'no_query_access'],
         ['not loaded', [500], 'failed'],
     ])('shows the list state when the list is %s', async (_, response, expected) => {
         useMocks({ get: { [LIST_URL]: response } })
@@ -159,7 +161,7 @@ describe('catalogSuggestedMetricsLogic', () => {
                 entry(name, `How many ${name}.`, 8 - index)
             ),
         ]
-        useMocks({ get: { [LIST_URL]: { enabled: true, results: entries } } })
+        useMocks({ get: { [LIST_URL]: { enabled: true, query_access: true, results: entries } } })
         initKeaTests()
         const logic = catalogSuggestedMetricsLogic()
         logic.mount()

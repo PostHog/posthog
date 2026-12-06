@@ -42,7 +42,7 @@ describe('catalogMetricsLogic', () => {
             get: {
                 '/api/projects/:team_id/data_catalog/metrics/': { results: METRICS, next: null },
                 '/api/projects/:team_id/data_quality_checks/': { results: [METRIC_CHECK] },
-                [SUGGESTIONS_URL]: { enabled: false, results: [] },
+                [SUGGESTIONS_URL]: { enabled: false, query_access: false, results: [] },
                 '/api/projects/:team_id/data_quality_checks/health/': [
                     {
                         subject_type: 'metric',
@@ -119,9 +119,14 @@ describe('catalogMetricsLogic', () => {
     })
 
     it.each([
-        ['the usage flag is on', true, { enabled: false, results: [] }, true],
-        ['only proposed metrics are on for the person', false, { enabled: true, results: [] }, true],
-        ['neither is on', false, { enabled: false, results: [] }, false],
+        ['the usage flag is on', true, { enabled: false, query_access: false, results: [] }, true],
+        [
+            'only proposed metrics are on for the person',
+            false,
+            { enabled: true, query_access: true, results: [] },
+            true,
+        ],
+        ['neither is on', false, { enabled: false, query_access: false, results: [] }, false],
         ['the suggestions did not load', false, [500], false],
     ])('splits the metrics into short lists when %s', async (_, usageFlag, suggestions, expected) => {
         useMocks({ get: { [SUGGESTIONS_URL]: suggestions } })

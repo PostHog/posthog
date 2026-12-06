@@ -11,6 +11,7 @@ import { metricSuggestionsLogic } from './metricSuggestionsLogic'
 
 const SUGGESTIONS: MetricSuggestionListApi = {
     enabled: true,
+    query_access: true,
     results: [
         {
             name: 'purchaseRevenue',

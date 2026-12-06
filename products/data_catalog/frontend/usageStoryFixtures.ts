@@ -275,6 +275,7 @@ const NET_PURCHASE_REVENUE: MetricSuggestionApi = {
 
 export const METRIC_SUGGESTIONS: MetricSuggestionListApi = {
     enabled: true,
+    query_access: true,
     results: SUGGESTION_VARIANTS.map((variant, index) => ({
         name: variant.proposal.name,
         variants: index === 0 ? [variant, NET_PURCHASE_REVENUE] : [variant],

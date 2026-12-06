@@ -321,7 +321,11 @@ const meta: Meta<typeof DataCatalogScene> = {
                     },
                     '/api/projects/:team_id/data_quality_checks/failing_count/': { count: 0 },
                     '/api/projects/:team_id/data_catalog/metrics/': { results: metrics, count: metrics.length },
-                    '/api/projects/:team_id/data_catalog/metric_suggestions/': { enabled: false, results: [] },
+                    '/api/projects/:team_id/data_catalog/metric_suggestions/': {
+                        enabled: false,
+                        query_access: false,
+                        results: [],
+                    },
                     '/api/projects/:team_id/warehouse_view_links/': { results: viewLinks, count: viewLinks.length },
                     '/api/organizations/:organization_id/members/': {
                         results: [{ id: 'member-1', user: owner, level: 8 }],
@@ -560,7 +564,7 @@ export const MetricsSuggestedVariantsOpen: Story = {
 
 export const MetricsSuggestedEmpty: Story = {
     parameters: {
-        ...suggestedMetricsParameters({ enabled: true, results: [] }),
+        ...suggestedMetricsParameters({ enabled: true, query_access: true, results: [] }),
         pageUrl: urls.dataCatalog('metrics'),
     },
 }

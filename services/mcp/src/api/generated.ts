@@ -80221,6 +80221,8 @@ export namespace Schemas {
     export interface MetricSuggestionList {
       /** Whether proposed metrics are on for you. When false, results is empty and the refresh endpoint returns 404. */
       enabled: boolean;
+      /** Whether you may query this project. When false, results is empty and the refresh endpoint returns 403. False when enabled is false. */
+      query_access: boolean;
       /** The project's proposed metrics from the latest run, one entry per name, best first. A proposal is left out when it may read a table or view you can't access. */
       results: MetricSuggestionEntry[];
     }
