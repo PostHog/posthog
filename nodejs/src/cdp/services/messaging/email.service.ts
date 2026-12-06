@@ -391,6 +391,8 @@ const sesCopyTokensTotal = new Counter({
     labelNames: ['outcome'],
 })
 
+const SES_MAX_RECIPIENTS_PER_SEND = 50
+
 function pickTokenBucketRetryDelayMs(refillPerSecond: number): number {
     // Wake around when the next token accrues. The 1x-2x jitter spreads a queued backlog's
     // retries so they don't all re-dequeue (and re-claim against one token) at the same instant.
@@ -1052,7 +1054,7 @@ export class EmailService {
     }
 
     private async chargeSesCopies(copies: number): Promise<void> {
-        if (copies <= 0) {
+        if (copies <= 0 || copies >= SES_MAX_RECIPIENTS_PER_SEND) {
             return
         }
         if (!this.sesCopyBucket) {
@@ -1929,7 +1931,7 @@ export class EmailService {
         const outcome = await this.sesTransport.send(send)
         if (!isTest && (outcome.kind === 'accepted' || outcome.kind === 'unknown')) {
             const { CcAddresses = [], BccAddresses = [] } = sendEmailParams.Destination ?? {}
-            await this.chargeSesCopies(CcAddresses.length + BccAddresses.length)
+            void this.chargeSesCopies(CcAddresses.length + BccAddresses.length)
         }
         const messageId = messageIdOrSendError(outcome, from.email)
         if (queueWait) {
