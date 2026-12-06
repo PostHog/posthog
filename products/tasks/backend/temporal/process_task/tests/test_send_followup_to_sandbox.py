@@ -958,7 +958,12 @@ class TestSendFollowupActivityRefreshOrdering:
         [
             pytest.param(_SLACK_GATED_RUN, 99, True, True, True, id="slack_sender_in_the_rollout"),
             pytest.param(_SLACK_GATED_RUN, 99, False, True, False, id="slack_sender_outside_the_rollout"),
-            pytest.param(_SLACK_GATED_RUN, None, False, False, True, id="slack_message_with_no_sender"),
+            pytest.param(
+                _SLACK_GATED_RUN, None, True, True, True, id="slack_message_with_no_sender_for_an_actor_in_it"
+            ),
+            pytest.param(
+                _SLACK_GATED_RUN, None, False, True, False, id="slack_message_with_no_sender_for_an_actor_outside_it"
+            ),
             pytest.param({"model": "gated-model"}, 99, False, False, True, id="run_outside_slack"),
         ],
     )
@@ -996,7 +1001,7 @@ class TestSendFollowupActivityRefreshOrdering:
             for call in _patches["task_run_cls"].update_state_atomic.call_args_list
             if "slack_actor_user_id" in call.kwargs["updates"]
         ]
-        assert bool(stamped) is (delivered and checked)
+        assert bool(stamped) is (delivered and checked and actor_user_id is not None)
 
     def test_failed_slack_actor_stamp_prevents_delivery(self, _patches):
         _patches["user_msg"].return_value = CommandResult(success=True, status_code=200)
