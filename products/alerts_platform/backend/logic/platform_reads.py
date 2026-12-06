@@ -240,6 +240,24 @@ def list_configurations(
     )
 
 
+def list_organization_configurations(
+    *, organization_id: UUID, source_kind: str, limit: int, offset: int
+) -> PlatformAlertConfigurationPage:
+    """One page of an organization's configurations of `source_kind` across its teams, newest first,
+    with the total behind it."""
+    instances = PlatformAlert.objects.unscoped().order_by("grouping_key")
+    readable = (
+        PlatformAlertConfiguration.objects.unscoped()
+        .filter(team__organization_id=organization_id, source_kind=source_kind)
+        .prefetch_related(Prefetch("alerts", queryset=instances))
+        .order_by("-created_at", "-id")
+    )
+    return PlatformAlertConfigurationPage(
+        configurations=tuple(_configuration_view(row) for row in readable[offset : offset + limit]),
+        total=readable.count(),
+    )
+
+
 def owned_copies_by_legacy_id(
     *, team_id: int, source_kind: str, legacy_configuration_ids: Collection[UUID]
 ) -> dict[UUID, PlatformAlertConfigurationView]:
