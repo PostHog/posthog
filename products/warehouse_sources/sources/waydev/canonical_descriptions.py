@@ -110,4 +110,29 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "type": "Type of change Waydev assigned to the commit, such as code.",
         },
     },
+    "TicketProjects": {
+        "description": "A ticket project connected to Waydev from an issue tracker such as Jira, including "
+        "projects that are not selected for processing.",
+        "docs_url": "https://api-docs.waydev.co/returns-information-about-the-ticket-projects-in-your-account",
+        "columns": {
+            "id": "Unique identifier of the ticket project in Waydev.",
+            "name": "Short name or key of the ticket project.",
+            "full_name": "Full name of the ticket project.",
+            "url": "URL of the ticket project at its issue tracker.",
+            "is_selected": "Whether the ticket project is selected for processing in Waydev.",
+            "provider": "Issue tracker that hosts the ticket project, such as Jira.",
+        },
+    },
+    "Tickets": {
+        "description": "A ticket in a ticket project selected for processing in Waydev.",
+        "docs_url": "https://api-docs.waydev.co/retrieves-tickets-that-belong-to-the-given-ticket-project",
+        "columns": {
+            "id": "Identifier of the ticket in Waydev.",
+            "ticket_project_id": "Identifier of the ticket project the ticket belongs to.",
+            "title": "Title of the ticket.",
+            "state": "State of the ticket, such as complete.",
+            "url": "URL of the ticket at its issue tracker.",
+            "created_date": "Date and time the ticket was created.",
+        },
+    },
 }

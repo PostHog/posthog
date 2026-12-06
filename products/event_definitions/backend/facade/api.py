@@ -9,7 +9,14 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from uuid import UUID
 
-from ..logic import definition_metadata, event_property_purge, placeholder, property_definitions
+from ..logic import (
+    definition_listing,
+    definition_metadata,
+    event_definitions,
+    event_property_purge,
+    placeholder,
+    property_definitions,
+)
 from . import contracts
 from .enums import PropertyDefinitionType, PropertyType
 
@@ -56,19 +63,97 @@ def get_property_type(
     )
 
 
-def copy_definition_metadata(kind: contracts.DefinitionKind, definition_ids: Sequence[UUID | str]) -> int:
-    return definition_metadata.copy_definition_metadata(kind, definition_ids)
+def get_property_descriptions(
+    *, project_id: int, type: PropertyDefinitionType, names: Sequence[str], group_type_index: int | None = None
+) -> dict[str, str]:
+    """The descriptions people wrote for the project's properties of this type with these names, keyed by name.
+
+    A property without a description is left out. A `group_type_index` keeps only that group type.
+    """
+    return property_definitions.get_property_descriptions(
+        project_id=project_id, type=type, names=names, group_type_index=group_type_index
+    )
 
 
-def copy_definition_metadata_on_commit(kind: contracts.DefinitionKind, definition_id: UUID | str) -> None:
-    definition_metadata.copy_definition_metadata_on_commit(kind, definition_id)
+def get_event_descriptions(*, project_id: int, names: Sequence[str]) -> dict[str, str]:
+    """The descriptions people wrote for the project's events with these names, keyed by name.
+
+    An event without a description is left out.
+    """
+    return event_definitions.get_event_descriptions(project_id=project_id, names=names)
+
+
+def get_event_metadata_summaries(
+    *, project_id: int, definition_ids: Sequence[UUID], description_length: int, using: str
+) -> list[contracts.EventMetadataSummary]:
+    """The description and hidden flag of each of these event definitions that people edited.
+
+    The description is cut to `description_length` characters. `using` is the database alias to read
+    from, so that a caller can keep the read on the connection its statement timeout covers.
+    """
+    return event_definitions.get_event_metadata_summaries(
+        project_id=project_id, definition_ids=definition_ids, description_length=description_length, using=using
+    )
+
+
+def get_definition_metadata(
+    kind: contracts.DefinitionKind, definition_ids: Sequence[UUID | str], *, using: str | None = None
+) -> dict[str, contracts.DefinitionMetadata]:
+    """The metadata of each of these definitions that people edited, by definition id."""
+    return definition_metadata.get_definition_metadata(kind, definition_ids, using=using)
+
+
+def update_definition_metadata(
+    kind: contracts.DefinitionKind,
+    definition_ids: Sequence[UUID | str],
+    change: Callable[[contracts.DefinitionMetadata], contracts.DefinitionMetadataChange | None],
+    *,
+    updated_by_id: int | None,
+    update_definitions: bool = False,
+) -> list[contracts.DefinitionMetadataWrite]:
+    """Write the metadata of these definitions in one transaction, and return each row written, before and after.
+
+    `change` gets each definition's current metadata, with its rows locked, and returns what to write or
+    None. Pass `update_definitions` when a change also sets fields of the definition row.
+    """
+    return definition_metadata.update_definition_metadata(
+        kind, definition_ids, change, updated_by_id=updated_by_id, update_definitions=update_definitions
+    )
+
+
+def definition_list_columns(kind: contracts.DefinitionKind, metadata_fields: Sequence[str]) -> list[str]:
+    """The columns a definition list selects, qualified by table and sorted: every column of the definition, and these of its metadata.
+
+    Sorted, so every caller emits the same statement text and pg_stat_statements keeps the list's load
+    under one fingerprint.
+    """
+    return definition_listing.list_select_columns(kind, metadata_fields)
+
+
+def definition_list_db_alias(kind: contracts.DefinitionKind, replica_opt_in: str | None = None) -> str:
+    """The connection a definition list reads from.
+
+    `replica_opt_in` is a name in READ_REPLICA_OPT_IN that sends the list to the replica without opting in
+    every read of the definitions.
+    """
+    return definition_listing.list_read_db_alias(kind, replica_opt_in)
+
+
+def delete_retained_ee_rows(kind: contracts.DefinitionKind, definition_ids: Sequence[UUID | str]) -> None:
+    """Delete these definitions' rows in the retained ee table. Call it in the transaction that deletes them."""
+    definition_metadata.delete_retained_ee_rows(kind, definition_ids)
+
+
+def delete_retained_ee_rows_for_teams(team_ids: Sequence[int]) -> None:
+    """Delete the teams' rows in the retained ee definition tables. Call it before the team's definitions are deleted."""
+    definition_metadata.delete_retained_ee_rows_for_teams(team_ids)
 
 
 @contextmanager
-def batch_definition_metadata_copies() -> Iterator[None]:
-    with definition_metadata.batch_definition_metadata_copies():
+def lock_definition_for_delete(kind: contracts.DefinitionKind, definition_id: UUID | str) -> Iterator[None]:
+    """A transaction to delete one definition in, which locks its row in the order metadata writes need.
+
+    It also deletes the definition's row in the retained ee table.
+    """
+    with definition_metadata.lock_definition_for_delete(kind, definition_id):
         yield
-
-
-def next_enterprise_definition_ids(kind: contracts.DefinitionKind, *, after: str | None, limit: int) -> list[str]:
-    return definition_metadata.next_enterprise_definition_ids(kind, after=after, limit=limit)

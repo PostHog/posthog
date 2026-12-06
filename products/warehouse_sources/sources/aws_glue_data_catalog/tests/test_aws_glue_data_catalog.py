@@ -226,6 +226,108 @@ def test_triggers_drop_job_arguments() -> None:
     assert row["actions"] == [{"JobName": "load", "Timeout": 60}, {"CrawlerName": "crawl"}]
 
 
+def test_workflows_batch_each_name_page_and_drop_job_arguments() -> None:
+    graph = {
+        "Nodes": [
+            {
+                "Type": "TRIGGER",
+                "Name": "nightly",
+                "TriggerDetails": {
+                    "Trigger": {
+                        "Name": "nightly",
+                        "Actions": [{"JobName": "load", "Arguments": {"--db_password": "example-secret"}}],
+                    }
+                },
+            },
+            {
+                "Type": "JOB",
+                "Name": "load",
+                "JobDetails": {"JobRuns": [{"Id": "jr-1", "Arguments": {"--token": "example-secret"}}]},
+            },
+        ],
+        "Edges": [{"SourceId": "nightly", "DestinationId": "load"}],
+    }
+    result = driver().run(
+        "workflows",
+        [
+            ScriptedResponse(json={"Workflows": ["first", "second"], "NextToken": "more"}),
+            ScriptedResponse(
+                json={
+                    "Workflows": [
+                        {
+                            "Name": "first",
+                            "CreatedOn": 1735689600,
+                            "DefaultRunProperties": {"db_password": "example-secret"},
+                            "Graph": graph,
+                            "LastRun": {"Graph": graph, "WorkflowRunProperties": {"api_key": "example-secret"}},
+                        },
+                        {"Name": "second"},
+                    ],
+                    "MissingWorkflows": [],
+                }
+            ),
+            ScriptedResponse(json={"Workflows": ["third"]}),
+            ScriptedResponse(json={"Workflows": [], "MissingWorkflows": ["third"]}),
+        ],
+    )
+    assert result.raised is None
+    assert [options["capture"] for options in result.session_options] == [False]
+    assert [request.json() for request in result.requests] == [
+        {"MaxResults": 25},
+        {"IncludeGraph": True, "Names": ["first", "second"]},
+        {"MaxResults": 25, "NextToken": "more"},
+        {"IncludeGraph": True, "Names": ["third"]},
+    ]
+    assert [(row["region"], row["name"]) for row in result.rows] == [("eu-west-1", "first"), ("eu-west-1", "second")]
+    first = result.rows[0]
+    assert first["created_on"] == datetime(2025, 1, 1, tzinfo=UTC)
+    assert "example-secret" not in json.dumps(first, default=str)
+    assert "default_run_properties" not in first
+    assert first["graph"]["Nodes"][0]["TriggerDetails"]["Trigger"]["Actions"] == [{"JobName": "load"}]
+    assert first["graph"]["Nodes"][1]["JobDetails"]["JobRuns"] == [{"Id": "jr-1"}]
+    assert first["graph"]["Edges"] == graph["Edges"]
+
+
+def test_classifiers_flatten_each_classifier_type() -> None:
+    result = driver().run(
+        "classifiers",
+        [
+            ScriptedResponse(
+                json={
+                    "Classifiers": [
+                        {
+                            "GrokClassifier": {
+                                "Name": "app-logs",
+                                "Classification": "applog",
+                                "GrokPattern": "%{GREEDYDATA:message}",
+                                "CreationTime": 1735689600,
+                                "Version": 2,
+                            }
+                        },
+                        {"XMLClassifier": {"Name": "orders-xml", "Classification": "xml", "RowTag": "order"}},
+                        {"JsonClassifier": {"Name": "events-json", "JsonPath": "$.events[*]"}},
+                        {"CsvClassifier": {"Name": "users-csv", "Delimiter": ";", "Header": ["id", "email"]}},
+                    ]
+                }
+            ),
+        ],
+    )
+    assert result.raised is None
+    assert [(row["name"], row["classifier_type"]) for row in result.rows] == [
+        ("app-logs", "grok"),
+        ("orders-xml", "xml"),
+        ("events-json", "json"),
+        ("users-csv", "csv"),
+    ]
+    grok, xml, json_row, csv_row = result.rows
+    assert grok["creation_time"] == datetime(2025, 1, 1, tzinfo=UTC)
+    assert grok["grok_pattern"] == "%{GREEDYDATA:message}"
+    assert xml["row_tag"] == "order"
+    assert json_row["json_path"] == "$.events[*]"
+    assert csv_row["header"] == ["id", "email"]
+    assert "grok_classifier" not in grok
+
+
 @pytest.mark.parametrize(
     "url,expected",
     [
@@ -744,14 +846,20 @@ def test_creation_probes_once() -> None:
 
 
 @pytest.mark.parametrize(
-    "schema_name,parent_body,child_payload",
+    "schema_name,parent_body,child_payload,capture",
     [
-        ("job_runs", {"Jobs": [{"Name": "example"}]}, {"MaxResults": 1, "JobName": "example"}),
-        ("workflow_runs", {"Workflows": ["example"]}, {"MaxResults": 1, "Name": "example", "IncludeGraph": False}),
+        ("job_runs", {"Jobs": [{"Name": "example"}]}, {"MaxResults": 1, "JobName": "example"}, True),
+        (
+            "workflow_runs",
+            {"Workflows": ["example"]},
+            {"MaxResults": 1, "Name": "example", "IncludeGraph": False},
+            True,
+        ),
+        ("workflows", {"Workflows": ["example"]}, {"IncludeGraph": True, "Names": ["example"]}, False),
     ],
 )
 def test_selected_child_checks_parent_and_child(
-    schema_name: str, parent_body: dict[str, Any], child_payload: dict[str, Any]
+    schema_name: str, parent_body: dict[str, Any], child_payload: dict[str, Any], capture: bool
 ) -> None:
     with scripted_network(
         [
@@ -763,6 +871,7 @@ def test_selected_child_checks_parent_and_child(
     assert not valid and reason
     assert len(selected.requests_log) == 2
     assert selected.requests_log[1].json() == child_payload
+    assert selected.session_options[0]["capture"] is capture
 
 
 @pytest.mark.parametrize("endpoint", ["tables", "partitions", "job_runs"])

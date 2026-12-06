@@ -12,6 +12,7 @@ const FIRING_ALERT: PlatformAlertConfigurationApi = {
     id: '0192a5b0-0000-7000-8000-000000000001',
     name: 'Checkout error rate above 5 per second',
     enabled: true,
+    alert_kind: 'threshold',
     labels: { team: 'checkout', severity: 'critical' },
     annotations: {},
     created_by: null,
@@ -19,6 +20,7 @@ const FIRING_ALERT: PlatformAlertConfigurationApi = {
     last_error_message: null,
     state_timeline: [],
     destination_types: [],
+    managed_via: {},
     source_kind: 'metrics',
     source_config: {
         query: 'sum by (service_name) (rate(http_requests_errors_total{service_name="checkout"}[5m]))',
@@ -30,6 +32,7 @@ const FIRING_ALERT: PlatformAlertConfigurationApi = {
     evaluation_periods: 3,
     datapoints_to_alarm: 2,
     cooldown_minutes: 0,
+    send_resolved: true,
     schedule_restriction: null,
     next_check_at: '2026-10-05T12:01:00Z',
     consecutive_failures: 0,

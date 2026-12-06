@@ -33,6 +33,19 @@ A Monitoring attempt saves the person who completed the implementation. When ver
 
 PR-driven dismissals emit `dismissal_cause=pr_closed_without_merge` when all linked implementation PRs are closed without a merge. This also covers reconciliation after attaching an already-closed PR. Dismissal queries should prefer `dismissal_cause` and fall back to `dismissal_reason`, which remains the caller's feedback. The cause identifies automatic reconciliation, not who closed the PR or why they closed it.
 
+The project's `auto_close_inactive_reports_after_days` setting holds a number of days, and 0 turns it off.
+With the setting on, an hourly sweep dismisses a Ready or Pending input report that had no activity for that many days.
+Activity is a new signal or research pass, a new or edited work-log entry other than a ranking rescore, a person's view or feedback, or a GitHub commit, review, state event or conversation comment on a linked PR.
+A comment from a bot does not count, because CI and review bots comment on every push.
+The sweep skips reports that a person wrote.
+The dismissal carries the reason `inactive` and emits `dismissal_cause=inactive`.
+It closes the open PRs that PostHog opened for the report on its own, with a comment that names the setting.
+A PR from work that a person claimed stays open, also when a task that the person started opened it.
+These closes use the batch GitHub lane and retry up to five times, and a retry does not comment twice.
+A step closed this way does not roll up into its plan, so the plan stays open.
+A person can restore the report, and a later matching signal starts a new report linked to it.
+A project that never chose has the setting on only when the project was created on or after 2026-12-01.
+
 Web and Desktop use the same report action and run-state rules from `@posthog/agent-contracts/signal-report-state`.
 A person can resolve Ready, Pending input, Failed, Closed, and Monitoring reports.
 Monitoring and Closed reports show a completed agent run.
@@ -76,7 +89,8 @@ Suppressed reports remain suppressed when another PR is attached.
 A report merged into another report cannot be restored, resolved, or marked Monitoring from the archive; act on the surviving report instead.
 
 A report that is `part_of` another report is a step in a plan, and the plan completes from its steps.
-When every live step of a plan is closed, the plan takes their verdict: resolved if at least one step resolved, suppressed if they all were.
+When every live step of a plan is finished, the plan takes their verdict: resolved if at least one step is resolved or Closed, suppressed if they all were.
+A Closed step counts as finished work, because its pull request landed and nothing moves it again. The step keeps its own Closed outcome.
 A plan with any step still open is left alone, and a deleted step counts neither way.
 Reopening a step does not reopen a completed plan.
 Deleting a step also checks the plan again.
@@ -86,6 +100,7 @@ It continues through an already closed plan to check that plan's parent.
 An archived step never undoes a resolved plan.
 The roll-up runs on the step's own status change, so a merged PR, a manual resolve, a bulk state change, and an MCP state write all reach it.
 A `part_of` link written on a step that already closed runs the check as well, because that write changes no status.
+`manage.py repair_plan_rollups` runs the check again from every Closed step, for plans left open before Closed steps counted. It is safe to rerun.
 It continues up a plan of plans, and skips a plan that is waiting on a replacement.
 It also skips a plan that carries its own open, draft, or unknown PR, because that plan's own work decides its status.
 
@@ -181,7 +196,7 @@ Final results feed report-level aggregation for the current frozen attempt. A su
 
 Each sufficient final verdict updates its check row and publishes its explanation immediately, even while other members are waiting or the report needs assessment. Repeated aggregation does not duplicate these entries.
 
-The **Closed** report state (`closed`) means an implementation attempt ended without proving resolution. It is distinct from processing failure and from Resolved. It preserves the original Monitoring timestamp and attempt evidence. Closed reports remain readable, manually resolvable, reopenable, and archivable, but have no dedicated section in the inbox UI. Restoring an archived Closed report returns it to Closed. A Closed child does not count as successful completion of its parent plan, and child updates do not overwrite a parent's Closed outcome.
+The **Closed** report state (`closed`) means an implementation attempt ended without proving resolution. It is distinct from processing failure and from Resolved. It preserves the original Monitoring timestamp and attempt evidence. Closed reports remain readable, manually resolvable, reopenable, and archivable, but have no dedicated section in the inbox UI. Restoring an archived Closed report returns it to Closed. A Closed child counts as finished work for its parent plan, so a plan whose steps are all finished resolves (see the plan roll-up above). Child updates do not overwrite a parent's Closed outcome.
 
 Closed reports still count as acted-on work for scout engagement and organization adoption. A new matching signal follows the existing recurrence path into a fresh linked report; the Closed attempt stays unchanged and supplies context for that report's research. That context preserves the unproven Closed outcome rather than describing the attempt as fixed. Closed reports are excluded from unclaimed-work selection, and child rollup preserves an archived parent's saved Closed outcome.
 
@@ -320,7 +335,9 @@ These broader context checks remain prompt guidance; the source-repository restr
 
 ### GitHub-optional pilot
 
-The boolean `self-driving-github-optional` flag targets the canonical project group (project UUID, with its numeric `id` as a group property). It defaults to off, including in development.
+The `self-driving-github-optional` flag targets the canonical project group (project UUID, with its numeric `id` as a group property). It defaults to off, including in development.
+The flag runs as a multivariate experiment. Only the `test` variant, or `true` from a boolean flag, enables the pilot. `control` and any other variant keep GitHub required.
+The first onboarding entry of a project without GitHub code access captures `$experiment_exposure` for the canonical project. A project that already reaches a repository at entry is not exposed, because the `test` arm changes nothing for it.
 
 Pilot activation stores `activation_mode: github_optional` in the existing onboarding draft and completes through the existing activation API. It leaves `autostart_enabled` false regardless of pricing flags. Completed pilot activation also admits the project to scout discovery and dispatch while the flag is enabled, respecting fleet exclusions, withheld skills, permissions, and budgets. Fleet admission uses loaded local flag definitions and retries admission on later ticks when definitions are unavailable. Enabling the flag alone never creates scouts or enables sources. Already-active projects keep their settings.
 
@@ -368,9 +385,17 @@ It also reads relevant notes, older activity logs when available, and `reviewer:
 Corrections apply only to the affected area. Research does not save its own choices as reviewer memory.
 Research and scouts check each candidate against the affected behavior or entity.
 For code reports, they inspect specific ownership rules and substantive implementation or review work.
-Broad directory activity, commit counts, mechanical changes, and team roster order alone do not establish responsibility.
+When no exact owner is known, scouts route to a best match: first a project member with a substantive change to the affected file, then a member of the team that owns the path or product. When two or three members have comparable best-match evidence, scouts name each of them, strongest first.
+The saved reason identifies this as a best match and names the signal.
+A best-match reviewer receives the report, but autostart never runs as that reviewer.
+For teams in the reviewer-selection trial, autostart never runs as any reviewer a scout picked. It uses the team fallback runner instead.
+Broad directory activity, commit counts, mechanical changes, and team roster order alone do not establish responsibility or qualify for the fallback.
 Each reason names the affected behavior and cites its source. Responsibility and review expertise are distinct reasons to include someone.
-Recipients are ordered by relevance, with at most three. Agents can return fewer recipients or none when evidence is insufficient.
+Recipients are ordered by relevance, with at most three. The first recipient is the person most responsible for the affected work and meets the full evidence bar.
+When two or three valid people would want to know about a report, research and scouts name them all, because a report that reaches more than one person is more likely to be seen.
+An additional recipient needs a concrete, current reason to want to know, which is a lower bar than ownership: a recent substantive change to or review of the affected file or component, membership of the owning team with recent activity in that area, ownership of a directly affected entity, or a human correction that routed similar work to them.
+An old change with no current activity does not qualify, and nobody is added only to reach a number.
+Scouts return none only when no relevant signal exists or human corrections exclude every candidate.
 
 A missing, malformed, or entirely ineligible decision retains valid existing recipients and records a failed selection.
 An explicit empty decision clears automatic recipients while preserving pins and confirmed lists.
@@ -462,7 +487,7 @@ Self-removal alone does not establish an ownership change or a global exclusion.
 Agents must not turn their own repeated selections into ownership evidence.
 
 Compare selection before and after prompt changes with the same saved inputs and model.
-The invented cases in `products/signals/backend/report_generation/fixtures/reviewer_selection_cases.json` cover specific ownership, team members, weak evidence, multiple roles, and scoped corrections.
+The invented cases in `products/signals/backend/report_generation/fixtures/reviewer_selection_cases.json` cover specific ownership, team members, weak evidence, multiple roles, additional recipients on the lower bar, and scoped corrections.
 The cases with and without feedback differ only in the available correction. An unrelated correction must not change the selection.
 Check both the selected people and the sources cited in their reasons. Do not expose expected results to the model.
 A comparison with supplied evidence tests selection judgment, not whether an agent can find that evidence through tools.

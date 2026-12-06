@@ -506,6 +506,8 @@ export interface ScoutRollup {
     completedCount: number
     failedCount: number
     emittedCount: number
+    /** Messages the scout's runs in the window sent through its routes. */
+    sentMessageCount: number
     /** Distinct reports authored via `emit_report` across the window (a report authored once, even if
      * later edited, counts here). Deduped across runs since the same report can recur run-to-run. */
     authoredReportIds: Set<string>
@@ -523,6 +525,7 @@ function emptyRollup(): ScoutRollup {
         completedCount: 0,
         failedCount: 0,
         emittedCount: 0,
+        sentMessageCount: 0,
         authoredReportIds: new Set(),
         editedReportIds: new Set(),
         latestRun: null,
@@ -553,6 +556,7 @@ export function computeScoutRollups(runs: SignalScoutRunSummary[]): Map<string, 
             rollup.failedCount += 1
         }
         rollup.emittedCount += run.emitted_count ?? 0
+        rollup.sentMessageCount += run.sent_message_count ?? 0
         for (const reportId of run.emitted_report_ids ?? []) {
             rollup.authoredReportIds.add(reportId)
         }

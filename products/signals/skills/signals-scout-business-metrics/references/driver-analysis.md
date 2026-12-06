@@ -4,6 +4,7 @@ The recipes below use placeholders: `<table>`, `<ts>` (the time column), `<measu
 Run every query with `execute-sql`, one at a time, and count each call, and each `data-catalog-metric-run`, against the run's budget of 40.
 Every query here reads a bounded, absolute window and only the columns it names.
 Never widen a window past the grain's cap, and never drop the time predicate.
+Wrap every per-window `sumIf` in `COALESCE(..., 0)` when the result is compared or filtered: on a nullable column, an entity with no row in a window sums to null, and a filter such as `prev_value <= 0` then drops it without an error.
 
 ## Contents
 
@@ -14,6 +15,7 @@ Never widen a window past the grain's cap, and never drop the time predicate.
 - [Choosing dimensions](#choosing-dimensions)
 - [Detection](#detection)
 - [Decomposition](#decomposition)
+- [Concentration](#concentration)
 - [Reading the result](#reading-the-result)
 - [Correlating findings into a story](#correlating-findings-into-a-story)
 
@@ -23,16 +25,21 @@ The lens and the decomposition below are implemented in the bundled `scripts/len
 Skill files are not on disk in a run: fetch it with `llma-skill-file-get` (`file_path: scripts/lens.py`), write it to `/tmp/lens.py`, then pipe a request in.
 The sections that follow are the specification the script implements; read them to interpret a verdict, not to redo the arithmetic.
 
-One call judges many: send `{"requests": [<request>, ...]}` and read back a list of results in the same order, so a run judges every series due in one call and decomposes every dimension of a candidate in another.
+One call judges many: send `{"requests": [<request>, ...]}` and read back a list of results in the same order, so a run judges every series of every read in one call and decomposes every dimension of a candidate in another.
+Give each judge request a `name` (the series name); the result echoes it.
 
-Judge a series (daily, weekly, monthly or quarterly; `count_basis` when the series is a count, `counts` when the count basis is a parallel series):
+Judge a series (daily, weekly, monthly or quarterly; `count_basis` when the series is a count, `counts` when the count basis is a parallel series, `rate` when it is a rate):
 
 ```text
-echo '{"mode": "judge", "grain": "monthly", "series": [["2025-10-01", 980], ["2025-11-01", 1050], ...], "count_basis": true}' | python3 /tmp/lens.py
+echo '{"name": "orders", "mode": "judge", "grain": "monthly", "series": [["2025-10-01", 980], ["2025-11-01", 1050], ...], "count_basis": true}' | python3 /tmp/lens.py
 ```
 
-The response carries `period`, `value`, `expected`, `deviation_pct`, `bar_pct`, `report_bar_pct`, `clears_report_bar`, `step_verdict`, a `drift` block, `long_trend`, `seasonal_match` (period grains) and one overall `verdict` (`move`, `within`, `insufficient history`).
-A daily request also carries a `step` block with both medians; its top-level `expected` and `deviation_pct` are the 28-day median and the deviation from it, so the record fields read the same at every grain.
+The response carries a `step` block and a `drift` block, each with `expected`, `deviation_pct`, `bar_pct`, `report_bar_pct`, `clears_report_bar`, `verdict` and `windows`, and at the top level `period`, `value`, the step block's `expected`, `deviation_pct`, `bar_pct` and `report_bar_pct` (so the record fields read the same at every grain), `step_verdict`, `long_trend` and `seasonal_match` (period grains) and one overall `verdict` (`move`, `within`, `insufficient history`).
+The top-level `clears_report_bar` is true when **either** lens clears its report bar, and `report_lens` names which (`step` first, then `drift`, else null): a slow slide only the drift lens sees is as reportable as a step.
+`windows` is `{"cur": [start, end], "base": [start, end]}`, half-open ranges: `start` is the first period's start and `end` the start of the period after the last one, so a monthly step on October reads `cur: ["2026-10-01", "2026-11-01"]`.
+In SQL, substitute them as they are: `start` into `>= '<cur start>'` and `end` into `< '<cur end>'`.
+A `query-trends` `dateRange.date_to` is inclusive of its day, so there pass the day before `end`.
+A daily step block also carries the same-weekday median.
 A period with a null value is dropped before scoring: a gap is missing data, not a zero.
 
 Decompose a move (`kind: sum` for a sum or count, `kind: ratio` for a ratio):
@@ -48,15 +55,18 @@ Feed the script at most 20 segments plus an `other` row.
 
 ## Windows per grain
 
-| Grain     | Series window     | Current (`cur`)                                                | Base (`base`)                                                                | Widen check               |
-| --------- | ----------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------- |
-| Daily     | 35 complete days  | The latest complete day, or the last 7 days for the drift lens | The 4 same weekdays before it, or the 4 prior weeks                          | 8 weeks, 63 days in total |
-| Weekly    | 13 closed weeks   | The latest closed week                                         | The 8 prior closed weeks                                                     | None                      |
-| Monthly   | 13 closed months  | The latest closed month                                        | The 6 prior closed months, plus the same month a year earlier when it exists | None                      |
-| Quarterly | 9 closed quarters | The latest closed quarter                                      | The 4 prior closed quarters                                                  | None                      |
+The series window is what a read covers; the comparison windows come from the lens result's `windows`, so two runs that decompose one move read the same periods and get the same shares.
 
+| Grain     | Series window     | Step: `cur` / `base`                                    | Drift: `cur` / `base`                            | Widen check               |
+| --------- | ----------------- | ------------------------------------------------------- | ------------------------------------------------ | ------------------------- |
+| Daily     | 35 complete days  | The latest complete day / the 4 same weekdays before it | The last 7 days / the 28 days before them        | 8 weeks, 63 days in total |
+| Weekly    | 13 closed weeks   | The latest closed week / the 3 weeks before it          | The last 3 weeks / the 3 weeks before them       | None                      |
+| Monthly   | 13 closed months  | The latest closed month / the 3 months before it        | The last 3 months / the 3 months before them     | None                      |
+| Quarterly | 9 closed quarters | The latest closed quarter / the 3 quarters before it    | The last 3 quarters / the 3 quarters before them | None                      |
+
+`base`, and a multi-period `cur`, are averaged per period (per day for the daily base), so `cur - base` is one period's change.
 A period is closed when its end is before today, and for a monthly or quarterly measure also when at least 5 (or 10) days have passed since, so late rows have posted.
-Pin `cur` and `base` to absolute dates in every query, so a `pending:` candidate decomposed later reads the same periods.
+Pin `cur` and `base` to the absolute dates of `windows` in every query, so a `pending:` candidate decomposed later reads the same periods.
 
 ## Insight-backed metrics
 
@@ -116,7 +126,7 @@ The right long-term home for a hint is a field on the catalog metric itself; unt
 A metric with its own dimension column (a `GROUP BY month, product`) needs no profile: that column is the dimension, and the decomposition reads the metric's own rows.
 
 For a metric without one, pick candidate columns by name first, from the referenced table's schema (`read-data-schema`), so the profile query stays small: plan, tier, country, region, currency, channel, product, payment method, customer type, status.
-Leave out identifiers (ids, emails, URLs, free text), time columns and amounts.
+Leave out identifiers (ids, emails, URLs, free text), time columns and amounts; an entity id is the [concentration](#concentration) lens's input, not a dimension.
 
 Profile every candidate in **one query** over the last 28 days, whatever the metric's grain, so two measures on one table share the profile:
 
@@ -139,6 +149,9 @@ Never build a multi-table join on a scheduled run.
 ## Detection
 
 ### The series
+
+This applies only to a series you read with your own SQL over a table.
+A SQL metric read through `data-catalog-metric-run` returns its whole history and takes no window, so it keeps no `series:` entry; judge its rows directly.
 
 The series lives in the `series:business_metrics:<measure>` scratchpad entry: the grain, the fill date, the last stored period, and `period:value` pairs for the last 35 days or 13 periods (and, for a metric with its own dimension column, the pairs per segment for the top 20 segments).
 Each run updates it in this order:
@@ -208,6 +221,15 @@ A latest month of 1,880 is 28% above expected: a candidate.
 For a monthly measure with 13 closed months (a quarterly one with 5 quarters), the script also compares with the same period a year earlier (against its neighbour) and sets `seasonal_match` when that period moved the same way by at least half as much: say so in the report and give the finding lower priority, because the move may be the calendar.
 A measure whose changes already ran at 20% or more in the same direction in each of the 3 prior periods is a long trend, not a new move.
 
+The `level` is a median of 3 periods, so it lags a step by up to 2 periods, and without a check a level shift reads as a fresh move in each period after it.
+When the latest period moves and 1 or 2 periods right before it already moved the same way, the script sets `continuing_since` to the earliest of them, keeps the median-based expectation as `expected_before_onset`, and judges the latest period against `previous × (1 + g)` instead.
+Invented example, a quarterly count: 112, 116, then a step to 230, then 240.
+Against the median the latest quarter reads +92%; against the new level it is within, `continuing_since` naming the quarter of the step.
+The drift lens treats a step by where it falls, and names its period as `continuing_since` when it changes the verdict.
+A step inside the current window is the step lens's finding, so the drift does not pass on it.
+A step that splits the base leaves the expectation to the base periods after it, so a later rise on top of the new level still reads as drift.
+A step at the base's first period leaves a base that is all one level, so the drift stands as computed.
+
 ### Period drift lens (weekly, monthly, quarterly)
 
 A rate that slides 4% a month never clears the step bar and still loses a fifth of its value in a quarter, so the script also scores the drift:
@@ -220,11 +242,16 @@ A rate that slides 4% a month never clears the step bar and still loses a fifth 
 Pass when `abs(drift_deviation) >= drift bar`.
 The trend adjustment keeps a steadily growing series quiet; the swing term keeps a volatile one quiet, because an average of 3 periods still carries noise and a flat series that swings 7% a month drifts 10% by chance.
 
+### Rates
+
+A rate (`rate: true`) keeps the same lenses with smaller floors under the swing term: the step bar is `max(0.03, 2 * swing)` and the drift bar `max(0.02, 1.5 * swing)` per period; daily, the step bar is `max(0.05, 3 * mad)` and the drift bar `max(0.03, 1.5 * mad)`, where `mad` is the median absolute deviation of the 28 days over their median, and a week is the daily average, not a sum.
+Invented example: a 12-month retention that moves about 1% a month has a 3% step bar and a 4.5% report bar, so a fall from 80% to 76% (−5%) is a report-grade move; under the count bar of 20% it would read "within" until retention fell below 64%.
+
 The 20-unit floor applies only to counts: send `count_basis: true` when the series is a count, or `counts` (a parallel count series) when the measure is money or a ratio; with neither, the script applies no floor.
 
 ## Decomposition
 
-Use the `cur` and `base` windows of the lens that passed.
+Use the `windows` of the result's `report_lens`, or of the lens that passed when neither clears the report bar.
 
 ### From the metric's own rows
 
@@ -283,6 +310,65 @@ Before you trust a driver you are about to report, widen its base to the 8 prior
 A driver that holds against both bases is real.
 A driver that stays `remembered` or `pending` is not widened; skip the check in the 20M-to-200M tier and say so in the evidence.
 
+## Concentration
+
+A table with one row per entity and period (a customer-month revenue view, an account-week usage view) often has no low-cardinality column that explains a move, because the move is a few large accounts, not a segment.
+The concentration lens asks who carried it, in the full-method tier only, with one query for the top 20 entities and one for the totals, over the lens `windows`:
+
+```sql
+SELECT <entity> AS entity,
+       sumIf(<measure_column>, <cur condition>) / <cur periods> AS cur,
+       sumIf(<measure_column>, <base condition>) / <base periods> AS base,
+       cur - base AS delta
+FROM <table>
+WHERE <ts> >= '<base start>' AND <ts> < '<cur end>'
+GROUP BY entity
+ORDER BY abs(delta) DESC
+LIMIT 20
+```
+
+Take `total_cur` and `total_base` from the series itself, so the entities not listed still count, and feed `{"mode": "concentrate", "total_cur": ..., "total_base": ..., "entities": [...]}` to the script.
+The verdict is `driver` when at most 5 entities moving with the move carry 60% of it, and `top_entities` names them; otherwise `none`.
+These are the same words `decompose` uses, so `bm_driver_verdict` takes the script's verdict unchanged; record `bm_driver_dimension` as the entity column, `bm_driver_segments` as the entities, and title the report by the count ("Churned revenue up 35%, 70% from 3 accounts").
+Name an entity in the report by the identifier the table carries; do not look up a person's name or email to decorate it.
+For a churn or contraction measure, run it before profiling: losing a few large accounts is the common cause, and profiling cannot find it.
+
+### A bridge flow
+
+A bridge flow (new, expansion, contraction, churn) is not a column: the metric computes it per entity from each period-end value against the previous period-end value, so the query above cannot read it.
+Compute each entity's flow in every period of both comparison windows, each from its own pair of period ends, and attribute the difference: an entity whose flow fell to zero carries a drop as surely as one whose flow appeared carries a rise.
+Write the flow's per-entity rule from the metric's own SQL (read it off `metric-describe`) as `<flow>(prev, cur)`, one flow at a time, for example `if(prev <= 0 AND cur > 0, cur, 0)` for new or `if(prev > 0 AND cur > 0 AND cur < prev, prev - cur, 0)` for contraction.
+For the step lens windows (the latest period against the 3 before it) that takes 5 period ends, `<e0>` (the end before the first base period) to `<e4>` (the latest period's end); the drift windows take 7, in the same pattern:
+
+```sql
+SELECT entity,
+       <flow>(v3, v4) AS cur,
+       (<flow>(v0, v1) + <flow>(v1, v2) + <flow>(v2, v3)) / 3 AS base,
+       cur - base AS delta
+FROM (
+    SELECT <entity> AS entity,
+           COALESCE(sumIf(<measure_column>, <ts> = '<e0>'), 0) AS v0,
+           COALESCE(sumIf(<measure_column>, <ts> = '<e1>'), 0) AS v1,
+           COALESCE(sumIf(<measure_column>, <ts> = '<e2>'), 0) AS v2,
+           COALESCE(sumIf(<measure_column>, <ts> = '<e3>'), 0) AS v3,
+           COALESCE(sumIf(<measure_column>, <ts> = '<e4>'), 0) AS v4
+    FROM <table>
+    WHERE <ts> IN ('<e0>', '<e1>', '<e2>', '<e3>', '<e4>')
+    GROUP BY entity
+)
+WHERE cur != 0 OR base != 0
+ORDER BY abs(delta) DESC
+LIMIT 20
+```
+
+An entity with no row at a period end is a zero there, which is why every sum carries `COALESCE`: without it, every first-time entity drops out of a new flow.
+Feed `concentrate` each entity's `cur` and `base`, and take `total_cur` and `total_base` from the metric's own rows: the flow in the latest period, and its average over the base periods.
+The verdict then reads which entities carry the change in the flow, including one whose contribution disappeared.
+
+For a **new** flow, also ask whether it is new: an entity that had a value before the previous period end and was at zero there returned, it did not arrive.
+Count each entity's earlier periods with a value, `countIf(<ts> < '<previous period end>' AND <measure_column> > 0)`, inside the 13-period window.
+When returning entities carry most of the move, the move comes from how the metric classifies a gap at a period end (a billing pause, an invoice timing), which is a definition question for the metric's owner, not new demand: say so instead of reporting growth.
+
 ## Reading the result
 
 | Shape                                                           | Meaning                                                                                                                                                                                           |
@@ -293,7 +379,7 @@ A driver that stays `remembered` or `pending` is not widened; skip the check in 
 | Ratio: the rate effect is larger                                | The segment itself performs differently. The stronger finding.                                                                                                                                    |
 | Two dimensions both explain the move                            | They are probably the same segment (for example, a currency and a country). Report the more specific one and mention the other.                                                                   |
 | Segments pull both ways (`offsetting`)                          | The net move understates what happened: one segment drove it while another masked part of it. Name both; the one pushing with the move is the finding, the one pulling against it is the context. |
-| No dimension passes                                             | Remember the move. Check it again next run.                                                                                                                                                       |
+| No dimension passes                                             | Remember the move on the watchlist. Re-read it only when a hint, a dimension or new rows arrive; with none of those, a second attempt ends the same way.                                          |
 
 The script returns `offsetting` when the segments' deltas carry both signs and the net move is under half their gross sum.
 Invented example: a sign-up conversion rate falls 1.6 points; a new low-converting channel grew to 15% of sign-ups (pushing the rate down 4.9 points of mix) while the main channel's own rate rose 1.6 points (pulling it back up).

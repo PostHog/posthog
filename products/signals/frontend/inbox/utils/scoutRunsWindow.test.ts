@@ -47,6 +47,7 @@ function makeRun(overrides: Partial<SignalScoutRunSummary> = {}): SignalScoutRun
         summary_lead: '',
         emitted_count: 0,
         emitted_finding_ids: [],
+        sent_message_count: 0,
         emitted_report_ids: [],
         edited_report_ids: [],
         ...overrides,
@@ -291,15 +292,17 @@ describe('scoutRunsWindow report channel', () => {
         it('dedupes report ids across runs into the authored/edited sets', () => {
             const skill = 'signals-scout-dev-report-probe'
             const runs = [
-                makeRun({ run_id: 'run-1', skill_name: skill, emitted_report_ids: ['r-1'] }),
+                makeRun({ run_id: 'run-1', skill_name: skill, emitted_report_ids: ['r-1'], sent_message_count: 2 }),
                 // The same report is edited by a later run — must not double-count, and stays distinct
                 // from the authored set.
-                makeRun({ run_id: 'run-2', skill_name: skill, edited_report_ids: ['r-1'] }),
+                makeRun({ run_id: 'run-2', skill_name: skill, edited_report_ids: ['r-1'], sent_message_count: 1 }),
                 makeRun({ run_id: 'run-3', skill_name: skill, edited_report_ids: ['r-2'] }),
             ]
             const rollup = computeScoutRollups(runs).get(skill)!
             expect([...rollup.authoredReportIds]).toEqual(['r-1'])
             expect([...rollup.editedReportIds].sort()).toEqual(['r-1', 'r-2'])
+            // Messages are sends, not distinct reports, so every run's count adds up.
+            expect(rollup.sentMessageCount).toEqual(3)
         })
     })
 

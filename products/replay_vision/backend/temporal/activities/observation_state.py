@@ -15,10 +15,14 @@ from posthog.usage_ingestion.client import UsageRecord, report_usage
 from products.replay_vision.backend.billing import observation_credits_for_model
 from products.replay_vision.backend.core.scanners.monitor import MonitorOutput
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
-from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
+from products.replay_vision.backend.error_kinds import INELIGIBLE_KINDS, ErrorKind, FailureKind, parse_error_reason
+from products.replay_vision.backend.models.replay_observation import (
+    GROUP_KEY_MAX_LENGTH,
+    ObservationStatus,
+    ReplayObservation,
+)
 from products.replay_vision.backend.models.replay_observation_usage import ReplayObservationUsage
 from products.replay_vision.backend.temporal.decorators import track_activity
-from products.replay_vision.backend.temporal.errors import INELIGIBLE_KIND_VALUES, FailureKind
 from products.replay_vision.backend.temporal.metrics import (
     record_credits_consumed,
     record_failure_kind,
@@ -36,17 +40,13 @@ from products.replay_vision.backend.temporal.vision_alerts.match_hook import rec
 
 logger = structlog.get_logger(__name__)
 
-# Pre-built so the kind label can be enum-validated without recomputing per call.
-_FAILURE_KIND_VALUES: frozenset[str] = frozenset(k.value for k in FailureKind)
+_FAILURE_KINDS: frozenset[ErrorKind] = frozenset(FailureKind)
 
 
-def _kind_from_error_reason(error_reason: str, valid_kinds: Container[str]) -> str:
-    """Parse the leading `kind:` and validate against the enum; unknown or unparseable → `"unknown"`."""
-    idx = error_reason.find(":")
-    if idx <= 0:
-        return "unknown"
-    kind = error_reason[:idx]
-    return kind if kind in valid_kinds else "unknown"
+def _kind_from_error_reason(error_reason: str, valid_kinds: Container[ErrorKind]) -> str:
+    """The kind as a metric label, or `"unknown"` when it is missing or not valid for this status."""
+    kind = parse_error_reason(error_reason).kind
+    return kind.value if kind is not None and kind in valid_kinds else "unknown"
 
 
 # One event per terminal status, so a scan that produced nothing is countable next to
@@ -123,7 +123,7 @@ def mark_observation_terminal(
     status: ObservationStatus,
     error_reason: str,
     scanner_type: str,
-    valid_kinds: Container[str],
+    valid_kinds: Container[ErrorKind],
     count_kind: Callable[[str], None],
 ) -> bool:
     """Flip pending/running → `status` and record metrics/logs; idempotent no-op against already-terminal rows."""
@@ -165,7 +165,7 @@ def mark_observation_failed_activity(inputs: MarkObservationFailedInputs) -> Non
         status=ObservationStatus.FAILED,
         error_reason=inputs.error_reason,
         scanner_type=inputs.scanner_type,
-        valid_kinds=_FAILURE_KIND_VALUES,
+        valid_kinds=_FAILURE_KINDS,
         count_kind=lambda kind: record_failure_kind(kind, inputs.scanner_type),
     )
 
@@ -179,9 +179,22 @@ def mark_observation_ineligible_activity(inputs: MarkObservationIneligibleInputs
         status=ObservationStatus.INELIGIBLE,
         error_reason=inputs.error_reason,
         scanner_type=inputs.scanner_type,
-        valid_kinds=INELIGIBLE_KIND_VALUES,
+        valid_kinds=INELIGIBLE_KINDS,
         count_kind=lambda kind: record_ineligible_kind(kind),
     )
+
+
+def _fits_group_key(variant: str | None) -> str | None:
+    """The label, or None when it cannot be stored.
+
+    Variant keys live in a flag's JSONB filters, so nothing bounds their length, while `group_key`
+    is a varchar. An oversized one would raise inside the transaction below and roll back the
+    result and its usage receipt, failing a scan that otherwise succeeded. The result still carries
+    the full key, so the readout reads it through the fallback instead.
+    """
+    if variant is None:
+        return None
+    return variant if len(variant) <= GROUP_KEY_MAX_LENGTH else None
 
 
 def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
@@ -194,6 +207,9 @@ def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
             status=ObservationStatus.SUCCEEDED,
             completed_at=timezone.now(),
             scanner_result=inputs.scanner_result.model_dump(mode="json"),
+            # Written in the same update as the result it labels, so the indexed column and the
+            # frozen result can never disagree about which group a session fell in.
+            group_key=_fits_group_key(inputs.scanner_result.experiment_variant),
         )
         if not updated:
             # A retry of a scan that already succeeded resends its usage, because a worker lost after the commit never sent it.

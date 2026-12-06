@@ -385,6 +385,9 @@ func parse(geolocator geo.GeoLocator, classifier *bot.Classifier, kafkaMessage [
 	if err := json.Unmarshal(data, &phEvent); err != nil {
 		log.Printf("Error decoding JSON %s: %v", err, string(data))
 	}
+	if phEvent.Timestamp == nil {
+		phEvent.Timestamp = wrapperMessage.Timestamp
+	}
 
 	if len(wrapperMessage.Options) > 0 {
 		if phEvent.Properties == nil {

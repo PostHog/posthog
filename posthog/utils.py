@@ -782,6 +782,7 @@ def _build_template_context(
         "oauth_scope_resolution",
         "oauth_ema_issuer_consent",
         "oauth_reauthentication_required",
+        "oauth_connect_setup_step",
         "toolbar_oauth_error",
     ):
         if caller_key in context:
@@ -825,9 +826,7 @@ def _build_template_context(
         context["boot_theme"] = user_theme_mode or "light"
 
     if posthog_distinct_id:
-        from posthog.models.instance_setting import get_instance_setting
-
-        support_secret = get_instance_setting("CONVERSATIONS_HMAC_SIGNING_SECRET")
+        support_secret = settings.CONVERSATIONS_HMAC_SIGNING_SECRET
         if support_secret:
             from products.conversations.backend.services.identity import (
                 IDENTITY_CLAIM_MAX_AGE_SECONDS,

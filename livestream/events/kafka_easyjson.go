@@ -30,26 +30,49 @@ func easyjsonB70d1354DecodeGithubComPosthogPosthogLivestreamEvents(in *jlexer.Le
 	for !in.IsDelim('}') {
 		key := in.UnsafeFieldName(false)
 		in.WantColon()
-		if in.IsNull() {
-			in.Skip()
-			in.WantComma()
-			continue
-		}
 		switch key {
 		case "uuid":
-			out.Uuid = string(in.String())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Uuid = string(in.String())
+			}
 		case "distinct_id":
-			(out.DistinctId).UnmarshalEasyJSON(in)
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				(out.DistinctId).UnmarshalEasyJSON(in)
+			}
 		case "ip":
-			out.Ip = string(in.String())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Ip = string(in.String())
+			}
 		case "data":
-			out.Data = string(in.String())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Data = string(in.String())
+			}
 		case "token":
-			out.Token = string(in.String())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Token = string(in.String())
+			}
 		case "timestamp":
-			out.Timestamp = string(in.String())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Timestamp = string(in.String())
+			}
 		case "options":
-			(out.Options).UnmarshalEasyJSON(in)
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				(out.Options).UnmarshalEasyJSON(in)
+			}
 		default:
 			in.SkipRecursive()
 		}
@@ -158,16 +181,19 @@ func easyjsonB70d1354DecodeGithubComPosthogPosthogLivestreamEvents1(in *jlexer.L
 	for !in.IsDelim('}') {
 		key := in.UnsafeFieldName(false)
 		in.WantColon()
-		if in.IsNull() {
-			in.Skip()
-			in.WantComma()
-			continue
-		}
 		switch key {
 		case "api_key":
-			out.Token = string(in.String())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Token = string(in.String())
+			}
 		case "event":
-			out.Event = string(in.String())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Event = string(in.String())
+			}
 		case "properties":
 			if in.IsNull() {
 				in.Skip()
@@ -199,23 +225,59 @@ func easyjsonB70d1354DecodeGithubComPosthogPosthogLivestreamEvents1(in *jlexer.L
 				out.Timestamp = in.Interface()
 			}
 		case "Uuid":
-			out.Uuid = string(in.String())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Uuid = string(in.String())
+			}
 		case "DistinctId":
-			out.DistinctId = string(in.String())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.DistinctId = string(in.String())
+			}
 		case "Lat":
-			out.Lat = float64(in.Float64())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Lat = float64(in.Float64())
+			}
 		case "Lng":
-			out.Lng = float64(in.Float64())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Lng = float64(in.Float64())
+			}
 		case "CountryCode":
-			out.CountryCode = string(in.String())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.CountryCode = string(in.String())
+			}
 		case "IsBot":
-			out.IsBot = bool(in.Bool())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.IsBot = bool(in.Bool())
+			}
 		case "TrafficType":
-			out.TrafficType = string(in.String())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.TrafficType = string(in.String())
+			}
 		case "TrafficCategory":
-			out.TrafficCategory = string(in.String())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.TrafficCategory = string(in.String())
+			}
 		case "BotName":
-			out.BotName = string(in.String())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.BotName = string(in.String())
+			}
 		default:
 			in.SkipRecursive()
 		}

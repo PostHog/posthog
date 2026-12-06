@@ -39,6 +39,7 @@ from products.slack_app.backend.facade.types import (
     SlackReactionChoice,
     SlackRepositoryOptions,
     SlackSetupNotFound,
+    SlackWorkspaceDefaultsChange,
     WorkspaceSetup,
 )
 from products.slack_app.backend.logic.feature_tips.features import SlackFeature
@@ -164,6 +165,18 @@ def invalidate_slack_integration_auth_state(team_id: int, integration_id: int) -
         invalidate_workspace_bot_user_id(slack_team_id)
 
 
+def slack_thread_has_agent_task(*, slack_workspace_id: str, channel: str, thread_ts: str) -> bool:
+    """Whether someone started a PostHog agent task in this Slack thread.
+
+    The agent then owns the thread's replies, so another feature that reads them gets none.
+    """
+    # Filtered by integration rather than workspace id so the lookup uses the mapping's unique index.
+    integration_ids = [row.id for row in IntegrationManager.slack.oauth.list_by_external_id(slack_workspace_id)]
+    return SlackThreadTaskMapping.objects.filter(
+        integration_id__in=integration_ids, channel=channel, thread_ts=thread_ts
+    ).exists()
+
+
 def slack_shared_channel_allows_replies(integration: IntegrationRecord, slack_channel_id: str) -> bool:
     """Whether PostHog may reply in this externally shared channel: someone in it approved PostHog, and the
     workspace did not turn shared channels off.
@@ -279,12 +292,13 @@ def update_slack_workspace_settings(
     *,
     reactions: dict[SlackReactionKind, SlackReactionChoice] | None,
     external_channels_enabled: bool | None,
+    defaults: SlackWorkspaceDefaultsChange | None = None,
 ) -> SlackAppSettings:
     from products.slack_app.backend.logic import settings_page  # noqa: PLC0415
 
     integration = _setup_integration(team_id, integration_id)
     settings_page.update_workspace_settings(
-        integration, user, reactions=reactions, external_channels_enabled=external_channels_enabled
+        integration, user, reactions=reactions, external_channels_enabled=external_channels_enabled, defaults=defaults
     )
     return settings_page.get_settings(integration, user)
 
@@ -320,6 +334,8 @@ def update_slack_channel_settings(
     default_integration_id: int | None,
     default_repository: str | None,
     untagged_question_mode: SlackChannelQuestionMode | None,
+    task_instructions: str | None,
+    from_agent_task: bool,
 ) -> SlackChannelSettings:
     from products.slack_app.backend.logic import settings_page  # noqa: PLC0415
 
@@ -330,4 +346,6 @@ def update_slack_channel_settings(
         default_integration_id=default_integration_id,
         default_repository=default_repository,
         untagged_question_mode=untagged_question_mode,
+        task_instructions=task_instructions,
+        from_agent_task=from_agent_task,
     )

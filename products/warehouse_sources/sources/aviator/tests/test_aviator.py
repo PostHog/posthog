@@ -195,6 +195,65 @@ class TestFanOutExtraction:
         ]
 
 
+class TestRepositoryConfigsFanOut:
+    @parameterized.expand(
+        [
+            (
+                "yaml_body",
+                ScriptedResponse(
+                    body=b"merge_rules:\n  labels:\n    trigger: mergequeue\n", headers={"Content-Type": "text/plain"}
+                ),
+                [{"org": "o", "repo": "a", "config": "merge_rules:\n  labels:\n    trigger: mergequeue\n"}],
+            ),
+            # An empty body must not fail JSON parsing.
+            (
+                "empty_body",
+                ScriptedResponse(body=b"", headers={"Content-Type": "text/plain"}),
+                [{"org": "o", "repo": "a", "config": ""}],
+            ),
+            # With no charset, requests would decode text/* as ISO-8859-1 and garble UTF-8.
+            (
+                "utf8_without_charset",
+                ScriptedResponse(body="# équipe 🚀\n".encode(), headers={"Content-Type": "text/yaml"}),
+                [{"org": "o", "repo": "a", "config": "# équipe 🚀\n"}],
+            ),
+            (
+                "declared_charset_is_respected",
+                ScriptedResponse(
+                    body="# équipe\n".encode("latin-1"), headers={"Content-Type": "text/plain; charset=iso-8859-1"}
+                ),
+                [{"org": "o", "repo": "a", "config": "# équipe\n"}],
+            ),
+            # A listed repository with no saved config is skipped, not a failed table.
+            ("not_found", ScriptedResponse(status=404), []),
+        ]
+    )
+    def test_config_per_repo(self, _name: str, first_repo_response: ScriptedResponse, first_repo_rows: list) -> None:
+        result = _driver().run(
+            "repository_configs",
+            [
+                ScriptedResponse(json=[{"org": "o", "name": "a"}, {"org": "o", "name": "b"}]),
+                first_repo_response,
+                ScriptedResponse(body=b"merge_rules: {}\n", headers={"Content-Type": "text/plain"}),
+            ],
+        )
+        assert result.raised is None
+        assert result.paths == ["/api/v1/repo", "/api/v1/config", "/api/v1/config"]
+        assert [(request.param("org"), request.param("repo")) for request in result.requests[1:]] == [
+            ("o", "a"),
+            ("o", "b"),
+        ]
+        assert _rows(result) == [*first_repo_rows, {"org": "o", "repo": "b", "config": "merge_rules: {}\n"}]
+
+    def test_other_client_errors_still_fail(self) -> None:
+        # Only a 404 means "no config"; a 403 must still surface so the user sees the access problem.
+        result = _driver().run(
+            "repository_configs",
+            [ScriptedResponse(json=[{"org": "o", "name": "a"}]), ScriptedResponse(status=403)],
+        )
+        assert isinstance(result.raised, requests.HTTPError)
+
+
 class TestBranchesFanOut:
     def test_branch_without_a_pattern_is_skipped(self) -> None:
         # pattern is part of the (org, repo, pattern) primary key; a null-keyed row would collapse
@@ -372,6 +431,7 @@ class TestSourceResponseSortMode:
             ("queued_pull_requests", "desc", "created_at"),
             ("queue_stats", "desc", None),
             ("config_history", "desc", "applied_at"),
+            ("repository_configs", "desc", None),
             ("branches", "desc", None),
             ("bot_pull_requests", "desc", None),
             # Top-level, but the endpoint documents newest-first ordering, so it is desc too.

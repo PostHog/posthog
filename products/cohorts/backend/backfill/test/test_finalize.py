@@ -33,6 +33,8 @@ from products.cohorts.backend.models.cohort import Cohort, CohortType
 from products.cohorts.backend.models.dependencies import _behavioral_cohort_ids_key
 from products.cohorts.backend.models.team_access import RealtimeCohortLevel, RealtimeCohortTeamAccess
 
+_BYTECODE = ["_H", 1, 32, "matched", 32, "event", 1, 1, 11]
+
 
 class TestFinalizerKindCoverage(SimpleTestCase):
     def test_every_backfill_kind_has_a_stamp(self) -> None:
@@ -78,7 +80,8 @@ class TestBackfillFinalizer(BaseTest):
                         "key": "$pageview",
                         "event_type": "events",
                         "value": "performed_event_multiple",
-                        "conditionHash": "same-condition-hash",
+                        "conditionHash": "same-condition00",
+                        "bytecode": _BYTECODE,
                         "time_value": 7,
                         "time_interval": "day",
                         "operator": "gte",
@@ -89,7 +92,8 @@ class TestBackfillFinalizer(BaseTest):
                         "key": "email",
                         "value": ["person@example.com"],
                         "operator": "exact",
-                        "conditionHash": "person-condition-hash",
+                        "conditionHash": "person-condition",
+                        "bytecode": _BYTECODE,
                     },
                 ],
             }

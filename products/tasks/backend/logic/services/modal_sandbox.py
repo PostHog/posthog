@@ -31,6 +31,7 @@ from modal._utils.async_utils import synchronizer as modal_synchronizer
 from modal.exception import (
     ConnectionError as ModalConnectionError,
     InvalidError as ModalInvalidError,
+    NotFoundError as ModalNotFoundError,
     ResourceExhaustedError as ModalResourceExhaustedError,
     SandboxFilesystemNotADirectoryError as ModalSandboxFilesystemNotADirectoryError,
     SandboxFilesystemNotFoundError as ModalSandboxFilesystemNotFoundError,
@@ -38,6 +39,8 @@ from modal.exception import (
     ServiceError as ModalServiceError,
     TimeoutError as ModalTimeoutError,
 )
+from modal.experimental import image_delete as modal_image_delete
+from modal.stream_type import StreamType
 from modal.types import (
     FileInfo as ModalFileInfo,
     FileType as ModalFileType,
@@ -101,6 +104,7 @@ from products.tasks.backend.logic.services.sandbox import (
     build_bundled_skills_clear_command,
     list_dir_command,
     parse_list_dir_output,
+    read_bounded_output,
     redact_sandbox_command,
     sandbox_repo_path,
 )
@@ -180,7 +184,7 @@ SANDBOX_IMAGE = SANDBOX_BASE_IMAGE
 # Dockerfile.sandbox-slim's NODE_MAJOR / uv COPY --from pins (and with Dockerfile.sandbox-base,
 # which both mirror).
 SANDBOX_SLIM_NODE_MAJOR = 26
-SANDBOX_SLIM_UV_IMAGE = "ghcr.io/astral-sh/uv:0.13.4"
+SANDBOX_SLIM_UV_IMAGE = "ghcr.io/astral-sh/uv:0.13.10"
 # Set as image ENV, so the build step that warms the cache and every `uv run` inside the sandbox
 # use the same directory whatever HOME the sandbox process gets.
 SANDBOX_STAMPHOG_UV_CACHE_DIR = "/opt/uv-cache"
@@ -686,18 +690,21 @@ def _build_slim_template_image() -> modal.Image:
 
 
 def _build_canvas_template_image() -> modal.Image:
-    # The builder script and its platform manifest are baked in beside the
-    # npm dependencies, so a build only ships its project payload into the
-    # sandbox. node resolves /scripts/node_modules from the script's parent.
+    # The builder directory is baked in beside the npm dependencies, so a build
+    # only ships its project payload into the sandbox. node resolves
+    # /scripts/node_modules from the script's parent.
     builder_dir = Path(settings.CANVAS_BUILDER_DIR)
     return (
         _build_slim_template_image()
         .add_local_file(str(builder_dir / "package.json"), "/scripts/package.json", copy=True)
         .add_local_file(str(builder_dir / "package-lock.json"), "/scripts/package-lock.json", copy=True)
         .run_commands("npm ci --prefix /scripts --omit=dev --no-audit --no-fund")
-        .add_local_file(str(builder_dir / "build.mjs"), "/scripts/canvas-builder/build.mjs", copy=True)
-        .add_local_file(str(builder_dir / "manifest.json"), "/scripts/canvas-builder/manifest.json", copy=True)
-        .add_local_file(str(builder_dir / "canvas-sdk.mjs"), "/scripts/canvas-builder/canvas-sdk.mjs", copy=True)
+        .add_local_dir(
+            str(builder_dir),
+            "/scripts/canvas-builder",
+            copy=True,
+            ignore=["node_modules", "package.json", "package-lock.json"],
+        )
     )
 
 
@@ -1651,6 +1658,22 @@ class ModalSandbox(AgentServerLaunchMixin):
         except Exception as e:
             self._raise_command_failure(e, redacted_command, timeout_seconds)
 
+    def execute_bounded(self, command: str, *, timeout_seconds: int, max_output_bytes: int) -> ExecutionResult:
+        redacted_command, timeout_seconds = self._prepare_command(command, timeout_seconds)
+        process = self._sandbox.exec(
+            "bash", "-c", command, timeout=timeout_seconds, text=False, bufsize=-1, stderr=StreamType.DEVNULL
+        )
+        output = read_bounded_output(process.stdout, max_output_bytes)
+        process.wait()
+        if process.returncode == MODAL_EXEC_TIMEOUT_RETURNCODE:
+            raise SandboxTimeoutError(
+                f"Execution timed out after {timeout_seconds} seconds",
+                {"sandbox_id": self.id, "timeout_seconds": timeout_seconds, "command": redacted_command},
+                cause=TimeoutError("The sandbox command exceeded its time limit"),
+                capture=False,
+            )
+        return ExecutionResult(stdout=output, stderr="", exit_code=process.returncode)
+
     def execute_stream(
         self,
         command: str,
@@ -1976,7 +1999,7 @@ class ModalSandbox(AgentServerLaunchMixin):
         except Exception as e:
             logger.warning(f"Best-effort prune of heavy directories under {path} failed for sandbox {self.id}: {e}")
 
-    def create_directory_snapshot(self, path: str) -> str:
+    def create_directory_snapshot(self, path: str, *, ttl_seconds: int) -> str:
         if not self.is_running():
             raise SandboxNotRunningError(
                 f"Sandbox not in running state.",
@@ -1995,7 +2018,7 @@ class ModalSandbox(AgentServerLaunchMixin):
         try:
             quoted_path = shlex.quote(path)
             self._sandbox.exec("bash", "-c", f"mkdir -p {quoted_path} && test -d {quoted_path}", timeout=30).wait()
-            image = snapshot_directory(path, timeout=DIRECTORY_SNAPSHOT_TIMEOUT_SECONDS, ttl=None)
+            image = snapshot_directory(path, timeout=DIRECTORY_SNAPSHOT_TIMEOUT_SECONDS, ttl=ttl_seconds)
             snapshot_id = image.object_id
 
             logger.info(f"Created directory snapshot for sandbox {self.id}, path: {path}, snapshot ID: {snapshot_id}")
@@ -2051,11 +2074,12 @@ class ModalSandbox(AgentServerLaunchMixin):
 
     @staticmethod
     def delete_snapshot(external_id: str) -> None:
-        logger.info(f"Deleting snapshot {external_id}")
         try:
-            logger.info(f"Snapshot {external_id} marked for cleanup")
-        except Exception as e:
-            logger.warning(f"Failed to delete snapshot {external_id}: {e}")
+            modal_image_delete(external_id)
+        except ModalNotFoundError:
+            logger.info(f"Snapshot {external_id} is already gone")
+            return
+        logger.info(f"Deleted snapshot {external_id}")
 
     def destroy(self) -> None:
         try:
