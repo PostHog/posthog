@@ -111,6 +111,7 @@ TASK_RUN_STREAM_GENERATION_ROTATION_ENABLED: bool = get_from_env(
 SANDBOX_PROVIDER: str | None = _get_from_env_unless_test(
     "SANDBOX_PROVIDER", None, optional=True
 )  # When not set: defaults to "modal"
+SANDBOX_FORCE_LOCAL_IMAGE_BUILD: bool = get_from_env("SANDBOX_FORCE_LOCAL_IMAGE_BUILD", False, type_cast=str_to_bool)
 SANDBOX_API_URL: str | None = _get_from_env_unless_test("SANDBOX_API_URL", None, optional=True)
 AGENT_EGRESS_PROBE_CONFIG_DIR: str = get_from_env("AGENT_EGRESS_PROBE_CONFIG_DIR", "")
 AGENT_EGRESS_STAGING_PROBE_RUN_ID: str = get_from_env("AGENT_EGRESS_STAGING_PROBE_RUN_ID", "")
