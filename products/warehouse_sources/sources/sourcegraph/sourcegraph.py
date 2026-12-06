@@ -28,8 +28,8 @@ from products.warehouse_sources.sources.sourcegraph.settings import (
 REQUEST_TIMEOUT_SECONDS = 60
 MAX_RETRIES = 5
 MAX_RETRY_AFTER_SECONDS = 60
-# Cap for connections without cursor pagination (organizations). Sourcegraph instances rarely
-# have more than a handful of orgs; a truncated fetch is logged.
+# Default cap for connections without cursor pagination (organizations). Sourcegraph instances
+# rarely have more than a handful of orgs; a truncated fetch is logged.
 UNPAGINATED_FETCH_LIMIT = 1000
 
 # The Sourcegraph host is customer-controlled, so its cursor pagination is untrusted: a malicious
@@ -315,12 +315,17 @@ def _shape_row(endpoint: str, node: dict[str, Any], repository: dict[str, Any] |
         row["email"] = _dig(node, "person.email")
     elif endpoint == "exported_events":
         row["timestamp"] = _dig(node, "payload.timestamp")
+    elif endpoint == "precise_indexes":
+        row["repositoryId"] = _dig(node, "projectRoot.repository.id")
+        row["repositoryName"] = _dig(node, "projectRoot.repository.name")
     return row
 
 
 def _variables(
     config: SourcegraphEndpointConfig, after: str | None, incremental_value: Any, first: int | None = None
 ) -> dict[str, Any]:
+    if not config.paginated:
+        return {"first": first or config.fetch_limit or UNPAGINATED_FETCH_LIMIT}
     variables: dict[str, Any] = {"first": first or config.page_size, "after": after}
     if config.incremental_variable:
         variables[config.incremental_variable] = (
@@ -333,9 +338,6 @@ def _probe_endpoint(
     session: requests.Session, url: str, headers: dict[str, str], config: SourcegraphEndpointConfig
 ) -> None:
     """Run an endpoint's query for one row, so a GraphQL error (missing permission, older schema) raises."""
-    if not config.paginated:
-        _execute(session, url, headers, config.query, {"first": 1}, module_logger)
-        return
     if not config.per_repository:
         _execute(session, url, headers, config.query, _variables(config, None, None, first=1), module_logger)
         return
@@ -446,6 +448,16 @@ class _RunBounds:
         self._requests += 1
 
 
+def _warn_if_truncated(logger: FilteringBoundLogger, endpoint: str, connection: dict[str, Any], scope: str) -> None:
+    nodes = connection.get("nodes") or []
+    total_count = connection.get("totalCount")
+    if isinstance(total_count, int) and total_count > len(nodes):
+        logger.warning(
+            f"Sourcegraph: {endpoint} has {total_count} rows{scope} but the API exposes no cursor; "
+            f"only the first {len(nodes)} were fetched"
+        )
+
+
 def _get_repository_rows(
     session: requests.Session,
     url: str,
@@ -505,7 +517,9 @@ def _get_repository_rows(
                 nodes = child.get("nodes") or []
                 child_page_info = child.get("pageInfo") or {}
                 end_cursor = child_page_info.get("endCursor")
-                has_more = bool(nodes and child_page_info.get("hasNextPage") and end_cursor)
+                has_more = bool(config.paginated and nodes and child_page_info.get("hasNextPage") and end_cursor)
+                if not config.paginated:
+                    _warn_if_truncated(logger, endpoint, child, f" in {repository.get('name')}")
 
                 state = (
                     SourcegraphResumeConfig(
@@ -568,15 +582,10 @@ def get_rows(
         return
 
     if not config.paginated:
-        data = _execute(session, url, headers, config.query, {"first": UNPAGINATED_FETCH_LIMIT}, logger)
+        data = _execute(session, url, headers, config.query, _variables(config, None, None), logger)
         connection = _dig(data, config.data_path) or {}
         nodes = connection.get("nodes") or []
-        total_count = connection.get("totalCount")
-        if isinstance(total_count, int) and total_count > len(nodes):
-            logger.warning(
-                f"Sourcegraph: {endpoint} has {total_count} rows but the API exposes no cursor; "
-                f"only the first {len(nodes)} were fetched"
-            )
+        _warn_if_truncated(logger, endpoint, connection, "")
         if nodes:
             yield nodes
         return

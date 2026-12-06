@@ -28,7 +28,7 @@ flowchart LR
     end
     subgraph Live path
         Ingest[Ingestion] --> Firehose[(clickhouse_events_json)]
-        Ingest --> Merges[(person_merge_events)]
+        PersonHog[personhog-publisher] --> Merges[(person_merge_events)]
         Firehose --> Shuffler[cohort-event-shuffler]
         Shuffler --> Stream[(cohort_stream_events)]
     end
