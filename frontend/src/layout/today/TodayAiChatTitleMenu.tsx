@@ -10,6 +10,7 @@ import {
     DropdownMenuItem,
     DropdownMenuLabel,
     DropdownMenuTrigger,
+    Skeleton,
     Spinner,
     Tooltip,
     TooltipContent,
@@ -57,7 +58,13 @@ export function TodayAiChatTitleMenu({ showChevron = true }: TodayAiChatTitleMen
                                     className="min-w-0 shrink gap-1.5 px-1.5 font-semibold"
                                     data-attr="today-ai-chat-recents"
                                 >
-                                    <span className="min-w-0 truncate">{chatTitle}</span>
+                                    {chatTitle === null ? (
+                                        <Skeleton className="h-3.5 w-28 rounded-sm">
+                                            <span className="sr-only">Loading chat title</span>
+                                        </Skeleton>
+                                    ) : (
+                                        <span className="min-w-0 truncate">{chatTitle}</span>
+                                    )}
                                     {showChevron && (
                                         <IconChevronDown className="size-3 shrink-0 text-muted-foreground" />
                                     )}
@@ -66,9 +73,11 @@ export function TodayAiChatTitleMenu({ showChevron = true }: TodayAiChatTitleMen
                         />
                     }
                 />
-                <TooltipContent side="bottom" align="start" className="max-w-80">
-                    {chatTitle}
-                </TooltipContent>
+                {chatTitle !== null && (
+                    <TooltipContent side="bottom" align="start" className="max-w-80">
+                        {chatTitle}
+                    </TooltipContent>
+                )}
             </Tooltip>
             <DropdownMenuContent className="w-72">
                 {recentGroups.length === 0 ? (
