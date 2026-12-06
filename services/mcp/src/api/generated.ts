@@ -102863,6 +102863,15 @@ export namespace Schemas {
       web_analytics_pre_aggregated_tables_enabled?: boolean | null;
     }
 
+    export interface PatchedProjectLimitsUpdate {
+      /**
+         * The project's own monthly training budget, in whole US dollars. It covers sandbox training runs only: at the budget a new training run is refused, a run in progress finishes, and scoring continues. Must be at most training_spend_ceiling_usd_per_month. 0 turns training off. Null clears the project's budget, so the ceiling applies.
+         * @minimum 0
+         * @nullable
+         */
+      max_training_spend_usd_per_month?: number | null;
+    }
+
     export interface PatchedProjectSecretAPIKey {
       readonly id?: string;
       /** @maxLength 40 */
@@ -110869,6 +110878,8 @@ export namespace Schemas {
       live_pipelines: number;
       /** The project's monthly training budget, in whole US dollars. A training run is refused once training_spend_usd reaches it. A run in progress is never stopped. 0 means training is turned off. */
       max_training_spend_usd_per_month: number;
+      /** The most the project can set max_training_spend_usd_per_month to, in whole US dollars. Only staff can change it. */
+      training_spend_ceiling_usd_per_month: number;
       /** Token and compute cost, in US dollars, of the project's sandbox training runs created this UTC calendar month, a run in progress included. A run whose cost is not recorded yet counts as 0. */
       training_spend_usd: number;
       /** When training_spend_usd resets to 0: the start of the next UTC calendar month. */
@@ -146084,6 +146095,7 @@ export namespace Schemas {
      * * `ReviewProjectSettings` - ReviewProjectSettings
      * * `ReviewInstallationClaim` - ReviewInstallationClaim
      * * `RecommendationResolution` - RecommendationResolution
+     * * `AutoresearchProjectSettings` - AutoresearchProjectSettings
      * @minLength 1
      */
     scope?: ActivityLogListScope;
@@ -146213,6 +146225,7 @@ export namespace Schemas {
       ReviewProjectSettings: 'ReviewProjectSettings',
       ReviewInstallationClaim: 'ReviewInstallationClaim',
       RecommendationResolution: 'RecommendationResolution',
+      AutoresearchProjectSettings: 'AutoresearchProjectSettings',
     } as const;
 
     /**
@@ -146328,6 +146341,7 @@ export namespace Schemas {
      * * `ReviewProjectSettings` - ReviewProjectSettings
      * * `ReviewInstallationClaim` - ReviewInstallationClaim
      * * `RecommendationResolution` - RecommendationResolution
+     * * `AutoresearchProjectSettings` - AutoresearchProjectSettings
      */
     export type ActivityLogListScopesItem = typeof ActivityLogListScopesItem[keyof typeof ActivityLogListScopesItem];
 
@@ -146445,6 +146459,7 @@ export namespace Schemas {
       ReviewProjectSettings: 'ReviewProjectSettings',
       ReviewInstallationClaim: 'ReviewInstallationClaim',
       RecommendationResolution: 'RecommendationResolution',
+      AutoresearchProjectSettings: 'AutoresearchProjectSettings',
     } as const;
 
     export type AdvancedActivityLogsListParams = {
