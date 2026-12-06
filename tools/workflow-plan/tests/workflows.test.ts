@@ -194,6 +194,7 @@ const EXPECTATIONS: Expectation[] = [
             runs: [
                 'changes',
                 'repo-checks',
+                'repo-boundaries',
                 'sdk-major-guard',
                 'check-migrations',
                 'check-openapi-types',
@@ -226,6 +227,7 @@ const EXPECTATIONS: Expectation[] = [
                 'turbo-discover',
                 'django',
                 'repo-checks',
+                'repo-boundaries',
                 'sdk-major-guard',
                 'check-migrations',
                 'check-openapi-types',
@@ -335,7 +337,15 @@ const EXPECTATIONS: Expectation[] = [
         { name: 'draft PR labeled no-ci', github: pullRequest({ draft: true, labels: ['no-ci'] }) },
         {
             runs: ['cancel-superseded-runs', 'django_tests'],
-            skipped: ['changes', 'django', 'turbo-tests', 'repo-checks', 'sdk-major-guard', 'check-migrations'],
+            skipped: [
+                'changes',
+                'django',
+                'turbo-tests',
+                'repo-checks',
+                'repo-boundaries',
+                'sdk-major-guard',
+                'check-migrations',
+            ],
         }
     ),
     // Depot CI never runs a fork's code. Only the gate runs, and it fails closed.
@@ -378,6 +388,7 @@ const EXPECTATIONS: Expectation[] = [
                 'get_clickhouse_versions',
                 'build_django_matrix',
                 'build-hogql-parser-rs',
+                'repo-boundaries',
                 'sdk-major-guard',
                 'backend-coverage-report',
             ],
@@ -398,6 +409,23 @@ const EXPECTATIONS: Expectation[] = [
         {
             runs: ['django_tests', 'cancel-backend-on-repo-check-failure'],
             results: { 'repo-checks': 'failure' },
+        }
+    ),
+    depotBackend(
+        {
+            name: 'ready PR, self-cancelled after a deterministic repo-boundaries failure',
+            cancelled: true,
+            completedBeforeCancel: ['changes', 'repo-boundaries'],
+            steps: {
+                'repo-boundaries': {
+                    'Check boundaries (hoglint)': { outcome: 'failure' },
+                    'deterministic-failure': { outputs: { deterministic_failure: 'true' } },
+                },
+            },
+        },
+        {
+            runs: ['django_tests', 'cancel-backend-on-repo-boundaries-failure'],
+            results: { 'repo-boundaries': 'failure' },
         }
     ),
     depotBackend(
@@ -1120,7 +1148,7 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
         { name: 'manual dispatch on master', github: workflowDispatch(), runs: false },
     ].map(({ name, github, runs }) => ({
         file: DEPOT_BACKEND,
-        job: 'repo-checks',
+        job: 'repo-boundaries',
         step: 'hoglint-facts',
         scenario: { name, github, steps: allFiltersChanged(workflow(DEPOT_BACKEND)) },
         runs,
@@ -1165,12 +1193,12 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
         { name: 'manual dispatch on master', github: workflowDispatch(), stubs: {}, runs: false },
     ].map(({ name, github, stubs, runs }) => ({
         file: DEPOT_BACKEND,
-        job: 'repo-checks',
+        job: 'repo-boundaries',
         step: 'hoglint-facts-upload',
         scenario: {
             name,
             github,
-            steps: { ...allFiltersChanged(workflow(DEPOT_BACKEND)), 'repo-checks': stubs },
+            steps: { ...allFiltersChanged(workflow(DEPOT_BACKEND)), 'repo-boundaries': stubs },
         },
         runs,
     })),
@@ -2098,7 +2126,7 @@ describe('CI workflow run plans', () => {
         })
         expect(plan.errors).toEqual([])
         const running = new Set(runningJobs(plan))
-        const perCommit = ['repo-checks', 'sdk-major-guard', 'check-migrations', 'check-openapi-types']
+        const perCommit = ['repo-checks', 'repo-boundaries', 'sdk-major-guard', 'check-migrations', 'check-openapi-types']
         expect({
             didNotRun: ['changes', 'turbo-tests', 'django', 'django_tests', 'report-test-timings'].filter(
                 (id) => !running.has(id)

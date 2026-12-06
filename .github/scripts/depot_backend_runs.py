@@ -7,7 +7,7 @@ with `gh api` and fetching artifacts with `gh run download`.
 
     depot_backend_runs.py find --trigger schedule --matrix full --prefix timing_data- --min-artifacts 38 --limit 5
     depot_backend_runs.py download <run-id> --pattern 'timing_data-Core-*' --dir timing
-    depot_backend_runs.py find --trigger push --prefix hoglint-facts --job ci-backend.yml:repo-checks
+    depot_backend_runs.py find --trigger push --prefix hoglint-facts --job ci-backend.yml:repo-boundaries
     depot_backend_runs.py gate-runs --trigger push --limit 40 --out runs.json
 
 `find` prints one `<run-id> <sha>` line per run of the trigger with the artifacts, newest first;
