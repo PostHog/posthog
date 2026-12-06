@@ -4059,6 +4059,8 @@ export interface BasicSurveyQuestion extends SurveyQuestionBase {
 export interface LinkSurveyQuestion extends SurveyQuestionBase {
     type: SurveyQuestionType.Link
     link: string | null
+    /** Hides the button, so the survey shows only its text and the close button. */
+    skipSubmitButton?: boolean
 }
 
 export interface RatingSurveyQuestion extends SurveyQuestionBase {

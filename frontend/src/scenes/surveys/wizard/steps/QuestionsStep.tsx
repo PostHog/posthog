@@ -25,10 +25,16 @@ import {
     SurveyQuestionType,
 } from '~/types'
 
-import { SCALE_OPTIONS, SURVEY_RATING_SCALE, defaultSurveyAppearance, defaultSurveyFieldValues } from '../../constants'
+import {
+    HIDE_LINK_BUTTON_INFO,
+    SCALE_OPTIONS,
+    SURVEY_RATING_SCALE,
+    defaultSurveyAppearance,
+    defaultSurveyFieldValues,
+} from '../../constants'
 import { HTMLEditor } from '../../SurveyAppearanceUtils'
 import { surveyLogic } from '../../surveyLogic'
-import { splitChoicesOnPaste, withIntroScreenEnabled } from '../../utils'
+import { canLinkQuestionHideButton, splitChoicesOnPaste, withIntroScreenEnabled } from '../../utils'
 import { AddQuestionButton } from '../AddQuestionButton'
 import { QuestionTypeChip } from '../QuestionTypeChip'
 import { surveyWizardLogic } from '../surveyWizardLogic'
@@ -40,10 +46,11 @@ const MAX_CHOICES = 10
 
 interface QuestionOptionsProps {
     question: SurveyQuestion
+    canHideButton: boolean
     onUpdate: (updates: Partial<SurveyQuestion>) => void
 }
 
-function QuestionOptions({ question, onUpdate }: QuestionOptionsProps): JSX.Element | null {
+function QuestionOptions({ question, canHideButton, onUpdate }: QuestionOptionsProps): JSX.Element | null {
     // Rating question options
     if (question.type === SurveyQuestionType.Rating) {
         const ratingQuestion = question as RatingSurveyQuestion
@@ -280,38 +287,52 @@ function QuestionOptions({ question, onUpdate }: QuestionOptionsProps): JSX.Elem
         const linkQuestion = question as LinkSurveyQuestion
         const linkValue = linkQuestion.link || ''
         const isValidLink = !linkValue || linkValue.startsWith('https://') || linkValue.startsWith('mailto:')
+        const hidesButton = canHideButton && !!linkQuestion.skipSubmitButton
 
         return (
             <div className="space-y-3 pt-3 border-t border-border mt-3">
-                <div className="flex items-center gap-3">
-                    <div className="flex-1">
-                        <span className="text-xs text-secondary block mb-1">Button text</span>
-                        <LemonInput
-                            size="xsmall"
-                            value={linkQuestion.buttonText || ''}
-                            placeholder="Learn more"
-                            onChange={(val) => onUpdate({ buttonText: val })}
-                            fullWidth
-                        />
-                    </div>
-                    <div className="flex-1">
-                        <span className="text-xs text-secondary block mb-1">Link URL</span>
-                        <LemonInput
-                            size="xsmall"
-                            value={linkValue}
-                            placeholder="https://example.com"
-                            onChange={(val) => onUpdate({ link: val })}
-                            fullWidth
-                            status={isValidLink ? 'default' : 'danger'}
-                        />
-                    </div>
-                </div>
-                {!isValidLink ? (
-                    <p className="text-xs text-danger">Link must start with https:// or mailto:</p>
-                ) : (
-                    <p className="text-xs text-secondary">
-                        Only https:// or mailto: links are supported. Leave empty for announcement-only.
-                    </p>
+                {!hidesButton && (
+                    <>
+                        <div className="flex items-center gap-3">
+                            <div className="flex-1">
+                                <span className="text-xs text-secondary block mb-1">Button text</span>
+                                <LemonInput
+                                    size="xsmall"
+                                    value={linkQuestion.buttonText || ''}
+                                    placeholder="Learn more"
+                                    onChange={(val) => onUpdate({ buttonText: val })}
+                                    fullWidth
+                                />
+                            </div>
+                            <div className="flex-1">
+                                <span className="text-xs text-secondary block mb-1">Link URL</span>
+                                <LemonInput
+                                    size="xsmall"
+                                    value={linkValue}
+                                    placeholder="https://example.com"
+                                    onChange={(val) => onUpdate({ link: val })}
+                                    fullWidth
+                                    status={isValidLink ? 'default' : 'danger'}
+                                />
+                            </div>
+                        </div>
+                        {!isValidLink ? (
+                            <p className="text-xs text-danger">Link must start with https:// or mailto:</p>
+                        ) : (
+                            <p className="text-xs text-secondary">
+                                Only https:// or mailto: links are supported. Leave empty for announcement-only.
+                            </p>
+                        )}
+                    </>
+                )}
+                {canHideButton && (
+                    <LemonCheckbox
+                        label="Hide button"
+                        info={HIDE_LINK_BUTTON_INFO}
+                        checked={!!linkQuestion.skipSubmitButton}
+                        onChange={(checked) => onUpdate({ skipSubmitButton: checked } as Partial<LinkSurveyQuestion>)}
+                        size="small"
+                    />
                 )}
             </div>
         )
@@ -391,6 +412,7 @@ interface SortableQuestionCardProps {
     index: number
     canDelete: boolean
     canReorder: boolean
+    canHideButton: boolean
     onUpdate: (index: number, updates: Partial<SurveyQuestion>) => void
     onChangeType: (index: number, newType: SurveyQuestionType) => void
     onDelete: (index: number) => void
@@ -401,6 +423,7 @@ function SortableQuestionCard({
     index,
     canDelete,
     canReorder,
+    canHideButton,
     onUpdate,
     onChangeType,
     onDelete,
@@ -474,7 +497,11 @@ function SortableQuestionCard({
                             />
                         )}
                     </div>
-                    <QuestionOptions question={question} onUpdate={(updates) => onUpdate(index, updates)} />
+                    <QuestionOptions
+                        question={question}
+                        canHideButton={canHideButton}
+                        onUpdate={(updates) => onUpdate(index, updates)}
+                    />
                 </div>
                 {canDelete && (
                     <LemonButton
@@ -611,6 +638,7 @@ export function QuestionsStep({
                                 index={index}
                                 canDelete={canDelete}
                                 canReorder={canReorder}
+                                canHideButton={canLinkQuestionHideButton(question, survey)}
                                 onUpdate={updateQuestion}
                                 onChangeType={changeQuestionType}
                                 onDelete={deleteQuestion}
