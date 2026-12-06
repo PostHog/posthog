@@ -6,11 +6,10 @@ from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime
 
-from posthog.constants import UserType
 from posthog.dataclasses import frozen
-from posthog.models import User
+from posthog.resource_references.contracts import ResourceReference, ResourceReferenceType
+from posthog.resource_references.creators import resource_creators
 
-from products.actions.backend.facade.contracts import ActionCreator, ActionReference, ActionReferenceType
 from products.cdp.backend.facade import api as cdp_api
 from products.cohorts.backend.facade import api as cohorts_api
 from products.experiments.backend.facade.actions import (
@@ -25,7 +24,7 @@ REFERENCE_CAP = 50
 
 @frozen
 class _Found:
-    type: ActionReferenceType
+    type: ResourceReferenceType
     id: str
     name: str
     url: str
@@ -33,31 +32,11 @@ class _Found:
     created_by_id: int | None
 
 
-def _creators(user_ids: set[int]) -> dict[int, ActionCreator]:
-    if not user_ids:
-        return {}
-    return {
-        user.id: ActionCreator(
-            type=UserType(user.type),
-            id=user.id,
-            uuid=user.uuid,
-            distinct_id=user.distinct_id,
-            first_name=user.first_name,
-            last_name=user.last_name,
-            email=user.email,
-            is_email_verified=user.is_email_verified,
-            hedgehog_config=user.hedgehog_config,
-            role_at_organization=user.role_at_organization,
-        )
-        for user in User.objects.filter(id__in=user_ids)
-    }
-
-
 def _search(*, team_id: int, project_id: int, action_id: int) -> list[_Found]:
     """Insights first, then experiments, cohorts and hog functions, until the cap is reached."""
     found = [
         _Found(
-            type="insight",
+            type=ResourceReferenceType.INSIGHT,
             id=str(insight.short_id),
             name=insight.name or insight.derived_name or "Unnamed",
             url=f"/insights/{insight.short_id}",
@@ -73,7 +52,7 @@ def _search(*, team_id: int, project_id: int, action_id: int) -> list[_Found]:
 
     found += [
         _Found(
-            type="experiment",
+            type=ResourceReferenceType.EXPERIMENT,
             id=str(experiment.id),
             name=experiment.name or "Unnamed",
             url=f"/experiments/{experiment.id}",
@@ -87,7 +66,7 @@ def _search(*, team_id: int, project_id: int, action_id: int) -> list[_Found]:
 
     found += [
         _Found(
-            type="cohort",
+            type=ResourceReferenceType.COHORT,
             id=str(cohort.id),
             name=cohort.name or "Unnamed",
             url=f"/cohorts/{cohort.id}",
@@ -103,7 +82,7 @@ def _search(*, team_id: int, project_id: int, action_id: int) -> list[_Found]:
 
     found += [
         _Found(
-            type="hog_function",
+            type=ResourceReferenceType.HOG_FUNCTION,
             id=str(hog_function.id),
             name=hog_function.name or "Unnamed",
             url=f"/functions/{hog_function.id}",
@@ -117,11 +96,11 @@ def _search(*, team_id: int, project_id: int, action_id: int) -> list[_Found]:
     return found
 
 
-def find(*, team_id: int, project_id: int, action_id: int) -> list[ActionReference]:
+def find(*, team_id: int, project_id: int, action_id: int) -> list[ResourceReference]:
     found = _search(team_id=team_id, project_id=project_id, action_id=action_id)
-    creators = _creators({item.created_by_id for item in found if item.created_by_id is not None})
+    creators = resource_creators({item.created_by_id for item in found if item.created_by_id is not None})
     return [
-        ActionReference(
+        ResourceReference(
             type=item.type,
             id=item.id,
             name=item.name,

@@ -7,6 +7,8 @@ from django.db.models import Q, QuerySet
 
 from posthog.ingress.contracts import WebhookDelivery
 from posthog.models import OrganizationMembership, Team, User
+from posthog.models.jsonb_path import jsonb_path_exists
+from posthog.resource_references.contracts import REFERENCING_RESOURCE_FIELDS, EventMatch, ReferencingResource
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.authorization.backend.facade import api as authorization
@@ -255,6 +257,39 @@ def get_workflow_names(*, team_id: int, workflow_ids: Iterable[str]) -> dict[str
         str(pk): (name or "")
         for pk, name in HogFlow.objects.filter(team_id=team_id, id__in=list(workflow_ids)).values_list("id", "name")
     }
+
+
+_TRIGGER_FILTERS_EVENT_JSONPATH = (
+    "exists(@.filters.events[*] ? (@.id == $event))"
+    " || exists(@.filters.actions[*] ? (@.id == $action_ids[*] || @.id == $action_id_strs[*]))"
+)
+# The trigger is the config of the graph's trigger step, and a wait step waits for each entry of its config's
+# `events`. The `trigger` column is a legacy copy, and rows exist where the two disagree, so a match in
+# either counts.
+_STEP_EVENT_JSONPATH = (
+    f'$[*] ? ((@.type == "trigger" && exists(@.config ? ({_TRIGGER_FILTERS_EVENT_JSONPATH})))'
+    f' || (@.type == "wait_until_condition" && exists(@.config.events[*] ? ({_TRIGGER_FILTERS_EVENT_JSONPATH}))))'
+)
+_LEGACY_TRIGGER_EVENT_JSONPATH = f"$ ? ({_TRIGGER_FILTERS_EVENT_JSONPATH})"
+
+
+def workflows_referencing_event(*, team_id: int, match: EventMatch, limit: int) -> list[ReferencingResource]:
+    """Up to `limit` workflows of the team, not archived, that the event or one of its actions triggers or wakes.
+
+    Newest first.
+    """
+    variables = match.jsonpath_vars()
+    rows = (
+        HogFlow.objects.filter(team_id=team_id)
+        .exclude(status=HogFlow.State.ARCHIVED)
+        .filter(
+            Q(jsonb_path_exists("actions", _STEP_EVENT_JSONPATH, variables))
+            | Q(jsonb_path_exists("trigger", _LEGACY_TRIGGER_EVENT_JSONPATH, variables))
+        )
+        .order_by("-created_at", "id")
+        .values(*REFERENCING_RESOURCE_FIELDS)
+    )
+    return [ReferencingResource.from_row(row) for row in rows[:limit]]
 
 
 def _team_workflows(team_id: int, workflow_ids: Iterable[str] | None) -> QuerySet[HogFlow]:

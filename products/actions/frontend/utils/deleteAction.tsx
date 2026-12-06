@@ -5,7 +5,7 @@ import { deleteWithUndo } from 'lib/utils/deleteWithUndo'
 import { ActionType } from '~/types'
 
 import { actionsReferencesList } from '../generated/api'
-import type { ActionReferenceApi } from '../generated/api.schemas'
+import type { ResourceReferenceApi } from '../generated/api.schemas'
 
 /** Asks the person to confirm deleting an action that other resources reference, and calls `performDelete` if they do. */
 export type ConfirmReferencedActionDelete = (referenceCount: number, performDelete: () => Promise<void>) => void
@@ -40,7 +40,7 @@ export async function deleteActionWithWarning(
     callback: (undo: boolean) => void,
     confirmDelete: ConfirmReferencedActionDelete = confirmWithLemonDialog
 ): Promise<void> {
-    let references: ActionReferenceApi[] = []
+    let references: ResourceReferenceApi[] = []
     try {
         references = await actionsReferencesList(String(projectId), action.id)
     } catch {

@@ -6796,24 +6796,6 @@ export namespace Schemas {
       results: Action[];
     }
 
-    export interface ActionReference {
-      /** Resource type: insight, experiment, cohort, or hog_function */
-      type: string;
-      /** Resource ID (integer or UUID depending on type) */
-      id: string;
-      /** Resource name */
-      name: string;
-      /** Relative URL to the resource */
-      url: string;
-      /**
-         * When the resource was created
-         * @nullable
-         */
-      created_at: string | null;
-      /** User who created the resource */
-      created_by: UserBasic | null;
-    }
-
     /**
      * * `immediately_actionable` - immediately_actionable
      * * `requires_human_input` - requires_human_input
@@ -119716,6 +119698,60 @@ export namespace Schemas {
       subject_name: string;
       /** Where PostHog found the workload, to show the user. */
       found_via: string;
+    }
+
+    /**
+     * * `insight` - Insight
+     * * `experiment` - Experiment
+     * * `shared_metric` - Shared metric
+     * * `action` - Action
+     * * `cohort` - Cohort
+     * * `hog_function` - Destination
+     * * `workflow` - Workflow
+     * * `survey` - Survey
+     */
+    export type ResourceReferenceTypeEnum = typeof ResourceReferenceTypeEnum[keyof typeof ResourceReferenceTypeEnum];
+
+
+    export const ResourceReferenceTypeEnum = {
+      Insight: 'insight',
+      Experiment: 'experiment',
+      SharedMetric: 'shared_metric',
+      Action: 'action',
+      Cohort: 'cohort',
+      HogFunction: 'hog_function',
+      Workflow: 'workflow',
+      Survey: 'survey',
+    } as const;
+
+    /**
+     * A resource of a product that uses an action or an event. Serializes a `ResourceReference`.
+     */
+    export interface ResourceReference {
+      /** The kind of resource: insight, experiment, shared_metric, action, cohort, hog_function, workflow or survey.
+       *
+       * * `insight` - Insight
+       * * `experiment` - Experiment
+       * * `shared_metric` - Shared metric
+       * * `action` - Action
+       * * `cohort` - Cohort
+       * * `hog_function` - Destination
+       * * `workflow` - Workflow
+       * * `survey` - Survey */
+      type: ResourceReferenceTypeEnum;
+      /** The resource's ID: an integer, a UUID, or an insight's short ID, depending on the type. */
+      id: string;
+      /** The resource's name. */
+      name: string;
+      /** The relative URL of the resource in the app. */
+      url: string;
+      /**
+         * When the resource was created.
+         * @nullable
+         */
+      created_at: string | null;
+      /** The user who created the resource. */
+      created_by: UserBasic | null;
     }
 
     /**

@@ -19,8 +19,10 @@ from django.db import connection
 from django.db.models import Q, QuerySet
 
 from posthog.dataclasses import frozen
+from posthog.models.jsonb_path import jsonb_path_exists
 from posthog.models.team import Team
 from posthog.models.user import User
+from posthog.resource_references.contracts import REFERENCING_RESOURCE_FIELDS, EventMatch, ReferencingResource
 
 from products.actions.backend.facade.enums import ACTIONS_ARRAY_JSONPATH
 from products.cdp.backend.flag_gated_templates import FLAG_GATED_TEMPLATE_IDS, gated_template_flag
@@ -39,6 +41,7 @@ __all__ = [
     "create_hog_functions",
     "has_enabled_hog_function_for_warehouse_table",
     "hog_functions_referencing_action",
+    "hog_functions_referencing_event",
     "HogFunctionTemplateAvailabilityUnknown",
     "is_hog_function_template_available",
     "register_alert_destination_edit_gate",
@@ -182,6 +185,26 @@ def count_hog_functions_referencing_actions(*, team_id: int, action_ids: Sequenc
             [list(action_ids), team_id],
         )
         return dict(cursor.fetchall())
+
+
+_EVENT_FILTER_JSONPATH = (
+    "$ ? (exists(@.events[*] ? (@.id == $event))"
+    " || exists(@.actions[*] ? (@.id == $action_ids[*] || @.id == $action_id_strs[*])))"
+)
+
+
+def hog_functions_referencing_event(*, team_id: int, match: EventMatch, limit: int) -> list[ReferencingResource]:
+    """Up to `limit` live hog functions of the team whose filters match on the event, newest first.
+
+    A filter on an action of `match` counts too.
+    """
+    rows = (
+        HogFunction.objects.filter(team_id=team_id, deleted=False)
+        .filter(jsonb_path_exists("filters", _EVENT_FILTER_JSONPATH, match.jsonpath_vars()))
+        .order_by("-created_at", "id")
+        .values(*REFERENCING_RESOURCE_FIELDS)
+    )
+    return [ReferencingResource.from_row(row) for row in rows[:limit]]
 
 
 def __getattr__(name: str):
