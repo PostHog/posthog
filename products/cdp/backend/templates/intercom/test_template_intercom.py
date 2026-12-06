@@ -1,5 +1,7 @@
 import pytest
 
+from parameterized import parameterized
+
 from products.cdp.backend.templates.helpers import BaseHogFunctionTemplateTest
 from products.cdp.backend.templates.intercom.template_intercom import (
     template as template_intercom,
@@ -192,6 +194,81 @@ class TestTemplateIntercom(BaseHogFunctionTemplateTest):
         with pytest.raises(UncaughtHogVMException) as e:
             self.run_function(inputs=self.create_inputs())
         assert e.value.message == "Found multiple contacts with the same email address. Skipping..."
+
+    def test_function_updates_contact_when_create_conflicts(self):
+        self.fetch_responses = {
+            "https://api.intercom.io/contacts/search": {
+                "status": 200,
+                "body": {"total_count": 0},
+            },
+            "https://api.intercom.io/contacts": {
+                "status": 409,
+                "body": {
+                    "type": "error.list",
+                    "errors": [
+                        {
+                            "code": "conflict",
+                            "message": "A contact matching those details already exists with id=abc123",
+                        }
+                    ],
+                },
+            },
+            "https://api.intercom.io/contacts/abc123": {"status": 200, "body": {"id": "abc123"}},
+        }
+
+        self.run_function(inputs=self.create_inputs())
+
+        calls = self.get_mock_fetch_calls()
+        assert len(calls) == 3
+        assert calls[2] == (
+            "https://api.intercom.io/contacts/abc123",
+            {
+                "method": "PUT",
+                "headers": {
+                    "Content-Type": "application/json",
+                    "Intercom-Version": "2.11",
+                    "Accept": "application/json",
+                    "Authorization": "Bearer ACCESS_TOKEN",
+                },
+                "body": calls[1][1]["body"],
+            },
+        )
+
+    @parameterized.expand(
+        [
+            (
+                "update_after_conflict_fails",
+                {
+                    "type": "error.list",
+                    "errors": [
+                        {
+                            "code": "conflict",
+                            "message": "A contact matching those details already exists with id=abc123",
+                        }
+                    ],
+                },
+                {"status": 500, "body": {"error": "update failed"}},
+                "Error from intercom api (status 500): {'error': 'update failed'}",
+            ),
+            (
+                "conflict_without_contact_id",
+                {"type": "error.list", "errors": [{"code": "conflict", "message": "Something else conflicted"}]},
+                None,
+                "Error from intercom api (status 409): {'type': 'error.list', 'errors': [{'code': 'conflict', 'message': 'Something else conflicted'}]}",
+            ),
+        ]
+    )
+    def test_function_errors_when_conflict_cannot_be_resolved(self, _name, conflict_body, update_response, message):
+        self.fetch_responses = {
+            "https://api.intercom.io/contacts/search": {"status": 200, "body": {"total_count": 0}},
+            "https://api.intercom.io/contacts": {"status": 409, "body": conflict_body},
+        }
+        if update_response:
+            self.fetch_responses["https://api.intercom.io/contacts/abc123"] = update_response
+
+        with pytest.raises(UncaughtHogVMException) as e:
+            self.run_function(inputs=self.create_inputs())
+        assert e.value.message == message
 
 
 class TestTemplateIntercomEvent(BaseHogFunctionTemplateTest):
