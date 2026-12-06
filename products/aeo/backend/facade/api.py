@@ -83,7 +83,6 @@ from products.aeo.backend.credits import raise_if_out_of_ai_credits
 from products.aeo.backend.engines import (
     MAX_PROMPT_LENGTH,
     engine_notice as spec_engine_notice,
-    is_target_host,
     top_domains,
 )
 from products.aeo.backend.facade.contracts import (
@@ -664,52 +663,17 @@ def _set_counts(row: Mapping[str, Any]) -> dict[str, Any]:
     return {key: row[key] for key in _SET_COUNT_KEYS}
 
 
-_TOP_DOMAINS_SQL = f"""
-    SELECT citation.host, count(DISTINCT citation.citation_check_id) AS checks_citing
-    FROM posthog_aeo_check_citation AS citation
-    JOIN posthog_aeo_citation_check AS check_row ON check_row.id = citation.citation_check_id
-    WHERE citation.team_id = %s AND citation.created_at >= %s AND citation.created_at < %s
-        AND citation.host <> ''
-        AND check_row.team_id = %s AND check_row.created_at >= %s AND check_row.created_at < %s
-        AND check_row.check_failed = false AND check_row.mode = 'web_search' AND {SCOPE_SQL}
-    GROUP BY citation.host
-    ORDER BY checks_citing DESC, citation.host
-    LIMIT %s
-"""
-
-
 def _top_domains(
     team_id: int, *, window: CheckWindow, answers: int, target_domains: list[str], scope: CheckScope
 ) -> tuple[PromptSetDomain, ...]:
-    """Domains ranked by how many answered checks in the window cited them, counted in Postgres from
-    each check's distinct hosts. `answers` is the number of answered checks the shares are over."""
+    """Registrable domains ranked by how many answered checks in the window cited them, read the way the rankings
+    read them. `answers` is the number of answered checks the shares are over."""
     if answers == 0:
         return ()
-    # The ORM reads above map a child environment to its parent; raw SQL has to do the same.
-    team_id = resolve_effective_team_id(team_id)
-    with connection.cursor() as cursor:
-        cursor.execute(
-            _TOP_DOMAINS_SQL,
-            [
-                team_id,
-                window.start,
-                window.until,
-                team_id,
-                window.start,
-                window.until,
-                *scope_sql_params(scope),
-                MAX_OVERVIEW_DOMAINS,
-            ],
-        )
-        rows = cursor.fetchall()
+    targets = rankings.own_registrable_domains(target_domains)
     return tuple(
-        PromptSetDomain(
-            domain=domain,
-            answers=count,
-            share_of_answers=count / answers,
-            is_target=is_target_host(domain, target_domains),
-        )
-        for domain, count in rows
+        PromptSetDomain(domain=domain, answers=count, share_of_answers=count / answers, is_target=domain in targets)
+        for domain, count in rankings.top_cited_domains(team_id, window=window, scope=scope, limit=MAX_OVERVIEW_DOMAINS)
     )
 
 

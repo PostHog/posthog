@@ -890,7 +890,7 @@ class AEOPromptSetOverviewSerializer(DataclassSerializer):
     )
     top_domains = AEOPromptSetDomainSerializer(
         many=True,
-        help_text=f"The {MAX_OVERVIEW_DOMAINS} domains the engines cited most across all answers in the current window, most cited first, with the project's own domains flagged.",
+        help_text=f"The {MAX_OVERVIEW_DOMAINS} registrable domains the engines cited most across all answers in the current window, most cited first, with the project's own domains flagged. A page on docs.example.com counts for example.com, so these rows match the rankings' top_domains.",
     )
     top_searches = AEOPromptSetSearchSerializer(
         many=True,
@@ -1927,8 +1927,8 @@ class AEOPromptSetCitationsQuerySerializer(AEOCheckScopeQuerySerializer):
         required=False,
         max_length=253,
         help_text=(
-            "List the answers that cited a page on this domain or one of its subdomains, case ignored. Takes a host "
-            "from the overview's top_domains (docs.example.com) or a domain from the rankings (example.com)."
+            "List the answers that cited a page on this domain or one of its subdomains, case ignored. Takes a domain "
+            "from top_domains in the overview or the rankings (example.com), or a host such as docs.example.com."
         ),
     )
     search = serializers.CharField(
