@@ -765,8 +765,9 @@ class MetricSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         # A person without query access sees no suggestions, so the list stays on and holds none.
         if not self._may_query(request):
             return Response(MetricSuggestionListSerializer({"enabled": True, "results": []}).data)
-        reader = api.usage_reader(self.team, user, self.user_access_control)
-        suggestions = api.metric_suggestions_for_reader(self.team_id, reader)
+        suggestions = api.metric_suggestions_for_reader(
+            self.team_id, lambda: api.usage_reader(self.team, user, self.user_access_control)
+        )
         return Response(MetricSuggestionListSerializer({"enabled": True, "results": suggestions}).data)
 
     @action(
@@ -780,7 +781,7 @@ class MetricSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 "organization is not in the rollout, or has not approved AI data processing."
             ),
             404: OpenApiResponse(description="Proposed metrics are not on for you."),
-            409: OpenApiResponse(description="A manual run is already in progress for this project."),
+            409: OpenApiResponse(description="A run is already in progress for this project."),
             429: OpenApiResponse(description="A manual run started less than an hour ago."),
             503: OpenApiResponse(description="The rollout list could not be read, so no run started."),
         },

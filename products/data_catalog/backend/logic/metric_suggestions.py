@@ -93,7 +93,7 @@ class ProjectNotEligible(Exception):
 
 
 class ProposedMetricsRunInFlight(Exception):
-    """A manual run for this project has not finished yet."""
+    """A run for this project has not finished yet."""
 
 
 class ProposedMetricsCooldown(Exception):
@@ -169,7 +169,7 @@ def store_suggestions(
     the list checks it against the reader's table access.
     """
     samples = {
-        digest: sample_sql[digest][:STORED_SAMPLE_SQL_CHARS]
+        digest: sample_sql.get(digest, "")[:STORED_SAMPLE_SQL_CHARS]
         for proposal in proposals
         for digest in proposal.fingerprint_digests
     }
@@ -258,13 +258,19 @@ def _proposal_readable(
     return (
         bool(digests)
         and all(digest in measures and _measure_readable(measures[digest], denied_tables) for digest in digests)
-        and not sql_reads_denied_table(proposal.definition, denied_tables)
+        and (not proposal.definition or not sql_reads_denied_table(proposal.definition, denied_tables))
     )
 
 
-def metric_suggestions_for_reader(team_id: int, reader: UsageReader) -> list[ListedSuggestion]:
-    """The team's suggestions without the proposals and the charts that the reader may not see."""
+def metric_suggestions_for_reader(team_id: int, reader: Callable[[], UsageReader]) -> list[ListedSuggestion]:
+    """The team's suggestions without the proposals and the charts that the reader may not see.
+
+    ``reader`` builds the reader's access, which needs the team's HogQL database, so a team with no suggestions skips it.
+    """
     suggestions = suggested_metrics(team_id)
+    if not suggestions:
+        return []
+    access = reader()
     digests = {digest for suggestion in suggestions for digest in suggestion.proposal.fingerprint_digests}
     measures = {
         digest: MeasureSample(sample_sql=sql, draft_definition=definition)
@@ -275,10 +281,10 @@ def metric_suggestions_for_reader(team_id: int, reader: UsageReader) -> list[Lis
     kept = [
         suggestion
         for suggestion in suggestions
-        if _proposal_readable(suggestion.proposal, measures, reader.denied_tables)
+        if _proposal_readable(suggestion.proposal, measures, access.denied_tables)
     ]
     charts = shown_charts(
-        [ShownCharts(charts=item.proposal.charts, other_charts=item.proposal.other_charts) for item in kept], reader
+        [ShownCharts(charts=item.proposal.charts, other_charts=item.proposal.other_charts) for item in kept], access
     )
     return [
         dataclasses.replace(
@@ -457,6 +463,10 @@ def start_proposed_metrics_run(team_id: int, user_id: int) -> None:
     workflow_id = f"{PROPOSED_METRICS_WORKFLOW_NAME}-team-{canonical_team_id}"
     # Temporal accepts the workflow id again once the earlier run closes, so the id alone does not limit how often
     # runs start. Session requests skip the default API throttles, so the cooldown is the only limit for them.
+    # The weekly run has its own workflow id, so the id check misses it. A start while it holds the project would run
+    # nothing and still use the cooldown.
+    if get_client().exists(_run_reservation_key(canonical_team_id)):
+        raise ProposedMetricsRunInFlight()
     cooldown_key = _manual_run_cooldown_key(canonical_team_id)
     if not get_client().set(cooldown_key, user_id, nx=True, ex=int(MANUAL_RUN_COOLDOWN.total_seconds())):
         raise ProposedMetricsCooldown()
@@ -473,7 +483,13 @@ def start_proposed_metrics_run(team_id: int, user_id: int) -> None:
         )
     except Exception as error:
         # A start that failed spent no compute, so it does not hold back the next start.
-        get_client().delete(cooldown_key)
+        try:
+            get_client().delete(cooldown_key)
+        except Exception:
+            # The start error is the cause to report. The cooldown expires on its own.
+            logger.warning(
+                "data_catalog_proposed_metrics_cooldown_release_failed", team_id=canonical_team_id, exc_info=True
+            )
         if isinstance(error, WorkflowAlreadyStartedError):
             raise ProposedMetricsRunInFlight() from error
         raise
