@@ -122,7 +122,11 @@ class AccountAuditService:
                 creation_source="server",
             )
             run_id = create_audit_task(
-                team_id=team_id, user_id=actor_id, skill=skill, notebook_short_id=notebook.short_id
+                team_id=team_id,
+                user_id=actor_id,
+                skill=skill,
+                notebook_short_id=notebook.short_id,
+                reason=payload.reason,
             )
             AccountAuditAdmission.objects.for_team(team_id).create(
                 credential=credential,
