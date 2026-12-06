@@ -47,6 +47,9 @@ from products.warehouse_sources.backend.file_uploads import (
     hosted_upload_s3_path,
 )
 from products.warehouse_sources.backend.logic.column_sensitivity import classify_column_sensitivity
+from products.warehouse_sources.backend.logic.published_data_versions import (
+    published_data_versions as _published_data_versions,
+)
 from products.warehouse_sources.backend.models.column_annotation import (
     WarehouseColumnAnnotation as _WarehouseColumnAnnotation,
 )
@@ -108,6 +111,7 @@ __all__ = [
     "github_repositories_syncing",
     "list_imported_schema_snapshots",
     "source_locations_for_tables",
+    "published_data_versions",
     "get_table",
     "get_queryable_table",
     "earliest_import_table_named",
@@ -522,6 +526,14 @@ def source_locations_for_tables(team_id: int, table_ids: Collection[UUID]) -> di
         table_id: contracts.TableSourceLocation(source_id=source_id, schema_id=schema_id)
         for table_id, source_id, schema_id in rows
     }
+
+
+def published_data_versions(team_id: int, table_ids: Collection[UUID]) -> dict[UUID, str]:
+    """For each synced table, a version that moves whenever a sync publishes the files that queries read.
+
+    A table that no version can vouch for is absent.
+    """
+    return _published_data_versions(team_id, table_ids)
 
 
 def get_table(table_id: UUID, team_id: int) -> contracts.DataWarehouseTable:

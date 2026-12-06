@@ -1,5 +1,5 @@
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 from posthog.test.base import BaseTest
 
@@ -26,6 +26,7 @@ from products.warehouse_sources.backend.models.table import DataWarehouseTable
 from products.warehouse_sources.backend.presentation.views.external_data_source.source_setup import (
     ExternalDataSourceSerializers,
 )
+from products.warehouse_sources.backend.temporal.data_imports.query_folder_state import advance_query_folder_pointer
 
 
 class TestWarehouseSourcesFacade(BaseTest):
@@ -347,6 +348,84 @@ class TestWarehouseSourcesFacade(BaseTest):
             else []
         )
 
+    def _publish(self, folder: str, *, job_id: str, at: datetime) -> None:
+        previous_folder = self.table.queryable_folder
+        self.table.queryable_folder = folder
+        self.table.save()
+        config = dict(self.schema.sync_type_config or {})
+        advance_query_folder_pointer(
+            config, previous_folder=previous_folder, queryable_folder=folder, job_id=job_id, now=at
+        )
+        self.schema.sync_type_config = config
+        self.schema.save()
+
+    def _version(self) -> str | None:
+        return api.published_data_versions(self.team.pk, [self.table.id]).get(self.table.id)
+
+    def test_published_data_version_moves_on_a_publish_and_not_on_a_run_that_published_nothing(self) -> None:
+        synced_at = datetime(2026, 8, 1, tzinfo=UTC)
+        ExternalDataSchema.objects.filter(id=self.schema.id).update(
+            initial_sync_complete=True, last_synced_at=synced_at
+        )
+        self.schema.refresh_from_db()
+        self._publish("my_table__query_a", job_id="job-1", at=synced_at)
+        first = self._version()
+
+        ExternalDataSchema.objects.filter(id=self.schema.id).update(last_synced_at=synced_at + timedelta(hours=1))
+        assert self._version() == first
+
+        # The slots repeat, so the table points at the first folder again after three publishes.
+        for number, slot in enumerate(("b", "c", "a"), start=2):
+            self.schema.refresh_from_db()
+            self._publish(f"my_table__query_{slot}", job_id=f"job-{number}", at=synced_at + timedelta(hours=number))
+        assert self._version() not in (None, first)
+
+    def test_published_data_version_moves_on_a_publish_that_was_not_recorded(self) -> None:
+        synced_at = datetime(2026, 8, 1, tzinfo=UTC)
+        ExternalDataSchema.objects.filter(id=self.schema.id).update(
+            initial_sync_complete=True, last_synced_at=synced_at
+        )
+        self.schema.refresh_from_db()
+        self._publish("my_table__query_a", job_id="job-1", at=synced_at)
+        first = self._version()
+
+        # Later publishes cycled back to the same slot, and none of their records was written.
+        DataWarehouseTable.objects.filter(id=self.table.id).update(row_count=12, size_in_s3_mib=3.5)
+
+        assert self._version() not in (None, first)
+
+    def test_published_data_version_follows_the_last_sync_when_no_publish_is_on_record(self) -> None:
+        synced_at = datetime(2026, 8, 1, tzinfo=UTC)
+        ExternalDataSchema.objects.filter(id=self.schema.id).update(
+            initial_sync_complete=True, last_synced_at=synced_at
+        )
+        first = self._version()
+
+        ExternalDataSchema.objects.filter(id=self.schema.id).update(last_synced_at=synced_at + timedelta(hours=1))
+
+        assert first is not None
+        assert self._version() not in (None, first)
+
+    @parameterized.expand(
+        [
+            ("first_load_or_reset_in_progress", {"initial_sync_complete": False}, False),
+            ("never_synced", {"last_synced_at": None}, False),
+            ("schema_deleted", {"deleted": True}, False),
+            ("second_schema_writes_the_table", {}, True),
+        ]
+    )
+    def test_a_table_no_single_finished_sync_describes_has_no_published_data_version(
+        self, _name: str, schema_fields: dict, second_schema: bool
+    ) -> None:
+        fields = {"initial_sync_complete": True, "last_synced_at": datetime(2026, 8, 1, tzinfo=UTC), **schema_fields}
+        ExternalDataSchema.objects.filter(id=self.schema.id).update(**fields)
+        if second_schema:
+            ExternalDataSchema.objects.create(
+                team_id=self.team.pk, source=self.source, name="users_again", table=self.table, **fields
+            )
+
+        assert self._version() is None
+
     def test_get_table_maps_to_contract(self) -> None:
         result = api.get_table(self.table.id, self.team.pk)
         assert isinstance(result, contracts.DataWarehouseTable)
@@ -516,6 +595,10 @@ class TestWarehouseSourcesFacade(BaseTest):
         other_team = Team.objects.create(organization=self.organization, name="other")
         with self.assertRaises(ExternalDataSource.DoesNotExist):
             api.get_source(self.source.id, other_team.pk)
+        ExternalDataSchema.objects.filter(id=self.schema.id).update(
+            initial_sync_complete=True, last_synced_at=datetime(2026, 8, 1, tzinfo=UTC)
+        )
+        assert api.published_data_versions(other_team.pk, [self.table.id]) == {}
 
 
 def test_hogql_reexports_are_the_model_classes() -> None:

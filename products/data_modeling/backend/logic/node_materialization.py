@@ -152,6 +152,9 @@ def _latest_runs_inside_limit(
             created_at__gt=now - MANUAL_RUN_MIN_INTERVAL,
         )
         .exclude(status__in=ignored_statuses)
+        # A run that found its inputs unchanged built nothing, and a manual run is the way to
+        # build anyway, so it must not count as the latest run.
+        .exclude(run_mode=DataModelingJob.RunMode.UNCHANGED)
         .order_by("saved_query_id", "-created_at")
         .distinct("saved_query_id")
         .values_list("status", "created_at", "saved_query__query_updated_at")
