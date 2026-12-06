@@ -250,6 +250,9 @@ class PipelineV3(Generic[ResumableData]):
         resumed_incremental_value: Any = None,
         preemption: PreemptionConfig | None = None,
         kept_rows_synced: int | None = None,
+        attempt: int | None = None,
+        workflow_id: str | None = None,
+        workflow_run_id: str | None = None,
         continued_workflow_run_id: str | None = None,
         continued_job_ids: tuple[str, ...] = (),
         ride_out: RideOutConfig | None = None,
@@ -294,8 +297,10 @@ class PipelineV3(Generic[ResumableData]):
             self._resource_name, self._job, self._logger, expect_missing=models.table is None
         )
 
-        attempt = current_import_attempt()
+        attempt = attempt if attempt is not None else current_import_attempt()
         self._attempt = attempt
+        self._workflow_id = workflow_id if workflow_id is not None else current_workflow_id()
+        self._workflow_run_id = workflow_run_id if workflow_run_id is not None else current_workflow_run_id()
         self._run_uuid = attempt_run_uuid(self._job.workflow_run_id, attempt) if self._job.workflow_run_id else None
         self._s3_batch_writer = self._build_s3_writer(self._run_uuid)
 
@@ -512,8 +517,8 @@ class PipelineV3(Generic[ResumableData]):
             "logger": self._logger,
             "primary_keys": self._resource.primary_keys,
             "cdc_write_mode": cdc_write_mode,
-            "workflow_id": current_workflow_id(),
-            "workflow_run_id": current_workflow_run_id(),
+            "workflow_id": self._workflow_id,
+            "workflow_run_id": self._workflow_run_id,
             # Snapshotted on the job when the run started. Empty for every run before
             # destinations, and every run of a team the flag is off for.
             "destination_ids": list(self._job.destination_ids or []),
