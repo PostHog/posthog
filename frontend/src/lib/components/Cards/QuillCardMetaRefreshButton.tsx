@@ -17,7 +17,7 @@ export function QuillCardMetaRefreshButton({
     const label = lastRefresh ? `Refresh data (last computed ${dayjs(lastRefresh).fromNow()})` : 'Refresh data'
     return (
         <Button
-            className="CardMeta__refresh"
+            className="CardMeta__refresh @max-[22rem]:hidden"
             size="icon"
             onClick={onRefresh}
             disabledReason={disabledReason}

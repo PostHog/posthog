@@ -20,6 +20,8 @@ from threading import BoundedSemaphore
 
 from django.db import connections
 
+import structlog
+
 from posthog.dataclasses import frozen
 
 from products.alerts_platform.backend.facade.fair_share_pool import (
@@ -28,6 +30,8 @@ from products.alerts_platform.backend.facade.fair_share_pool import (
     release_token,
     wait_for_token,
 )
+
+logger = structlog.get_logger(__name__)
 
 
 @frozen
@@ -123,6 +127,10 @@ def _run_one(
         # Released before the cleanup, so another query can use the token while this thread closes
         # connections. The lane stays held until the thread is free to run the next query.
         release_token(pool, token)
-        # Each batch starts fresh threads, so a connection a query opened here would never be reused.
-        connections.close_all()
-        lanes.release()
+        try:
+            # Each batch starts fresh threads, so a connection a query opened here would never be reused.
+            connections.close_all()
+        except Exception:
+            logger.exception("alerts_platform.query_thread_close_failed")
+        finally:
+            lanes.release()

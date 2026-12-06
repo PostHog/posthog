@@ -40,6 +40,7 @@ from products.access_control.backend.facade.user_access_control import UserAcces
 from products.alerts_platform.backend.facade import api as platform_api
 from products.alerts_platform.backend.facade.contracts import (
     DEFAULT_MAX_INSTANCES,
+    MANAGED_VIA_HELP,
     MAX_INSTANCES_CEILING,
     MAX_SOURCE_EVALUATION_PERIODS,
     MAX_STORED_INTEGER,
@@ -293,6 +294,11 @@ class PlatformAlertConfigurationSerializer(serializers.Serializer):
         read_only=True,
         help_text=RULE_ANNOTATIONS_HELP,
     )
+    managed_via = serializers.DictField(
+        child=serializers.DateTimeField(),
+        read_only=True,
+        help_text=MANAGED_VIA_HELP,
+    )
     created_by = serializers.SerializerMethodField(
         help_text="Who created the alert. Null when it was created by a system or the user is gone. Set on reads "
         "of the list and of one alert."
@@ -360,6 +366,19 @@ class PlatformAlertConfigurationListQuerySerializer(serializers.Serializer):
     created_by = serializers.UUIDField(
         required=False,
         help_text="Only alerts created by the user with this UUID.",
+    )
+
+
+class PlatformAlertSourceKindFacetValueSerializer(serializers.Serializer):
+    value = serializers.ChoiceField(
+        choices=PlatformAlertConfigurationSourceKind.choices, help_text="The source kind, as `source_kind` takes it."
+    )
+    count = serializers.IntegerField(help_text="How many alerts are of this source kind.")
+
+
+class PlatformAlertFacetsSerializer(serializers.Serializer):
+    source_kinds = PlatformAlertSourceKindFacetValueSerializer(
+        many=True, help_text="Each source kind with at least one alert."
     )
 
 
@@ -668,7 +687,7 @@ class PlatformAlertsFlagPermission(BasePermission):
 
 class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     scope_object = "alert"
-    scope_object_read_actions = ["list", "retrieve", "destinations", "events"]
+    scope_object_read_actions = ["list", "retrieve", "destinations", "events", "facets"]
     scope_object_write_actions = [
         "create",
         "update",
@@ -1358,6 +1377,19 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         return self.get_paginated_response(
             PlatformAlertConfigurationSerializer(configurations, many=True, context={"extras": extras}).data
         )
+
+    @extend_schema(
+        summary="Count alerts for each filter value",
+        description="How many alerts are of each source kind, as `source_kind` filters on it. "
+        "The counts cover every alert the caller can read, and no filter narrows them.",
+        responses={200: PlatformAlertFacetsSerializer},
+    )
+    @action(detail=False, methods=["get"], url_path="facets", pagination_class=None)
+    def facets(self, request: Request, **kwargs) -> Response:
+        facets = platform_api.configuration_facets(
+            team_id=self._canonical_team_id(), source_kinds=self._readable_source_kinds(), reader=self._reader
+        )
+        return Response(PlatformAlertFacetsSerializer(facets).data)
 
     @extend_schema(
         summary="Get an alert",

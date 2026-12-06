@@ -71,7 +71,12 @@ export type CdpConfig = ClickhouseConfig & {
     // Off until every produced event carries the event name header and
     // cdp_events_unmatched_event_name_invoked stays at zero.
     CDP_EVENTS_SKIP_UNMATCHED_EVENT_NAMES: boolean
+    CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS: number
+    // Off loads every active workflow of a team, on loads only those whose trigger type the consumer runs.
+    CDP_HOGFLOW_LOAD_ONLY_RUNNABLE: boolean
+    CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN: boolean
     CDP_HOGFLOW_SUBSCRIPTION_MATCHER_REALTIME_ONLY_EVENTS_TOPIC: string
+    CDP_SUBSCRIPTION_MATCHER_LOAD_ONLY_NEEDED: boolean
     // How long the matcher holds an event batch to look it up together with the batches after it.
     // 0 looks up every batch alone. It can only merge as many batches as CONSUMER_MAX_BACKGROUND_TASKS.
     CDP_HOGFLOW_SUBSCRIPTION_MATCHER_EVENTS_COALESCE_MS: number
@@ -134,6 +139,8 @@ export type CdpConfig = ClickhouseConfig & {
     // Check the cdp_valkey_mirror_operations_total mismatch/failed counts for a feature before
     // flipping it: hog-watcher reads a missing key as healthy with a full token bucket.
     CDP_VALKEY_READ_FEATURES: string
+    CDP_DEACTIVATED_ORGANIZATIONS_MODE: string
+    CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS: string
     // Counts crashed attempts of each Kafka cyclotron batch in CDP Valkey.
     //   "off"     - no counting.
     //   "shadow"  - a batch that crashed the worker MAX_ATTEMPTS times is logged and counted, then processed.
@@ -421,7 +428,11 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_EVENTS_CONSUMER_TOPIC: KAFKA_EVENTS_JSON,
         CDP_EVENTS_CONSUMER_GROUP_ID: 'cdp-processed-events-consumer',
         CDP_EVENTS_SKIP_UNMATCHED_EVENT_NAMES: false,
+        CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS: 0,
+        CDP_HOGFLOW_LOAD_ONLY_RUNNABLE: false,
+        CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN: false,
         CDP_HOGFLOW_SUBSCRIPTION_MATCHER_REALTIME_ONLY_EVENTS_TOPIC: '',
+        CDP_SUBSCRIPTION_MATCHER_LOAD_ONLY_NEEDED: false,
         CDP_HOGFLOW_SUBSCRIPTION_MATCHER_EVENTS_COALESCE_MS: 0,
         CDP_HOGFLOW_SUBSCRIPTION_MATCHER_COMBINED_LOOKUP: false,
         CDP_HOGFLOW_SUBSCRIPTION_MATCHER_PREPARED_LOOKUPS: false,
@@ -468,6 +479,8 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_VALKEY_READER_PORT: 6379,
         CDP_VALKEY_TLS: false,
         CDP_VALKEY_READ_FEATURES: '',
+        CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'off',
+        CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS: '5000',
         CDP_BATCH_QUARANTINE_MODE: 'off',
         CDP_BATCH_QUARANTINE_MAX_ATTEMPTS: 3,
         CDP_BATCH_QUARANTINE_KEY_TTL_SECONDS: 60 * 60,

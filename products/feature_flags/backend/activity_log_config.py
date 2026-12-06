@@ -15,5 +15,10 @@ FIELD_EXCLUSIONS = {
         # FeatureFlagCodeAnalysis is team-scoped, so reading this relation for a diff hits the
         # fail-closed manager. A code analysis does not change the flag, so the diff skips it.
         "code_analyses",
+        # FeatureFlagReplica is team-scoped too, and the replication writes its own entries.
+        "replicas",
+        "replica_state",
+        # Internal IDs that match release conditions across projects. They carry no meaning for a reader.
+        "condition_ids",
     ],
 }

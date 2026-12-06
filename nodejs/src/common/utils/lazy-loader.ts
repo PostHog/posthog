@@ -180,6 +180,10 @@ export class LazyLoader<T> {
         return values
     }
 
+    public peek(key: string): T | null | undefined {
+        return this.cache[key]?.value
+    }
+
     public async get(key: string): Promise<T | null> {
         const loaded = await this.loadViaCache([key])
         return loaded[key] ?? null

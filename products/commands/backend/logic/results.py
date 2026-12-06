@@ -75,6 +75,7 @@ def docs_result(finished: FinishedDocsCheck, follow_up: FollowUp) -> str:
         return f"The docs check couldn't run on {subject} because the knowledge writer isn't fully set up."
     message_by_status = {
         "started": f"The docs check found docs to change for {subject}. The knowledge writer will open a docs pull request.",
+        "queued": f"The docs check found docs to change for {subject}. The knowledge writer queued them and will start on them once its earlier runs finish, unless it's at its run limit.",
         "duplicate": f"The knowledge writer already picked up {subject}, so it won't run on it again.",
         "no_docs": f"The docs check found nothing in {subject} that changes the docs, so the knowledge writer won't run.",
         "shadow": f"The docs check finished on {subject}, but the knowledge writer isn't starting runs yet.",
