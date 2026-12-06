@@ -1,9 +1,13 @@
 import os
 import json
 import time
+import asyncio
 import datetime as dt
 import tempfile
+import threading
+from concurrent.futures import Future
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -19,6 +23,7 @@ import pyarrow.parquet as pq
 from parameterized import parameterized
 
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.consts import PARTITION_KEY
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta import pk_index
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.deltalite_handles import (
     DeltaLiteHandleCache,
 )
@@ -27,6 +32,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.del
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.maintenance import (
     _COMPACT_RATIO_SAMPLE_FILES,
+    _PK_INDEX_GC_SLOT,
     COMPACT_MAX_BINS_PER_COMMIT,
     COMPACT_OFFSET_OVERFLOW_RETRIES,
     DEFAULT_COMPACT_TARGET_SIZE_BYTES,
@@ -43,12 +49,34 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.del
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.ops import (
     ObjectStorePermissionDeniedError,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.pk_index import (
+    clear_pk_index_mode_cache,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.test.helpers import (
     make_local_table_ref,
     make_logger,
 )
 
 _MAINTENANCE_MODULE = "products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.maintenance"
+
+
+# GC needs a local Delta table or a storage stub to keep tests off S3.
+_PK_INDEX_GC_OPT_IN_CLASSES = {"TestVacuumIfDue", "TestPkIndexGcOnARealTable", "TestVacuumOnARealTable"}
+
+
+@pytest.fixture(autouse=True)
+def _pk_index_flag_missing(request: pytest.FixtureRequest):
+    clear_pk_index_mode_cache()
+    cls = request.node.cls
+    with patch.object(pk_index, "team_flag_variant", return_value=None):
+        if cls is not None and cls.__name__ in _PK_INDEX_GC_OPT_IN_CLASSES:
+            yield
+        else:
+            with patch.object(DeltaMaintenance, "_pk_index_gc", AsyncMock(return_value=None)):
+                yield
+    clear_pk_index_mode_cache()
+
+
 _MB = 1024 * 1024
 # Small enough that a local table can hold files above the compaction target.
 _SMALL_TARGET = 100_000
@@ -72,6 +100,8 @@ def _make_maintenance(
     table_ref = MagicMock()
     table_ref.logger = make_logger()
     table_ref.get_delta_table = AsyncMock(return_value=delta_table)
+    table_ref.get_table_uri = AsyncMock(return_value="s3://bucket/table")
+    table_ref.get_storage_options = MagicMock(return_value={})
     table_ref.job.created_at = now - dt.timedelta(minutes=30)
     return DeltaMaintenance(table_ref, clock=lambda: now)
 
@@ -610,10 +640,17 @@ class TestDeltaliteCompaction:
     _SLOT_MB = 1356.8
 
     def _setup(
-        self, compact: MagicMock | None, *, table_id: object = "table-id", configuration: dict[str, str] | None = None
+        self,
+        compact: MagicMock | None,
+        *,
+        table_id: object = "table-id",
+        configuration: dict[str, str] | None = None,
+        primary_keys: list[str] | None = None,
+        columns: tuple[str, ...] = ("id", "v"),
     ) -> tuple[DeltaMaintenance, Any, Any]:
         # 300 small files in one partition trip the per-partition count trigger.
         delta_table = _mock_table({f"f{i}.parquet": _MB for i in range(300)})
+        delta_table.schema.return_value.fields = [SimpleNamespace(name=column) for column in columns]
         delta_table.metadata.return_value.id = table_id
         delta_table.metadata.return_value.configuration = configuration or {}
         table_ref = MagicMock()
@@ -632,7 +669,7 @@ class TestDeltaliteCompaction:
             handle.compact = compact
             attributes["compact"] = compact
         fake_class = type("FakeDeltaLiteTable", (), attributes)
-        return DeltaMaintenance(table_ref, clock=lambda: _NOW), table_ref, fake_class
+        return DeltaMaintenance(table_ref, primary_keys=primary_keys, clock=lambda: _NOW), table_ref, fake_class
 
     async def _run(
         self, maintenance: DeltaMaintenance, fake_class: Any, *, enabled: bool = True
@@ -738,12 +775,48 @@ class TestDeltaliteCompaction:
             min_partition_removable_files=1,
             max_bins_per_commit=COMPACT_MAX_BINS_PER_COMMIT,
             partitions=None,
+            primary_keys=None,
+            pk_index="off",
             **expected_row_group_kwargs,
         )
         assert [call.args[0] for call in table_ref.note_deltalite_commit.call_args_list] == expected_noted
         [done] = self._info_calls(table_ref, "compact: done")
         assert done["compact_engine"] == "deltalite"
         assert (done["compact_files_added"], done["compact_files_removed"]) == (3, 300)
+
+    @parameterized.expand(
+        [
+            ("keys_with_the_sync_mode", ["ID"], "on", ["id"], "on"),
+            ("keys_in_shadow", ["id", "V"], "shadow", ["id", "v"], "shadow"),
+            ("keys_flag_missing", ["id"], None, ["id"], "off"),
+            ("keys_unknown_variant", ["id"], "turbo", ["id"], "off"),
+            ("no_keys", None, "on", None, "off"),
+            ("keys_not_in_table", ["gone"], "on", None, "off"),
+        ]
+    )
+    @pytest.mark.asyncio
+    async def test_compaction_indexes_the_table_keys_with_the_sync_mode(
+        self,
+        _name: str,
+        primary_keys: list[str] | None,
+        flag_variant: str | None,
+        expected_keys: list[str] | None,
+        expected_mode: str,
+    ) -> None:
+        compact = MagicMock(return_value={"commits": 1, "version": 152, "pk_index_segments_written": 2})
+        maintenance, table_ref, fake_class = self._setup(compact, primary_keys=primary_keys)
+
+        with patch.object(pk_index, "team_flag_variant", return_value=flag_variant):
+            ran, _, _, _ = await self._run(maintenance, fake_class)
+
+        assert ran is True
+        assert (compact.call_args.kwargs["primary_keys"], compact.call_args.kwargs["pk_index"]) == (
+            expected_keys,
+            expected_mode,
+        )
+        [done] = self._info_calls(table_ref, "compact: done")
+        assert done["compact_pk_index_mode"] == expected_mode
+        assert done["compact_pk_index_segments_written"] == 2
 
     @pytest.mark.asyncio
     async def test_opens_a_fresh_handle_when_the_table_identity_is_unknown(self) -> None:
@@ -1118,9 +1191,13 @@ class TestVacuumIfDue:
         # Vacuum commits its own start and end entries.
         table.version = MagicMock(side_effect=[150, 152])
         maintenance = _make_maintenance(table)
+        handle = MagicMock()
+        handle.pk_index_gc.return_value = {"listed": 2, "deleted": 1}
         with (
             patch.object(maintenance, "_vacuum", new=AsyncMock(return_value=3)) as vacuum,
             patch(f"{_MAINTENANCE_MODULE}.posthoganalytics") as ph,
+            patch(f"{_MAINTENANCE_MODULE}._has_pk_index_segments", return_value=True),
+            patch.object(deltalite.DeltaLiteTable, "open", return_value=handle),
         ):
             decision = await maintenance.vacuum_if_due(watermarks, _CADENCE)
 
@@ -1128,10 +1205,12 @@ class TestVacuumIfDue:
         assert decision.reason == expected_reason
         if expected_reason is None:
             vacuum.assert_not_awaited()
+            handle.pk_index_gc.assert_not_called()
             ph.capture.assert_not_called()
             assert decision.watermarks == watermarks
             return
         vacuum.assert_awaited_once_with(table, full=expected_reason == "full")
+        handle.pk_index_gc.assert_called_once_with(min_age_hours=24)
         assert decision.watermarks.version == 152
         assert decision.watermarks.vacuumed_at == _NOW
         assert decision.watermarks.full_vacuumed_at == (
@@ -1141,6 +1220,139 @@ class TestVacuumIfDue:
         assert ph.capture.call_args.kwargs["event"] == "warehouse_delta_vacuumed"
         assert properties["vacuum_reason"] == expected_reason
         assert properties["files_deleted"] == 3
+
+    @parameterized.expand(
+        [
+            ("error", RuntimeError("segment listing broke"), True, True),
+            ("transient", OSError("Generic S3 error: Please reduce your request rate."), False, True),
+            ("unsupported_table", deltalite.DeltaLiteUnsupportedTableError("deletion vectors"), False, False),
+        ]
+    )
+    @pytest.mark.asyncio
+    async def test_a_failed_pk_index_gc_does_not_fail_the_vacuum(
+        self, _name: str, error: Exception, captured: bool, warned: bool
+    ) -> None:
+        table = MagicMock()
+        table.version = MagicMock(side_effect=[150, 152])
+        maintenance = _make_maintenance(table)
+        logger = make_logger()
+        maintenance._logger = logger
+        handle = MagicMock()
+        handle.pk_index_gc.side_effect = error
+        with (
+            patch.object(maintenance, "_vacuum", new=AsyncMock(return_value=3)),
+            patch(f"{_MAINTENANCE_MODULE}.posthoganalytics"),
+            patch(f"{_MAINTENANCE_MODULE}.capture_exception") as capture,
+            patch(f"{_MAINTENANCE_MODULE}._has_pk_index_segments", return_value=True),
+            patch.object(deltalite.DeltaLiteTable, "open", return_value=handle),
+        ):
+            decision = await maintenance.vacuum_if_due(_watermarks(40, 1, 1), _CADENCE)
+
+        assert decision is not None and decision.reason == "commits"
+        assert decision.watermarks.version == 152
+        handle.pk_index_gc.assert_called_once()
+        assert capture.called is captured
+        warnings = [call.args[0] for call in logger.awarning.call_args_list]
+        assert any(message.startswith("pk_index_gc: failed") for message in warnings) is warned
+
+    @parameterized.expand([("listing",), ("cleanup",)])
+    @pytest.mark.asyncio
+    async def test_a_slow_pk_index_gc_does_not_hold_the_vacuum_or_start_another(self, slow_step: str) -> None:
+        def due_table() -> MagicMock:
+            table = MagicMock()
+            table.version = MagicMock(side_effect=[150, 152])
+            return table
+
+        first, second = _make_maintenance(due_table()), _make_maintenance(due_table())
+        first_logger, second_logger = make_logger(), make_logger()
+        first._logger, second._logger = first_logger, second_logger
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        release = threading.Event()
+        wait_for = asyncio.wait_for
+
+        def block() -> None:
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(10)
+
+        async def expire_after_start(running: asyncio.Future[dict[str, Any] | None], timeout: float) -> None:
+            await wait_for(started.wait(), timeout=5)
+            await wait_for(running, timeout=0)
+
+        def list_segments(_table: deltalake.DeltaTable) -> bool:
+            if slow_step == "listing":
+                block()
+            return True
+
+        def collect_segments(*, min_age_hours: int) -> dict[str, int]:
+            if slow_step == "cleanup":
+                block()
+            return {"deleted": 1}
+
+        handle = MagicMock()
+        handle.pk_index_gc.side_effect = collect_segments
+        with (
+            patch.object(DeltaMaintenance, "_vacuum", new=AsyncMock(return_value=3)),
+            patch(f"{_MAINTENANCE_MODULE}.posthoganalytics"),
+            patch(f"{_MAINTENANCE_MODULE}.capture_exception") as capture,
+            patch(f"{_MAINTENANCE_MODULE}._has_pk_index_segments", side_effect=list_segments),
+            patch.object(asyncio, "wait_for", side_effect=expire_after_start),
+            patch.object(deltalite.DeltaLiteTable, "open", return_value=handle) as open_handle,
+        ):
+            try:
+                first_decision = await first.vacuum_if_due(_watermarks(40, 1, 1), _CADENCE)
+                second_decision = await second.vacuum_if_due(_watermarks(40, 1, 1), _CADENCE)
+                assert open_handle.call_count == (1 if slow_step == "cleanup" else 0)
+            finally:
+                release.set()
+                assert _PK_INDEX_GC_SLOT.acquire(timeout=10)
+                _PK_INDEX_GC_SLOT.release()
+
+        for decision in (first_decision, second_decision):
+            assert decision is not None and decision.watermarks.version == 152
+        capture.assert_not_called()
+        first_warnings = [call.args[0] for call in first_logger.awarning.call_args_list]
+        assert any(message.startswith("pk_index_gc: still running") for message in first_warnings)
+        second_infos = [call.args[0] for call in second_logger.ainfo.call_args_list]
+        assert "pk_index_gc: skipped, another GC still runs in this process" in second_infos
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_queued_pk_index_gc_leaves_room_for_the_next_vacuum(self) -> None:
+        table = MagicMock(table_uri="s3://bucket/table")
+        table.version.side_effect = [150, 152, 152, 154]
+        maintenance = _make_maintenance(table)
+        logger = make_logger()
+        maintenance._logger = logger
+        submitted = asyncio.Event()
+        queued: Future[dict[str, int]] = Future()
+
+        def submit(_run: Any) -> Future[dict[str, int]]:
+            submitted.set()
+            return queued
+
+        executor = MagicMock(submit=submit)
+        handle = MagicMock()
+        handle.pk_index_gc.return_value = {"deleted": 1}
+        with (
+            patch.object(maintenance, "_vacuum", new=AsyncMock(return_value=3)),
+            patch(f"{_MAINTENANCE_MODULE}.posthoganalytics"),
+            patch(f"{_MAINTENANCE_MODULE}._PK_INDEX_GC_SLOT", new=threading.Lock()),
+            patch(f"{_MAINTENANCE_MODULE}._has_pk_index_segments", return_value=True),
+            patch.object(deltalite.DeltaLiteTable, "open", return_value=handle),
+        ):
+            with patch(f"{_MAINTENANCE_MODULE}._PK_INDEX_GC_EXECUTOR", new=executor):
+                vacuum = asyncio.create_task(maintenance.vacuum_if_due(_watermarks(40, 1, 1), _CADENCE))
+                try:
+                    await asyncio.wait_for(submitted.wait(), timeout=5)
+                finally:
+                    vacuum.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await vacuum
+            assert queued.cancelled()
+            decision = await maintenance.vacuum_if_due(_watermarks(40, 1, 1), _CADENCE)
+
+        assert decision is not None and decision.watermarks.version == 154
+        assert logger.ainfo.call_args.kwargs["pk_index_gc_deleted"] == 1
 
     @pytest.mark.asyncio
     async def test_no_table(self):
@@ -1430,6 +1642,49 @@ class TestRunScheduled:
         compact.assert_awaited_once()
         # An unpersisted watermark keeps the cadence re-attempting a vacuum that never finished.
         assert update_config.called is (failing_step == "compact")
+
+
+class TestPkIndexGcOnARealTable:
+    @pytest.mark.asyncio
+    async def test_vacuum_collects_aged_pk_index_segments_that_no_live_file_names(self):
+        with tempfile.TemporaryDirectory() as root:
+            deltalake.write_deltalake(root, pa.table({"id": pa.array([1, 2], pa.int64()), "v": ["a", "b"]}))
+            handle = deltalite.DeltaLiteTable.open(root, {})
+            # The second upsert rewrites the file that the first segment names, so that segment is dead.
+            for value in ("x", "y"):
+                handle.upsert(pa.table({"id": pa.array([2], pa.int64()), "v": [value]}), ["id"], pk_index="write")
+            segments_dir = Path(root) / "_deltalite_pk_index" / "v1"
+            assert len(list(segments_dir.iterdir())) == 2
+            aged = time.time() - 3 * 24 * 3600
+            for segment in segments_dir.iterdir():
+                os.utime(segment, (aged, aged))
+
+            table = deltalake.DeltaTable(root)
+            maintenance = _make_maintenance(table)
+            with patch(f"{_MAINTENANCE_MODULE}.posthoganalytics"):
+                decision = await maintenance.vacuum_if_due(_watermarks(0, 6, 1), _CADENCE)
+
+            assert decision is not None and decision.reason is not None
+            assert len(list(segments_dir.iterdir())) == 1
+            assert deltalake.DeltaTable(root).to_pyarrow_table().num_rows == 2
+
+    @pytest.mark.asyncio
+    async def test_vacuum_opens_no_deltalite_handle_on_a_table_never_indexed(self):
+        with tempfile.TemporaryDirectory() as root:
+            deltalake.write_deltalake(root, pa.table({"id": pa.array([1, 2], pa.int64())}))
+            table = deltalake.DeltaTable(root)
+            maintenance = _make_maintenance(table)
+            logger = make_logger()
+            maintenance._logger = logger
+            with (
+                patch(f"{_MAINTENANCE_MODULE}.posthoganalytics"),
+                patch.object(deltalite.DeltaLiteTable, "open", side_effect=AssertionError("opened")) as open_handle,
+            ):
+                decision = await maintenance.vacuum_if_due(_watermarks(0, 6, 1), _CADENCE)
+
+            assert decision is not None and decision.reason is not None
+            open_handle.assert_not_called()
+            logger.awarning.assert_not_awaited()
 
 
 class TestVacuumOnARealTable:

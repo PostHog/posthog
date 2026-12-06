@@ -4,8 +4,10 @@ import time
 import asyncio
 import datetime as dt
 import resource
+import threading
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from django.conf import settings
@@ -42,6 +44,10 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.del
     execute_with_conflict_retry,
     is_object_store_permission_denied,
     table_target_file_size,
+)
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.pk_index import (
+    index_primary_keys,
+    pk_index_mode_for_job,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.writer import _delta_table_identity
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.partitioning import (
@@ -115,6 +121,18 @@ _COMPACT_RATIO_SAMPLE_FILES = 2
 # deltalite commits after this many bins instead of once at the end. A pass that a deploy or the load
 # worker's stuck-batch timeout stops then keeps the bins it finished, and the next pass plans only the rest.
 COMPACT_MAX_BINS_PER_COMMIT = 16
+
+# A writer writes its index segment before its commit, so a younger unreferenced segment can still
+# belong to a commit in flight.
+PK_INDEX_GC_MIN_AGE_HOURS = 24
+# deltalite's GC has no work limit, so maintenance stops waiting for it after this long.
+PK_INDEX_GC_TIMEOUT_SECONDS = 120
+# A GC cannot be stopped once it runs, so a process runs one at a time, on its own thread, and a vacuum
+# that finds the slot taken skips GC. The loader's shared executor never holds a GC.
+_PK_INDEX_GC_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pk-index-gc")
+_PK_INDEX_GC_SLOT = threading.Lock()
+# deltalite's `pkindex::FORMAT_DIR`, relative to the table root.
+PK_INDEX_SEGMENT_DIR = "_deltalite_pk_index/v1"
 
 RebuildCompactOutcome = Literal["compacted", "skipped", "failed"]
 
@@ -190,6 +208,17 @@ def _sample_compression_ratio(table: deltalake.DeltaTable) -> float | None:
             decoded += row_group.total_byte_size
             stored += sum(row_group.column(column).total_compressed_size for column in range(row_group.num_columns))
     return decoded / stored if stored else None
+
+
+def _has_pk_index_segments(table: deltalake.DeltaTable) -> bool:
+    """Whether the table holds primary-key index segments. One listing of the segment directory, so a
+    table that was never indexed costs no deltalite snapshot. A listing failure answers True."""
+    try:
+        handler = DeltaStorageHandler.from_table(table._table, table._storage_options, {})
+        selector = pa_fs.FileSelector(PK_INDEX_SEGMENT_DIR, allow_not_found=True, recursive=False)
+        return bool(handler.get_file_info_selector(selector))
+    except Exception:  # noqa: BLE001 - the GC that follows reports a real storage failure
+        return True
 
 
 def _peak_rss_mb() -> float:
@@ -466,11 +495,21 @@ class DeltaMaintenance:
     call site whenever maintenance is needed. `run_scheduled` is the policy entry point shared by
     the pre-write defensive pass (both pipelines, so a sync that arrived at a fragmented table
     cleans up before adding to the pile) and the post-load pass.
+
+    `primary_keys` are the keys the table's upserts merge on. A deltalite compaction indexes its
+    output files by them, so later upserts can skip those files. None writes no index entries.
     """
 
-    def __init__(self, table: "DeltaTableRef", *, clock: Callable[[], dt.datetime] = _utc_now) -> None:
+    def __init__(
+        self,
+        table: "DeltaTableRef",
+        *,
+        primary_keys: Sequence[str] | None = None,
+        clock: Callable[[], dt.datetime] = _utc_now,
+    ) -> None:
         self._table = table
         self._logger = table.logger
+        self._primary_keys = list(primary_keys) if primary_keys else None
         self._clock = clock
 
     @recorded_phase("vacuum")
@@ -620,6 +659,7 @@ class DeltaMaintenance:
         max_row_group_bytes = settings.DATA_WAREHOUSE_DELTALITE_MAX_ROW_GROUP_BYTES
         if max_row_group_bytes > 0:
             compact_kwargs["max_row_group_decoded_bytes"] = max_row_group_bytes
+        compact_kwargs.update(await self._pk_index_compact_kwargs(table))
 
         def _run() -> dict[str, Any]:
             if identity is None:
@@ -639,6 +679,7 @@ class DeltaMaintenance:
             compact_max_parallel_bins=compact_kwargs["max_parallel_bins"],
             compact_slot_budget_mb=round(slot_budget_mb, 1) if slot_budget_mb is not None else None,
             compact_max_row_group_decoded_bytes=compact_kwargs.get("max_row_group_decoded_bytes"),
+            compact_pk_index_mode=compact_kwargs["pk_index"],
             pod_memory_mb=pod_mb_before,
             peak_rss_mb=_peak_rss_mb(),
         )
@@ -686,11 +727,82 @@ class DeltaMaintenance:
             compact_bins=compact_stats.get("bins"),
             compact_bins_dropped=compact_stats.get("bins_dropped"),
             compact_parallel_bins=compact_stats.get("parallel_bins"),
+            compact_pk_index_mode=compact_kwargs["pk_index"],
+            compact_pk_index_segments_written=compact_stats.get("pk_index_segments_written"),
+            compact_pk_index_entries_written=compact_stats.get("pk_index_entries_written"),
+            compact_pk_index_write_failures=compact_stats.get("pk_index_write_failures"),
             pod_memory_mb=get_governor().pod.current_mb(),
             peak_rss_mb=_peak_rss_mb(),
         )
         await self._logger.adebug(json.dumps(compact_stats))
         return True
+
+    async def _pk_index_compact_kwargs(self, table: deltalake.DeltaTable) -> dict[str, Any]:
+        """The `primary_keys` and `pk_index` of a deltalite compaction: the sync's mode with the
+        table's keys, or no keys and `off` when the table has none."""
+        if not self._primary_keys:
+            return {"primary_keys": None, "pk_index": "off"}
+        try:
+            columns = [field.name for field in table.schema().fields]
+        except Exception as e:  # noqa: BLE001 - an unreadable schema only costs the index entries
+            await self._logger.awarning(f"compact: could not read the table columns for the key index: {e}")
+            columns = []
+        keys = index_primary_keys(self._primary_keys, columns)
+        if keys is None:
+            return {"primary_keys": None, "pk_index": "off"}
+        return {"primary_keys": keys, "pk_index": await pk_index_mode_for_job(self._table.job)}
+
+    async def _pk_index_gc(self, table: deltalake.DeltaTable) -> None:
+        """Delete the primary-key index segments that no live file names. Never raises: a failure
+        or a timeout leaves the segments for the next vacuum to collect.
+
+        A table without segments costs one listing. GC runs in every mode, so segments from before a
+        rollback to `off` still go. It opens its own handle, outside the write cache: a GC that passes
+        the timeout keeps running in its thread, and must not hold a handle that the next upsert needs.
+        While it runs, every other GC in the process skips.
+        """
+        try:
+            import deltalite  # noqa: PLC0415 - keeps deltalite off the import path of processes that never use it
+        except ImportError:
+            return
+        try:
+            if not _PK_INDEX_GC_SLOT.acquire(blocking=False):
+                await self._logger.ainfo("pk_index_gc: skipped, another GC still runs in this process")
+                return
+
+            def _run() -> dict[str, Any] | None:
+                if not _has_pk_index_segments(table):
+                    return None
+                return deltalite.DeltaLiteTable.open(table.table_uri, self._table.get_storage_options()).pk_index_gc(
+                    min_age_hours=PK_INDEX_GC_MIN_AGE_HOURS
+                )
+
+            try:
+                running = _PK_INDEX_GC_EXECUTOR.submit(_run)
+            except BaseException:
+                _PK_INDEX_GC_SLOT.release()
+                raise
+            # A cancelled vacuum can stop queued work before _run starts.
+            running.add_done_callback(lambda _: _PK_INDEX_GC_SLOT.release())
+            gc_stats = await asyncio.wait_for(asyncio.wrap_future(running), timeout=PK_INDEX_GC_TIMEOUT_SECONDS)
+        except TimeoutError:
+            await self._logger.awarning(
+                f"pk_index_gc: still running after {PK_INDEX_GC_TIMEOUT_SECONDS}s, the next vacuum continues it"
+            )
+            return
+        except deltalite.DeltaLiteUnsupportedTableError as e:
+            # deltalite never wrote an index for a table it refuses, so there is nothing to collect.
+            await self._logger.ainfo(f"pk_index_gc: skipped, deltalite does not support this table: {e}")
+            return
+        except Exception as e:
+            if not is_transient_object_store_error(OSError(str(e))):
+                capture_exception(e)
+            await self._logger.awarning(f"pk_index_gc: failed, the next vacuum retries: {e}")
+            return
+        if gc_stats is not None:
+            await self._logger.ainfo(
+                "pk_index_gc: done", **{f"pk_index_gc_{key}": value for key, value in gc_stats.items()}
+            )
 
     async def _log_compact_fallback(self, reason: str) -> None:
         await self._logger.ainfo(
@@ -724,6 +836,7 @@ class DeltaMaintenance:
         files_deleted = await self._vacuum(table, full=decision.full)
         # Vacuum commits its own start and end entries, which must not count towards the next cadence.
         version_after = await asyncio.to_thread(table.version)
+        await self._pk_index_gc(table)
         try:
             # Observability for the maintenance path — how often tables vacuum and how much log churn
             # accrued between vacuums. Best-effort: telemetry must never break the sync.
