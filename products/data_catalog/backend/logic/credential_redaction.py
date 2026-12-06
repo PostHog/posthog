@@ -25,27 +25,38 @@ _POSTHOG_SECRET_PREFIXES = (
     OAUTH_REFRESH_TOKEN_PREFIX,
 )
 
+_POSTHOG_SECRET = r"\b(?:" + "|".join(re.escape(prefix) for prefix in _POSTHOG_SECRET_PREFIXES) + r")[A-Za-z0-9]{16,}\b"
+# A GitHub installation token can hold a JWT, so its pattern takes dots and dashes too.
+_GITHUB_INSTALLATION_TOKEN = r"\bghs_[A-Za-z0-9._-]{20,}"
+_GITHUB_TOKEN = r"\bgh[pour]_[A-Za-z0-9]{20,}\b"
+_GITHUB_FINE_GRAINED_TOKEN = r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"
+_GITLAB_TOKEN = r"\bglpat-[A-Za-z0-9_-]{20,}"
+_GOOGLE_API_KEY = r"\bAIza[A-Za-z0-9_-]{35}(?![\w-])"
+_AWS_ACCESS_KEY_ID = r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"
+_SLACK_TOKEN = r"\bxox[abeoprs]-[A-Za-z0-9-]{10,}"
+# The mode is part of the prefix, because `sk_` also starts the name of a surrogate key column.
+_STRIPE_KEY = r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}\b"
+_OPENAI_KEY = r"\bsk-[A-Za-z0-9_-]{20,}"
+# A private key, up to the end of the string literal that holds it.
+_PRIVATE_KEY = r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[^'\"]*"
+# The lookbehind starts one scan for each run of token characters, so a long run stays cheap.
+_JWT = r"(?<![\w-])eyJ[\w-]+\.eyJ[\w-]+\.[\w-]*"
+
 _CREDENTIAL = re.compile(
     "|".join(
         (
-            r"\b(?:" + "|".join(re.escape(prefix) for prefix in _POSTHOG_SECRET_PREFIXES) + r")[A-Za-z0-9]{16,}\b",
-            # A GitHub installation token can hold a JWT, so its pattern takes dots and dashes too.
-            r"\bghs_[A-Za-z0-9._-]{20,}",
-            r"\bgh[pour]_[A-Za-z0-9]{20,}\b",
-            r"\bgithub_pat_[A-Za-z0-9_]{20,}\b",
-            r"\bglpat-[A-Za-z0-9_-]{20,}",
-            # Google.
-            r"\bAIza[A-Za-z0-9_-]{35}(?![\w-])",
-            r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b",
-            r"\bxox[abeoprs]-[A-Za-z0-9-]{10,}",
-            # Stripe. The mode is part of the prefix, because `sk_` also starts the name of a surrogate key column.
-            r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}\b",
-            # OpenAI, and the services that copy its format.
-            r"\bsk-[A-Za-z0-9_-]{20,}",
-            # A private key, up to the end of the string literal that holds it.
-            r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[^'\"]*",
-            # A JWT. The lookbehind starts one scan for each run of token characters, so a long run stays cheap.
-            r"(?<![\w-])eyJ[\w-]+\.eyJ[\w-]+\.[\w-]*",
+            _POSTHOG_SECRET,
+            _GITHUB_INSTALLATION_TOKEN,
+            _GITHUB_TOKEN,
+            _GITHUB_FINE_GRAINED_TOKEN,
+            _GITLAB_TOKEN,
+            _GOOGLE_API_KEY,
+            _AWS_ACCESS_KEY_ID,
+            _SLACK_TOKEN,
+            _STRIPE_KEY,
+            _OPENAI_KEY,
+            _PRIVATE_KEY,
+            _JWT,
         )
     )
 )
