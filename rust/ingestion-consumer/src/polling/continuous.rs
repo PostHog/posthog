@@ -11,7 +11,10 @@ use super::completed_polls::CompletedPolls;
 use super::poll::InFlightPoll;
 use super::{report_revoked, Collector, Parts, PollingStrategy, Step};
 use crate::charge_limit::ChargeLimit;
+use crate::partition_budget::Outstanding;
 use crate::settlement::{Commit, GroupSettlement, RunOutcome, Settlement};
+
+const IN_FLIGHT_LIMIT_REACHED: &str = "ingestion_consumer_in_flight_limit_reached_total";
 
 /// Nothing waits on a submitted poll: the partition budget and the in-flight
 /// limit bound admission.
@@ -19,6 +22,7 @@ pub(crate) struct ContinuousPolling {
     collector: Collector,
     settlement: Arc<GroupSettlement>,
     uncommitted: UncommittedCharges,
+    open: OpenCharges,
     commit_progress: CommitProgress,
     completed_polls: CompletedPolls,
     limits: ChargeLimit,
@@ -33,6 +37,7 @@ impl ContinuousPolling {
             collector: Collector::new(parts.limits),
             settlement: parts.settlement,
             uncommitted: UncommittedCharges::default(),
+            open: OpenCharges::default(),
             commit_progress: CommitProgress::new(parts.group_id),
             completed_polls: CompletedPolls::new(parts.debug_recorder),
             limits,
@@ -44,15 +49,22 @@ impl ContinuousPolling {
 }
 
 impl PollingStrategy for ContinuousPolling {
-    /// The poll in progress is not counted, so the uncommitted charge can
-    /// pass the limit by one poll.
+    /// The poll in progress is not counted, so the counted charge can pass
+    /// the limit by one poll.
     fn reading(&mut self) -> bool {
-        let at_limit = self.limits.reached(self.uncommitted.total());
-        if at_limit && !self.at_limit {
-            counter!("ingestion_consumer_in_flight_limit_reached_total").increment(1);
+        let counted = Outstanding {
+            open: self.open.total(),
+            uncommitted: self.uncommitted.total(),
         }
-        self.at_limit = at_limit;
-        self.accepting_new_batches && !at_limit
+        .counted();
+        let reached = self.limits.reached_axis(counted);
+        if let Some(axis) = reached {
+            if !self.at_limit {
+                counter!(IN_FLIGHT_LIMIT_REACHED, "axis" => axis.as_str()).increment(1);
+            }
+        }
+        self.at_limit = reached.is_some();
+        self.accepting_new_batches && !self.at_limit
     }
 
     fn deadline(&self) -> Option<Instant> {
@@ -63,7 +75,10 @@ impl PollingStrategy for ContinuousPolling {
         self.collector.add(message, now);
     }
 
-    fn on_completed(&mut self, completion: &GroupCompletion) -> anyhow::Result<()> {
+    fn on_completed(
+        &mut self,
+        completion: &GroupCompletion,
+    ) -> anyhow::Result<Option<TopicPartition>> {
         if (completion.accepted as usize) < completion.offsets.len() {
             anyhow::bail!(
                 "accepted {}/{} messages — not committing offsets",
@@ -72,22 +87,23 @@ impl PollingStrategy for ContinuousPolling {
             );
         }
         let Some(topic_partition) = self.uncommitted.topic_partition(completion.partition) else {
-            return Ok(());
+            return Ok(None);
         };
         let outcome = self.settlement.settle_run(
             topic_partition,
             completion.generation,
             &completion.offsets,
         )?;
-        if outcome == RunOutcome::Stale {
-            return Ok(());
-        }
+        let RunOutcome::Settled { resume, open } = outcome else {
+            return Ok(None);
+        };
+        self.open.set(completion.partition, open);
         self.completed_polls
             .record_settled(topic_partition, &completion.offsets);
         counter!("ingestion_consumer_messages_processed_total")
             .increment(completion.offsets.len() as u64);
         self.commit_due = true;
-        Ok(())
+        Ok(resume.map(|_| topic_partition.clone()))
     }
 
     fn on_ticked(&mut self) {
@@ -122,6 +138,12 @@ impl PollingStrategy for ContinuousPolling {
     }
 
     fn on_submitted(&mut self, poll: InFlightPoll) {
+        for topic_partition in poll.uncommitted.keys() {
+            self.open.set(
+                Partition(topic_partition.partition),
+                self.settlement.open(topic_partition),
+            );
+        }
         self.uncommitted.record_poll(&poll);
         self.commit_progress.record_poll(&poll);
         self.completed_polls.record_poll(&poll);
@@ -157,6 +179,7 @@ impl ContinuousPolling {
     fn forget_partitions(&mut self, topic_partitions: &[TopicPartition]) {
         let building = self.collector.remove_partitions(topic_partitions) as u64;
         self.uncommitted.forget(topic_partitions);
+        self.open.forget(topic_partitions);
         self.commit_progress.forget(topic_partitions);
         self.completed_polls.forget(topic_partitions);
         report_revoked(building);
@@ -333,6 +356,34 @@ impl UncommittedCharges {
     }
 }
 
+#[derive(Default)]
+struct OpenCharges {
+    partitions: HashMap<Partition, Charge>,
+    total: Charge,
+}
+
+impl OpenCharges {
+    fn total(&self) -> Charge {
+        self.total
+    }
+
+    fn set(&mut self, partition: Partition, open: Charge) {
+        let previous = self.partitions.insert(partition, open);
+        self.total = self.total - previous.unwrap_or(Charge::ZERO) + open;
+    }
+
+    fn forget(&mut self, topic_partitions: &[TopicPartition]) {
+        for topic_partition in topic_partitions {
+            if let Some(previous) = self
+                .partitions
+                .remove(&Partition(topic_partition.partition))
+            {
+                self.total -= previous;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -343,6 +394,7 @@ mod tests {
 
     use super::super::harness::{completion, p, Harness};
     use super::*;
+    use crate::partition_budget::BudgetLimits;
 
     fn continuous(in_flight_events: u64) -> Harness<ContinuousPolling> {
         Harness::new(|parts| {
@@ -373,6 +425,64 @@ mod tests {
         );
         assert_eq!(harness.commit(), HashMap::from([(p(0), Offset(2))]));
         assert!(harness.poller.reading());
+    }
+
+    enum RoomFreedBy {
+        ACompletionBehindTheFrontier,
+        ARevoke,
+    }
+
+    #[rstest::rstest]
+    #[case::a_completion_behind_the_frontier(RoomFreedBy::ACompletionBehindTheFrontier)]
+    #[case::a_revoke(RoomFreedBy::ARevoke)]
+    fn the_in_flight_byte_limit_counts_only_open_messages(#[case] freed_by: RoomFreedBy) {
+        let mut harness = Harness::new(|parts| {
+            ContinuousPolling::new(parts, ChargeLimit::new(None, NonZeroU64::new(60)))
+        });
+        harness.receive(0, &[0, 1, 2, 3]);
+        harness.after_the_batch_timeout();
+        harness.submit();
+        assert!(!harness.poller.reading());
+        harness.complete(0, &[3]);
+        assert!(
+            !harness.poller.reading(),
+            "the open bytes are still at the limit"
+        );
+
+        match freed_by {
+            RoomFreedBy::ACompletionBehindTheFrontier => harness.complete(0, &[1, 2]),
+            RoomFreedBy::ARevoke => harness.revoke(0),
+        }
+        assert!(harness.poller.reading());
+        assert!(harness.step().is_none(), "no commit freed the room");
+    }
+
+    #[rstest::rstest]
+    #[case::open_bytes_under_the_watermark(&[1, 2], Some(p(0)))]
+    #[case::open_bytes_at_the_watermark(&[2], None)]
+    fn a_completion_behind_an_unfinished_offset_resumes_a_partition_paused_on_bytes(
+        #[case] completed: &[i64],
+        #[case] expected_resume: Option<TopicPartition>,
+    ) {
+        let budget = BudgetLimits::new(NonZeroU64::new(1_000), NonZeroU64::new(50), 0.8)
+            .expect("valid limits");
+        let mut harness = Harness::with_budget(budget, |parts| {
+            ContinuousPolling::new(parts, ChargeLimit::unset())
+        });
+        harness.receive(0, &[0, 1, 2]);
+        harness.after_the_batch_timeout();
+        harness.submit();
+
+        let resume = harness
+            .poller
+            .on_completed(&completion(harness.ledger.generation(&p(0)), 0, completed))
+            .expect("the completion applies");
+
+        assert_eq!(resume, expected_resume);
+        assert!(
+            harness.step().is_none(),
+            "offset 0 holds the commit, so only a completion can resume"
+        );
     }
 
     #[test]

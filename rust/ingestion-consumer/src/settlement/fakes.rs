@@ -4,7 +4,8 @@ use std::time::Instant;
 
 use common_kafka_consumer::{Charge, Held, Offset, Rejection, TopicPartition};
 
-use super::{Accounting, Admission, HandedOut, Pause};
+use super::{Accounting, Admission, HandedOut, Pause, Resume};
+use crate::partition_budget::Outstanding;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Settled {
@@ -100,6 +101,10 @@ impl Accounting for FakeAccounting {
         self.takes.next()
     }
 
+    fn open(&self, _topic_partition: &TopicPartition) -> Charge {
+        Charge::ZERO
+    }
+
     fn forget_partitions(&self, topic_partitions: &[TopicPartition]) {
         self.forgotten
             .lock()
@@ -140,12 +145,20 @@ impl FakeAdmission {
 }
 
 impl Admission for FakeAdmission {
-    fn charged(&self, topic_partition: &TopicPartition, uncommitted: Charge) -> Option<Pause> {
+    fn charged(
+        &self,
+        topic_partition: &TopicPartition,
+        outstanding: impl Into<Outstanding>,
+    ) -> Option<Pause> {
         self.charged
             .lock()
             .unwrap()
-            .push((topic_partition.clone(), uncommitted));
+            .push((topic_partition.clone(), outstanding.into().uncommitted));
         self.pauses.next().flatten()
+    }
+
+    fn completed(&self, _topic_partition: &TopicPartition, _open: Charge) -> Option<Resume> {
+        None
     }
 
     fn handed_out(&self, handed_out: &HashMap<TopicPartition, HandedOut>) -> Vec<TopicPartition> {

@@ -26,11 +26,15 @@ pub(super) struct Harness<P> {
 
 impl<P: PollingStrategy> Harness<P> {
     pub(super) fn new(make: impl FnOnce(Parts) -> P) -> Self {
+        Self::with_budget(BudgetLimits::unset(), make)
+    }
+
+    pub(super) fn with_budget(budget: BudgetLimits, make: impl FnOnce(Parts) -> P) -> Self {
         let ledger = Arc::new(TopicOffsetLedger::new());
         let settlement = Arc::new(GroupSettlement::new(
             Arc::clone(&ledger),
             Duration::ZERO,
-            BudgetLimits::unset(),
+            budget,
         ));
         let recorder = DebugRecorder::new(1_000, Duration::from_secs(3600));
         let poller = make(Parts {

@@ -930,6 +930,31 @@ impl Harness {
         .await
     }
 
+    /// The first frontier commits at once and the next one an hour later, so
+    /// within a test only a completion can resume a paused partition.
+    async fn start_with_an_hourly_commit_interval(
+        topic: &str,
+        partition_budget: BudgetLimits,
+    ) -> Self {
+        Self::start_inner(
+            topic,
+            1,
+            1,
+            Duration::from_secs(60),
+            fast_registry_config(),
+            0,
+            ComponentOptions::new(),
+            common::PRODUCTION_PACK_TARGETS,
+            None,
+            Duration::from_secs(3600),
+            partition_budget,
+            ChargeLimit::new(NonZeroU64::new(1_000), NonZeroU64::new(UNBOUNDED_BYTES)),
+            REVOKE_DRAIN_TIMEOUT,
+            RebalanceMode::Eager,
+        )
+        .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn start_inner(
         topic: &str,
@@ -2813,6 +2838,33 @@ fn uncommitted_offsets(metrics: &Snapshotter, topic: &str, partition: i32) -> Op
         })
 }
 
+fn budget_pauses(metrics: &Snapshotter, topic: &str, partition: i32, axis: &str) -> u64 {
+    let partition = partition.to_string();
+    metrics
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .find_map(|(key, _, _, value)| {
+            let key = key.key();
+            let labeled = |name: &str, expected: &str| {
+                key.labels()
+                    .any(|label| label.key() == name && label.value() == expected)
+            };
+            if key.name() != "ingestion_consumer_budget_pauses_total"
+                || !labeled("topic", topic)
+                || !labeled("partition", &partition)
+                || !labeled("axis", axis)
+            {
+                return None;
+            }
+            match value {
+                DebugValue::Counter(count) => Some(count),
+                _ => None,
+            }
+        })
+        .unwrap_or_default()
+}
+
 const STALL_KEYS: [(i32, &str); 2] = [(0, "user-a"), (1, "user-b")];
 
 async fn stall_two_partitions_on_two_workers(
@@ -2994,6 +3046,55 @@ async fn a_partition_at_its_budget_does_not_pause_another() {
         || harness.committed_offset(stalled) == Some(10),
     )
     .await;
+
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn a_partition_paused_on_open_bytes_fetches_again_before_its_next_commit() {
+    let metrics = metrics();
+    let topic = format!("e2e-open-bytes-pause-{}", Uuid::new_v4());
+    // Each message `produce` sends charges about 44 bytes, so the partition
+    // pauses with three of them open.
+    let budget = BudgetLimits::new(NonZeroU64::new(1_000), NonZeroU64::new(3 * 44), 0.5)
+        .expect("a valid budget");
+    let harness = Harness::start_with_an_hourly_commit_interval(&topic, budget).await;
+    let producer = make_producer();
+
+    produce(&producer, &topic, 0, "tok", "user-a", 0).await;
+    wait_until(
+        Duration::from_secs(10),
+        "the first commit, an hour before the next one is due",
+        || harness.committed_offset(0) == Some(1),
+    )
+    .await;
+
+    let guard = harness.workers[0].block().await;
+    for seq in 1..6usize {
+        produce(&producer, &topic, 0, "tok", "user-a", seq).await;
+    }
+    wait_until(
+        Duration::from_secs(10),
+        "the open bytes to pause the partition",
+        || budget_pauses(metrics, &topic, 0, "bytes") == 1,
+    )
+    .await;
+    for seq in 6..11usize {
+        produce(&producer, &topic, 0, "tok", "user-a", seq).await;
+    }
+
+    drop(guard);
+    wait_until(
+        Duration::from_secs(10),
+        "the partition to resume and process what it fetches after the pause",
+        || harness.workers[0].count() == 11,
+    )
+    .await;
+    assert_eq!(
+        harness.committed_offset(0),
+        Some(1),
+        "the completions resumed the partition, not a commit"
+    );
 
     harness.stop().await;
 }

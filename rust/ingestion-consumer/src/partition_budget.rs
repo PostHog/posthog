@@ -2,12 +2,46 @@ use std::num::NonZeroU64;
 
 use common_kafka_consumer::Charge;
 
-use crate::charge_limit::ChargeLimit;
+use crate::charge_limit::{Axis, ChargeLimit};
 
 #[derive(Debug, Clone, Copy)]
 struct Limits {
     pause_at: ChargeLimit,
     resume_at: ChargeLimit,
+}
+
+/// A partition's charge at two stages. `open` is delivered and not yet
+/// complete; `uncommitted` is delivered and not yet passed by a commit, so it
+/// includes `open`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Outstanding {
+    pub(crate) open: Charge,
+    pub(crate) uncommitted: Charge,
+}
+
+impl Outstanding {
+    /// The charge the partition budget and the in-flight limit count. Events
+    /// count until a commit passes them, because they bound the replay after
+    /// a restart. Bytes count until a completion, because they bound the
+    /// message bodies the consumer holds, and the transport drops a body when
+    /// its message completes.
+    pub(crate) fn counted(&self) -> Charge {
+        Charge {
+            events: self.uncommitted.events,
+            bytes: self.open.bytes,
+        }
+    }
+}
+
+/// Counts the whole charge as open, so the counted charge is the charge.
+#[cfg(test)]
+impl From<Charge> for Outstanding {
+    fn from(charge: Charge) -> Self {
+        Self {
+            open: charge,
+            uncommitted: charge,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -52,14 +86,14 @@ impl BudgetLimits {
             .is_some_and(|limits| limits.pause_at.sets_both_axes())
     }
 
-    pub(crate) fn pauses(&self, uncommitted: Charge) -> bool {
+    pub(crate) fn pause_axis(&self, counted: Charge) -> Option<Axis> {
         self.limits
-            .is_some_and(|limits| limits.pause_at.reached(uncommitted))
+            .and_then(|limits| limits.pause_at.reached_axis(counted))
     }
 
-    pub(crate) fn resumes(&self, uncommitted: Charge) -> bool {
+    pub(crate) fn resumes(&self, counted: Charge) -> bool {
         self.limits
-            .is_none_or(|limits| !limits.resume_at.reached(uncommitted))
+            .is_none_or(|limits| !limits.resume_at.reached(counted))
     }
 }
 
@@ -82,39 +116,35 @@ mod tests {
         Charge { events, bytes }
     }
 
-    struct Observed {
-        uncommitted: Charge,
-        expected: bool,
+    #[rstest]
+    #[case::below_both_limits(charge(9, 999), None)]
+    #[case::at_the_event_limit(charge(10, 0), Some(Axis::Events))]
+    #[case::at_the_byte_limit(charge(0, 1000), Some(Axis::Bytes))]
+    #[case::at_both_limits(charge(10, 1000), Some(Axis::Events))]
+    fn a_partition_pauses_on_the_axis_that_reaches_its_limit(
+        #[case] counted: Charge,
+        #[case] expected: Option<Axis>,
+    ) {
+        assert_eq!(limits(10, 1000, 0.8).pause_axis(counted), expected);
     }
 
     #[rstest]
-    #[case::below_both_limits(Observed { uncommitted: charge(9, 999), expected: false })]
-    #[case::at_the_event_limit(Observed { uncommitted: charge(10, 0), expected: true })]
-    #[case::at_the_byte_limit(Observed { uncommitted: charge(0, 1000), expected: true })]
-    fn a_partition_pauses_when_either_axis_reaches_its_limit(#[case] observed: Observed) {
-        assert_eq!(
-            limits(10, 1000, 0.8).pauses(observed.uncommitted),
-            observed.expected
-        );
-    }
-
-    #[rstest]
-    #[case::between_the_watermark_and_the_limit(Observed { uncommitted: charge(9, 0), expected: false })]
-    #[case::at_the_watermark(Observed { uncommitted: charge(8, 0), expected: false })]
-    #[case::one_axis_still_at_the_watermark(Observed { uncommitted: charge(7, 800), expected: false })]
-    #[case::under_the_watermark_on_both_axes(Observed { uncommitted: charge(7, 799), expected: true })]
-    fn a_partition_resumes_under_the_watermark_on_every_axis(#[case] observed: Observed) {
-        assert_eq!(
-            limits(10, 1000, 0.8).resumes(observed.uncommitted),
-            observed.expected
-        );
+    #[case::between_the_watermark_and_the_limit(charge(9, 0), false)]
+    #[case::at_the_watermark(charge(8, 0), false)]
+    #[case::one_axis_still_at_the_watermark(charge(7, 800), false)]
+    #[case::under_the_watermark_on_both_axes(charge(7, 799), true)]
+    fn a_partition_resumes_under_the_watermark_on_every_axis(
+        #[case] counted: Charge,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(limits(10, 1000, 0.8).resumes(counted), expected);
     }
 
     #[test]
     fn a_full_watermark_resumes_only_below_the_limit() {
         let limits = limits(10, 0, 1.0);
 
-        assert!(limits.pauses(charge(10, 0)));
+        assert!(limits.pause_axis(charge(10, 0)).is_some());
         assert!(!limits.resumes(charge(10, 0)));
         assert!(limits.resumes(charge(9, 0)));
     }
@@ -124,7 +154,7 @@ mod tests {
         let limit = (1 << 53) + 3;
         let limits = limits(limit, 0, 1.0);
 
-        assert!(limits.pauses(charge(limit, 0)));
+        assert!(limits.pause_axis(charge(limit, 0)).is_some());
         assert!(!limits.resumes(charge(limit, 0)));
     }
 
@@ -135,7 +165,7 @@ mod tests {
         #[case] limits: BudgetLimits,
         #[case] at_the_limit: Charge,
     ) {
-        assert!(limits.pauses(at_the_limit));
+        assert!(limits.pause_axis(at_the_limit).is_some());
         assert!(limits.resumes(Charge::ZERO));
     }
 
@@ -143,7 +173,17 @@ mod tests {
     fn unset_limits_never_pause() {
         let limits = BudgetLimits::new(None, None, 0.8).expect("unset is valid");
         assert!(!limits.is_set());
-        assert!(!limits.pauses(charge(u64::MAX, u64::MAX)));
+        assert_eq!(limits.pause_axis(charge(u64::MAX, u64::MAX)), None);
+    }
+
+    #[test]
+    fn events_count_until_a_commit_and_bytes_until_a_completion() {
+        let outstanding = Outstanding {
+            open: charge(1, 10),
+            uncommitted: charge(9, 90),
+        };
+
+        assert_eq!(outstanding.counted(), charge(9, 10));
     }
 
     #[rstest]
