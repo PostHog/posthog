@@ -7,6 +7,7 @@ import { initKeaTests } from '~/test/init'
 import { aeoBrandsCompetitorCandidates, aeoBrandsList, aeoBrandsPartialUpdate } from '../generated/api'
 import type { AEOBrandApi, AEOCompetitorCandidateApi, AEOSetupJobApi } from '../generated/api.schemas'
 import { aiVisibilityCompetitorReviewLogic } from './aiVisibilityCompetitorReviewLogic'
+import { contentAutopilotPromptsLogic } from './contentAutopilotPromptsLogic'
 import { contentAutopilotSetupLogic } from './contentAutopilotSetupLogic'
 
 jest.mock('../generated/api', () => ({
@@ -162,16 +163,30 @@ describe('aiVisibilityCompetitorReviewLogic', () => {
         expect(logic.values.reviewShown).toBe(true)
     })
 
-    it('stays on the step when a competitor fails to save', async () => {
+    it.each([
+        ['every save fails', false],
+        ['one of the two saves fails', true],
+    ])('stays on the step when %s, and refreshes the prompt brands once a save lands', async (_, oneSaves) => {
         suggestForum()
+        if (oneSaves) {
+            jest.mocked(aeoBrandsPartialUpdate).mockResolvedValueOnce({} as AEOBrandApi)
+        }
         jest.mocked(aeoBrandsPartialUpdate).mockRejectedValue(new Error('500'))
+        const brandCatalogChanged = jest.fn()
+        const findPrompts = jest.spyOn(contentAutopilotPromptsLogic, 'findMounted').mockReturnValue({
+            actions: { brandCatalogChanged },
+        } as unknown as ReturnType<typeof contentAutopilotPromptsLogic.findMounted>)
         await mountLoaded()
+        logic.actions.toggleCandidate(CANDIDATES[0].brand_id, true)
 
         const onSaved = jest.fn()
         await expectLogic(logic, () => logic.actions.confirmSelected(onSaved)).toFinishAllListeners()
 
+        expect(aeoBrandsPartialUpdate).toHaveBeenCalledTimes(2)
         expect(onSaved).not.toHaveBeenCalled()
         expect(logic.values.confirming).toBe(false)
+        expect(brandCatalogChanged).toHaveBeenCalledTimes(oneSaves ? 1 : 0)
+        findPrompts.mockRestore()
     })
 
     it('leaves without saving when the project already has competitors', async () => {
