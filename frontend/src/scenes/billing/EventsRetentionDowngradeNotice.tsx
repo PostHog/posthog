@@ -2,7 +2,7 @@ import { useValues } from 'kea'
 
 import { LemonBanner } from '@posthog/lemon-ui'
 
-import { billingLogic } from 'lib/logic/billing/billingLogic'
+import { billingLogic, isGrandfatheredEventsRetentionPlan } from 'lib/logic/billing/billingLogic'
 import { longestEventsRetentionMonths } from 'lib/logic/billing/eventsRetentionMonths'
 
 import { BillingPlanType } from '~/types'
@@ -21,7 +21,7 @@ export function EventsRetentionDowngradeNotice({
     const newMonths = longestEventsRetentionMonths(plansAfterChange)
 
     let message: string
-    if (hasGrandfatheredEventsRetention) {
+    if (hasGrandfatheredEventsRetention && !plansAfterChange.some(isGrandfatheredEventsRetentionPlan)) {
         message =
             'Your organization keeps 7 years of events data retention from an older plan. This change ends that permanently, and your events data retention follows your new plan.'
     } else if (

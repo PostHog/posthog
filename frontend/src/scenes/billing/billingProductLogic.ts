@@ -113,7 +113,7 @@ export interface billingProductLogicValues {
     isUnlicensedDebug: boolean // billingLogic
     platformAddons: BillingProductV2AddonType[] // billingLogic
     productAnalyticsFreePlan: BillingPlanType | null // billingLogic
-    productAnalyticsPlanAfterPackageDowngrade: BillingPlanType | null // billingLogic
+    productAnalyticsPlanAfterPackageRemoval: BillingPlanType | null // billingLogic
     scrollToProductKey: ProductKey | null // billingLogic
     selfServeBillingNotice: string | null // billingLogic
     timeRemainingInSeconds: number // billingLogic
@@ -504,7 +504,7 @@ export interface billingProductLogicMeta {
             product: BillingProductV2AddonType | BillingProductV2Type,
             productsToDeactivate: string,
             productAnalyticsFreePlan: BillingPlanType | null,
-            productAnalyticsPlanAfterPackageDowngrade: BillingPlanType | null,
+            productAnalyticsPlanAfterPackageRemoval: BillingPlanType | null,
             currentPlatformAddonPlan: BillingPlanType | null
         ) => (BillingPlanType | null)[] | null
         unsubscribeReasonQuestions: (surveyResponse: {
@@ -620,7 +620,7 @@ export const billingProductLogic = kea<billingProductLogicType>([
                 'unusedPlatformAddonAmount',
                 'selfServeBillingNotice',
                 'productAnalyticsFreePlan',
-                'productAnalyticsPlanAfterPackageDowngrade',
+                'productAnalyticsPlanAfterPackageRemoval',
                 'currentPlatformAddonPlan',
             ],
             featureFlagLogic,
@@ -1076,18 +1076,18 @@ export const billingProductLogic = kea<billingProductLogicType>([
                 p.product,
                 s.productsToDeactivate,
                 s.productAnalyticsFreePlan,
-                s.productAnalyticsPlanAfterPackageDowngrade,
+                s.productAnalyticsPlanAfterPackageRemoval,
                 s.currentPlatformAddonPlan,
             ],
             (
                 product: BillingProductV2AddonType | BillingProductV2Type,
                 productsToDeactivate: string,
                 productAnalyticsFreePlan: BillingPlanType | null,
-                productAnalyticsPlanAfterPackageDowngrade: BillingPlanType | null,
+                productAnalyticsPlanAfterPackageRemoval: BillingPlanType | null,
                 currentPlatformAddonPlan: BillingPlanType | null
             ): (BillingPlanType | null)[] | null => {
                 if (isPlatformAndSupportAddon(product)) {
-                    return [productAnalyticsPlanAfterPackageDowngrade]
+                    return [productAnalyticsPlanAfterPackageRemoval]
                 }
                 if (productsToDeactivate === 'all_products') {
                     return [productAnalyticsFreePlan]
