@@ -302,6 +302,13 @@ function sentStatusReason(
 // The most addresses SES delivers one email to.
 const MAX_SES_DESTINATIONS = 50
 
+// The address delivery sends to, or null for one with quotes or spaces, which can name a different mailbox.
+function plainAddressOf(mailbox: string | undefined): string | null {
+    const bracketed = mailbox?.match(/<([^>]*)>\s*$/)
+    const address = bracketed ? bracketed[1] : mailbox?.trim()
+    return address && /^[^\s@"<>,;]+@[^\s@"<>,;]+$/.test(address) ? address : null
+}
+
 const isRealWorkflowSend = (invocation: CyclotronJobInvocationHogFunction, isTest: boolean): boolean =>
     !isTest && 'hogFlow' in invocation
 
@@ -1003,11 +1010,21 @@ export class EmailService {
         teamId: number,
         params: CyclotronInvocationQueueParametersEmailType
     ): Promise<TestSenderMembership> {
-        const recipients = [...new Set(deliveredRecipients(params).map((email) => email.trim()))].filter(Boolean)
-        if (!this.testSenderMembership || !recipients.length || recipients.length > MAX_SES_DESTINATIONS) {
+        const mailboxes = [
+            params.to.email,
+            ...(parseAddressList(params.cc) ?? []),
+            ...(parseAddressList(params.bcc) ?? []),
+        ]
+        const recipients = mailboxes.map(plainAddressOf)
+        if (
+            !this.testSenderMembership ||
+            !recipients.length ||
+            recipients.length > MAX_SES_DESTINATIONS ||
+            recipients.some((recipient) => recipient === null)
+        ) {
             return 'not_member'
         }
-        return this.testSenderMembership(teamId, recipients)
+        return this.testSenderMembership(teamId, [...new Set(recipients as string[])])
     }
 
     // User-configured per-workflow pacing. Claimed last, after every skip gate, so a

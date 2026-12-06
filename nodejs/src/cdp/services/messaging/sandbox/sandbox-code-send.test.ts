@@ -914,6 +914,11 @@ describe('a transactional email sent from code on the sandbox sender', () => {
                 'function_email',
             ],
             [
+                "a copy to a member's address quoted with a space",
+                () => ({ to: member, cc: member.replace(/^([^@]+)@/, '" $1"@') }),
+                'function_email',
+            ],
+            [
                 'a copy whose display name is a member address',
                 (outsider) => ({ to: member, cc: `"<${member}>" <${outsider}>` }),
                 'function_email',
