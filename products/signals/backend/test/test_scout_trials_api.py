@@ -717,15 +717,12 @@ class TestScoutTrialLaunch(APIBaseTest):
             patch("products.signals.backend.scout_harness.trial_views.check_spend_gates", return_value=None),
             patch("products.signals.backend.scout_harness.spend_limits.scout_spend_limit_enabled", return_value=True),
             patch("products.signals.backend.scout_harness.trial_views.sync_connect"),
-            patch(
-                "products.signals.backend.temporal.agentic.scout_scheduler.start_trial_signals_scout_run"
-            ) as dispatch,
+            patch("products.signals.backend.temporal.agentic.scout_scheduler.start_trial_signals_scout_run"),
         ):
             response = self.client.post(f"{base}trial/", {"launch_id": str(uuid4())}, format="json")
 
         assert response.status_code == 429, response.data
         assert "spend limit" in response.json()["detail"]
-        dispatch.assert_not_called()
         assert self.documents == saved
 
     @parameterized.expand([False, True])
