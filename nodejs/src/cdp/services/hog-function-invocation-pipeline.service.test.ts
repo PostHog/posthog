@@ -197,6 +197,7 @@ describe('HogFunctionInvocationPipeline', () => {
             quotaLimiting,
             redis: {} as any,
             valkeyShadow: { writer: {} as any, reader: {} as any },
+            organizationAdmission: new OrganizationAdmission('off', {} as any),
             deadLetterService: {
                 recordBuildFailures: (_globals, failures) => recorded.push(...failures),
                 recordProcessFailure: () => true,
