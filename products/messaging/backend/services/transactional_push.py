@@ -65,6 +65,8 @@ PUSH_REQUESTS_PER_PROCESS = 3
 PUSH_FAILURES_BEFORE_PAUSE = 3
 PUSH_PAUSE_SECONDS = 30
 PUSH_FAILURES_KEY = "transactional_push:cdp_failures"
+# Refused before calling the CDP service. The encrypted run around the data has to fit its 1.5 MiB queue message.
+PUSH_MESSAGE_DATA_MAX_BYTES = 1024 * 1024
 # The same as BATCH_COPIED_BYTES_MAX, which the CDP service applies to an email batch.
 PUSH_BATCH_COPIED_MAX_BYTES = 16 * 1024 * 1024
 # These hold for every recipient, so a batch refused for all of them answers once instead of per recipient.
@@ -213,6 +215,11 @@ def _queue_push(
     idempotency_key: str | None,
     deadline: float,
 ) -> QueuedEmail:
+    if _pipeline_size(message_data) > PUSH_MESSAGE_DATA_MAX_BYTES:
+        raise ContentTooLarge(
+            f"A push notification's `message_data` can be at most {PUSH_MESSAGE_DATA_MAX_BYTES // (1024 * 1024)} MiB. "
+            "Make it smaller."
+        )
     payload: dict[str, Any] = {"distinct_id": distinct_id, "variables": message_data}
     if idempotency_key is not None:
         # The CDP service holds the key, because only it knows whether the push was queued.
