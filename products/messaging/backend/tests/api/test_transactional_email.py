@@ -2995,9 +2995,9 @@ class TestTransactionalEmail(APIBaseTest):
         other_domain_flow = MessageTemplate.objects.get(id=templates["other_domain"].id).transactional_hog_flow_id
         assert other_domain_flow is not None
         other_domain_version = HogFlow.objects.get(id=other_domain_flow).version
-        welcome_flow = HogFlow.objects.get(
-            id=MessageTemplate.objects.get(id=templates["welcome"].id).transactional_hog_flow_id
-        )
+        welcome_flow_id = MessageTemplate.objects.get(id=templates["welcome"].id).transactional_hog_flow_id
+        assert welcome_flow_id is not None
+        welcome_flow = HogFlow.objects.get(id=welcome_flow_id)
         guard = {"id": "guard", "name": "Wait", "description": "", "type": "delay", "config": {"delay_duration": "1m"}}
         guarded_edges = [
             {"from": "trigger_node", "to": "guard", "type": "continue"},
