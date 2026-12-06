@@ -9,7 +9,9 @@ A full check that finds no change stores the fingerprint for the latest row. A l
 the same row, confirms the row without the gather. The fingerprint is read before the gather, so a write during the
 gather changes the next fingerprint and the next check is a full one.
 
-Pull request states that only the tasks product holds are not in the fingerprint. The stored fingerprint expires
+Pull request states that only the tasks product holds are not in the fingerprint. The conflict and CI state that the
+full check reads from GitHub are not in it either, because the fingerprint never calls GitHub. A new conflict or a
+failing check reaches the list when another input changes, or at the next full check. The stored fingerprint expires
 `precheck_hours` after the full check that stored it, so every pair gets a full check at least that often.
 """
 

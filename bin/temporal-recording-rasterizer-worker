@@ -38,8 +38,10 @@ fi
 # runs from the Helm chart, not this script.
 echo "Starting recording-rasterizer container..."
 video_storage_endpoint="${VIDEO_EXPORT_OBJECT_STORAGE_ENDPOINT:-http://posthog-objectstorage-1:19000}"
+# Object storage publishes on host loopback only, which host.docker.internal cannot reach
+# on native Linux, so a loopback endpoint goes to the compose service instead.
 if [[ "$video_storage_endpoint" =~ ^http://(127\.0\.0\.1|localhost)([:/?#].*)?$ ]]; then
-    video_storage_endpoint="http://host.docker.internal${BASH_REMATCH[2]}"
+    video_storage_endpoint="http://objectstorage${BASH_REMATCH[2]}"
 fi
 # nosemgrep: trailofbits.generic.container-privileged.container-privileged
 docker run --rm --security-opt seccomp=unconfined --security-opt apparmor=unconfined \

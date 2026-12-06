@@ -6,7 +6,7 @@ import type {
     TracePreviewApi,
     TraceSentimentApi,
 } from '../../../generated/api.schemas'
-import type { TraceCellLoad, TraceCellStatus } from '../../shared/cellLoads'
+import { type TraceCellLoad, statusOf, valueOf } from '../../shared/cellLoads'
 import { PartialTotal } from '../../shared/components/PartialTotal'
 import { formatCostUsd } from '../../shared/formatCost'
 import { formatLatencyMs, formatTokenCounts } from '../../trace/components/formatStats'
@@ -29,15 +29,6 @@ export interface TracesTableCells {
 export interface TracesTableColumnsOptions {
     linkTo: (item: TraceListItemApi) => string
     cells: TracesTableCells
-}
-
-// The cells are read right after the row lands, so a row with no entry yet is about to load.
-function statusOf(load: TraceCellLoad<unknown> | undefined): TraceCellStatus {
-    return load?.status ?? 'loading'
-}
-
-function valueOf<T>(load: TraceCellLoad<T | null> | undefined): T | null {
-    return load?.status === 'ready' ? load.value : null
 }
 
 function TotalValue({ value, partial }: { value: string | null; partial: boolean }): JSX.Element {

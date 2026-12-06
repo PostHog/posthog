@@ -15,10 +15,13 @@ from products.signals.backend.tasks import (
     refresh_signal_scout_background_bands,
     sweep_first_report_notifications,
     sweep_implementation_dispatches,
+    sweep_inactive_reports,
     sweep_monitoring_research_requests,
     sweep_monitoring_tracker_issues,
+    sweep_signal_scout_fleet,
     sweep_stuck_research_reports,
     sync_pending_signals_refund_credits,
+    warm_signal_project_profiles,
 )
 
 __all__ = [
@@ -32,8 +35,11 @@ __all__ = [
     "refresh_signal_scout_background_bands",
     "sweep_first_report_notifications",
     "sweep_implementation_dispatches",
+    "sweep_inactive_reports",
     "sweep_monitoring_research_requests",
     "sweep_monitoring_tracker_issues",
+    "sweep_signal_scout_fleet",
     "sweep_stuck_research_reports",
     "sync_pending_signals_refund_credits",
+    "warm_signal_project_profiles",
 ]

@@ -177,6 +177,29 @@ export async function execAsync(bytecode: any[] | VMState | Bytecodes, options?:
     }
 }
 
+const isIndex = (value: unknown): boolean => Number.isInteger(value) && (value as number) >= 0
+
+// GET_LOCAL/SET_LOCAL and TRY add these fields to bytecode operands and index JS arrays with the
+// result, so a non-integer one reaches array properties such as `constructor`.
+function hasValidFrames(state: VMState): boolean {
+    return (
+        Array.isArray(state.stack) &&
+        Array.isArray(state.upvalues) &&
+        state.upvalues.every((u) => isIndex(u?.id)) &&
+        Array.isArray(state.callStack) &&
+        state.callStack.every(
+            (f) =>
+                !!f &&
+                isIndex(f.ip) &&
+                isIndex(f.stackStart) &&
+                (f.argCount === undefined || isIndex(f.argCount)) &&
+                (f.chunk === undefined || typeof f.chunk === 'string')
+        ) &&
+        Array.isArray(state.throwStack) &&
+        state.throwStack.every((t) => !!t && isIndex(t.callStackLen) && isIndex(t.stackLen) && isIndex(t.catchIp))
+    )
+}
+
 export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions): ExecResult {
     const startTime = Date.now()
     let vmState: VMState | undefined = undefined
@@ -184,6 +207,9 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
     let bytecodes: Record<string, BytecodeEntry>
     if (!Array.isArray(input)) {
         if ('stack' in input) {
+            if (!hasValidFrames(input)) {
+                throw new HogVMException('Invalid call frame in VM state', 'contract')
+            }
             vmState = input
         }
         bytecodes = (input as VMState).bytecode
@@ -208,6 +234,11 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
     const sortedUpValues: HogUpValue[] = vmState
         ? vmState.upvalues.map((v) => ({ ...v, value: convertJSToHog(v.value) }))
         : []
+    for (const upvalue of sortedUpValues) {
+        if (!isHogUpValue(upvalue)) {
+            throw new HogVMException('Invalid upvalue in VM state', 'contract')
+        }
+    }
     const upvaluesById: Record<number, HogUpValue> = {}
     for (const upvalue of sortedUpValues) {
         upvaluesById[upvalue.id] = upvalue
@@ -217,7 +248,6 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
     const callStack: CallFrame[] = vmState
         ? vmState.callStack.map((v) => ({ ...v, closure: convertJSToHog(v.closure) }))
         : []
-    const throwStack: ThrowFrame[] = vmState ? vmState.throwStack : []
     const declaredFunctions: Record<string, [number, number]> = vmState ? vmState.declaredFunctions : {}
     let memUsed = memStack.reduce((acc, val) => acc + val, 0)
     let maxMemUsed = Math.max(vmState ? vmState.maxMemUsed : 0, memUsed)
@@ -247,6 +277,7 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
             ),
         } satisfies CallFrame)
     }
+    const throwStack: ThrowFrame[] = vmState ? vmState.throwStack.filter((t) => t.callStackLen <= callStack.length) : []
     let frame: CallFrame = callStack[callStack.length - 1]
     let chunkBytecode: any[] = rootBytecode
     let chunkGlobals = rootGlobals
@@ -326,6 +357,13 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
         return stack.splice(start, deleteCount)
     }
 
+    function openUpvalueLocation(upvalue: HogUpValue): number {
+        if (upvalue.location >= stack.length) {
+            throw new HogVMException(`Invalid upvalue location: ${upvalue.location}`, 'contract')
+        }
+        return upvalue.location
+    }
+
     function stackKeepFirstElements(count: number): any[] {
         if (count < 0 || stack.length < count) {
             throw new HogVMException('Stack underflow', 'contract')
@@ -343,6 +381,12 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
         }
         memUsed -= memStack.splice(count).reduce((acc, val) => acc + val, 0)
         return stack.splice(count)
+    }
+
+    function unwindThrowStack(): void {
+        while (throwStack.length > 0 && throwStack[throwStack.length - 1].callStackLen > callStack.length) {
+            throwStack.pop()
+        }
     }
 
     function next(): any {
@@ -468,6 +512,7 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
             // Return or jump back to the previous call frame if ran out of bytecode to execute in this one
             if (frame.ip >= chunkBytecode.length) {
                 const lastCallFrame = callStack.pop()
+                unwindThrowStack()
                 // Also ran out of call frames. We're done.
                 if (!lastCallFrame || callStack.length === 0) {
                     return {
@@ -667,6 +712,7 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
                 case Operation.RETURN: {
                     const result = popStack()
                     const lastCallFrame = callStack.pop()
+                    unwindThrowStack()
                     if (callStack.length === 0 || !lastCallFrame) {
                         return {
                             result,
@@ -804,7 +850,7 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
                     if (upvalue.closed) {
                         pushStack(upvalue.value)
                     } else {
-                        pushStack(stack[upvalue.location])
+                        pushStack(stack[openUpvalueLocation(upvalue)])
                     }
                     break
                 }
@@ -820,7 +866,7 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
                     if (upvalue.closed) {
                         upvalue.value = popStack()
                     } else {
-                        stack[upvalue.location] = popStack()
+                        stack[openUpvalueLocation(upvalue)] = popStack()
                     }
                     break
                 }

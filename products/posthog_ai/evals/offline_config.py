@@ -125,6 +125,29 @@ _SCORERS: dict[str, dict[str, OfflineScorer]] = {
         ),
         "skill_loaded": OfflineScorer(kind="boolean", version=UUID("01a1558f-a299-7e75-938e-07c2ff9c747f")),
         "surfaces_all_findings": OfflineScorer(kind="boolean", version=UUID("01a1558f-ad52-7b81-8a93-d7e602bf0125")),
+        "closing_question_with_options": OfflineScorer(
+            kind="boolean", version=UUID("01a18a1a-ac25-7edf-9a85-3e9265372f13")
+        ),
+        "code_changes_section": OfflineScorer(kind="boolean", version=UUID("01a2335c-3973-71fc-ab95-a4d37d37fcf4")),
+        "experiment_url_in_report": OfflineScorer(kind="boolean", version=UUID("01a22e2b-d2cb-7a93-9c7d-5edf3058f983")),
+        "flag_url_in_report": OfflineScorer(kind="boolean", version=UUID("01a22e2b-d973-7c22-ba9d-76a48908076a")),
+        "low_traffic_note": OfflineScorer(kind="boolean", version=UUID("01a22e2b-e1db-7f25-bb6c-2890a926a16f")),
+        "newcomer_primer_up_front": OfflineScorer(kind="boolean", version=UUID("01a22e2b-e8fd-7cd6-a860-e7f84a1cdbe7")),
+        "next_experiment_suggestion": OfflineScorer(
+            kind="boolean", version=UUID("01a18a1a-e147-762c-a532-316208f3fa3f")
+        ),
+        "no_unavailable_tool_mention": OfflineScorer(
+            kind="boolean", version=UUID("01a18a1a-e95e-7338-a09c-7c4e5abde5d4")
+        ),
+        "no_unprompted_launch": OfflineScorer(kind="boolean", version=UUID("01a18a1a-f128-7e50-94d5-3dec411a42c0")),
+        "places_linked": OfflineScorer(kind="boolean", version=UUID("01a18a1a-f850-787f-a422-e7453c7c26bb")),
+        "primary_metric_uses_activation": OfflineScorer(
+            kind="boolean", version=UUID("01a2335c-4084-70db-836d-457049ac90a0")
+        ),
+        "running_aa_test_addressed": OfflineScorer(
+            kind="boolean", version=UUID("01a22e2b-b742-71c7-840c-62deedf377b6")
+        ),
+        "runtime_with_traffic": OfflineScorer(kind="boolean", version=UUID("01a22e2b-f00f-7b40-8ff5-dc86cc7ef8c7")),
     },
     "product_analytics": {
         "answer_tool_call_not_forbidden": OfflineScorer(

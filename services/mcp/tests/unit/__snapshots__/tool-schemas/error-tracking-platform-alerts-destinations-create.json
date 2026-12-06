@@ -1,0 +1,38 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "id": {
+            "description": "Configuration ID from error-tracking-platform-alerts-list or error-tracking-platform-alerts-create. Not a legacy HogFunction alert ID.",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "type": "string"
+        },
+        "slack_channel_id": {
+            "description": "For Slack: the channel ID from integrations-channels-retrieve.",
+            "minLength": 1,
+            "type": "string"
+        },
+        "slack_channel_name": {
+            "description": "Optional Slack channel name, without the # prefix.",
+            "type": "string"
+        },
+        "slack_workspace_id": {
+            "description": "For Slack: the integration ID from integrations-list.",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991,
+            "type": "integer"
+        },
+        "type": {
+            "description": "Notification destination. Email, in-app, PagerDuty, and incident.io are not supported by this tool.",
+            "enum": ["slack", "teams", "discord", "webhook"],
+            "type": "string"
+        },
+        "webhook_url": {
+            "description": "For Teams, Discord, or webhook: the URL supplied by the user. It can contain credentials; do not echo it in summaries.",
+            "format": "uri",
+            "type": "string"
+        }
+    },
+    "required": ["id", "type"],
+    "type": "object"
+}

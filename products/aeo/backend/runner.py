@@ -36,11 +36,13 @@ from posthog.models.team import Team
 from products.aeo.backend import prompt_limit
 from products.aeo.backend.catalog import own_domains
 from products.aeo.backend.check_brands import BrandMatcher, catalog_identities, write_check_brands
+from products.aeo.backend.check_keywords import write_check_keywords
 from products.aeo.backend.engine_settings import engine_schedule
 from products.aeo.backend.engines import AICreditsExhausted, CitationEngine, build_check_fields
 from products.aeo.backend.facade.contracts import CitationRunSummary
 from products.aeo.backend.facts import write_facts
 from products.aeo.backend.models import AEOCitationCheck, AEOPrompt
+from products.aeo.backend.run_stats import register_run, rollup_run
 from products.aeo.backend.stored_results import bump_data_version_on_commit
 from products.aeo.backend.temporal.brand_sentiment import start_brand_sentiment_workflow
 
@@ -76,7 +78,7 @@ def run_citation_checks(
     weekly_engines = weekly_engines or []
     if not engines and not weekly_engines:
         logger.warning("aeo_citation_run_no_engines", team_id=team.id)
-        return _empty_summary(team, "no engines configured (AI_GATEWAY_URL/AI_GATEWAY_API_KEY, EXA_API_KEY)"), []
+        return _empty_summary(team, "no engines configured (AI_GATEWAY_URL/AI_GATEWAY_API_KEY)"), []
 
     # Without an own brand no answer can cite or mention the team, so the paid engine calls would record nothing useful.
     target_domains = own_domains(team.id)
@@ -103,6 +105,7 @@ def run_citation_checks(
     run_id = str(uuid.uuid4())
     # bulk_create skips RootTeamMixin.save(), so map a child environment to its parent here, as reads do.
     canonical_team_id = team.parent_team_id or team.id
+    _enter_run_stats(canonical_team_id, run_id, record=record)
     weekly_due = _weekly_due(team, prompts, checked_before, weekly_engines, periods or {}) if weekly_engines else {}
     engines_per_prompt = {prompt.id: [*engines, *weekly_due.get(prompt.id, [])] for prompt in prompts}
     idle = [prompt.id for prompt in prompts if not engines_per_prompt[prompt.id]]
@@ -214,6 +217,7 @@ def run_citation_checks(
         rows_written=summary.rows_written,
         write_failures=summary.write_failures,
     )
+    _write_run_stats(canonical_team_id, run_id, record=record)
     if record and rows_written:
         start_brand_sentiment_workflow(canonical_team_id, run_id)
     return summary, checks
@@ -441,11 +445,34 @@ def _record_prompt_checks(
                     write_check_brands(written, BrandMatcher(catalog_identities(canonical_team_id)))
             except Exception as e:
                 logger.exception("aeo_check_brands_write_failed", team_id=team.id, run_id=run_id, error=str(e)[:300])
+            try:
+                # Also a savepoint: the checks keep a null `keywords_matched_at`, so the keyword pass writes what this left out.
+                with transaction.atomic():
+                    write_check_keywords(canonical_team_id, [check.id for check in written])
+            except Exception as e:
+                logger.exception("aeo_check_keywords_write_failed", team_id=team.id, run_id=run_id, error=str(e)[:300])
             bump_data_version_on_commit(canonical_team_id)
     except Exception as e:
         logger.exception("aeo_citation_write_failed", team_id=team.id, run_id=run_id, error=str(e)[:300])
         return "failed"
     return "written"
+
+
+def _enter_run_stats(team_id: int, run_id: str, *, record: bool) -> None:
+    if record:
+        with team_scope(team_id):
+            register_run(team_id, run_id)
+
+
+def _write_run_stats(team_id: int, run_id: str, *, record: bool) -> None:
+    if not record:
+        return
+    try:
+        with team_scope(team_id):
+            rollup_run(team_id, run_id)
+    except Exception as e:
+        # The run stays in the queue, so the pending-pass sweep writes its stats.
+        logger.exception("aeo_run_stats_write_failed", team_id=team_id, run_id=run_id, error=str(e)[:300])
 
 
 def run_day_start(now: dt.datetime) -> dt.datetime:

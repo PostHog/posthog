@@ -7,11 +7,20 @@ import { useTimeSeriesChart } from '../../data/useTimeSeriesChart'
 import type { NoOptions } from '../../vizTypes'
 
 export function ComboViz({ frames }: { frames: DataFrame[]; options: NoOptions }): JSX.Element {
-    const { labels, series, baseConfig } = useTimeSeriesChart(frames)
+    const { labels, series, baseConfig, onDateRangeZoom, zoomClassName } = useTimeSeriesChart(frames)
     // The first series reads as the total, so it draws as bars under the others.
     const mixed = useMemo(
         () => series.map((one, index) => ({ ...one, type: index === 0 ? 'bar' : 'line' }) as const),
         [series]
     )
-    return <TimeSeriesComboChart series={mixed} labels={labels} config={baseConfig} />
+    return (
+        <div className={zoomClassName}>
+            <TimeSeriesComboChart
+                series={mixed}
+                labels={labels}
+                config={baseConfig}
+                onDateRangeZoom={onDateRangeZoom}
+            />
+        </div>
+    )
 }

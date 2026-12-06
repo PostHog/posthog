@@ -597,6 +597,30 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
         assert resp.status_code == status.HTTP_403_FORBIDDEN
         assert not AutoresearchPipeline.objects.for_team(self.team.pk).filter(name="New").exists()
 
+    @parameterized.expand(
+        [
+            ("training_agent", Task.OriginProduct.AUTORESEARCH, "agent"),
+            ("user_driven_sandbox", Task.OriginProduct.POSTHOG_AI, "user"),
+            ("person", None, "user"),
+        ]
+    )
+    def test_a_suggestion_from_the_training_agent_is_an_agent_suggestion(
+        self, _name: str, origin_product: str | None, expected_source: str
+    ):
+        pipeline = self._make_pipeline(status=AutoresearchPipeline.Status.RUNNING)
+        url = f"{self.base_url}/{pipeline.id}/suggestions/"
+        body = {"prompt": "Try recency features"}
+        if origin_product is None:
+            resp = self.client.post(url, body, format="json")
+        else:
+            sandbox, token = self._as_sandbox_task(self._sandbox_task_id(origin_product))
+            with sandbox, token:
+                resp = self.client.post(url, body, format="json")
+
+        # Only a person's suggestion ends a pipeline's refresh mode.
+        assert resp.status_code == status.HTTP_201_CREATED, resp.json()
+        assert resp.json()["source"] == expected_source
+
     def test_user_driven_sandbox_cannot_start_training(self):
         pipeline = self._make_pipeline()
         sandbox, token = self._as_sandbox_task(self._sandbox_task_id(Task.OriginProduct.POSTHOG_AI))
@@ -1174,6 +1198,37 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
         assert '"status"' not in updates[0].split(" WHERE ")[0]
         pipeline.refresh_from_db()
         assert (pipeline.name, pipeline.target_event, pipeline.horizon_days) == ("Renamed", "uploaded_file", 30)
+
+    @parameterized.expand(
+        [
+            ("refresh", "refresh", status.HTTP_200_OK),
+            ("search_hands_back_to_verdicts", "search", status.HTTP_200_OK),
+            ("waiting_is_set_by_evidence_only", "waiting_for_outcomes", status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_a_person_sets_the_research_mode(self, _name: str, research_mode: str, expected_status: int):
+        pipeline = self._make_pipeline(status=AutoresearchPipeline.Status.RUNNING)
+        pipeline.research_mode = AutoresearchPipeline.ResearchMode.NEEDS_ATTENTION
+        pipeline.research_mode_source = AutoresearchPipeline.ResearchModeSource.AGENT
+        pipeline.research_mode_reason = "The target event stopped arriving."
+        pipeline.save()
+
+        resp = self.client.patch(f"{self.base_url}/{pipeline.id}/", {"research_mode": research_mode}, format="json")
+
+        assert resp.status_code == expected_status, resp.json()
+        pipeline.refresh_from_db()
+        if expected_status == status.HTTP_200_OK:
+            body = resp.json()
+            assert (body["research_mode"], body["research_mode_source"], body["research_mode_reason"]) == (
+                research_mode,
+                "person",
+                None,
+            )
+            assert body["research_mode_changed_at"] is not None
+            assert pipeline.research_mode == research_mode
+        else:
+            assert resp.json()["attr"] == "research_mode"
+            assert pipeline.research_mode == AutoresearchPipeline.ResearchMode.NEEDS_ATTENTION
 
     @parameterized.expand(
         [

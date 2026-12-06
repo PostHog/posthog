@@ -11,7 +11,11 @@ from posthog.dataclasses import frozen
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.signals.backend.models import SignalScoutRun
-from products.signals.backend.scout_harness.run_gates import check_fleet_gates, check_spend_gates
+from products.signals.backend.scout_harness.run_gates import (
+    check_fleet_gates,
+    check_scout_spend_limit,
+    check_spend_gates,
+)
 from products.signals.backend.scout_harness.serializers import validate_scout_repositories
 from products.signals.backend.scout_harness.skill_loader import load_skill_for_run
 from products.signals.backend.scout_harness.trial_launch import (
@@ -117,6 +121,7 @@ class ScoutTrialInspection:
         for rejection in (
             check_fleet_gates(self.config.team_id),
             check_spend_gates(self.config.team, capture_analytics=False),
+            check_scout_spend_limit(self.config),
         ):
             if rejection is not None:
                 blocked_reasons.append(rejection.detail)

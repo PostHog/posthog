@@ -28,6 +28,10 @@ service PersonHogService {
   rpc GetHashKeyOverrideContext(personhog.types.v1.GetHashKeyOverrideContextRequest) returns (personhog.types.v1.GetHashKeyOverrideContextResponse);
   rpc UpsertHashKeyOverrides(personhog.types.v1.UpsertHashKeyOverridesRequest) returns (personhog.types.v1.UpsertHashKeyOverridesResponse);
   rpc DeleteHashKeyOverridesByTeams(personhog.types.v1.DeleteHashKeyOverridesByTeamsRequest) returns (personhog.types.v1.DeleteHashKeyOverridesByTeamsResponse);
+  // Everything feature flag evaluation reads about one visitor, with the person served by a changelog follower when one can answer.
+  rpc GetFlagContext(personhog.types.v1.GetFlagContextRequest) returns (personhog.types.v1.GetFlagContextResponse);
+  // The person each distinct ID maps to, and nothing else. The mapping is read from Postgres.
+  rpc ResolvePersonIds(personhog.types.v1.ResolvePersonIdsRequest) returns (personhog.types.v1.ResolvePersonIdsResponse);
 
   // Cohort membership
   rpc CheckCohortMembership(personhog.types.v1.CheckCohortMembershipRequest) returns (personhog.types.v1.CohortMembershipResponse);
@@ -104,7 +108,6 @@ service PersonHogService {
 
   // Undelete repair version resets. Same routing caveat as DeletePersons above.
   rpc SetPersonDistinctIdVersionFloor(personhog.types.v1.SetPersonDistinctIdVersionFloorRequest) returns (personhog.types.v1.SetPersonDistinctIdVersionFloorResponse);
-  rpc SetPersonVersionFloor(personhog.types.v1.SetPersonVersionFloorRequest) returns (personhog.types.v1.SetPersonVersionFloorResponse);
 
   // Version floors for the ClickHouse cleanup jobs.
   // The write goes to the primary: same routing caveat as DeletePersons above.

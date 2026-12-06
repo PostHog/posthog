@@ -52,6 +52,43 @@ describe('Self-driving steering tools', () => {
         }
     )
 
+    it('inbox-project-settings-update sends every writable field except custom images and returns the full settings', async () => {
+        const settings = {
+            autostart_enabled: false,
+            default_autostart_priority: 'P1',
+            max_reports_per_day: 10,
+            scout_custom_image_id: null,
+            daily_report_limit_reached: false,
+        }
+        const request = vi.fn().mockResolvedValue(settings)
+        const context = {
+            api: { request },
+            stateManager: { getProjectId: async () => '42' },
+        } as unknown as Context
+        const tool = GENERATED_TOOLS['inbox-project-settings-update']!()
+        const input = {
+            autostart_enabled: false,
+            default_autostart_priority: 'P1',
+            max_reports_per_day: 10,
+            auto_close_inactive_reports_after_days: 0,
+            research_instructions: 'Check the billing page.',
+            scout_custom_image_id: '00000000-0000-0000-0000-000000000001',
+        }
+
+        expect(await tool.handler(context, tool.schema.parse(input))).toEqual(settings)
+        expect(request).toHaveBeenCalledWith({
+            method: 'POST',
+            path: '/api/projects/42/signals/config/',
+            body: {
+                autostart_enabled: false,
+                default_autostart_priority: 'P1',
+                max_reports_per_day: 10,
+                auto_close_inactive_reports_after_days: 0,
+                research_instructions: 'Check the billing page.',
+            },
+        })
+    })
+
     it.each(['research_instructions', 'implementation_instructions', 'scout_instructions'])(
         'enforces the API length and null constraints for %s',
         (field) => {

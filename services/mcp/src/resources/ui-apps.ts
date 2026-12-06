@@ -51,7 +51,8 @@ export interface UiAppResourceMeta {
 export function buildUiAppResourceMeta(
     baseUrl: string,
     analyticsBaseUrl: string | undefined,
-    additionalResourceDomains: string[] = []
+    additionalResourceDomains: string[] = [],
+    options: { clipboardWrite?: boolean | undefined } = {}
 ): UiAppResourceMeta {
     const resourceDomains: string[] = [baseUrl, ...additionalResourceDomains]
     const connectDomains: string[] = []
@@ -62,7 +63,10 @@ export function buildUiAppResourceMeta(
     }
 
     return {
-        ui: { csp: { connectDomains, resourceDomains } },
+        ui: {
+            csp: { connectDomains, resourceDomains },
+            ...(options.clipboardWrite ? { permissions: { clipboardWrite: {} } } : {}),
+        },
         'openai/widgetCSP': {
             connect_domains: connectDomains,
             resource_domains: resourceDomains,
@@ -100,15 +104,18 @@ interface RegisterAppParams {
     description: string
     appDir: string
     resourceDomains?: string[]
+    clipboardWrite?: boolean
 }
 
 function registerApp(
     server: McpServer,
     context: Context,
-    { name, uri, description, appDir, resourceDomains }: RegisterAppParams,
+    { name, uri, description, appDir, resourceDomains, clipboardWrite }: RegisterAppParams,
     baseUrl: string
 ): void {
-    const meta = buildUiAppResourceMeta(baseUrl, context.env.POSTHOG_MCP_APPS_ANALYTICS_BASE_URL, resourceDomains)
+    const meta = buildUiAppResourceMeta(baseUrl, context.env.POSTHOG_MCP_APPS_ANALYTICS_BASE_URL, resourceDomains, {
+        clipboardWrite,
+    })
     const html = buildAppStubHtml(appDir, baseUrl)
 
     // `_meta` goes on the registration too, so a host that builds the iframe CSP from
