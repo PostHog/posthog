@@ -50,6 +50,8 @@ CHATGPT_APP = "chatgpt-app"
 GOOGLE_AI_MODE = "google-ai-mode"
 GEMINI_APP = "gemini-app"
 GOOGLE_AI_OVERVIEW = "google-ai-overview"
+# Perplexity's API answer through DataForSEO's LLM Responses, not the perplexity.ai page.
+PERPLEXITY_API = "perplexity-api"
 
 # Anthropic's server-side web search tool. The gateway passes server tool
 # blocks through unchanged on the native /messages path.
@@ -713,6 +715,7 @@ ENGINE_SPECS: tuple[EngineSpec, ...] = (
     _dataforseo_spec(GOOGLE_AI_MODE),
     _dataforseo_spec(GEMINI_APP),
     _dataforseo_spec(GOOGLE_AI_OVERVIEW),
+    _dataforseo_spec(PERPLEXITY_API),
 )
 ENGINE_SPECS_BY_ID: dict[str, EngineSpec] = {spec.engine: spec for spec in ENGINE_SPECS}
 
