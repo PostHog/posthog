@@ -91,6 +91,7 @@ def get_workflow_ref(
         has_email_step=any(
             isinstance(action, dict) and action.get("type") == "function_email" for action in flow.actions or []
         ),
+        archived_as_sent=flow.archived_as_sent,
     )
 
 
@@ -431,6 +432,7 @@ def _to_workflow(
         description=flow.description,
         version=flow.version,
         status=flow.status,
+        archived_as_sent=flow.archived_as_sent,
         origin_product=flow.origin_product,
         created_at=flow.created_at,
         created_by=flow.created_by,

@@ -145,7 +145,7 @@ import { PosthogJwtAudience } from './utils/jwt-utils'
 import { LiquidCheckBudget, LiquidCheckBudgetExceeded, findLiquidTemplateError } from './utils/liquid'
 import { ScopedServiceJwt } from './utils/scoped-service-jwt'
 import { settleAllThenThrowFirst } from './utils/settle-all'
-import { verifyScopedWorkflowJwt } from './utils/verify-scoped-workflow-jwt'
+import { scopedWorkflowJwtMatches, verifyScopedWorkflowJwt } from './utils/verify-scoped-workflow-jwt'
 import { parseWorkflowStepDispatchKey } from './utils/workflow-step-dispatch-key'
 
 // Code send fields that each team gets only once its email workers can send them.
@@ -343,6 +343,7 @@ export class CdpApi {
     private cancelInvocationsJwt: ScopedServiceJwt
     private cancelBatchJwt: ScopedServiceJwt
     private manualRunJwt: ScopedServiceJwt
+    private inFlightCountJwts: ScopedServiceJwt[]
     private scheduledRunsJwt: ScopedServiceJwt
     private stepResumeJwt: ScopedServiceJwt
     private transactionalEmailJwt: ScopedServiceJwt
@@ -442,6 +443,10 @@ export class CdpApi {
         this.manualRunJwt = new ScopedServiceJwt(
             PosthogJwtAudience.WORKFLOWS_MANUAL_RUN,
             config.WORKFLOWS_CANCEL_JWT_SECRET || ''
+        )
+        // Web signs with the cancel key and the Celery worker with the reschedule key.
+        this.inFlightCountJwts = [config.WORKFLOWS_CANCEL_JWT_SECRET, config.WORKFLOWS_RESCHEDULE_JWT_SECRET].map(
+            (keys) => new ScopedServiceJwt(PosthogJwtAudience.WORKFLOWS_IN_FLIGHT_COUNT, keys || '')
         )
         this.scheduledRunsJwt = new ScopedServiceJwt(
             PosthogJwtAudience.WORKFLOWS_SCHEDULED_RUNS,
@@ -1489,6 +1494,17 @@ export class CdpApi {
                 return res.status(503).json({
                     error: 'Cyclotron producer not initialized (CYCLOTRON_NODE_DATABASE_URL unset)',
                 })
+            }
+
+            const enabledJwts = this.inFlightCountJwts.filter((jwt) => jwt.enabled)
+            if (enabledJwts.length === 0) {
+                return res.status(503).json({
+                    error: 'Workflows scoped auth not configured (WORKFLOWS_CANCEL_JWT_SECRET and WORKFLOWS_RESCHEDULE_JWT_SECRET unset)',
+                })
+            }
+            const authorized = enabledJwts.some((jwt) => scopedWorkflowJwtMatches(jwt, req))
+            if (!authorized) {
+                return res.status(401).json({ error: 'Unauthorized: Invalid in-flight count token' })
             }
 
             const { team_id, id } = req.params

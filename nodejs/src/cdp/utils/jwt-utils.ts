@@ -16,6 +16,8 @@ export enum PosthogJwtAudience {
     WORKFLOWS_RESUME_BATCH = 'posthog:workflows:resume_batch',
     WORKFLOWS_SANDBOX_EMAIL_TEST = 'posthog:workflows:sandbox_email_test',
     WORKFLOWS_SCHEDULED_RUNS = 'posthog:workflows:scheduled_runs',
+    // Must match PosthogJwtAudience.WORKFLOWS_IN_FLIGHT_COUNT in posthog/jwt.py exactly.
+    WORKFLOWS_IN_FLIGHT_COUNT = 'posthog:workflows:in_flight_count',
     CUSTOMER_TASKS_CREATE = 'posthog:customer-tasks:create',
     TASKS_CREATE = 'posthog:tasks:create',
     WORKFLOW_SCOUT_RUN = 'posthog:workflows:scout_run',

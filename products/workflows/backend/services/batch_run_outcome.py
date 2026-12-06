@@ -22,7 +22,9 @@ from posthog.dataclasses import frozen
 from products.workflows.backend.facade.contracts import WorkflowBatchJobNotFound
 from products.workflows.backend.facade.enums import HogFlowBatchJobState
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
+from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
 from products.workflows.backend.services.batch_jobs import get_batch_job, set_batch_job_status
+from products.workflows.backend.services.finished_broadcasts import archive_check_rolled_out
 
 logger = structlog.get_logger(__name__)
 
@@ -146,6 +148,11 @@ def settle_batch_job_outcome(*, team_id: int, batch_job_id: str, final_check: bo
             finished=counts.finished,
             errored=counts.errored,
         )
+    if outcome != HogFlowBatchJobState.FAILED:
+        # Queued before the status write, so a broker error fails this settle and its retry queues the check
+        # again. After the write, a retry stops at the status guard above and the check would be lost. A
+        # second check from a retry is harmless, because each check reads the state and writes conditionally.
+        _schedule_broadcast_archive_check(team_id=team_id, batch_job_id=job.id)
     if outcome != HogFlowBatchJobState.COMPLETED:
         # Conditional, so a status that something else wrote since the read above wins.
         set_batch_job_status(
@@ -155,3 +162,20 @@ def settle_batch_job_outcome(*, team_id: int, batch_job_id: str, final_check: bo
             from_statuses=[HogFlowBatchJobState.COMPLETED],
         )
     return True
+
+
+def _schedule_broadcast_archive_check(*, team_id: int, batch_job_id: UUID) -> None:
+    hog_flow_id = (
+        HogFlowBatchJob.objects.filter(
+            id=batch_job_id, team_id=team_id, hog_flow__origin_product=HogFlow.OriginProduct.BROADCASTS
+        )
+        .values_list("hog_flow_id", flat=True)
+        .first()
+    )
+    if hog_flow_id is None or not archive_check_rolled_out(team_id):
+        return
+    from products.workflows.backend.tasks.batch_jobs import (  # noqa: PLC0415 — the task module imports this service
+        schedule_broadcast_archive_check,
+    )
+
+    schedule_broadcast_archive_check(team_id=team_id, hog_flow_id=str(hog_flow_id), batch_job_id=str(batch_job_id))

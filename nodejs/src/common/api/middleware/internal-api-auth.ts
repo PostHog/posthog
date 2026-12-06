@@ -57,6 +57,12 @@ const SCOPED_AUTH_PATH_PATTERNS = [
     /^\/api\/projects\/[^/]+\/liquid\/validate$/,
 ]
 
+// Read-only routes skip the secret for GET and HEAD only, so other methods never reach the body parser unauthenticated.
+const SCOPED_AUTH_READ_PATH_PATTERNS = [
+    // CdpApi.getHogFlowInFlightCount, verified against WORKFLOWS_CANCEL_JWT_SECRET or WORKFLOWS_RESCHEDULE_JWT_SECRET, audience-pinned.
+    /^\/api\/projects\/[^/]+\/hog_flows\/[^/]+\/in_flight_count$/,
+]
+
 export interface InternalApiAuthOptions {
     secret: string
     // Previous secrets still accepted for verification during zero-downtime rotation.
@@ -86,6 +92,13 @@ export function createInternalApiAuthMiddleware(options: InternalApiAuthOptions)
 
         // Scoped-JWT routes enforce their own auth in the handler.
         if (SCOPED_AUTH_PATH_PATTERNS.some((pattern) => pattern.test(req.path))) {
+            next()
+            return
+        }
+        if (
+            (req.method === 'GET' || req.method === 'HEAD') &&
+            SCOPED_AUTH_READ_PATH_PATTERNS.some((pattern) => pattern.test(req.path))
+        ) {
             next()
             return
         }

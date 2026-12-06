@@ -180,6 +180,10 @@ class WorkflowBatchJobNotFound(Exception):
     pass
 
 
+class WorkflowNotActiveForBatchRun(Exception):
+    pass
+
+
 @frozen
 class WorkflowSchedule:
     """One recurring schedule of a workflow."""
@@ -848,6 +852,8 @@ class Workflow:
     description: str
     version: int
     status: str
+    # The system archived it after its send finished, so it reads as sent.
+    archived_as_sent: bool
     origin_product: str | None
     created_at: datetime
     created_by: "User | None"
@@ -911,6 +917,7 @@ class WorkflowRef:
     variables: list[dict[str, Any]] | None
     # Read from the published steps, not the draft.
     has_email_step: bool
+    archived_as_sent: bool
 
 
 # Engagement tracking and message assets key on this id, so it stays stable across versions.
