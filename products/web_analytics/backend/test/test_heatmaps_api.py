@@ -1,6 +1,6 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from json import dumps
 from urllib.parse import quote
 
@@ -29,6 +29,9 @@ from posthog.models.team.team_heatmap_config import TeamHeatmapConfig
 
 from products.web_analytics.backend.api.heatmaps_api import HeatmapsRequestSerializer
 from products.web_analytics.backend.models.heatmap_capture_config_version import HeatmapCaptureConfigVersion
+from products.web_analytics.backend.models.heatmap_saved import SavedHeatmap
+
+ENFORCEMENT_START = datetime(2023, 3, 8, tzinfo=UTC)
 
 INSERT_SINGLE_HEATMAP_EVENT = """
 INSERT INTO sharded_heatmaps (
@@ -217,17 +220,11 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
 
         self._assert_heatmap_single_result_count({"date_from": "2023-03-08"}, 2)
 
-    def _enable_capture_enforcement(self, patterns: list[str], started_at: str = "2023-03-08T00:00:00") -> None:
-        started = timezone.make_aware(datetime.fromisoformat(started_at))
+    def _enable_capture_enforcement(self, patterns: list[str], saved_at: str = "2023-03-08T00:00:00") -> None:
         TeamHeatmapConfig.objects.update_or_create(
-            team=self.team,
-            defaults={
-                "capture_mode": "url_allowlist",
-                "capture_url_allowlist": patterns,
-                "capture_enforcement_started_at": started,
-            },
+            team=self.team, defaults={"capture_mode": "url_allowlist", "capture_url_allowlist": patterns}
         )
-        self._add_capture_version(patterns, started_at)
+        self._add_capture_version(patterns, saved_at)
 
     def _add_capture_version(self, patterns: list[str], effective_from: str, effective_to: str | None = None) -> None:
         HeatmapCaptureConfigVersion.objects.for_team(self.team.pk).create(
@@ -244,14 +241,18 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         self._create_heatmap_event("after_allowed", "click", "2023-03-09T09:00:00", current_url="http://posthog.com/y")
 
     @time_machine.travel("2025-03-31", tick=False)
-    @override_settings(HEATMAP_URL_ALLOWLIST_ENFORCEMENT_ENABLED=True)
+    @override_settings(
+        HEATMAP_URL_ALLOWLIST_ENFORCEMENT_ENABLED=True, HEATMAP_URL_ALLOWLIST_ENFORCEMENT_STARTED_AT=ENFORCEMENT_START
+    )
     def test_capture_allowlist_hides_off_list_rows_after_enforcement(self) -> None:
         self._enable_capture_enforcement(["http://posthog.com/*"])
         self._seed_capture_enforcement_events()
         self._assert_heatmap_single_result_count({"date_from": "2023-03-01"}, 2)
 
     @time_machine.travel("2025-03-31", tick=False)
-    @override_settings(HEATMAP_URL_ALLOWLIST_ENFORCEMENT_ENABLED=True)
+    @override_settings(
+        HEATMAP_URL_ALLOWLIST_ENFORCEMENT_ENABLED=True, HEATMAP_URL_ALLOWLIST_ENFORCEMENT_STARTED_AT=ENFORCEMENT_START
+    )
     def test_capture_allowlist_applies_the_version_active_when_each_row_was_captured(self) -> None:
         self._enable_capture_enforcement(["http://posthog.com/*"])
         HeatmapCaptureConfigVersion.objects.for_team(self.team.pk).update(
@@ -267,7 +268,9 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         self._assert_heatmap_single_result_count({"date_from": "2023-03-11"}, 2)
 
     @time_machine.travel("2025-03-31", tick=False)
-    @override_settings(HEATMAP_URL_ALLOWLIST_ENFORCEMENT_ENABLED=True)
+    @override_settings(
+        HEATMAP_URL_ALLOWLIST_ENFORCEMENT_ENABLED=True, HEATMAP_URL_ALLOWLIST_ENFORCEMENT_STARTED_AT=ENFORCEMENT_START
+    )
     def test_capture_allowlist_also_hides_off_list_rows_from_the_interaction_drill_down(self) -> None:
         self._enable_capture_enforcement(["http://posthog.com/*"])
         for session_id, timestamp, url in [
@@ -282,7 +285,47 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         assert response.status_code == status.HTTP_200_OK, response.data
         assert sorted(result["session_id"] for result in response.data["results"]) == ["after_allowed", "before"]
 
+    @parameterized.expand(
+        [
+            ("free_with_saved_heatmap", False, True, 2),
+            ("free_without_saved_heatmap", False, False, 1),
+            ("paid", True, False, 3),
+        ]
+    )
     @time_machine.travel("2025-03-31", tick=False)
+    @override_settings(
+        HEATMAP_URL_ALLOWLIST_ENFORCEMENT_ENABLED=True, HEATMAP_URL_ALLOWLIST_ENFORCEMENT_STARTED_AT=ENFORCEMENT_START
+    )
+    def test_capture_allowlist_uses_the_default_list_for_teams_that_never_saved_one(
+        self, _name: str, paid: bool, saved_heatmap: bool, expected_count: int
+    ) -> None:
+        self.organization.has_active_subscription = paid
+        self.organization.save()
+        if saved_heatmap:
+            SavedHeatmap.objects.create(team=self.team, url="http://posthog.com/y")
+        self._seed_capture_enforcement_events()
+        self._assert_heatmap_single_result_count({"date_from": "2023-03-01"}, expected_count)
+
+    @time_machine.travel("2025-03-31", tick=False)
+    @override_settings(
+        HEATMAP_URL_ALLOWLIST_ENFORCEMENT_ENABLED=True, HEATMAP_URL_ALLOWLIST_ENFORCEMENT_STARTED_AT=ENFORCEMENT_START
+    )
+    def test_capture_allowlist_uses_the_default_list_until_the_first_save_after_the_start(self) -> None:
+        self.organization.has_active_subscription = False
+        self.organization.save()
+        SavedHeatmap.objects.create(team=self.team, url="http://posthog.com/y")
+        self._add_capture_version(["http://other.com/*"], "2023-03-10T00:00:00")
+        self._create_heatmap_event(
+            "default_allowed", "click", "2023-03-09T09:00:00", current_url="http://posthog.com/y"
+        )
+        self._create_heatmap_event("default_blocked", "click", "2023-03-09T09:00:00", current_url="http://other.com/x")
+        self._create_heatmap_event("saved_allowed", "click", "2023-03-11T09:00:00", current_url="http://other.com/x")
+        self._create_heatmap_event("saved_blocked", "click", "2023-03-11T09:00:00", current_url="http://posthog.com/y")
+
+        self._assert_heatmap_single_result_count({"date_from": "2023-03-01"}, 2)
+
+    @time_machine.travel("2025-03-31", tick=False)
+    @override_settings(HEATMAP_URL_ALLOWLIST_ENFORCEMENT_STARTED_AT=ENFORCEMENT_START)
     def test_capture_allowlist_ignored_when_enforcement_disabled(self) -> None:
         self._enable_capture_enforcement(["http://posthog.com/*"])
         self._seed_capture_enforcement_events()
