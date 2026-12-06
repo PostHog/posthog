@@ -45,7 +45,7 @@ export interface FeatureFlagTestingViewProps {
 
 function LabeledValue({ label, children }: { label: string; children: ReactNode }): ReactElement {
     return (
-        <Text size="sm">
+        <Text size="sm" className="m-0">
             <Text size="sm" weight="medium" render={<span />}>
                 {label}:{' '}
             </Text>
@@ -79,7 +79,7 @@ function ConditionCard({ condition }: { condition: ConditionAnalysis }): ReactEl
                     {condition.variant && <Badge variant="info">{condition.variant}</Badge>}
                 </div>
                 {note && (
-                    <Text size="sm" variant="muted">
+                    <Text size="sm" variant="muted" className="m-0">
                         {note}
                     </Text>
                 )}
@@ -128,12 +128,12 @@ export function FeatureFlagTestingView({ flag }: FeatureFlagTestingViewProps): R
                 {/* Header */}
                 <div className="flex flex-col gap-1">
                     <div className="flex items-center gap-2 flex-wrap">
-                        <Heading size="lg" render={<h2 />}>
+                        <Heading size="lg" render={<h2 />} className="m-0">
                             {flag.flag_key}
                         </Heading>
                         <Badge>Test result</Badge>
                     </div>
-                    <Text size="sm" variant="muted">
+                    <Text size="sm" variant="muted" className="m-0">
                         Feature flag evaluation result for the tested user
                     </Text>
                 </div>
@@ -170,7 +170,6 @@ export function FeatureFlagTestingView({ flag }: FeatureFlagTestingViewProps): R
                             </LabeledValue>
                         )}
                     </CardContent>
-                    <div className="p-1 flex flex-col gap-1" />
                 </Card>
 
                 {/* Person Properties */}

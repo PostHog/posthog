@@ -47,7 +47,7 @@ function getOperatorDisplay(operator?: string): OperatorDisplay {
 export function PropertyFilterList({ filters }: PropertyFilterListProps): ReactElement {
     if (filters.length === 0) {
         return (
-            <Text size="sm" variant="muted">
+            <Text size="sm" variant="muted" className="m-0">
                 No property filters
             </Text>
         )

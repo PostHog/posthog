@@ -122,9 +122,9 @@ function ReleaseConditionRow({
 
     return (
         <div className="flex flex-col gap-2">
-            {index > 0 && <Separator className="-mx-4 mb-1" />}
+            {index > 0 && <Separator className="-mx-4 mb-1 w-auto" />}
             {conditionCount > 1 && (
-                <Text size="xs" variant="muted" weight="medium" className="uppercase tracking-wide">
+                <Text size="xs" variant="muted" weight="medium" className="m-0 uppercase tracking-wide">
                     {isCatchAll ? 'Else (everyone)' : `Set ${index + 1}`}
                 </Text>
             )}
@@ -154,7 +154,7 @@ function flagFacts(flag: FeatureFlagData): string[] {
 function FlagTitle({ flag }: FeatureFlagViewProps): ReactElement {
     return (
         <div className="flex items-center gap-2 flex-wrap">
-            <Heading size="lg" render={<h2 />}>
+            <Heading size="lg" render={<h2 />} className="m-0">
                 {flag.key}
             </Heading>
             <Badge variant={flag.active ? 'success' : 'default'}>{flag.active ? 'Active' : 'Inactive'}</Badge>
@@ -186,17 +186,17 @@ function FlagHeader({ flag }: FeatureFlagViewProps): ReactElement {
         <div className="flex flex-col gap-1">
             <FlagTitle flag={flag} />
             {flag.name && (
-                <Text size="sm" variant="muted">
+                <Text size="sm" variant="muted" className="m-0">
                     {flag.name}
                 </Text>
             )}
             {flag.description && (
-                <Text size="sm" variant="muted">
+                <Text size="sm" variant="muted" className="m-0">
                     {flag.description}
                 </Text>
             )}
             {flagFacts(flag).map((fact) => (
-                <Text key={fact} size="xs" variant="muted">
+                <Text key={fact} size="xs" variant="muted" className="m-0">
                     {fact}
                 </Text>
             ))}
@@ -210,24 +210,24 @@ function RemoteConfigValue({ flag }: FeatureFlagViewProps): ReactElement {
         <Card>
             <CardContent>
                 <div className="flex flex-col gap-2">
-                    <Heading size="sm" render={<h3 />}>
+                    <Heading size="sm" render={<h3 />} className="m-0">
                         Value
                     </Heading>
                     {flag.has_encrypted_payloads ? (
-                        <Text size="sm" variant="muted">
+                        <Text size="sm" variant="muted" className="m-0">
                             The value is encrypted, so this card can't show it.
                         </Text>
                     ) : (
                         <Text
                             size="xs"
                             render={<pre />}
-                            className="font-mono whitespace-pre-wrap break-all rounded bg-muted p-2"
+                            className="m-0 font-mono whitespace-pre-wrap break-all rounded bg-muted p-2"
                         >
                             {remoteConfigValue(flag)}
                         </Text>
                     )}
                     {!flag.active && (
-                        <Text size="xs" variant="muted">
+                        <Text size="xs" variant="muted" className="m-0">
                             The flag is off, so apps read null until it's turned on.
                         </Text>
                     )}
@@ -252,7 +252,7 @@ function ReleaseConditions({ flag }: FeatureFlagViewProps): ReactElement {
                                 <Heading
                                     size="sm"
                                     render={<h3 />}
-                                    className="cursor-default border-b border-dashed border-muted-foreground self-start"
+                                    className="m-0 cursor-default border-b border-dashed border-muted-foreground self-start"
                                 >
                                     Release conditions
                                 </Heading>
@@ -293,7 +293,7 @@ export function FeatureFlagView({ flag }: FeatureFlagViewProps): ReactElement {
                         <Card>
                             <CardContent>
                                 <div className="flex flex-col gap-2">
-                                    <Heading size="sm" render={<h3 />}>
+                                    <Heading size="sm" render={<h3 />} className="m-0">
                                         Variants
                                     </Heading>
                                     <VariantTable variants={variants} />
