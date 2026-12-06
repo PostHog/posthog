@@ -763,7 +763,7 @@ class WidgetMessagesView(APIView):
             messages_query = messages_query.filter(created_at__gt=after)
 
         # Only return non-private messages to widget
-        # Use exclude + isnull to match _is_private_message() identity check:
+        # Use exclude + isnull to match is_private_message() identity check:
         # - Exclude only exact boolean True
         # - Include everything else (False, None, missing key, weird values)
         # The isnull handles SQL NULL semantics where ~Q alone would exclude missing keys
