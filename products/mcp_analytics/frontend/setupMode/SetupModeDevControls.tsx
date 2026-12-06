@@ -98,15 +98,41 @@ function SetupModeDevControlsContent(): JSX.Element | null {
         const names = events.map(({ event }) => event).join(' and ')
         setSending(kind)
         try {
-            for (const { event, properties } of events) {
-                const response = await fetch('/e/', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ api_key: token, event, distinct_id: 'setup-mode-dev', properties }),
-                })
-                if (!response.ok) {
-                    throw new Error(`capture answered ${response.status}`)
-                }
+            const sentAt = new Date().toISOString()
+            const batch = events.map(({ event, properties }) => ({
+                event,
+                uuid: crypto.randomUUID(),
+                distinct_id: 'setup-mode-dev',
+                timestamp: sentAt,
+                properties,
+            }))
+            const response = await fetch('/i/v1/analytics/events', {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${token}`,
+                    'Content-Type': 'application/json',
+                    'PostHog-Sdk-Info': 'posthog-setup-mode-dev/1.0',
+                    'PostHog-Attempt': '1',
+                    'PostHog-Request-Id': crypto.randomUUID(),
+                    'PostHog-Request-Timestamp': sentAt,
+                },
+                body: JSON.stringify({ created_at: sentAt, batch }),
+            })
+            if (!response.ok) {
+                throw new Error(`capture answered ${response.status}`)
+            }
+            // Capture answers with one result per event, so an event without an ok or warning result is unconfirmed.
+            const { results = {} } = (await response.json()) as {
+                results?: Record<string, { result: string; details?: string }>
+            }
+            const unconfirmed = batch.find(({ uuid }) => !['ok', 'warning'].includes(results[uuid]?.result ?? ''))
+            if (unconfirmed) {
+                const outcome = results[unconfirmed.uuid]
+                throw new Error(
+                    outcome
+                        ? `capture answered ${outcome.result} (${outcome.details ?? 'no details'})`
+                        : 'capture answered without a result for the event'
+                )
             }
             lemonToast.success(`Sent ${names}. Setup mode moves on at its next poll.`)
         } catch (error) {
