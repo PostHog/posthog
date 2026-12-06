@@ -8,9 +8,10 @@ import { LemonBanner, LemonButton, Tooltip } from '@posthog/lemon-ui'
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
 import { LemonModal } from 'lib/lemon-ui/LemonModal'
 import { withInertLinks } from 'scenes/hog-functions/email-templater/emailPreviewHtml'
-import { emailTemplaterLogic } from 'scenes/hog-functions/email-templater/emailTemplaterLogic'
+import { emailTemplaterLogic, htmlAsSent } from 'scenes/hog-functions/email-templater/emailTemplaterLogic'
 
 import { emailDocumentFromValue } from '../emailDocument'
+import { sentDoc } from '../emailEditorAdapter'
 import { renderEmailHtml } from '../renderEmailHtml'
 import { EmailEditorSwitchBackFeedback } from './EmailEditorSwitchBackFeedback'
 
@@ -60,14 +61,17 @@ function UseOldButton(): JSX.Element {
 
 /** Shown on an old-editor email in the new editor, where it's converted but not yet saved. */
 function ConvertedNotice(): JSX.Element | null {
-    const { logicProps, emailConversion, convertedEmailDocument } = useValues(emailTemplaterLogic)
+    const { logicProps, emailConversion, convertedEmailDocument, emailVariableSyntax } = useValues(emailTemplaterLogic)
     const [comparing, setComparing] = useState(false)
-    const html = logicProps.value?.html ?? ''
+    const html = htmlAsSent(logicProps.type, logicProps.value?.html ?? '')
     // Both previews parse a whole email, so they're only built while the comparison is open.
     const currentPreview = useMemo(() => (comparing ? withInertLinks(html) : ''), [comparing, html])
     const convertedPreview = useMemo(
-        () => (comparing && convertedEmailDocument ? withInertLinks(renderEmailHtml(convertedEmailDocument.doc)) : ''),
-        [comparing, convertedEmailDocument]
+        () =>
+            comparing && convertedEmailDocument
+                ? withInertLinks(renderEmailHtml(sentDoc(convertedEmailDocument.doc, emailVariableSyntax)))
+                : '',
+        [comparing, convertedEmailDocument, emailVariableSyntax]
     )
     useEffect(() => {
         if (comparing) {

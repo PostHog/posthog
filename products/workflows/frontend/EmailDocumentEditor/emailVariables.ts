@@ -1,3 +1,5 @@
+import type { JSONContent } from '@tiptap/core'
+
 export const EMAIL_LIQUID_OUTPUT = /\{\{([\s\S]*?)\}\}/
 
 export interface ParsedLiquidOutput {
@@ -87,4 +89,32 @@ export function variableOptions(mergeTags: Record<string, any> | undefined | nul
         ...options.filter((option) => !option.label.startsWith('$')),
         ...options.filter((option) => option.label.startsWith('$')),
     ]
+}
+
+/** Liquid for workflow emails. A destination's email is a Hog template, where Liquid's {{ }} fails to compile. */
+export type EmailVariableSyntax = 'liquid' | 'hog'
+
+function hogVariable(node: JSONContent): string {
+    const expression = String(node.attrs?.expression ?? '')
+        .replace(/[{}]/g, '')
+        .trim()
+    if (!expression) {
+        return ''
+    }
+    const fallback = node.attrs?.fallback
+    if (typeof fallback === 'string' && fallback !== '') {
+        return `{${expression} ?? '${fallback.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'}`
+    }
+    return `{${expression}}`
+}
+
+export function withHogVariables(doc: JSONContent): JSONContent {
+    if (doc.type === 'variable') {
+        return { type: 'text', text: hogVariable(doc), ...(doc.marks ? { marks: doc.marks } : {}) }
+    }
+    if (!doc.content) {
+        return doc
+    }
+    const content = doc.content.map(withHogVariables).filter((node) => node.type !== 'text' || node.text !== '')
+    return { ...doc, content }
 }
