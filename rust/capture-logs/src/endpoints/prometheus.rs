@@ -449,7 +449,7 @@ pub async fn export_prometheus_remote_write_http(
         Signal::Metrics,
     )?;
 
-    tracing::Span::current().record("token", token);
+    crate::secret_key::record_token_on_span(token);
 
     let encoding = RemoteWriteEncoding::from_headers(&headers);
     counter!(
