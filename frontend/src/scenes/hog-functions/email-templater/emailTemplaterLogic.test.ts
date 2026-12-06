@@ -438,6 +438,10 @@ describe('emailTemplaterLogic', () => {
             const saved = onChange.mock.lastCall[0].html
             expect(saved).toContain('p \\{ margin: 0; }')
             expect(saved).not.toContain('\\\\{')
+
+            const loadDesign = jest.spyOn(logic.values.emailEditorRef!.editor!, 'loadDesign')
+            emailTemplaterLogic({ ...logic.props, value: onChange.mock.lastCall[0] })
+            expect(loadDesign).not.toHaveBeenCalled()
             editor.destroy()
         })
 

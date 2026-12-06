@@ -1103,7 +1103,9 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
                 }
 
                 cache.lastEditorDesign = htmlData.design
-                props.onChange(emailWithEdit(props, formValues, htmlData, textData))
+                const edit = emailWithEdit(props, formValues, htmlData, textData)
+                cache.lastSentDesign = edit.design
+                props.onChange(edit)
                 actions.setIsModalOpen(false)
             },
         },
@@ -1307,7 +1309,10 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
             // The user now owns the canvas: if an external editor later reverts to a design we once
             // pushed in, it must load again rather than be skipped as already applied.
             cache.lastLoadedExternalDesign = null
-            props.onChange(emailWithEdit(props, values.emailTemplate, htmlData, textData))
+            const edit = emailWithEdit(props, values.emailTemplate, htmlData, textData)
+            // A destination email saves its css escaped, so what comes back differs from the editor's own export.
+            cache.lastSentDesign = edit.design
+            props.onChange(edit)
         },
 
         setEmailTemplateValue: ({ name, value }) => {
@@ -1512,7 +1517,9 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
                 if (!objectsEqual(htmlData.design, cache.lastEditorDesign)) {
                     cache.lastEditorDesign = htmlData.design
                     cache.lastLoadedExternalDesign = null
-                    props.onChange(emailWithEdit(props, values.emailTemplate, htmlData, textData))
+                    const edit = emailWithEdit(props, values.emailTemplate, htmlData, textData)
+                    cache.lastSentDesign = edit.design
+                    props.onChange(edit)
                 }
             }
         },
@@ -1631,6 +1638,7 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
             cache.pendingDesignEdit = false
             cache.flushFailed = false
             cache.lastEditorDesign = undefined
+            cache.lastSentDesign = undefined
             cache.lastConvertedHtml = undefined
             cache.lastLoadedExternalDesign = undefined
             cache.baselineConfirmedBy = null
@@ -1668,6 +1676,7 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
                     design &&
                     !(values.usesDocumentEditor && !emailDocumentFromValue(props.value).document) &&
                     !objectsEqual(design, cache.lastEditorDesign) &&
+                    !objectsEqual(design, cache.lastSentDesign) &&
                     !objectsEqual(design, cache.lastLoadedExternalDesign)
                 ) {
                     // lastEditorDesign is set pre-load so the design:updated echo of this load is

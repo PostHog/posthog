@@ -41,6 +41,7 @@ describe('renderEmailHtml', () => {
         { href: 'data:text/html,x', expected: null },
         { href: 'example.com/a', expected: 'https://example.com/a' },
         { href: '{{ unsubscribe_url }}', expected: '{{ unsubscribe_url }}' },
+        { href: '{person.properties.url}', expected: '{person.properties.url}' },
         { href: 'https://example.com/?a=1&b=2', expected: 'https://example.com/?a=1&amp;b=2' },
     ])('writes the link $href safely', ({ href, expected }) => {
         const html = renderEmailHtml(doc(linked(href)))
