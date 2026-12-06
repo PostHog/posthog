@@ -28,15 +28,15 @@ from posthog.rate_limit import (
     AEOHeadToHeadPromptsBurstRateThrottle,
     AEOKeywordReportBurstRateThrottle,
     AEOLastRunBurstRateThrottle,
-    AEOPromptCoverageBurstRateThrottle,
-    AEOPromptCoverageUserBurstRateThrottle,
     AEORankingsBurstRateThrottle,
     AEOSearchDetailBurstRateThrottle,
     AEOTopicBrandPromptsBurstRateThrottle,
     AEOTopicRelabelBurstRateThrottle,
 )
+from posthog.redis import TEST_clear_clients
+from posthog.token_bucket import Budget, TEST_reset_scripts
 
-from products.aeo.backend import brand, catalog, prompt_coverage, run_stats
+from products.aeo.backend import brand, catalog, coverage_budget, prompt_coverage, run_stats
 from products.aeo.backend.check_brands import enrich_check_brands
 from products.aeo.backend.engine_settings import engine_schedule
 from products.aeo.backend.engines import top_domains
@@ -45,6 +45,7 @@ from products.aeo.backend.facade.api import (
     RECOMPUTE_DEBOUNCE_SECONDS,
     _window,
     _window_key,
+    admit_coverage_read,
     create_keywords,
     get_prompt_set_overview,
     refresh_stored_results,
@@ -758,6 +759,13 @@ class TestAEOPromptAPI(APIBaseTest):
         # The own brand alone needs no competitors, so only a page that shows the brands resolves them.
         assert ranked_competitors.call_count == resolves
 
+    def _fresh_coverage_buckets(self) -> None:
+        TEST_clear_clients()
+        TEST_reset_scripts()
+        self.addCleanup(TEST_clear_clients)
+        self.addCleanup(TEST_reset_scripts)
+
+    # The general API throttles stay off in these tests, so they show the coverage budget applies without them.
     @parameterized.expand(
         [
             ("coverage", {"coverage": "competitors_only"}, True),
@@ -766,31 +774,23 @@ class TestAEOPromptAPI(APIBaseTest):
             ("plain_page", {}, False),
         ]
     )
-    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
-    def test_coverage_reads_are_throttled_for_the_session_authenticated_ui(
-        self, _name: str, query: dict[str, str], throttled: bool, _rate_limit_enabled: MagicMock
-    ) -> None:
-        cache.clear()
-        self.addCleanup(cache.clear)
+    def test_coverage_reads_spend_the_project_budget(self, _name: str, query: dict[str, str], throttled: bool) -> None:
+        self._fresh_coverage_buckets()
 
-        with patch.object(AEOPromptCoverageBurstRateThrottle, "rate", "2/minute"):
+        with patch.object(coverage_budget, "PROJECT_BUDGET", Budget(burst=2, per_hour=1)):
             statuses = [self.client.get(self.url, query).status_code for _ in range(3)]
 
         assert statuses[-1] == (status.HTTP_429_TOO_MANY_REQUESTS if throttled else status.HTTP_200_OK)
         assert statuses[:2] == [status.HTTP_200_OK, status.HTTP_200_OK]
 
-    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
-    def test_one_reader_over_their_coverage_limit_leaves_the_project_budget_to_others(
-        self, _rate_limit_enabled: MagicMock
-    ) -> None:
-        cache.clear()
-        self.addCleanup(cache.clear)
+    def test_one_reader_over_their_coverage_limit_leaves_the_project_budget_to_others(self) -> None:
+        self._fresh_coverage_buckets()
         query = {"include_brand_coverage": "true"}
         colleague = self._create_user("colleague@example.com")
 
         with (
-            patch.object(AEOPromptCoverageUserBurstRateThrottle, "rate", "2/minute"),
-            patch.object(AEOPromptCoverageBurstRateThrottle, "rate", "3/minute"),
+            patch.object(coverage_budget, "READER_BUDGET", Budget(burst=2, per_hour=1)),
+            patch.object(coverage_budget, "PROJECT_BUDGET", Budget(burst=3, per_hour=1)),
         ):
             own = [self.client.get(self.url, query).status_code for _ in range(4)]
             self.client.force_login(colleague)
@@ -804,33 +804,36 @@ class TestAEOPromptAPI(APIBaseTest):
         ]
         assert theirs == status.HTTP_200_OK
 
-    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
-    def test_a_coverage_read_with_a_refused_range_spends_no_budget(self, _rate_limit_enabled: MagicMock) -> None:
-        cache.clear()
-        self.addCleanup(cache.clear)
+    def test_a_coverage_read_with_a_refused_range_spends_no_budget(self) -> None:
+        self._fresh_coverage_buckets()
         query = {"include_brand_coverage": "true"}
 
-        with patch.object(AEOPromptCoverageBurstRateThrottle, "rate", "1/minute"):
+        with patch.object(coverage_budget, "PROJECT_BUDGET", Budget(burst=1, per_hour=1)):
             refused = [self.client.get(self.url, {**query, "date_from": "-200d"}).status_code for _ in range(2)]
             allowed = self.client.get(self.url, query).status_code
 
         assert refused == [status.HTTP_400_BAD_REQUEST, status.HTTP_400_BAD_REQUEST]
         assert allowed == status.HTTP_200_OK
 
-    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
-    def test_coverage_reads_share_one_budget_across_a_project_and_its_child_environment(
-        self, _rate_limit_enabled: MagicMock
-    ) -> None:
-        cache.clear()
-        self.addCleanup(cache.clear)
+    def test_coverage_reads_share_one_budget_across_a_project_and_its_child_environment(self) -> None:
+        self._fresh_coverage_buckets()
         child = Team.objects.create(organization=self.organization, name="child env", parent_team=self.team)
         query = {"include_brand_coverage": "true"}
 
-        with patch.object(AEOPromptCoverageBurstRateThrottle, "rate", "2/minute"):
+        with patch.object(coverage_budget, "PROJECT_BUDGET", Budget(burst=2, per_hour=1)):
             statuses = [self.client.get(self.url, query).status_code for _ in range(2)]
             statuses.append(self.client.get(f"/api/projects/{child.id}/aeo_prompts/", query).status_code)
 
         assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
+
+    def test_concurrent_coverage_reads_cannot_both_take_the_last_token(self) -> None:
+        self._fresh_coverage_buckets()
+        with patch.object(coverage_budget, "PROJECT_BUDGET", Budget(burst=1, per_hour=1)):
+            first = admit_coverage_read(self.team.pk, self.user.pk)
+            second = admit_coverage_read(self.team.pk, self._create_user("other@example.com").pk)
+
+        assert first is None
+        assert second is not None and second > 0
 
     @parameterized.expand([("matching", "_MATCHING_PROMPTS_SQL"), ("totals", "_PROMPT_TOTALS_SQL")])
     def test_coverage_reads_each_brand_row_once(self, _name: str, statement: str) -> None:
