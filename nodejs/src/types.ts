@@ -94,7 +94,6 @@ export class HealthCheckResultDegraded extends HealthCheckResult {
 
 export type PluginServerService = {
     id: string
-    onDrain?: () => Promise<any>
     onShutdown: () => Promise<any>
     healthcheck: () => HealthCheckResult | Promise<HealthCheckResult>
     readinessCheck?: () => HealthCheckResult | Promise<HealthCheckResult>
@@ -155,7 +154,6 @@ export interface PluginServerCapabilities {
     cdpCohortMembership?: boolean
     cdpCohortMembershipTriggers?: boolean
     cdpApi?: boolean
-    cdpApiTransactional?: boolean
     appManagementSingleton?: boolean
     evaluationScheduler?: boolean
     cdpCyclotronV2Janitor?: boolean

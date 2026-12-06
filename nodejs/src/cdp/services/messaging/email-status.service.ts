@@ -1,9 +1,9 @@
 import { Counter } from 'prom-client'
+import { setTimeout as delay } from 'timers/promises'
 import { validate as isUuid, version as uuidVersion } from 'uuid'
 
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { logger } from '~/common/utils/logger'
-import { PromiseScheduler } from '~/common/utils/promise-scheduler'
 
 import { EMAIL_STATUS_OUTPUT, EmailStatusOutput } from '../../outputs/outputs'
 import { CyclotronJobInvocation, CyclotronJobInvocationHogFunction, CyclotronJobInvocationResult } from '../../types'
@@ -101,23 +101,6 @@ const STATUS_AT_BITS = 48n
 
 // How long a flush waits for its rows. See `flush`.
 const EMAIL_STATUS_FLUSH_MAX_WAIT_MS = 1000
-export const EMAIL_STATUS_STOP_MAX_WAIT_MS = 10_000
-
-async function waitWithinBudget(promise: Promise<unknown>, timeoutMs: number): Promise<boolean> {
-    if (timeoutMs <= 0) {
-        return false
-    }
-    let timer: NodeJS.Timeout | undefined
-    const timedOut = new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => resolve(false), timeoutMs)
-        timer.unref()
-    })
-    try {
-        return await Promise.race([promise.then(() => true), timedOut])
-    } finally {
-        clearTimeout(timer)
-    }
-}
 
 // The send API answers a refusal without waiting for its rows, so slow broker acknowledgements could otherwise
 // pile refusal rows into the producer queue that every status row on the pod shares. 50 full batches of 100.
@@ -256,14 +239,12 @@ export class EmailStatusService {
     private queuedMessages: { rows: EmailStatusRow[]; refusedTeamId?: number }[] = []
     private refusedSendsInFlight = 0
     private refusedSendsInFlightByTeam = new Map<number, number>()
-    private readonly pendingProduces = new PromiseScheduler()
 
     constructor(
         private outputs: IngestionOutputs<EmailStatusOutput>,
         private config: { EMAIL_STATUS_ENABLED: boolean },
         private maxFlushWaitMs = EMAIL_STATUS_FLUSH_MAX_WAIT_MS,
-        private maxRefusedSendsInFlight = MAX_REFUSED_SENDS_IN_FLIGHT,
-        private maxStopWaitMs = EMAIL_STATUS_STOP_MAX_WAIT_MS
+        private maxRefusedSendsInFlight = MAX_REFUSED_SENDS_IN_FLIGHT
     ) {}
 
     queue(update: EmailStatusUpdate): void {
@@ -398,13 +379,22 @@ export class EmailStatusService {
         })
     }
 
-    private dispatchQueuedMessages(): Promise<void> | null {
+    // Required by ResultSink. The rows go through the shared Kafka outputs, which the server
+    // disconnects separately on shutdown.
+    async stop(): Promise<void> {
+        return Promise.resolve()
+    }
+
+    // The caller waits at most `maxFlushWaitMs`, and rows still in flight are produced in the background.
+    // A stalled produce then cannot hold up the send API's reply, the SES webhook, or a worker batch past
+    // its timeout. The status API already documents that a status can arrive a few seconds late.
+    async flush(): Promise<void> {
         if (this.queuedMessages.length === 0) {
-            return null
+            return
         }
         const messages = this.queuedMessages
         this.queuedMessages = []
-        return this.pendingProduces.schedule(
+        await Promise.race([
             Promise.all(
                 messages.map(async ({ rows, refusedTeamId }) => {
                     try {
@@ -415,38 +405,9 @@ export class EmailStatusService {
                         }
                     }
                 })
-            ).then(() => undefined)
-        )
-    }
-
-    async stop(maxWaitMs = this.maxStopWaitMs): Promise<void> {
-        const budgetMs = Number.isFinite(maxWaitMs) && maxWaitMs >= 0 ? maxWaitMs : this.maxStopWaitMs
-        const deadline = performance.now() + budgetMs
-        while (this.queuedMessages.length > 0 || this.pendingProduces.promises.size > 0) {
-            void this.dispatchQueuedMessages()
-            if (this.pendingProduces.promises.size === 0) {
-                break
-            }
-            const remainingMs = deadline - performance.now()
-            const settled = await waitWithinBudget(this.pendingProduces.waitForAllSettled(), remainingMs)
-            if (!settled && this.pendingProduces.promises.size > 0) {
-                logger.warn('⚠️', 'email status stop drain deadline passed with produces still in flight', {
-                    pending: this.pendingProduces.promises.size,
-                })
-                break
-            }
-        }
-    }
-
-    // The caller waits at most `maxFlushWaitMs`, and rows still in flight are produced in the background.
-    // A stalled produce then cannot hold up the send API's reply, the SES webhook, or a worker batch past
-    // its timeout. The status API already documents that a status can arrive a few seconds late.
-    async flush(): Promise<void> {
-        const pending = this.dispatchQueuedMessages()
-        if (!pending) {
-            return
-        }
-        await waitWithinBudget(pending, this.maxFlushWaitMs)
+            ),
+            delay(this.maxFlushWaitMs, undefined, { ref: false }),
+        ])
     }
 
     private releaseRefusedSend(teamId: number): void {
