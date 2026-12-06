@@ -294,7 +294,7 @@ async def process_chat_agent_activity(inputs: ChatAgentWorkflowInputs) -> ChatAg
                 user_id=inputs.user_id,
                 conversation_id=inputs.conversation_id,
                 stream_key=inputs.stream_key,
-                message=queued_human_message.model_dump(),
+                message=queued_human_message.model_dump(mode="json"),
                 use_checkpointer=inputs.use_checkpointer,
                 contextual_tools=contextual_tools,
                 trace_id=trace_id,
