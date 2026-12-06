@@ -122,7 +122,6 @@ class _ScoredAnswer:
     check_id: str
     sentiment: AnswerSentiment
     sentences: list[SentenceSentiment]
-    # The model's output per sentence, which the shadow labels again without running the model a second time.
     probabilities: list[dict[str, float]]
     latency_ms: int
 
@@ -587,8 +586,6 @@ async def _score_brands(pass_: _Pass, refs: Sequence[_BrandRef]) -> None:
         classified: list[_PendingBrand] = []
         shadow: list[sentiment_shadow.ShadowMention] = []
         for brand in page.brands:
-            # Each brand is its own model call, so the deadline is checked before each one. A pass that stops
-            # here still writes what the page has scored.
             if pass_.out_of_time(unsaved=len(classified)):
                 break
             started = time.monotonic()

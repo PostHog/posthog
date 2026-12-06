@@ -88,7 +88,6 @@ class ShadowMention:
     # The aspect model's output per sentence from the live pass, for the same sentences and brand. The shadow reads
     # its label from these, so it never runs the local model again for a mention.
     sentence_probabilities: tuple[Mapping[str, float], ...] = ()
-    # How long the live pass took to classify this mention.
     latency_ms: int = 0
 
 
