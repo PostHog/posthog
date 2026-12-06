@@ -31,10 +31,6 @@ from posthog.rate_limit import (
     AEOHeadToHeadPromptsSustainedRateThrottle,
     AEOLastRunBurstRateThrottle,
     AEOLastRunSustainedRateThrottle,
-    AEOPromptCoverageBurstRateThrottle,
-    AEOPromptCoverageSustainedRateThrottle,
-    AEOPromptCoverageUserBurstRateThrottle,
-    AEOPromptCoverageUserSustainedRateThrottle,
     AEOPromptSuggestionsBurstRateThrottle,
     AEOPromptSuggestionsSustainedRateThrottle,
     AEORankingsBurstRateThrottle,
@@ -54,6 +50,7 @@ from products.aeo.backend.facade.api import (
     MAX_PROMPT_LENGTH,
     MAX_SEARCH_PROMPTS,
     MAX_STATS_WORDS,
+    admit_coverage_read,
     archive_prompt,
     create_brand,
     create_visibility_dashboard,
@@ -2106,15 +2103,9 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
             # A range the reads refuse costs nothing, so it is rejected before it spends the project's budget.
             with date_range_errors():
                 validate_date_range(self.team.timezone, query["date_from"], query["date_to"])
-            # The per-person limits run first, so a person over theirs doesn't spend the project's budget.
-            for throttle in (
-                AEOPromptCoverageUserBurstRateThrottle(),
-                AEOPromptCoverageUserSustainedRateThrottle(),
-                AEOPromptCoverageBurstRateThrottle(),
-                AEOPromptCoverageSustainedRateThrottle(),
-            ):
-                if not throttle.allow_request(request, self):
-                    raise Throttled(wait=throttle.wait())
+            wait = admit_coverage_read(self.team_id, cast(User, request.user).pk)
+            if wait is not None:
+                raise Throttled(wait=wait)
         paginator = cast(PrecountedLimitOffsetPagination, self.paginator)
         with date_range_errors():
             prompts, count = list_prompts(

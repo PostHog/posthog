@@ -53,6 +53,7 @@ from products.aeo.backend import (
     auto_setup,
     brand_details,
     catalog,
+    coverage_budget,
     dashboard,
     engine_settings,
     gaps,
@@ -575,6 +576,12 @@ def _window(
     return resolve_window(
         date_from, date_to, timezone_name=timezone_name, now=timezone.now(), default_date_from=default_date_from
     )
+
+
+def admit_coverage_read(team_id: int, user_id: int) -> int | None:
+    """Charges one prompt coverage read to the reader's and the project's budgets. Returns the seconds to wait
+    when either is spent, or None when the read may run."""
+    return coverage_budget.admit_coverage_read(team_id, user_id)
 
 
 def validate_date_range(timezone_name: str, date_from: str | None, date_to: str | None) -> None:
