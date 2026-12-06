@@ -219,8 +219,8 @@ function overviewFor(
             workflow_conversions: zeros,
         },
         health: {
-            status: 'healthy',
-            status_reasons: [],
+            status: sending.some((option) => option.flagged) ? 'warning' : 'healthy',
+            status_reasons: sending.some((option) => option.flagged) ? ['workflow_email_paused'] : [],
             emails_sent: perMessage * sending.length,
             hard_bounce_rate: 0,
             complaint_rate: 0,
@@ -276,7 +276,6 @@ describe('MessagingOverviewScene', () => {
     let failuresLeft: number
     let integrationsFail: boolean
     let needsAttention: number
-    let topVolumeId: string | null
 
     function open(url: string, flags: string[] = [FEATURE_FLAGS.EMAIL_MESSAGING_HOME]): void {
         featureFlagLogic.actions.setFeatureFlags(flags, Object.fromEntries(flags.map((flag) => [flag, true])))
@@ -328,7 +327,6 @@ describe('MessagingOverviewScene', () => {
         failuresLeft = 0
         integrationsFail = false
         needsAttention = 0
-        topVolumeId = null
         const held = new Promise<void>((resolve) => {
             releaseHeld = resolve
         })
@@ -358,9 +356,18 @@ describe('MessagingOverviewScene', () => {
                     if (sendingStateWithheld) {
                         overview.health.email_sending_paused = null
                     }
-                    const top = topVolumeId
-                        ? overviewFor(params.date_from, options, [topVolumeId], 'all', 0, 1).messages[0]
-                        : overview.messages[0]
+                    const [top] = overviewFor(
+                        params.date_from,
+                        options,
+                        params.workflow_ids?.split(',') ?? [],
+                        'all',
+                        0,
+                        200,
+                        flagged
+                    ).messages.sort(
+                        (a, b) =>
+                            b.counts.email_sent - a.counts.email_sent || b.workflow_id.localeCompare(a.workflow_id)
+                    )
                     overview.highlights.top_volume = top
                         ? {
                               workflow_id: top.workflow_id,
@@ -647,14 +654,32 @@ describe('MessagingOverviewScene', () => {
 
     it('shows a spotlight message from another page and tab in the table, keeping the range', async () => {
         options = optionsFor(Array.from({ length: 30 }, (_, index) => flow(index + 1)))
-        topVolumeId = flow(10)
         open('/messaging?date_from=30d&tab=live&page=2')
         const showInTable = await waitFor(() => screen.getByText('Show in table'))
 
         fireEvent.click(showInTable)
 
-        await waitFor(() => expect(rowNames()).toEqual(['Message 10']))
-        expect(requests.at(-1)).toMatchObject({ date_from: '30d', workflow_ids: flow(10), tab: 'all', offset: '0' })
+        await waitFor(() => expect(rowNames()).toEqual(['Message 30']))
+        expect(requests.at(-1)).toMatchObject({ date_from: '30d', workflow_ids: flow(30), tab: 'all', offset: '0' })
+    })
+
+    it('keeps a spotlight message from opening while a picker click settles', async () => {
+        open('/messaging')
+        await sentTotal('42')
+        const openTop = (): HTMLElement => element('messaging-overview-spotlight-top-volume')
+        const beforeClick = openTop().getAttribute('aria-disabled')
+        fireEvent.click(element('messaging-overview-message-filter'))
+        await pickerOption('Message 2')
+
+        jest.useFakeTimers()
+        fireEvent.click(pickerOptionNow('Message 2'))
+        const whilePending = openTop().getAttribute('aria-disabled')
+        act(() => {
+            jest.advanceTimersByTime(300)
+        })
+        jest.useRealTimers()
+
+        expect([beforeClick, whilePending]).toEqual(['false', 'true'])
     })
 
     it('says the channels could not load instead of showing none', async () => {

@@ -1,4 +1,4 @@
-import { useActions } from 'kea'
+import { useActions, useValues } from 'kea'
 
 import { IconTrending, IconWarning } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
@@ -97,6 +97,7 @@ function spotlightCards(overview: MessagingOverviewApi): SpotlightCard[] {
 export function MessagingSpotlight({ overview }: { overview: MessagingOverviewApi }): JSX.Element {
     const { openPeek } = useActions(messagingPeekLogic)
     const { showMessageInTable } = useActions(messagingOverviewLogic)
+    const { overviewLoading, selectionPending } = useValues(messagingOverviewLogic)
 
     return (
         <section className="grid gap-3 @min-[48rem]/main-content:grid-cols-4" data-attr="messaging-overview-spotlight">
@@ -128,6 +129,9 @@ export function MessagingSpotlight({ overview }: { overview: MessagingOverviewAp
                                 size="xsmall"
                                 type="tertiary"
                                 className="mt-auto self-start"
+                                disabledReason={
+                                    overviewLoading || selectionPending ? 'The overview is still loading.' : undefined
+                                }
                                 onClick={() =>
                                     message ? openPeek(message) : showMessageInTable(highlight.workflow_id)
                                 }
