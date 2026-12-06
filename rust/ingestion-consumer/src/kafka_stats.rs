@@ -1,3 +1,4 @@
+// @hierarchy consumer
 //! Export librdkafka's internal statistics as Prometheus gauges.
 //!
 //! librdkafka buffers fetched messages in its own queue ahead of the

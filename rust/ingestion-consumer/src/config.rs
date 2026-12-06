@@ -1,3 +1,5 @@
+// @hierarchy config
+
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::time::{Duration, Instant};
 
@@ -16,6 +18,7 @@ use crate::charge_limit::ChargeLimit;
 use crate::discovery::DiscoveryMode;
 use crate::partition_budget::BudgetLimits;
 use crate::routing::{Router, RoutingStrategy};
+use crate::worker_registry::WorkerRegistryConfig;
 use common_kafka_consumer::config::ConsumerConfigBuilder;
 
 /// The consumer loop must report healthy within this, or the lifecycle
@@ -794,6 +797,22 @@ impl Config {
         builder = builder.strip_classic_protocol_keys_if_consumer();
 
         builder.build()
+    }
+}
+
+impl From<&Config> for WorkerRegistryConfig {
+    fn from(c: &Config) -> Self {
+        Self {
+            probe_interval: Duration::from_millis(c.worker_probe_interval_ms),
+            dead_declaration: Duration::from_millis(c.worker_dead_declaration_ms),
+            passive_window: Duration::from_millis(c.worker_passive_window_ms),
+            passive_error_threshold: c.worker_passive_error_threshold,
+            passive_min_samples: c.worker_passive_min_samples,
+            degraded_hold: Duration::from_millis(c.worker_degraded_hold_ms),
+            min_state_duration: Duration::from_millis(c.worker_min_state_duration_ms),
+            probe_failure_threshold: c.worker_probe_failure_threshold,
+            drain_timeout: Duration::from_millis(c.worker_drain_timeout_ms),
+        }
     }
 }
 

@@ -1,3 +1,4 @@
+// @hierarchy batcher-api
 //! Runs the batcher state machine on one task and performs its effects.
 
 use std::collections::{HashMap, HashSet};
@@ -13,6 +14,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tracing::error;
 
+use super::completion::{make_batch_id, BatcherCompletion, BatcherOutputs};
 use super::governor::Adaptation;
 use super::in_flight::RequestId;
 use super::key_queues::{payload_bytes, KeyRun};
@@ -20,13 +22,12 @@ use super::state_machine::{
     BatcherSnapshot, BatcherStateMachine, Effects, FailureCause, SendRequest,
 };
 use super::worker_pool::WorkerPoolSource;
-use super::{make_batch_id, BatcherCompletion, BatcherOutputs, RevokeId};
 use crate::debug_recorder::{partition_offsets, record_if, DebugEventKind, DebugRecorder};
 use crate::grpc_transport::{GrpcTransport, SendOptions};
 use crate::order_sentinel::{KeyOrderSentinel, SendKind, SentinelBatch};
 use crate::routing::Candidate;
 use crate::transport::{SendError, SendOutcome};
-use crate::types::{Accumulator, SerializedKafkaMessage};
+use crate::types::{Accumulator, RevokeId, SerializedKafkaMessage};
 use crate::worker_registry::WorkerId;
 
 /// A task that does not answer within this is taken as wedged.

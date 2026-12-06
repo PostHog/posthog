@@ -1,3 +1,5 @@
+// @hierarchy workers
+
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -8,7 +10,6 @@ use metrics::{counter, gauge, histogram};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use crate::config::Config;
 use crate::debug_recorder::{record_if, DebugEventKind, DebugRecorder, WorkerHealthSnapshot};
 
 const PASSIVE_WINDOW_MAX_ENTRIES: usize = 10_000;
@@ -212,22 +213,6 @@ pub struct WorkerRegistryConfig {
     pub min_state_duration: Duration,
     pub probe_failure_threshold: u32,
     pub drain_timeout: Duration,
-}
-
-impl From<&Config> for WorkerRegistryConfig {
-    fn from(c: &Config) -> Self {
-        Self {
-            probe_interval: Duration::from_millis(c.worker_probe_interval_ms),
-            dead_declaration: Duration::from_millis(c.worker_dead_declaration_ms),
-            passive_window: Duration::from_millis(c.worker_passive_window_ms),
-            passive_error_threshold: c.worker_passive_error_threshold,
-            passive_min_samples: c.worker_passive_min_samples,
-            degraded_hold: Duration::from_millis(c.worker_degraded_hold_ms),
-            min_state_duration: Duration::from_millis(c.worker_min_state_duration_ms),
-            probe_failure_threshold: c.worker_probe_failure_threshold,
-            drain_timeout: Duration::from_millis(c.worker_drain_timeout_ms),
-        }
-    }
 }
 
 /// Tracks the health state of each Node.js worker, keyed by worker URL so the

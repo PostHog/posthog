@@ -1,4 +1,8 @@
+// @hierarchy consumer
+
 use std::collections::HashMap;
+use std::ops::ControlFlow;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,16 +11,16 @@ use common_kafka_consumer::{
 };
 use lifecycle::Handle;
 use metrics::{counter, gauge, histogram};
-use rdkafka::consumer::{Consumer, StreamConsumer};
+use rdkafka::consumer::{CommitMode, Consumer, StreamConsumer};
 use rdkafka::error::KafkaError;
 use rdkafka::message::BorrowedMessage;
 use rdkafka::TopicPartitionList;
-use tokio::time::MissedTickBehavior;
+use tokio::time::{MissedTickBehavior, Sleep};
 use tracing::{error, info, warn};
 
 use crate::batcher::{make_batch_id, Batcher, BatcherCompletion, BatcherObserver, BatcherOutputs};
 use crate::charge_limit::ChargeLimit;
-use crate::committer::{CommitError, Committer};
+use crate::committer::{CommitClient, CommitError, Committer};
 use crate::config::Config;
 use crate::debug_recorder::{record_if, CommitOffset, DebugEventKind, DebugRecorder};
 use crate::discovery::DiscoveryMode;
@@ -48,6 +52,22 @@ fn commit_tick(commit_interval: Duration) -> Duration {
     } else {
         commit_interval.min(HEALTH_TICK)
     }
+}
+
+fn rearm(sleep: Pin<&mut Sleep>, at: Option<tokio::time::Instant>) {
+    if let Some(at) = at {
+        if sleep.deadline() != at {
+            sleep.reset(at);
+        }
+    }
+}
+
+fn group_settlement(options: &IngestionConsumerOptions) -> Arc<GroupSettlement> {
+    Arc::new(GroupSettlement::new(
+        Arc::clone(&options.ledger),
+        options.commit_interval,
+        options.partition_budget,
+    ))
 }
 
 const COMMIT_RETRY_WAIT: Duration = Duration::from_secs(1);
@@ -108,17 +128,35 @@ impl IngestionConsumer {
         options: IngestionConsumerOptions,
         handle: Handle,
     ) -> Self {
-        let topic_offset_ledger = options.ledger;
-        let settlement: Arc<GroupSettlement> = Arc::new(GroupSettlement::new(
-            Arc::clone(&topic_offset_ledger),
-            options.commit_interval,
-            options.partition_budget,
-        ));
+        let settlement = group_settlement(&options);
+        Self::assemble(
+            consumer,
+            settlement,
+            batcher,
+            outputs,
+            transport,
+            worker_urls,
+            options,
+            handle,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn assemble(
+        consumer: StreamConsumer<RebalanceContext>,
+        settlement: Arc<GroupSettlement>,
+        batcher: Batcher,
+        outputs: BatcherOutputs,
+        transport: Arc<GrpcTransport>,
+        worker_urls: Vec<String>,
+        options: IngestionConsumerOptions,
+        handle: Handle,
+    ) -> Self {
         let consumer = Arc::new(consumer);
         Self {
             committer: Committer::start(Arc::clone(&consumer), COMMIT_RETRY_WAIT),
             debug_recorder: options.debug_recorder,
-            topic_offset_ledger,
+            topic_offset_ledger: options.ledger,
             assignment_epoch: transport.assignment_epoch(),
             revoke_drain_timeout: options.revoke_drain_timeout,
             settlement,
@@ -176,16 +214,24 @@ impl IngestionConsumer {
         let revoke_drain_timeout = config
             .revoke_drain_timeout()
             .map_err(|err| anyhow::anyhow!("invalid revoke drain timeout: {err}"))?;
-        let commit_interval = Duration::from_millis(config.consumer_commit_interval_ms);
-        let settlement: Arc<GroupSettlement> = Arc::new(GroupSettlement::new(
-            Arc::clone(&topic_offset_ledger),
-            commit_interval,
+        let options = IngestionConsumerOptions {
+            batch_size: config.consumer_batch_size,
+            batch_size_bytes: config.consumer_batch_size_kb.saturating_mul(1024),
+            batch_timeout: Duration::from_millis(config.consumer_batch_timeout_ms),
+            in_flight_limit,
+            group_id: config.ingestion_consumer_group_id.clone(),
+            debug_recorder,
+            commit_interval: Duration::from_millis(config.consumer_commit_interval_ms),
+            revoke_drain_timeout,
+            ledger: topic_offset_ledger,
             partition_budget,
-        ));
+        };
+        // Built before the Kafka consumer is created: it resets the
+        // paused-partitions gauge.
+        let settlement = group_settlement(&options);
         let consumer: StreamConsumer<RebalanceContext> =
             client_config.create_with_context(RebalanceContext::new())?;
         consumer.subscribe(&[&config.ingestion_consumer_consume_topic])?;
-        let consumer = Arc::new(consumer);
 
         info!(
             topic = %config.ingestion_consumer_consume_topic,
@@ -197,26 +243,16 @@ impl IngestionConsumer {
             "Kafka consumer subscribed"
         );
 
-        Ok(Self {
-            committer: Committer::start(Arc::clone(&consumer), COMMIT_RETRY_WAIT),
+        Ok(Self::assemble(
             consumer,
-            debug_recorder,
-            topic_offset_ledger,
-            assignment_epoch: transport.assignment_epoch(),
-            revoke_drain_timeout,
             settlement,
             batcher,
-            outputs: Some(outputs),
+            outputs,
             transport,
             worker_urls,
-            batch_size: config.consumer_batch_size,
-            batch_size_bytes: config.consumer_batch_size_kb.saturating_mul(1024),
-            batch_timeout: Duration::from_millis(config.consumer_batch_timeout_ms),
-            in_flight_limit,
-            commit_tick: commit_tick(commit_interval),
+            options,
             handle,
-            group_id: config.ingestion_consumer_group_id.clone(),
-        })
+        ))
     }
 
     pub fn batcher_observer(&self) -> BatcherObserver {
@@ -290,17 +326,9 @@ impl IngestionConsumer {
         tokio::pin!(drain_deadline);
         let mut accepting_new_batches = true;
         loop {
-            let mut submitted = false;
-            while let Some(step) = poller.next_step(tokio::time::Instant::now()) {
-                submitted |= matches!(step, Step::Submit(_));
-                if let Err(failure) = self.carry_out(step, poller) {
-                    match failure {
-                        Stopped::Drained => {}
-                        Stopped::Batch(err) => self.stop_on_batch_error(err),
-                    }
-                    return;
-                }
-            }
+            let ControlFlow::Continue(submitted) = self.drain_steps(poller) else {
+                return;
+            };
             // rdkafka's stream spends none of tokio's budget, so a ready
             // backlog keeps `recv` ready on every turn and this loop would
             // never yield. The batcher runs on this runtime.
@@ -309,17 +337,9 @@ impl IngestionConsumer {
             }
 
             let deadline = poller.deadline();
-            if let Some(deadline) = deadline {
-                if poll_deadline.deadline() != deadline {
-                    poll_deadline.as_mut().reset(deadline);
-                }
-            }
+            rearm(poll_deadline.as_mut(), deadline);
             let drain_until = self.rebalance().drain_deadline();
-            if let Some(until) = drain_until {
-                if drain_deadline.deadline() != until {
-                    drain_deadline.as_mut().reset(until);
-                }
-            }
+            rearm(drain_deadline.as_mut(), drain_until);
             let reading = poller.reading();
             let woke = tokio::select! {
                 _ = self.handle.shutdown_recv(), if accepting_new_batches => Woke::Shutdown,
@@ -337,53 +357,84 @@ impl IngestionConsumer {
             // the loop.
             self.apply_rebalance_events(poller);
 
-            let failure = match woke {
-                Woke::Shutdown => {
-                    info!("Shutdown signal received, draining in-flight batches");
-                    accepting_new_batches = false;
-                    self.batcher.begin_shutdown();
-                    poller.on_shutdown();
-                    None
-                }
-                Woke::Completion(Some(BatcherCompletion::Group(completion))) => {
-                    poller.on_completed(&completion).err()
-                }
-                Woke::Completion(Some(BatcherCompletion::Drained(revoke))) => {
-                    let drain = self.rebalance().on_drained(revoke);
-                    self.finish_drain(poller, drain, "drained").await.err()
-                }
-                Woke::Completion(None) => {
-                    Some(anyhow::anyhow!("batcher completion channel closed"))
-                }
-                Woke::Error(Some(message)) => Some(anyhow::anyhow!(message)),
-                Woke::Error(None) => Some(anyhow::anyhow!("batcher error channel closed")),
-                Woke::CommitterStopped(err) => {
-                    self.stop_on_commit_error(err);
-                    return;
-                }
-                Woke::Tick => {
-                    self.handle.report_healthy();
-                    poller.on_ticked();
-                    None
-                }
-                Woke::Deadline | Woke::Rebalanced => None,
-                Woke::DrainTimedOut => {
-                    let drain = self
-                        .rebalance()
-                        .on_drain_timed_out(tokio::time::Instant::now());
-                    self.finish_drain(poller, drain, "timed_out").await.err()
-                }
-                Woke::Received(Ok(message)) => {
-                    poller.on_received(&message, tokio::time::Instant::now());
-                    None
-                }
-                Woke::Received(Err(err)) => self.on_recv_error(err).err(),
-            };
-            if let Some(err) = failure {
-                self.stop_on_batch_error(err);
+            if self
+                .on_woke(woke, poller, &mut accepting_new_batches)
+                .await
+                .is_break()
+            {
                 return;
             }
         }
+    }
+
+    /// Breaks when the loop must stop. `Continue(true)`: a step submitted a
+    /// batch.
+    fn drain_steps<P: PollingStrategy>(&self, poller: &mut P) -> ControlFlow<(), bool> {
+        let mut submitted = false;
+        while let Some(step) = poller.next_step(tokio::time::Instant::now()) {
+            submitted |= matches!(step, Step::Submit(_));
+            if let Err(failure) = self.carry_out(step, poller) {
+                match failure {
+                    Stopped::Drained => {}
+                    Stopped::Batch(err) => self.stop_on_batch_error(err),
+                }
+                return ControlFlow::Break(());
+            }
+        }
+        ControlFlow::Continue(submitted)
+    }
+
+    async fn on_woke<P: PollingStrategy>(
+        &self,
+        woke: Woke<'_>,
+        poller: &mut P,
+        accepting_new_batches: &mut bool,
+    ) -> ControlFlow<()> {
+        let failure = match woke {
+            Woke::Shutdown => {
+                info!("Shutdown signal received, draining in-flight batches");
+                *accepting_new_batches = false;
+                self.batcher.begin_shutdown();
+                poller.on_shutdown();
+                None
+            }
+            Woke::Completion(Some(BatcherCompletion::Group(completion))) => {
+                poller.on_completed(&completion).err()
+            }
+            Woke::Completion(Some(BatcherCompletion::Drained(revoke))) => {
+                let drain = self.rebalance().on_drained(revoke);
+                self.finish_drain(poller, drain, "drained").await.err()
+            }
+            Woke::Completion(None) => Some(anyhow::anyhow!("batcher completion channel closed")),
+            Woke::Error(Some(message)) => Some(anyhow::anyhow!(message)),
+            Woke::Error(None) => Some(anyhow::anyhow!("batcher error channel closed")),
+            Woke::CommitterStopped(err) => {
+                self.stop_on_commit_error(err);
+                return ControlFlow::Break(());
+            }
+            Woke::Tick => {
+                self.handle.report_healthy();
+                poller.on_ticked();
+                None
+            }
+            Woke::Deadline | Woke::Rebalanced => None,
+            Woke::DrainTimedOut => {
+                let drain = self
+                    .rebalance()
+                    .on_drain_timed_out(tokio::time::Instant::now());
+                self.finish_drain(poller, drain, "timed_out").await.err()
+            }
+            Woke::Received(Ok(message)) => {
+                poller.on_received(&message, tokio::time::Instant::now());
+                None
+            }
+            Woke::Received(Err(err)) => self.on_recv_error(err).err(),
+        };
+        if let Some(err) = failure {
+            self.stop_on_batch_error(err);
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
     }
 
     fn carry_out<P: PollingStrategy>(&self, step: Step, poller: &mut P) -> Result<(), Stopped> {
@@ -676,6 +727,20 @@ impl Drop for IngestionConsumer {
         for unassign in self.rebalance().on_dropped() {
             unassign.apply(&*self.consumer);
         }
+    }
+}
+
+impl CommitClient for StreamConsumer<RebalanceContext> {
+    fn commit_sync(&self, offsets: &HashMap<TopicPartition, Offset>) -> Result<(), KafkaError> {
+        let mut tpl = TopicPartitionList::new();
+        for (topic_partition, next_to_read) in offsets {
+            tpl.add_partition_offset(
+                &topic_partition.topic,
+                topic_partition.partition,
+                rdkafka::Offset::Offset(next_to_read.0),
+            )?;
+        }
+        self.commit(&tpl, CommitMode::Sync)
     }
 }
 

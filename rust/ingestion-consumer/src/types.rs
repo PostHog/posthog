@@ -1,3 +1,5 @@
+// @hierarchy vocabulary
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -45,3 +47,6 @@ pub type Group = common_kafka_consumer::Group<String, SerializedKafkaMessage>;
 
 /// The demux that builds one poll's groups.
 pub type Accumulator = common_kafka_consumer::Accumulator<String, SerializedKafkaMessage>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RevokeId(pub u64);

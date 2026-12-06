@@ -1,3 +1,4 @@
+// @hierarchy settlement
 //! Attribution for slices the offset ledger rejected. The ledger counts a
 //! rejection where it happens; the consumer logs it here, because only the
 //! consumer still holds the slice the ledger consumed.

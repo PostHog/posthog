@@ -1,3 +1,4 @@
+// @hierarchy vocabulary
 //! The per-key send-order sentinel.
 //!
 //! For every routing key (the Kafka message key), messages must go to

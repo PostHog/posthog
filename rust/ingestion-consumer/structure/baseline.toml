@@ -1,0 +1,2 @@
+# Known violations of the declared structure: debt that may only shrink (the check warns on a stale entry).
+# Keys are the check's: [[upward]] from/to are repo-relative files; [[cycle]] units are the ids, sorted.

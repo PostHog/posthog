@@ -1,16 +1,10 @@
+// @hierarchy batcher-queues
 //! A request on the wire: claimed key runs of one class.
 
 use std::time::Instant;
 
+use super::key_queues::RequestClass;
 use super::key_queues::{KeyRun, ReadyRun};
-
-/// Applies to every message of a request, so a request never mixes classes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct RequestClass {
-    pub assignment_epoch: u64,
-    pub replay: bool,
-    pub unbudgeted: bool,
-}
 
 #[derive(Debug)]
 pub struct Request {

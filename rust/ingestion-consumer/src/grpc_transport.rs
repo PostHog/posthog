@@ -1,3 +1,4 @@
+// @hierarchy transport
 //! Ordered streaming transport: one `WorkerIngest` stream per worker.
 //!
 //! Each worker stream owns a bidirectional gRPC stream to its worker and drains an
