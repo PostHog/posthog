@@ -2,6 +2,7 @@ import json
 import time
 import uuid
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -31,12 +32,14 @@ from products.aeo.backend.dataforseo import (
 from products.aeo.backend.engine_settings import list_engine_settings, update_engine_setting
 from products.aeo.backend.engines import (
     CHATGPT_APP,
+    ENGINE_SPECS,
     GEMINI_APP,
     GEMINI_NO_SEARCH,
     GOOGLE_AI_MODE,
     GOOGLE_AI_OVERVIEW,
     MAX_ANSWER_TEXT_LENGTH,
     PERPLEXITY_API,
+    RevocableEngine,
     _ThreadSessions,
 )
 from products.aeo.backend.facade.contracts import EngineNotFoundError, EngineSettingUpdate
@@ -45,6 +48,7 @@ from products.aeo.backend.runner import revoke_closed_engines, run_citation_chec
 from products.aeo.backend.seeding import PromptCandidate, upsert_prompts
 from products.aeo.backend.test.factories import create_own_brand
 
+GATEWAY_CONFIG = SimpleNamespace(url="https://gw.test/v1", api_key="k")
 PATH = "/v3/ai_optimization/chat_gpt/llm_scraper/live/advanced"
 URL = f"{DATAFORSEO_API_URL}{PATH}"
 RESULT = {"markdown": "An answer.", "sources": []}
@@ -586,6 +590,14 @@ def test_outside_the_flag_a_dataforseo_engine_is_not_listed_and_cannot_be_turned
     alpha_engines = {*ENDPOINTS, GEMINI_NO_SEARCH}
     assert not listed & alpha_engines
     assert {engine: inside[engine] for engine in alpha_engines} == dict.fromkeys(alpha_engines, False)
+
+
+def test_every_engine_behind_a_flag_can_be_revoked_by_a_run() -> None:
+    with patch("products.aeo.backend.engines.resolve_ai_gateway_config", return_value=GATEWAY_CONFIG):
+        flagged = {spec.engine: spec.build() for spec in ENGINE_SPECS if spec.feature_flag is not None}
+
+    assert GEMINI_NO_SEARCH in flagged
+    assert [engine for engine, built in flagged.items() if not isinstance(built, RevocableEngine)] == []
 
 
 def test_a_run_started_by_hand_sends_nothing_without_the_organizations_ai_approval(team: Team) -> None:

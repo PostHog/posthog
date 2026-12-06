@@ -11,6 +11,7 @@ describe('utils', () => {
             ['openai-web-search', 'OpenAI', AI_LAB_SHADES.OpenAI[MAIN_LAB_SHADE]],
             ['openai-no-search', 'OpenAI', AI_LAB_SHADES.OpenAI[MAIN_LAB_SHADE - 1]],
             ['gemini-google-search', 'Gemini', AI_LAB_SHADES.Google[MAIN_LAB_SHADE]],
+            ['gemini-no-search', 'Gemini', AI_LAB_SHADES.Google[MAIN_LAB_SHADE - 1]],
             ['perplexity-web-search', 'Perplexity', undefined],
             ['exa-answer', 'Unbranded model', undefined],
         ])('gives %s the %s mark and color %s', (engine, mark, color) => {
