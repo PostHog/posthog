@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any
 from uuid import UUID
 
@@ -22,6 +22,7 @@ __all__ = [
     "UnlayerRenderError",
     "apply_design_operations",
     "build_push_config",
+    "code_email_ids_by_workflow",
     "find_template_ids_containing",
     "find_template_team_ids_containing",
     "get_template_email_content",
@@ -77,3 +78,10 @@ def rewrite_template_content(
 ) -> int:
     """Apply `rewrite` to a template's content under a row lock. Returns the number of occurrences it replaced."""
     return message_templates.rewrite_content(template_id, rewrite, team_ids=team_ids, dry_run=dry_run)
+
+
+def code_email_ids_by_workflow(team_id: int, workflow_ids: Collection[UUID]) -> dict[str, str]:
+    # code_emails imports the workflows facade, which imports this module while Django starts.
+    from products.messaging.backend.services import code_emails
+
+    return code_emails.code_email_ids_by_workflow(team_id, workflow_ids)

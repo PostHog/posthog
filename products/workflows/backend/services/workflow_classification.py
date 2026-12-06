@@ -124,10 +124,19 @@ def _trigger_type_of(trigger: object) -> str | None:
     return trigger_type if isinstance(trigger_type, str) and trigger_type in TRIGGER_TYPES else None
 
 
+def channel_q(channel: MessageChannel) -> Q:
+    sends = Q()
+    for step_type, step_channel in STEP_TYPE_CHANNELS.items():
+        if step_channel == channel:
+            sends |= Q(actions__contains=[{"type": step_type}])
+    for template_id, template_channel in TEMPLATE_CHANNELS.items():
+        if template_channel == channel:
+            sends |= Q(actions__contains=[{"type": GENERIC_STEP_TYPE, "config": {"template_id": template_id}}])
+    return sends
+
+
 def _has_message_step_q() -> Q:
     sends = Q()
-    for step_type in MESSAGING_ACTION_TYPES:
-        sends |= Q(actions__contains=[{"type": step_type}])
-    for template_id in TEMPLATE_CHANNELS:
-        sends |= Q(actions__contains=[{"type": GENERIC_STEP_TYPE, "config": {"template_id": template_id}}])
+    for channel in MessageChannel:
+        sends |= channel_q(channel)
     return sends
