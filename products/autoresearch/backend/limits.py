@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 
-from django.db import connection, models
+from django.db import IntegrityError, connection, models, transaction
 from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.utils import timezone
 
@@ -328,11 +328,18 @@ def set_training_spend_cap(team_id: int, cap_usd: int | None) -> TrainingSpendCa
     project_settings = AutoresearchProjectSettings.objects.for_team(team_id).first()
     if project_settings is None:
         # No row already means no choice, so clearing a cap that was never set writes nothing.
-        if cap_usd is not None:
-            AutoresearchProjectSettings.objects.for_team(team_id).create(
-                team_id=team_id, max_training_spend_usd_per_month=cap_usd
-            )
-    elif project_settings.max_training_spend_usd_per_month != cap_usd:
+        if cap_usd is None:
+            return None
+        try:
+            with transaction.atomic():
+                AutoresearchProjectSettings.objects.for_team(team_id).create(
+                    team_id=team_id, max_training_spend_usd_per_month=cap_usd
+                )
+            return None
+        except IntegrityError:
+            # A concurrent first write created the row, so this request updates it instead.
+            project_settings = AutoresearchProjectSettings.objects.for_team(team_id).get()
+    if project_settings.max_training_spend_usd_per_month != cap_usd:
         project_settings.max_training_spend_usd_per_month = cap_usd
         project_settings.save(update_fields=["max_training_spend_usd_per_month", "updated_at"])
     return None

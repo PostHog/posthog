@@ -1484,7 +1484,7 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
         assert cleared_resp.json()["max_training_spend_usd_per_month"] == 40
         assert cleared_resp.json()["max_training_spend_usd_per_month_source"] == "project"
         logged = [
-            (row.activity, row.user_id, [(c["field"], c["before"], c["after"]) for c in row.detail["changes"]])
+            (row.activity, row.user_id, [(c["field"], c["before"], c["after"]) for c in (row.detail or {})["changes"]])
             for row in ActivityLog.objects.filter(team_id=self.team.pk, scope="AutoresearchProjectSettings").order_by(
                 "created_at"
             )
