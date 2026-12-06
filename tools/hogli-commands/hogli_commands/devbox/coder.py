@@ -24,7 +24,7 @@ import contextlib
 import subprocess
 import webbrowser
 import urllib.parse
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
@@ -457,18 +457,26 @@ def _tailscale_env(tailscale_path: str) -> dict[str, str] | None:
     return None
 
 
+def tailscale_cli() -> tuple[str, dict[str, str] | None] | None:
+    tailscale_path = _resolve_tailscale()
+    if tailscale_path is None:
+        return None
+    return tailscale_path, _tailscale_env(tailscale_path)
+
+
 def _tailscale_status() -> dict[str, Any] | None:
     """Return parsed `tailscale status --json` output when available."""
-    tailscale_path = _resolve_tailscale()
-    if not tailscale_path:
+    cli = tailscale_cli()
+    if cli is None:
         return None
+    tailscale_path, env = cli
 
     try:
         result = subprocess.run(
             [tailscale_path, "status", "--json"],
             capture_output=True,
             text=True,
-            env=_tailscale_env(tailscale_path),
+            env=env,
             timeout=_TAILSCALE_STATUS_TIMEOUT_SECONDS,
         )
     except subprocess.TimeoutExpired:
@@ -2107,18 +2115,48 @@ def exec_replace(name: str, command: list[str], *, in_flox: bool = False, tty: b
     _execvp("ssh", ["ssh", *tty_flags, _ssh_host_alias(name), remote_command])
 
 
-def run_in_workspace(name: str, command: list[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
+def run_in_workspace(
+    name: str,
+    command: list[str],
+    *,
+    timeout: float,
+    input: str | None = None,
+    env: Mapping[str, str] | None = None,
+    in_flox: bool = False,
+) -> subprocess.CompletedProcess[str]:
     """Run one command in the workspace like :func:`exec_replace`, but capture its result.
 
     For callers that must act on the remote exit code and output instead of
     handing the terminal over to the command.
     """
+    remote_command = shlex.join(command)
+    if in_flox:
+        remote_command = f"cd {REMOTE_REPO_PATH} && exec flox activate -- {remote_command}"
     return subprocess.run(
-        ["ssh", _ssh_host_alias(name), shlex.join(command)],
+        ["ssh", _ssh_host_alias(name), remote_command],
+        input=input,
         capture_output=True,
         text=True,
         timeout=timeout,
+        env=env,
     )
+
+
+def remote_hogli(args: list[str]) -> list[str]:
+    script = f'cd {REMOTE_REPO_PATH} && for bin in .flox/run/*/bin; do PATH="$PWD/$bin:$PATH"; done && '
+    return ["bash", "-lc", script + shlex.join(["./bin/hogli", *args])]
+
+
+def remote_json(output: str) -> dict[str, Any] | None:
+    lines = output.splitlines()
+    starts = [index for index, line in enumerate(lines) if line.lstrip().startswith("{")]
+    for start in reversed(starts):
+        try:
+            payload = json.loads("\n".join(lines[start:]))
+        except ValueError:
+            continue
+        return payload if isinstance(payload, dict) else None
+    return None
 
 
 def workspace_dotfiles_uri(name: str) -> str | None:
@@ -2156,9 +2194,13 @@ def coder_ssh_alias_configured(name: str) -> bool:
     return False
 
 
+def port_forward_args(name: str, forwards: list[tuple[int, int]]) -> list[str]:
+    return _resolve_coder(["coder", "port-forward", name, *(f"--tcp={local}:{remote}" for local, remote in forwards)])
+
+
 def port_forward_replace(name: str, local_port: int, remote_port: int) -> None:
     """Port-forward to a workspace and replace the current process."""
-    _run_or_exit(["coder", "port-forward", name, f"--tcp={local_port}:{remote_port}"])
+    _run_or_exit(port_forward_args(name, [(local_port, remote_port)]))
 
 
 def logs_replace(name: str, follow: bool) -> None:

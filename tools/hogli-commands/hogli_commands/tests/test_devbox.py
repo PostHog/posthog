@@ -2539,6 +2539,15 @@ class TestResolveWorkspaceName:
         name, _ = devbox_cli.resolve_workspace_name(None)
         assert name == "devbox-test-user"
 
+    @pytest.mark.parametrize("name", ["devbox-test-user-eu", "devbox-test-user-api-eu"])
+    def test_exact_workspace_name_resolves_before_label_validation(
+        self, monkeypatch: pytest.MonkeyPatch, name: str
+    ) -> None:
+        monkeypatch.setattr(coder, "get_username", lambda: "test-user")
+        monkeypatch.setattr(devbox_cli, "list_user_workspaces", lambda: [{"name": name}])
+
+        assert devbox_cli.resolve_workspace_name(name)[0] == name
+
     def test_own_label_prefers_preferred_region_when_both_exist(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(coder, "get_username", lambda: "test-user")
         monkeypatch.setattr(devbox_cli, "_preferred_region", lambda: "eu-central-1")

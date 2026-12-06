@@ -20,6 +20,8 @@ services:
             service: proxy
         ports:
             - 127.0.0.1:8010:8000
+            - 127.0.0.1:8011:8011
+            - 127.0.0.1:8012:8012
         extra_hosts:
             - 'web:host-gateway'
             - 'plugins:host-gateway'
@@ -31,6 +33,7 @@ services:
             - 'feature-flags:host-gateway'
             - 'hypercache-server:host-gateway'
             - 'push-api:host-gateway'
+            - 'mcp:host-gateway'
         environment:
             CADDYFILE: |
                 {
@@ -149,6 +152,59 @@ services:
 
                     handle {
                         reverse_proxy web:8000
+                    }
+                }
+
+                http://:8011 {
+                    @tasks-gate {
+                        path /api/* /oauth/introspect/
+                        not path /api/login* /api/signup* /api/social_signup* /api/reset* /api/webauthn/* /api/cli-auth/* /api/setup_test/* /api/users/verify_email* /api/users/request_email_verification* /api/security/*
+                        not path_regexp ^/api/(.+/)?internal(/|$)
+                        header Authorization "Bearer pha_*"
+                    }
+                    @tasks-events {
+                        path /api/projects/*/tasks/*/runs/*/event_stream/
+                        header Authorization "Bearer *"
+                    }
+
+                    handle @tasks-gate {
+                        reverse_proxy web:8000 {
+                            header_up -Cookie
+                            header_up -X-Internal*
+                            header_up -X_internal*
+                            flush_interval -1
+                        }
+                    }
+
+                    handle @tasks-events {
+                        reverse_proxy web:8000 {
+                            header_up -Cookie
+                            header_up -X-Internal*
+                            header_up -X_internal*
+                            flush_interval -1
+                        }
+                    }
+
+                    handle {
+                        respond 404
+                    }
+                }
+
+                http://:8012 {
+                    @tasks-mcp {
+                        path /mcp /mcp/*
+                        header Authorization "Bearer pha_*"
+                    }
+
+                    handle @tasks-mcp {
+                        reverse_proxy mcp:8787 {
+                            header_up -Cookie
+                            flush_interval -1
+                        }
+                    }
+
+                    handle {
+                        respond 404
                     }
                 }
 
