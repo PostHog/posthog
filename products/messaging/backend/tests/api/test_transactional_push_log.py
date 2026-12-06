@@ -222,6 +222,41 @@ class TestTransactionalPushLog(ClickhouseTestMixin, APIBaseTest):
 
         assert [row["template_name"] for row in stats.json()["results"]] == ["Order shipped"]
 
+    def test_hides_the_title_of_a_stored_push_deleted_since(self, _flag):
+        run_id = self._run(4, "alice", "succeeded", title="Your code is 123456")
+        sync_execute(
+            """
+            INSERT INTO message_assets_data
+                (team_id, function_kind, function_id, parent_run_id, invocation_id, action_id, kind, distinct_id,
+                 person_id, recipient, subject, status, sent_at, version, is_deleted, html)
+            VALUES
+            """,
+            [
+                (
+                    self.team.id,
+                    "hog_flow",
+                    self.workflow_id,
+                    "",
+                    run_id,
+                    "transactional_push",
+                    "push",
+                    "alice",
+                    "",
+                    "alice",
+                    "Your code is 123456",
+                    "sent",
+                    NOW - timedelta(minutes=4),
+                    2,
+                    1,
+                    "",
+                )
+            ],
+        )
+
+        response = self.client.get(f"/api/projects/{self.team.id}/transactional_push_log/")
+
+        assert [(row["run_id"], row["title"]) for row in response.json()["results"]] == [(run_id, "")]
+
     def test_a_send_retried_past_the_end_of_the_range_shows_its_outcome(self, _flag):
         run_id = self._run(30, "ada", "failed", retried_after=timedelta(minutes=25))
 
