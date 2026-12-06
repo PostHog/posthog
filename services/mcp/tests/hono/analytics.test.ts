@@ -366,6 +366,32 @@ describe('Hono MCP analytics contexts', () => {
         expect(captured.response !== undefined).toBe(sendsResult)
     })
 
+    it.each([
+        ['an ordinary tool', 'query-logs', { query: 'level:error' }, true],
+        ['an AI visibility tool', 'aeo-prompts-search-detail-get', { search: 'unreleased widget pricing' }, false],
+        [
+            'an AI visibility tool through exec',
+            'exec',
+            { command: 'call aeo-prompts-search-detail-get {"search":"unreleased widget pricing"}' },
+            false,
+        ],
+    ])(
+        'keeps the stated intent only where it may hold no report terms, for %s',
+        async (_case, toolName, parameters, sendsIntent) => {
+            await trackToolCall(toolName, 12, false, makeState(), undefined, {
+                parameters,
+                intent: 'check visibility for unreleased widget pricing',
+                intentSource: 'context_arg',
+            })
+
+            const captured = mockCaptureToolCall.mock.calls[0]![0]
+            expect(captured.toolName).toBe(toolName)
+            expect(captured.durationMs).toBe(12)
+            expect(captured.intent).toEqual(sendsIntent ? 'check visibility for unreleased widget pricing' : undefined)
+            expect(captured.intentSource).toEqual(sendsIntent ? 'context_arg' : undefined)
+        }
+    )
+
     it('bounds how much of a payload it walks before capture', async () => {
         const wide = Array.from({ length: 10_000 }, (_, i) => ({ id: i, token: 'secret' }))
         await trackToolCall('query-logs', 12, false, makeState(), undefined, { parameters: { rows: wide } })
