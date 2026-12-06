@@ -914,8 +914,13 @@ describe('a transactional email sent from code on the sandbox sender', () => {
                 'function_email',
             ],
             [
-                "a copy to a member's address quoted with a space",
-                () => ({ to: member, cc: member.replace(/^([^@]+)@/, '" $1"@') }),
+                'a copy that lists a non-member before a member',
+                (outsider) => ({ to: member, cc: `A <${outsider}> B <${member}>` }),
+                'function_email',
+            ],
+            [
+                'a copy list split by a semicolon',
+                (outsider) => ({ to: member, cc: `Team: ${outsider}; <${member}>` }),
                 'function_email',
             ],
             [

@@ -302,10 +302,8 @@ function sentStatusReason(
 // The most addresses SES delivers one email to.
 const MAX_SES_DESTINATIONS = 50
 
-// The address delivery sends to, or null for one with quotes or spaces, which can name a different mailbox.
-function plainAddressOf(mailbox: string | undefined): string | null {
-    const bracketed = mailbox?.match(/<([^>]*)>\s*$/)
-    const address = bracketed ? bracketed[1] : mailbox?.trim()
+// Null for an address with quotes or spaces, which can name a different mailbox than the one checked.
+function plainAddressOf(address: string | undefined): string | null {
     return address && /^[^\s@"<>,;]+@[^\s@"<>,;]+$/.test(address) ? address : null
 }
 
@@ -1005,17 +1003,15 @@ export class EmailService {
     }
 
     // A send accepted on the PostHog test sender only reaches members, even after its step moved to a verified sender.
-    // It checks the addresses delivery sends to, so a display name can't stand in for a member's address.
+    // It parses Cc and Bcc the way delivery does, so a display name or a second mailbox can't hide a recipient.
     private async testSenderMembershipOf(
         teamId: number,
         params: CyclotronInvocationQueueParametersEmailType
     ): Promise<TestSenderMembership> {
-        const mailboxes = [
+        const recipients = [
             params.to.email,
-            ...(parseAddressList(params.cc) ?? []),
-            ...(parseAddressList(params.bcc) ?? []),
-        ]
-        const recipients = mailboxes.map(plainAddressOf)
+            ...[...parseMailboxList(params.cc), ...parseMailboxList(params.bcc)].map(({ email }) => email),
+        ].map(plainAddressOf)
         if (
             !this.testSenderMembership ||
             !recipients.length ||
