@@ -1,6 +1,7 @@
 """Fire-and-forget Temporal starts after a run completes: DuckLake registration, post-import and the schedule resume."""
 
 import uuid
+from time import monotonic
 
 from django.conf import settings
 
@@ -14,7 +15,11 @@ from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponen
 from posthog.exceptions_capture import capture_exception
 
 from products.warehouse_sources.backend.ad_hoc_sync import resume_schedule_after_ad_hoc_run
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.metrics import (
+    DUCKLAKE_REGISTRATION_SKIPPED_TOTAL,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ExportSignalMessage
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import is_global_flag_enabled
 
 logger = structlog.get_logger(__name__)
 
@@ -78,18 +83,47 @@ def resume_schedule_after_run(export_signal: ExportSignalMessage) -> None:
         capture_exception(e)
 
 
+# Kill switch for skipping the start, on or off for every team. Off starts every registration, as the shadow did.
+DUCKLAKE_REGISTRATION_SKIP_FLAG = "warehouse-skip-ducklake-registration-without-access"
+_SKIP_SWITCH_TTL_SECONDS = 60
+_skip_switch: tuple[float, bool] | None = None
+
+# Every final batch asks, and this deployment has no local flag definitions, so each answer is a flags API
+# call. A team's answer is kept for a few minutes: access changes rarely, and the workflow gate still decides.
+_REGISTRATION_CHECK_TTL_SECONDS = 300
+_REGISTRATION_CHECKS_MAX_TEAMS = 50_000
+_registration_checks: dict[int, tuple[float, bool | None]] = {}
+
+
 def _ducklake_registration_allowed(team_id: int) -> bool | None:
-    """Shadow of the registration gate's first condition, logged with the start. None when it cannot answer."""
+    """The registration gate's first condition for the team, kept for a few minutes. None when it cannot answer."""
+    now = monotonic()
+    cached = _registration_checks.get(team_id)
+    if cached is not None and now - cached[0] < _REGISTRATION_CHECK_TTL_SECONDS:
+        return cached[1]
+    allowed: bool | None
     try:
         from posthog.models import Team
 
         from products.managed_warehouse.backend.facade.access import data_imports_registration_allowed
 
         organization_id = Team.objects.only("organization_id").get(id=team_id).organization_id
-        return data_imports_registration_allowed(str(organization_id))
+        allowed = data_imports_registration_allowed(str(organization_id), only_evaluate_locally=False)
     except Exception:
         logger.warning("ducklake_registration_precheck_failed", team_id=team_id, exc_info=True)
-        return None
+        allowed = None
+    if len(_registration_checks) >= _REGISTRATION_CHECKS_MAX_TEAMS:
+        _registration_checks.clear()
+    _registration_checks[team_id] = (now, allowed)
+    return allowed
+
+
+def _skip_switch_on() -> bool:
+    global _skip_switch
+    now = monotonic()
+    if _skip_switch is None or now - _skip_switch[0] >= _SKIP_SWITCH_TTL_SECONDS:
+        _skip_switch = (now, is_global_flag_enabled(DUCKLAKE_REGISTRATION_SKIP_FLAG))
+    return _skip_switch[1]
 
 
 def trigger_ducklake_register_data_imports(export_signal: ExportSignalMessage, prepared_queryable_folder: str) -> None:
@@ -108,6 +142,17 @@ def trigger_ducklake_register_data_imports(export_signal: ExportSignalMessage, p
         # registration entirely — a deliberate gap until that cadence is worked out.
         # scd2_append writes go to the _cdc companion, which the registration's staleness
         # check discards anyway.
+        return
+
+    registration_allowed = _ducklake_registration_allowed(export_signal.team_id)
+    if registration_allowed is False and _skip_switch_on():
+        DUCKLAKE_REGISTRATION_SKIPPED_TOTAL.inc()
+        logger.info(
+            "ducklake_registration_skipped",
+            team_id=export_signal.team_id,
+            external_data_schema_id=export_signal.schema_id,
+            external_data_job_id=export_signal.job_id,
+        )
         return
 
     try:
@@ -146,8 +191,6 @@ def trigger_ducklake_register_data_imports(export_signal: ExportSignalMessage, p
             )
 
         async_to_sync(_start)()
-        # After the start, so a deployment that cannot start workflows pays nothing for the shadow.
-        registration_allowed = _ducklake_registration_allowed(export_signal.team_id)
         logger.info(
             "ducklake_registration_workflow_started",
             team_id=export_signal.team_id,

@@ -45,6 +45,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.pos
     SUMMARY_EVENT,
     post_load_phase,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load import completion_triggers
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.batch_write import (
     _get_write_type,
     dedupe_before_write,
@@ -62,6 +63,9 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.cursor_promotion import (
     promote_loaded_prefixes,
     promote_staged_cursor,
+)
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.metrics import (
+    DUCKLAKE_REGISTRATION_SKIPPED_TOTAL,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.partial_loading import (
     partial_data_loading_applies,
@@ -1775,45 +1779,101 @@ class TestSourceCopiesHeldThroughTheUpsert:
 
 
 class TestDuckLakeRegistrationTrigger:
-    @parameterized.expand(
-        [
-            ("allowed", True, True),
-            ("refused", False, False),
-            ("check_raises", RuntimeError("flag definitions not loaded"), None),
-        ]
-    )
-    @patch(f"{_TRIGGERS}.logger")
-    @patch("posthog.models.Team.objects")
-    @patch("posthog.temporal.common.client.async_connect", new_callable=AsyncMock)
-    def test_the_start_always_happens_and_logs_the_shadow_answer(
-        self,
-        _name: str,
-        answer: bool | Exception,
-        expected_logged: bool | None,
-        mock_connect: AsyncMock,
-        _mock_teams: MagicMock,
-        mock_logger: MagicMock,
-    ) -> None:
-        client = MagicMock()
-        client.start_workflow = AsyncMock(return_value=None)
-        mock_connect.return_value = client
+    def setup_method(self) -> None:
+        completion_triggers._registration_checks.clear()
+        completion_triggers._skip_switch = None
+
+    def _signal(self) -> MagicMock:
         signal = MagicMock()
         signal.sync_type = "incremental"
         signal.cdc_write_mode = None
         signal.team_id = 1
         signal.job_id = "job-1"
         signal.schema_id = str(uuid.uuid4())
+        return signal
+
+    def _client(self, mock_connect: AsyncMock) -> MagicMock:
+        client = MagicMock()
+        client.start_workflow = AsyncMock(return_value=None)
+        mock_connect.return_value = client
+        return client
+
+    @parameterized.expand(
+        [
+            ("allowed", True, True, 1, [True]),
+            ("refused_with_the_switch_on_skips", False, True, 0, []),
+            ("refused_with_the_switch_off_starts", False, False, 1, [False]),
+            ("unanswered_starts", RuntimeError("flags api down"), True, 1, [None]),
+        ]
+    )
+    @patch(f"{_TRIGGERS}.logger")
+    @patch(f"{_TRIGGERS}.is_global_flag_enabled")
+    @patch("posthog.models.Team.objects")
+    @patch("posthog.temporal.common.client.async_connect", new_callable=AsyncMock)
+    def test_a_definite_no_skips_the_start_only_while_the_switch_is_on(
+        self,
+        _name: str,
+        answer: bool | Exception,
+        switch_on: bool,
+        expected_starts: int,
+        expected_logged: list[bool | None],
+        mock_connect: AsyncMock,
+        _mock_teams: MagicMock,
+        mock_switch: MagicMock,
+        mock_logger: MagicMock,
+    ) -> None:
+        client = self._client(mock_connect)
+        mock_switch.return_value = switch_on
+        skipped_before = DUCKLAKE_REGISTRATION_SKIPPED_TOTAL._value.get()
 
         with patch(
             "products.managed_warehouse.backend.facade.access.data_imports_registration_allowed",
             side_effect=answer if isinstance(answer, Exception) else None,
             return_value=answer,
         ):
-            trigger_ducklake_register_data_imports(signal, "prepared/folder")
+            trigger_ducklake_register_data_imports(self._signal(), "prepared/folder")
 
-        assert client.start_workflow.call_count == 1
+        assert client.start_workflow.call_count == expected_starts
+        assert DUCKLAKE_REGISTRATION_SKIPPED_TOTAL._value.get() - skipped_before == 1 - expected_starts
         started = [c for c in mock_logger.info.call_args_list if c.args[0] == "ducklake_registration_workflow_started"]
-        assert [c.kwargs["registration_allowed"] for c in started] == [expected_logged]
+        assert [c.kwargs["registration_allowed"] for c in started] == expected_logged
+
+    @pytest.mark.django_db
+    @patch(f"{_TRIGGERS}.is_global_flag_enabled", return_value=True)
+    @patch("posthog.models.Team.objects")
+    @patch("posthog.temporal.common.client.async_connect", new_callable=AsyncMock)
+    def test_a_process_without_local_flag_definitions_still_gets_an_answer(
+        self, mock_connect: AsyncMock, mock_teams: MagicMock, _mock_switch: MagicMock
+    ) -> None:
+        client = self._client(mock_connect)
+        mock_teams.only.return_value.get.return_value = MagicMock(organization_id=uuid.UUID(int=7))
+
+        # The load deployment has no flag definitions: a local-only evaluation answers None.
+        def flags_api(key: str, distinct_id: str, *, only_evaluate_locally: bool, **kwargs: object) -> bool | None:
+            return None if only_evaluate_locally else False
+
+        with patch("posthoganalytics.feature_enabled", flags_api):
+            trigger_ducklake_register_data_imports(self._signal(), "prepared/folder")
+
+        assert client.start_workflow.call_count == 0
+
+    @patch(f"{_TRIGGERS}.monotonic")
+    @patch(f"{_TRIGGERS}.is_global_flag_enabled", return_value=True)
+    @patch("posthog.models.Team.objects")
+    @patch("posthog.temporal.common.client.async_connect", new_callable=AsyncMock)
+    def test_a_team_answer_is_reused_until_it_expires(
+        self, mock_connect: AsyncMock, _mock_teams: MagicMock, _mock_switch: MagicMock, mock_monotonic: MagicMock
+    ) -> None:
+        client = self._client(mock_connect)
+        answers = MagicMock(side_effect=[False, True])
+
+        with patch("products.managed_warehouse.backend.facade.access.data_imports_registration_allowed", answers):
+            for now in (0.0, 299.0, 301.0):
+                mock_monotonic.return_value = now
+                trigger_ducklake_register_data_imports(self._signal(), "prepared/folder")
+
+        # The org gains access after the first check: the cached "no" holds for 300 s, then the next check starts it.
+        assert client.start_workflow.call_count == 1
 
 
 class TestPostImportTrigger:
