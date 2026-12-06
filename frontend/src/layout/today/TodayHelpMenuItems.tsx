@@ -12,6 +12,7 @@ import { todayMenuLinkItem } from './todayMenuLinkItem'
 import { TodayNavSwitchMenuItem } from './TodayNavSwitchMenuItem'
 import { SEVERITY_TEXT_CLASS } from './todayRailSeverity'
 import { todayRailStatusLogic } from './todayRailStatusLogic'
+import { TodayTakeTourMenuItem } from './TodayTakeTourMenuItem'
 
 // pinned: the items' `data-attr`s match the classic help menu, so autocapture data stays continuous.
 export function TodayHelpMenuItems(): JSX.Element {
@@ -44,6 +45,7 @@ export function TodayHelpMenuItems(): JSX.Element {
             >
                 Health
             </DropdownMenuItem>
+            <TodayTakeTourMenuItem />
             {switchAvailable && <TodayNavSwitchMenuItem />}
             <DropdownMenuSeparator />
             <DropdownMenuItem
