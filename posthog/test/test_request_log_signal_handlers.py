@@ -74,9 +74,19 @@ class TestRequestLogSignalHandlers(SimpleTestCase):
             ("similar_name_kept", "GET /e/?token_type=bearer&tokens=3", "GET /e/?token_type=bearer&tokens=3"),
             ("name_without_value_kept", "GET /e/?token&limit=1", "GET /e/?token&limit=1"),
             (
-                "ai_visibility_private_params",
-                "GET /api/projects/1/aeo_prompts/search_detail/?search=unreleased+widget&topic=pricing&date_from=-30d",
-                "GET /api/projects/1/aeo_prompts/search_detail/?search=<redacted>&topic=<redacted>&date_from=-30d",
+                "ai_visibility_search_detail",
+                "GET /api/projects/1/aeo_prompts/search_detail/?search=unreleased+widget&topic=pricing",
+                "GET /api/projects/1/aeo_prompts/search_detail/?search=<redacted>&topic=<redacted>",
+            ),
+            (
+                "ai_visibility_keyword_modifiers",
+                "GET /api/projects/1/aeo_keywords/modifiers/?keyword=unreleased+widget",
+                "GET /api/projects/1/aeo_keywords/modifiers/?keyword=<redacted>",
+            ),
+            (
+                "ai_visibility_citations",
+                "GET /api/projects/1/aeo_prompts/citations/?domain=rival.example.org&url=https%3A%2F%2Frival.example.org%2Fa",
+                "GET /api/projects/1/aeo_prompts/citations/?domain=<redacted>&url=<redacted>",
             ),
             (
                 "same_params_kept_elsewhere",
