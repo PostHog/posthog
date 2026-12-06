@@ -1,4 +1,4 @@
-import type { PushTemplateApi } from 'products/messaging/frontend/generated/api.schemas'
+import type { MessageTemplateApi, PushTemplateApi } from 'products/messaging/frontend/generated/api.schemas'
 
 // Any Liquid output `{{ … }}` or tag `{% … %}`, and a `variables.<name>` reference inside one.
 const LIQUID_EXPRESSION = /\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}/g
@@ -81,4 +81,43 @@ export function variablesInPush(draft: PushDraft): string[] {
             expressions.flatMap((expression) => [...expression.matchAll(VARIABLE_REFERENCE)].map((match) => match[1]))
         ),
     ]
+}
+
+const text = (value: unknown): string => (value === null || value === undefined ? '' : String(value))
+
+function compareBytes(a: string, b: string): number {
+    const left = new TextEncoder().encode(a)
+    const right = new TextEncoder().encode(b)
+    for (let i = 0; i < Math.min(left.length, right.length); i++) {
+        if (left[i] !== right[i]) {
+            return left[i] - right[i]
+        }
+    }
+    return left.length - right.length
+}
+
+/** Hash of the push template a person reviewed. The API compares it with the stored template under its lock, in
+ * products/messaging/backend/services/push_digest.py, so both must change together. */
+export async function pushDigest(template: MessageTemplateApi): Promise<string> {
+    const push = (template.content as { push?: PushTemplateApi } | null | undefined)?.push
+    // By bytes, because the two languages order other strings differently.
+    const data = Object.entries(push?.data ?? {})
+        .map(([key, value]): [string, string | null] => [key, value === null ? null : String(value)])
+        .sort(([a], [b]) => compareBytes(a, b))
+    const encoded = JSON.stringify([
+        'push-1',
+        template.id,
+        text(template.name),
+        text(template.type),
+        template.sensitive === true,
+        text(push?.title),
+        text(push?.body),
+        text(push?.link),
+        text(push?.image),
+        data,
+        (push?.channels ?? []).map(String),
+        text(template.transactional_hog_flow_id),
+    ])
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(encoded))
+    return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
