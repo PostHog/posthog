@@ -645,20 +645,22 @@ class TestAppCspHeaderName(SimpleTestCase):
         # Cloud rebuilds script-src when it narrows the wildcards, so the keyword must be the only difference.
         assert [source for source in exporter if source != "'report-sample'"] == other
 
-    @override_settings(
-        TEST=False,
-        DEBUG=False,
-        E2E_TESTING=False,
-        CLOUD_DEPLOYMENT="US",
-        SITE_URL="https://us.posthog.com",
-        JS_URL=_US_BUNDLE,
+    @parameterized.expand(
+        [
+            ("us", "US", "https://us.posthog.com", "https://eu.posthog.com/api/login/precheck/"),
+            ("eu", "EU", "https://eu.posthog.com", "https://us.posthog.com/api/login/precheck/"),
+        ]
     )
-    def test_only_the_auth_documents_trust_the_workos_signals_script(self) -> None:
+    @override_settings(TEST=False, DEBUG=False, E2E_TESTING=False, JS_URL=_US_BUNDLE)
+    def test_only_the_auth_documents_trust_workos_and_the_other_region_precheck(
+        self, _name: str, cloud_deployment: str, site_url: str, other_region_precheck: str
+    ) -> None:
         def view(_request: HttpRequest) -> HttpResponse:
             return HttpResponse("<html><body>page</body></html>", content_type="text/html; charset=utf-8")
 
         def app_policy(request_path: str) -> dict[str, list[str]]:
-            response = CSPMiddleware(view)(RequestFactory().get(request_path))
+            with override_settings(CLOUD_DEPLOYMENT=cloud_deployment, SITE_URL=site_url):
+                response = CSPMiddleware(view)(RequestFactory().get(request_path))
             (policy,) = [p for p in _parse_policies(response.get("Content-Security-Policy", "")) if "default-src" in p]
             return policy
 
@@ -666,8 +668,10 @@ class TestAppCspHeaderName(SimpleTestCase):
             policy = app_policy(auth_path)
             assert "https://js.workos.com/radar/" in policy["script-src"]
             assert "https://api.workos.com" in policy["connect-src"]
+            assert other_region_precheck in policy["connect-src"]
         home = app_policy("/project/1")
         assert not [s for s in home["script-src"] + home["connect-src"] if "workos" in s]
+        assert other_region_precheck not in home["connect-src"]
 
 
 class TestNarrowedAppPolicy(SimpleTestCase):

@@ -3,14 +3,18 @@ import {
     setPendingOAuthConnectionCookie,
 } from 'scenes/authentication/shared/pendingOAuthConnection.mock'
 
+import { waitFor } from '@testing-library/react'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
+import { HttpResponse } from 'msw'
 import posthog from 'posthog-js'
+
+import { preflightLogic } from 'lib/logic/preflightLogic'
 
 import preflightJson from '~/mocks/fixtures/_preflight.json'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
-import type { PreflightStatus } from '~/types'
+import { type PreflightStatus, Region } from '~/types'
 
 import { AuthAccountPath, accountPathFor, authLogic, canSignUpWithEmail } from './authLogic'
 import { authTelemetryLogic } from './authTelemetryLogic'
@@ -170,6 +174,179 @@ describe('authLogic', () => {
 
             authLogic.actions.backToEmail()
             await expectLogic(loginLogic).toMatchValues({ loginErrors: {} })
+        })
+    })
+
+    describe('a connection that started in the region without the account', () => {
+        const PROXY_AUTHORIZE_QUERY = new URLSearchParams({
+            client_id: 'client_us',
+            redirect_uri: 'https://oauth.posthog.com/oauth/callback/client_us/',
+            response_type: 'code',
+            state: 'proxy_nonce',
+            code_challenge: 'challenge',
+            code_challenge_method: 'S256',
+        })
+        const OTHER_REGION_PRECHECK = 'https://eu.posthog.com/api/login/precheck/'
+
+        let loginPrecheck: () => [number, Record<string, any>]
+        let otherRegionPrecheck: () => [number, Record<string, any>] | Response | Promise<[number, Record<string, any>]>
+        let otherRegionRequests: {
+            body: unknown
+            credentials: string
+            csrfToken: string | null
+            referrerPolicy: string
+        }[]
+
+        beforeEach(async () => {
+            loginPrecheck = () => [200, { account_exists: false, saml_available: false }]
+            otherRegionPrecheck = () => [200, { account_exists: true, saml_available: false }]
+            otherRegionRequests = []
+            setPendingOAuthConnectionCookie(PENDING_OAUTH_CONNECTION_FIXTURE)
+            useMocks({
+                get: {
+                    '/_preflight': () => [
+                        200,
+                        { ...preflightJson, cloud: true, region: Region.US, can_create_org: true },
+                    ],
+                },
+                post: {
+                    '/api/login/precheck': () => loginPrecheck(),
+                    '/api/signup/precheck': () => [200, { email_exists: false, pending_invite: null }],
+                    [OTHER_REGION_PRECHECK]: async ({ request }) => {
+                        otherRegionRequests.push({
+                            body: await request.clone().json(),
+                            credentials: request.credentials,
+                            csrfToken: request.headers.get('x-csrftoken'),
+                            referrerPolicy: request.referrerPolicy,
+                        })
+                        return otherRegionPrecheck()
+                    },
+                },
+            })
+            initKeaTests()
+            jest.mocked(posthog.capture).mockClear()
+            router.actions.push('/login', { next: `/oauth/authorize/?${PROXY_AUTHORIZE_QUERY}` })
+            authLogic.mount()
+            authTelemetryLogic.mount()
+            await expectLogic(preflightLogic).toDispatchActions(['loadPreflightSuccess'])
+            loginLogic.actions.setLoginValue('email', 'person@example.com')
+        })
+
+        afterEach(() => {
+            authTelemetryLogic.unmount()
+            authLogic.unmount()
+            setPendingOAuthConnectionCookie(null)
+        })
+
+        function otherRegionAccountEvents(): unknown[][] {
+            return jest
+                .mocked(posthog.capture)
+                .mock.calls.filter(([name]) => name === 'auth other region account found')
+        }
+
+        async function submitEmailToSignup(): Promise<void> {
+            await expectLogic(authLogic, () => authLogic.actions.continueWithEmail()).toDispatchActions([
+                'chooseAccountPath',
+            ])
+            await expectLogic(signupLogic).toDispatchActions(['finishSignupEmailPrecheck'])
+            await expectLogic(authLogic).toFinishAllListeners()
+        }
+
+        it('offers to continue the connection in the region that has the account', async () => {
+            await submitEmailToSignup()
+
+            await expectLogic(authLogic).toMatchValues({ step: 'signup_credentials' })
+            expect(otherRegionRequests).toEqual([
+                {
+                    body: { email: 'person@example.com' },
+                    credentials: 'omit',
+                    csrfToken: null,
+                    referrerPolicy: 'no-referrer',
+                },
+            ])
+            await expectLogic(authLogic).toMatchValues({
+                otherRegionAccount: {
+                    region: Region.EU,
+                    switchUrl: `https://oauth.posthog.com/oauth/switch-region/?${PROXY_AUTHORIZE_QUERY}&_region=eu`,
+                },
+            })
+            expect(otherRegionAccountEvents()).toEqual([
+                [
+                    'auth other region account found',
+                    {
+                        from_region: Region.US,
+                        to_region: Region.EU,
+                        oauth_client_name: PENDING_OAUTH_CONNECTION_FIXTURE.client_name,
+                        oauth_client_id: PENDING_OAUTH_CONNECTION_FIXTURE.client_id,
+                    },
+                ],
+            ])
+        })
+
+        it.each<[string, () => [number, Record<string, any>] | Response]>([
+            ['has no account either', () => [200, { account_exists: false, saml_available: false }]],
+            [
+                'rate limits the request',
+                () => [429, { type: 'throttled_error', code: 'throttled', detail: 'Slow down' }],
+            ],
+            ['cannot be reached', () => HttpResponse.error()],
+        ])('routes to signup with no notice when the other region %s', async (_name, answer) => {
+            otherRegionPrecheck = answer
+
+            await submitEmailToSignup()
+
+            expect(otherRegionRequests).toHaveLength(1)
+            await expectLogic(authLogic).toMatchValues({ step: 'signup_credentials', otherRegionAccount: null })
+            expect(otherRegionAccountEvents()).toEqual([])
+        })
+
+        it.each([
+            ['no connection is pending', () => setPendingOAuthConnectionCookie(null)],
+            ['the page is not finishing an authorize request', () => router.actions.replace('/login')],
+        ])('does not ask the other region when %s', async (_name, arrange) => {
+            arrange()
+
+            await submitEmailToSignup()
+
+            expect(otherRegionRequests).toEqual([])
+        })
+
+        it("keeps an email's notice when a check for an email the person left answers late", async () => {
+            await submitEmailToSignup()
+            let answerLeftEmail: (answer: [number, Record<string, any>]) => void = () => {}
+            otherRegionPrecheck = () => {
+                const { email } = otherRegionRequests[otherRegionRequests.length - 1].body as { email: string }
+                return email === 'person@example.com'
+                    ? [200, { account_exists: true, saml_available: false }]
+                    : new Promise((resolve) => {
+                          answerLeftEmail = resolve
+                      })
+            }
+
+            loginLogic.actions.setLoginValue('email', 'someone-else@example.com')
+            authLogic.actions.chooseAccountPath('signup', false)
+            await waitFor(() => expect(otherRegionRequests).toHaveLength(2))
+            loginLogic.actions.setLoginValue('email', 'person@example.com')
+            authLogic.actions.chooseAccountPath('signup', false)
+            answerLeftEmail([200, { account_exists: false, saml_available: false }])
+            await expectLogic(authLogic).toFinishAllListeners()
+
+            await expectLogic(authLogic).toMatchValues({
+                otherRegionAccount: expect.objectContaining({ region: Region.EU }),
+            })
+        })
+
+        it('does not ask the other region when this region could not say whether the account exists', async () => {
+            loginPrecheck = () => [429, { type: 'throttled_error', code: 'throttled', detail: 'Slow down' }]
+            await expectLogic(authLogic, () => authLogic.actions.continueWithEmail()).toDispatchActions([
+                'chooseAccountPath',
+            ])
+
+            authLogic.actions.chooseAccountPath('signup', null)
+            await expectLogic(signupLogic).toDispatchActions(['finishSignupEmailPrecheck'])
+            await expectLogic(authLogic).toFinishAllListeners()
+
+            expect(otherRegionRequests).toEqual([])
         })
     })
 

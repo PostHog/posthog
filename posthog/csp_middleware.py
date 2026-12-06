@@ -191,7 +191,19 @@ def is_embeddable_document(path: str) -> bool:
 # a response that the view did not build. No report shows how such a response behaves under an
 # enforced policy.
 # The auth page serves password login on both paths without a reload, and an invite link opens /signup/<invite id>
-RADAR_SIGNALS_DOCUMENT_PATHS = re.compile(r"/(?:login|signup)/?|/signup/[0-9a-fA-F-]{36}/?")
+AUTH_DOCUMENT_PATHS = re.compile(r"/(?:login|signup)/?|/signup/[0-9a-fA-F-]{36}/?")
+
+# The auth page asks the other region's login precheck about an email that has no account in this region.
+OTHER_REGION_LOGIN_PRECHECK_SOURCES = {
+    "US": "https://eu.posthog.com/api/login/precheck/",
+    "EU": "https://us.posthog.com/api/login/precheck/",
+}
+
+
+def other_region_precheck_connect_source(path: str) -> str:
+    source = OTHER_REGION_LOGIN_PRECHECK_SOURCES.get(settings.CLOUD_DEPLOYMENT or "")
+    return f" {source}" if source and AUTH_DOCUMENT_PATHS.fullmatch(path) else ""
+
 
 REPORT_ONLY_ROUTES = re.compile(r"/exporter|/external_surveys/[^/]+/?")
 
@@ -423,9 +435,10 @@ class CSPMiddleware:
             report_sample = " 'report-sample'" if request.path == "/exporter" else ""
             # Only the auth documents run the WorkOS Radar signals script, which posts to the WorkOS
             # API from our page. WorkOS serves the script itself, so no other document trusts it.
-            is_radar_document = bool(RADAR_SIGNALS_DOCUMENT_PATHS.fullmatch(request.path))
-            radar_script_src = " https://js.workos.com/radar/" if is_radar_document else ""
-            radar_connect_src = " https://api.workos.com" if is_radar_document else ""
+            is_auth_document = bool(AUTH_DOCUMENT_PATHS.fullmatch(request.path))
+            radar_script_src = " https://js.workos.com/radar/" if is_auth_document else ""
+            radar_connect_src = " https://api.workos.com" if is_auth_document else ""
+            other_region_connect_src = other_region_precheck_connect_source(request.path)
             csp_parts = [
                 # Firefox checks <link rel="modulepreload"> against default-src instead of script-src,
                 # so without the bundle host it refuses the preloads index.html emits for the boot
@@ -504,7 +517,7 @@ class CSPMiddleware:
                 # SQL editor all render blob URLs, so they lose their images without it.
                 f"img-src 'self' data: blob: https: {resource_url} https://posthog.com https://www.gravatar.com https://res.cloudinary.com https://platform.slack-edge.com https://raw.githubusercontent.com",
                 frame_ancestors,
-                f"connect-src 'self' https://www.posthogstatus.com {resource_url} {connect_debug_url} https://raw.githubusercontent.com/PostHog/terminal-assets/ {object_storage_source}{radar_connect_src}",
+                f"connect-src 'self' https://www.posthogstatus.com {resource_url} {connect_debug_url} https://raw.githubusercontent.com/PostHog/terminal-assets/ {object_storage_source}{radar_connect_src}{other_region_connect_src}",
                 # https: lets heatmaps frame a customer's site. 'self' is for the replay player
                 # frame, whose document is same-origin: an http origin does not match https:.
                 "frame-src 'self' https:",

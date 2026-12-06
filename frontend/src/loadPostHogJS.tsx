@@ -285,10 +285,12 @@ export function loadPostHogJS(): void {
                 captureJsonLd: false,
             },
             person_profiles: 'always',
-            // posthog-js patches fetch to add X-POSTHOG-* tracing headers to these hosts. In OAuth
-            // mode the app's own /api calls go cross-origin to one of them, where the cloud CORS
-            // allowlist rejects those headers — so disable the feature then.
-            tracing_headers: isOAuthMode() ? [] : ['eu.posthog.com', 'us.posthog.com'],
+            // posthog-js patches fetch to add X-POSTHOG-* tracing headers to these hosts, and the cloud
+            // CORS allowlist rejects them on a cross-origin request. So only the page's own host gets
+            // them, and none in OAuth mode, where the app's own /api calls go cross-origin.
+            tracing_headers: isOAuthMode()
+                ? []
+                : ['eu.posthog.com', 'us.posthog.com'].filter((host) => host === window.location.hostname),
             __preview_disable_xhr_credentials: true,
             __preview_replay_sync_fetch: true,
             capture_performance: {

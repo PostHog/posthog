@@ -254,6 +254,12 @@ describe('loadPostHogJS', () => {
         expect(result?.properties?.$update_person_last_seen_at).toBe(passive ? false : undefined)
     })
 
+    it("adds tracing headers only on the page's own host, since the other region's CORS policy refuses them", () => {
+        const tracedHosts = initConfigFor({ run_mode: 'US' }, false).tracing_headers ?? []
+
+        expect(tracedHosts.filter((host) => host !== window.location.hostname)).toEqual([])
+    })
+
     it('redacts invite ids from captured URLs', () => {
         const beforeSend = [initConfigFor({ run_mode: 'US' }, false).before_send ?? []].flat()
         const url = 'https://us.posthog.com/signup/0190f1a2-9c8b-7a69-8584-736251403f2e'
