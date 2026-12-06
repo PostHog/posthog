@@ -12,7 +12,7 @@ from opentelemetry import trace
 from rest_framework import filters, serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -220,32 +220,10 @@ class ExternalDataSourceViewSet(
         fingerprint = salted_hmac("warehouse_sources.sync_state", repr((source_rows, schema_rows))).hexdigest()
         return Response(ExternalDataSourceSyncStateSerializer({"fingerprint": fingerprint}).data)
 
-    # Every action that can open a connection to the source, its vendor API or its database.
-    _SOURCE_CONNECTING_ACTIONS = frozenset(
-        {
-            "create",
-            "update",
-            "partial_update",
-            "reload",
-            "refresh_schemas",
-            "add_table",
-            "database_schema",
-            "incremental_field_recommendations",
-            "setup",
-            "create_webhook",
-            "update_webhook_inputs",
-            "delete_webhook",
-            "check_cdc_prerequisites",
-            "check_cdc_prerequisites_for_source",
-            "enable_cdc",
-            "repair_cdc",
-            "resume_cdc",
-        }
-    )
-
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
-        if self.action not in self._SOURCE_CONNECTING_ACTIONS:
+        # Every change to a source of a paused type is refused, so no action can reach its source.
+        if request.method in SAFE_METHODS:
             return
         if "pk" in kwargs:
             source_type: object = (

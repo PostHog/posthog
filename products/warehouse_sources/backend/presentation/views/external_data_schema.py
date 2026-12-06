@@ -11,6 +11,7 @@ from asgiref.sync import async_to_sync
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_field, extend_schema_view
 from rest_framework import filters, serializers, status, viewsets
 from rest_framework.exceptions import MethodNotAllowed, PermissionDenied, ValidationError
+from rest_framework.permissions import SAFE_METHODS
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -3355,12 +3356,10 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             return ["external_data_source:read"]
         return None
 
-    # Every action that can open a connection to the schema's source.
-    _SOURCE_CONNECTING_ACTIONS = frozenset({"update", "partial_update", "reload", "resync", "incremental_fields"})
-
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
-        if self.action not in self._SOURCE_CONNECTING_ACTIONS or "pk" not in kwargs:
+        # Every change to a schema of a paused source type is refused, so no action can reach its source.
+        if request.method in SAFE_METHODS or "pk" not in kwargs:
             return
         source_type = (
             ExternalDataSchema.objects.filter(team_id=self.team_id, pk=kwargs["pk"])

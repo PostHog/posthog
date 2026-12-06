@@ -143,7 +143,6 @@ REFRESH_SCHEMAS_EXPECTED_ERROR_MESSAGES = {
     # Raised by the connect-time host check of every SQL source; the map is matched on lowercased text.
     "database host not allowed": DATABASE_HOST_NOT_ALLOWED_GUIDANCE,
     "temporary failure resolving": "Could not resolve the source host right now. Try again in a moment.",
-    SOURCE_TYPE_PAUSED_MESSAGE.lower(): SOURCE_TYPE_PAUSED_MESSAGE,
 }
 
 
