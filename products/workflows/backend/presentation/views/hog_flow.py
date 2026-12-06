@@ -793,7 +793,7 @@ def _strip_client_compiled_filter_keys(filters: Any) -> None:
     # CDP worker, which runs any bytecode it finds. Only server compilation may write these keys, so a filter
     # without them fails closed in the worker.
     if isinstance(filters, dict):
-        for key in ("bytecode", "bytecode_error", "bytecode_contract", "transpiled"):
+        for key in ("bytecode", "bytecode_sig", "bytecode_error", "bytecode_contract", "transpiled"):
             filters.pop(key, None)
 
 
