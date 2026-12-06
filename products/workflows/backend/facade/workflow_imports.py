@@ -9,6 +9,7 @@ from products.workflows.backend.services.customerio_import.service import (
     record_import,
 )
 from products.workflows.backend.services.customerio_import.translator import (
+    SEGMENT_TRIGGER_TYPES,
     STATIC_SEGMENT_TYPES,
     segment_label,
     segments_checked_through_cohorts,
@@ -22,6 +23,7 @@ from products.workflows.backend.services.resend_import.drafts import (
 )
 
 __all__ = [
+    "SEGMENT_TRIGGER_TYPES",
     "STATIC_SEGMENT_TYPES",
     "import_resend_automation",
     "imported_resend_automation_ids",
