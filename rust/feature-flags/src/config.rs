@@ -1,5 +1,6 @@
 use crate::cohorts::cohort_models::MembershipStampPolicy;
 use crate::database::pool_names;
+use crate::persons::probe::SampleRate;
 use common_continuous_profiling::ContinuousProfilingConfig;
 use common_cookieless::CookielessConfig;
 use common_types::TeamId;
@@ -1066,6 +1067,17 @@ pub struct Config {
     pub usage_ingestion_teams: TeamIdCollection,
     #[envconfig(from = "USAGE_INGESTION_TIMEOUT_MS", default = "5000")]
     pub usage_ingestion_timeout_ms: u64,
+
+    // The personhog router as host:port. Only the latency probe calls it.
+    #[envconfig(from = "PERSONHOG_ADDR", default = "")]
+    pub personhog_addr: String,
+
+    // Keep above the router's follower timeout plus a Postgres read, so its fallback fits inside.
+    #[envconfig(from = "PERSONHOG_TIMEOUT_MS", default = "1000")]
+    pub personhog_timeout_ms: u64,
+
+    #[envconfig(from = "PERSONHOG_PROBE_PERCENTAGE", default = "0")]
+    pub personhog_probe_percentage: SampleRate,
 }
 
 /// Thread counts for Tokio (async I/O) and Rayon (CPU-bound parallel evaluation).
@@ -1431,6 +1443,9 @@ impl Config {
             usage_ingestion_tls: false,
             usage_ingestion_teams: TeamIdCollection::None,
             usage_ingestion_timeout_ms: 5_000,
+            personhog_addr: "".to_string(),
+            personhog_timeout_ms: 1_000,
+            personhog_probe_percentage: SampleRate::NEVER,
         }
     }
 
