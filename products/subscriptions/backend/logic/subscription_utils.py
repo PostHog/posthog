@@ -52,7 +52,9 @@ def _has_asset_failed(asset: ExportedAsset) -> bool:
 
 def next_delivery_date_display(subscription: Subscription) -> str:
     next_delivery_date = subscription.next_delivery_date
-    return next_delivery_date.strftime("%A %B %d, %Y") if next_delivery_date is not None else "an upcoming date"
+    if next_delivery_date is None:
+        return "an upcoming date"
+    return next_delivery_date.astimezone(subscription.team.timezone_info).strftime("%A %B %d, %Y")
 
 
 _OOM_MESSAGE_MARKER = "ran out of memory"

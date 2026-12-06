@@ -3,7 +3,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, Any, Literal, Optional, cast
 from urllib.parse import urlparse
 
@@ -42,12 +42,15 @@ from posthog.utils import absolute_uri
 if TYPE_CHECKING:
     from posthog.event_usage import AnalyticsProps
     from posthog.models.organization import Organization
+    from posthog.models.team import Team
     from posthog.models.user import User
 
     # Resolved lazily via __getattr__ below; declared here so consumers type-check as int.
     SUBSCRIPTION_COUNT_ALLOWED_ON_FREE_TIER: int
 
 UNSUBSCRIBE_TOKEN_EXP_DAYS = 30
+SCHEDULE_PROJECT_TIMEZONE_FLAG = "subscription-schedule-project-timezone"
+ANCHORABLE_PERIOD_DAYS: dict[str, int] = {"daily": 1, "weekly": 7}
 
 # Carries request-derived analytics props (source, referer, ...) into the post_save signal,
 # which has no request context. Set by the API layer around request-originated saves so the
@@ -346,45 +349,75 @@ class Subscription(ModelActivityMixin, models.Model):
         )
 
     @staticmethod
-    def _compute_next_delivery_date(*, from_dt: Optional[datetime] = None, **rrule_fields: Any) -> Optional[datetime]:
+    def _schedule_rrule(*, timezone_info: tzinfo, **rrule_fields: Any) -> Optional[rrule]:
+        start_date = rrule_fields["start_date"].astimezone(timezone_info)
         interval = rrule_fields.get("interval") or 1
         byweekday = rrule_fields.get("byweekday")
-        start_date = rrule_fields.get("start_date")
         if (
             rrule_fields.get("frequency") == Subscription.SubscriptionFrequency.DAILY
             and interval % 7 == 0
             and byweekday
-            and start_date
             and start_date.strftime("%A").lower() not in byweekday
         ):
             return None
+        return Subscription._build_rrule(**{**rrule_fields, "start_date": start_date})
+
+    @staticmethod
+    def _compute_next_delivery_date(
+        *, timezone_info: tzinfo, from_dt: Optional[datetime] = None, **rrule_fields: Any
+    ) -> Optional[datetime]:
+        schedule = Subscription._schedule_rrule(timezone_info=timezone_info, **rrule_fields)
+        if schedule is None:
+            return None
         # Buffer of 15 minutes since we might run a bit early — never schedule into the past.
         now = timezone.now() + timedelta(minutes=15)
-        return Subscription._build_rrule(**rrule_fields).after(dt=max(from_dt or now, now), inc=False)
+        next_delivery = schedule.after(dt=max(from_dt or now, now), inc=False)
+        return next_delivery.astimezone(UTC) if next_delivery else None
+
+    def nearest_scheduled_delivery_date(self) -> Optional[datetime]:
+        stored = self.next_delivery_date
+        if stored is None:
+            return None
+        timezone_info = schedule_timezone(self.team)
+        window_start = stored - timedelta(days=2)
+        rrule_fields = self._rrule_field_values()
+        rrule_fields["start_date"] = _start_near(rrule_fields, window_start, timezone_info)
+        schedule = self._schedule_rrule(timezone_info=timezone_info, **rrule_fields)
+        if schedule is None:
+            return None
+        nearby = schedule.between(window_start, stored + timedelta(days=2), inc=True)
+        if not nearby:
+            return None
+        return min(nearby, key=lambda occurrence: abs(occurrence - stored)).astimezone(UTC)
+
+    def _rrule_field_values(self) -> dict[str, Any]:
+        return {f: getattr(self, f) for f in self.RRULE_FIELDS}
 
     @property
     def rrule(self) -> rrule:
-        return self._build_rrule(**{f: getattr(self, f) for f in self.RRULE_FIELDS})
+        return self._build_rrule(**self._rrule_field_values())
 
     def set_next_delivery_date(self, from_dt: Optional[datetime] = None) -> None:
         # Authoritative schedule — a client-side preview mirror lives in
         # products/subscriptions/frontend/components/Subscriptions/nextDeliveryDate.ts (getNextDeliveryDate).
         self.next_delivery_date = self._compute_next_delivery_date(
-            from_dt=from_dt, **{f: getattr(self, f) for f in self.RRULE_FIELDS}
+            timezone_info=schedule_timezone(self.team),
+            from_dt=from_dt,
+            **self._rrule_field_values(),
         )
 
     @classmethod
     def project_next_delivery_date(
-        cls, instance: Optional["Subscription"] = None, **overrides: Any
+        cls, *, timezone_info: tzinfo, instance: Optional["Subscription"] = None, **overrides: Any
     ) -> Optional[datetime]:
         """What `next_delivery_date` would be for the rrule defined by `instance` fields
         (when given) layered with `overrides`, without persisting. Returns None on an
         exhausted rrule. Pass `instance` for PATCH validation, omit it for creates."""
-        base = {f: getattr(instance, f) for f in cls.RRULE_FIELDS} if instance is not None else {}
+        base = instance._rrule_field_values() if instance is not None else {}
         merged = {**base, **{k: v for k, v in overrides.items() if k in cls.RRULE_FIELDS}}
         if "frequency" not in merged or "start_date" not in merged:
             return None  # DRF field validation should reject before we get here.
-        return cls._compute_next_delivery_date(**merged)
+        return cls._compute_next_delivery_date(timezone_info=timezone_info, **merged)
 
     @classmethod
     def check_subscription_limit(cls, team_id: int, organization: "Organization") -> str | None:
@@ -664,6 +697,32 @@ def log_subscription_activity(
         )
     except Exception as exc:  # never let activity logging break a save
         capture_exception(exc)
+
+
+def schedule_timezone(team: "Team") -> tzinfo:
+    from posthog.permissions import (  # noqa: PLC0415 — keeps posthog.permissions (zxcvbn, webauthn) off the django.setup() import path
+        posthog_feature_flag_enabled,
+    )
+
+    if posthog_feature_flag_enabled(
+        SCHEDULE_PROJECT_TIMEZONE_FLAG,
+        str(team.uuid),
+        organization_id=team.organization_id,
+        team_id=team.pk,
+        only_evaluate_locally=True,
+    ):
+        return team.timezone_info
+    return UTC
+
+
+def _start_near(rrule_fields: dict[str, Any], window_start: datetime, timezone_info: tzinfo) -> datetime:
+    start = rrule_fields["start_date"].astimezone(timezone_info)
+    period_days = ANCHORABLE_PERIOD_DAYS.get(rrule_fields["frequency"])
+    if period_days is None or rrule_fields.get("count") or start >= window_start:
+        return start
+    period = timedelta(days=period_days * (rrule_fields.get("interval") or 1))
+    whole_periods = (window_start - start) // period - 1
+    return start + max(whole_periods, 0) * period
 
 
 def to_rrule_weekdays(weekday: Subscription.SubscriptionByWeekDay) -> set[rrule_weekday]:
