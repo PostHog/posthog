@@ -7,7 +7,7 @@ import posthog from 'posthog-js'
 import { lemonToast } from '@posthog/lemon-ui'
 
 import { ApiError } from 'lib/api-error'
-import { FIRST_REPORT_SCOUT_NAME } from 'lib/constants'
+import { FIRST_REPORT_SCOUT_NAME, FIRST_SPACE_SCOUT_NAME } from 'lib/constants'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
@@ -22,11 +22,13 @@ import {
     signalsScoutConfigStop,
     signalsScoutConfigSync,
     signalsScoutConfigUpdate,
+    signalsScoutRunsList,
     signalsScoutRunsRecentPerScout,
 } from 'products/signals/frontend/generated/api'
 import type { SignalScoutConfigApi, UserBasicApi } from 'products/signals/frontend/generated/api.schemas'
 import { llmSkillsNamePublishCommunityCreate } from 'products/skills/frontend/generated/api'
 
+import { makeMockScout } from '../__mocks__/scoutConfigs'
 import { SignalScoutRunSummary } from '../types'
 import { SCOUT_RUNS_FLEET_COVERAGE_LIMIT } from '../utils/scoutRunsWindow'
 import { ScoutRosterSort, scoutFleetLogic } from './scoutFleetLogic'
@@ -57,6 +59,7 @@ const mockSignalsScoutConfigRun = signalsScoutConfigRun as jest.MockedFunction<t
 const mockSignalsScoutConfigStop = signalsScoutConfigStop as jest.MockedFunction<typeof signalsScoutConfigStop>
 const mockSignalsScoutConfigSync = signalsScoutConfigSync as jest.MockedFunction<typeof signalsScoutConfigSync>
 const mockSignalsScoutConfigUpdate = signalsScoutConfigUpdate as jest.MockedFunction<typeof signalsScoutConfigUpdate>
+const mockSignalsScoutRunsList = signalsScoutRunsList as jest.MockedFunction<typeof signalsScoutRunsList>
 const mockSignalsScoutRunsRecentPerScout = signalsScoutRunsRecentPerScout as jest.MockedFunction<
     typeof signalsScoutRunsRecentPerScout
 >
@@ -64,60 +67,16 @@ const mockPublishCommunity = llmSkillsNamePublishCommunityCreate as jest.MockedF
     typeof llmSkillsNamePublishCommunityCreate
 >
 
-const BASE_CONFIG: SignalScoutConfigApi = {
-    id: 'config-1',
-    skill_name: 'signals-scout-errors',
-    description: 'Finds error trends.',
-    scout_origin: 'canonical',
-    scout_role: 'specialist',
-    run_billing: 'billed',
-    owners: [],
-    enabled: true,
-    status: 'active',
-    pause_reason: null,
-    managed_by: 'team',
-    deprecation: null,
-    emit: true,
-    run_interval_minutes: 1440,
-    run_cron_schedule: null,
-    output_destinations: {},
-    structured_output_schema: null,
-    mcp_gateway_server_ids: [],
-    write_scopes: [],
-    report_actions: [],
-    max_report_actions_per_day: 3,
-    max_messages_per_day: null,
-    message_cap: 5,
-    message_cap_default: 5,
-    message_cap_ceiling: 24,
-    spend_limit_usd: null,
-    spend_limit_window: null,
-    spend_in_window_usd: null,
-    spend_limit_reached: false,
-    spend_limit_resumes_at: null,
-    allowed_mcp_tools: null,
-    tool_preset: null,
-    last_run_at: null,
-    consecutive_failure_count: 0,
-    status_changed_at: null,
-    status_changed_by: null,
-    auto_pause_exempt: false,
-    lifecycle_locked: false,
-    network_access: 'trusted',
-    model: null,
-    custom_image_id: null,
-    precheck_query: null,
-    precheck_disabled: false,
-    effective_precheck_query: null,
-    precheck_query_source: 'off',
-    last_precheck_at: null,
-    last_precheck_outcome: null,
-    last_precheck_row_count: null,
-    source_product: null,
-    source_id: null,
-    created_at: '2026-07-22T00:00:00Z',
-    updated_at: '2026-07-22T00:00:00Z',
-}
+const BASE_CONFIG: SignalScoutConfigApi = makeMockScout(
+    {
+        id: 'config-1',
+        skill_name: 'signals-scout-errors',
+        description: 'Finds error trends.',
+        created_at: '2026-07-22T00:00:00Z',
+        updated_at: '2026-07-22T00:00:00Z',
+    },
+    { omitTags: true }
+)
 
 const OWNER: UserBasicApi = {
     id: 7,
@@ -179,6 +138,7 @@ describe('scoutFleetLogic', () => {
         mockSignalsScoutConfigStop.mockReset()
         mockSignalsScoutConfigSync.mockReset().mockResolvedValue([])
         mockSignalsScoutConfigUpdate.mockReset()
+        mockSignalsScoutRunsList.mockReset().mockResolvedValue([])
         mockSignalsScoutRunsRecentPerScout.mockReset().mockResolvedValue([])
         mockPublishCommunity.mockReset().mockResolvedValue({
             pr_url: 'https://github.com/PostHog/community-skills/pull/1',
@@ -196,18 +156,33 @@ describe('scoutFleetLogic', () => {
         jest.useRealTimers()
     })
 
-    it.each([false, true])('keeps the first-report scout out of the normal UI unless staff=%s', async (isStaff) => {
+    it.each<[string, boolean]>([
+        [FIRST_REPORT_SCOUT_NAME, false],
+        [FIRST_REPORT_SCOUT_NAME, true],
+        [FIRST_SPACE_SCOUT_NAME, false],
+        [FIRST_SPACE_SCOUT_NAME, true],
+    ])('keeps system scout %s out of configs and runs unless staff=%s', async (skillName, isStaff) => {
         userLogic.actions.loadUserSuccess({ ...MOCK_DEFAULT_USER, is_staff: isStaff })
-        const firstReport = { ...BASE_CONFIG, id: 'first-report', skill_name: FIRST_REPORT_SCOUT_NAME }
-        const configs = [BASE_CONFIG, firstReport]
+        const systemConfig = { ...BASE_CONFIG, id: 'system-scout', skill_name: skillName }
+        const configs = [BASE_CONFIG, systemConfig]
+        const baseRun = makeRun({ run_id: 'run-base', skill_name: BASE_CONFIG.skill_name })
+        const systemRun = makeRun({ run_id: 'run-system', skill_name: skillName })
+        const runs = [baseRun, systemRun]
         mockSignalsScoutConfigList.mockResolvedValue(configs)
         mockSignalsScoutConfigSync.mockResolvedValue(configs)
-        const expected = isStaff ? configs : [BASE_CONFIG]
+        mockSignalsScoutRunsRecentPerScout.mockResolvedValue(runs)
+        mockSignalsScoutRunsList.mockResolvedValue(runs)
+        const expectedConfigs = isStaff ? configs : [BASE_CONFIG]
+        const expectedRuns = isStaff ? runs : [baseRun]
 
         await expectLogic(logic, () => logic.actions.loadScoutConfigs()).toFinishAllListeners()
-        expect(logic.values.scoutConfigs).toEqual(expected)
+        expect(logic.values.scoutConfigs).toEqual(expectedConfigs)
         await expectLogic(logic, () => logic.actions.syncScoutFleet()).toFinishAllListeners()
-        expect(logic.values.scoutConfigs).toEqual(expected)
+        expect(logic.values.scoutConfigs).toEqual(expectedConfigs)
+        await expectLogic(logic, () => logic.actions.loadScoutRuns()).toFinishAllListeners()
+        expect(logic.values.scoutRuns).toEqual(expectedRuns)
+        await expectLogic(logic, () => logic.actions.loadRunsWindow()).toFinishAllListeners()
+        expect(logic.values.runsWindow.runs).toEqual(expectedRuns)
     })
 
     it('queues updates for a scout while its previous update is in flight', async () => {

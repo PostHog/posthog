@@ -10453,6 +10453,414 @@
         },
         "feature_flag": "signals-source-filters"
     },
+    "inbox-space-context-get": {
+        "description": "Read the context notebook and its version for a Self-driving space backed by a collection.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Read the markdown document that tells scouts what a space is for and what they learned in it",
+        "title": "Read a space's context document",
+        "required_scopes": ["inbox:read"],
+        "api_operations": ["GET /api/projects/{project_id}/signals/spaces/{id}/context/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "inbox-space-context-update": {
+        "description": "Replace the context notebook in a Self-driving space backed by a collection. Pass the `version` from `inbox-space-context-get` as `base_version`. On a 409 `context_conflict`, read the context again with `inbox-space-context-get`, reapply your change and retry with the new version.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Replace the whole context document with new markdown",
+        "title": "Replace a space's context document",
+        "required_scopes": ["inbox:write"],
+        "api_operations": ["PUT /api/projects/{project_id}/signals/spaces/{id}/context/"],
+        "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "inbox-space-goals-create": {
+        "description": "Add a goal to a Self-driving space backed by a collection. You can link a saved insight to the goal. A space can have at most ten goals.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Add a goal: a sentence, and optionally the saved insight that shows it",
+        "title": "Add a goal to a space",
+        "required_scopes": ["inbox:write"],
+        "api_operations": ["POST /api/projects/{project_id}/signals/spaces/{space_id}/goals/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "inbox-space-goals-delete": {
+        "description": "Remove a goal from a Self-driving space backed by a collection.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Remove a goal",
+        "title": "Remove a goal",
+        "required_scopes": ["inbox:write"],
+        "api_operations": ["DELETE /api/projects/{project_id}/signals/spaces/{space_id}/goals/{goal_id}/"],
+        "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "inbox-space-goals-list": {
+        "description": "List the goals of a Self-driving space backed by a collection in position order. A space can have at most ten goals.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "List what a space is trying to achieve, in order",
+        "title": "List a space's goals",
+        "required_scopes": ["inbox:read"],
+        "api_operations": ["GET /api/projects/{project_id}/signals/spaces/{space_id}/goals/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "inbox-space-goals-update": {
+        "description": "Edit a goal in a Self-driving space backed by a collection. Send a null insight ID to clear the link.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Change a goal's text, its insight, or its place in the list",
+        "title": "Change a goal",
+        "required_scopes": ["inbox:write"],
+        "api_operations": ["PATCH /api/projects/{project_id}/signals/spaces/{space_id}/goals/{goal_id}/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "inbox-space-memory-list": {
+        "description": "Read scratchpad entries from scouts assigned to a Self-driving space backed by a collection.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "List the scratchpad entries that runs of a space's scouts wrote, newest first",
+        "title": "List what a space's scouts remember",
+        "required_scopes": ["inbox:read"],
+        "api_operations": ["GET /api/projects/{project_id}/signals/spaces/{id}/memory/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "inbox-space-reports-add": {
+        "description": "Link up to 100 inbox reports to a Self-driving space backed by a collection. Existing links are kept.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Put reports in a space",
+        "title": "Put reports in a space",
+        "required_scopes": ["inbox:write"],
+        "api_operations": ["POST /api/projects/{project_id}/signals/spaces/{space_id}/reports/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "inbox-space-reports-list": {
+        "description": "List inbox reports filed in a Self-driving space backed by a collection.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "List the reports in one Self-driving space",
+        "title": "List a space's reports",
+        "required_scopes": ["inbox:read"],
+        "api_operations": ["GET /api/projects/{project_id}/signals/spaces/{space_id}/reports/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "inbox-space-reports-remove": {
+        "description": "Unlink an inbox report from a Self-driving space backed by a collection. The report stays in the inbox.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Take a report out of a space",
+        "title": "Take a report out of a space",
+        "required_scopes": ["inbox:write"],
+        "api_operations": ["DELETE /api/projects/{project_id}/signals/spaces/{space_id}/reports/{report_id}/"],
+        "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "inbox-space-scouts-add": {
+        "description": "Attach scouts to a Self-driving space backed by a collection. A scout already assigned elsewhere moves here.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Put scouts in a space, so that they read its description, goals and context, and file their reports into it",
+        "title": "Put scouts in a space",
+        "required_scopes": ["inbox:write"],
+        "api_operations": ["POST /api/projects/{project_id}/signals/spaces/{space_id}/scouts/"],
+        "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "inbox-space-scouts-remove": {
+        "description": "Detach a scout from a Self-driving space backed by a collection. It resumes watching project-wide.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Take a scout out of a space",
+        "title": "Take a scout out of a space",
+        "required_scopes": ["inbox:write"],
+        "api_operations": ["DELETE /api/projects/{project_id}/signals/spaces/{space_id}/scouts/{scout_id}/"],
+        "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "inbox-space-specs-create": {
+        "description": "Create a draft spec in a Self-driving space backed by a collection. Cite inbox reports as evidence.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Create a spec in a space as a draft",
+        "title": "Write a spec",
+        "required_scopes": ["inbox:write"],
+        "api_operations": ["POST /api/projects/{project_id}/signals/spaces/{space_id}/specs/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "inbox-space-specs-delete": {
+        "description": "Delete a spec and its notebook from a Self-driving space backed by a collection.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Delete a spec and the notebook that holds its body",
+        "title": "Delete a spec",
+        "required_scopes": ["inbox:write"],
+        "api_operations": ["DELETE /api/projects/{project_id}/signals/spaces/{space_id}/specs/{spec_id}/"],
+        "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "inbox-space-specs-get": {
+        "description": "Read a spec, its markdown and its body version in a Self-driving space backed by a collection.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Read one spec with its body, as markdown",
+        "title": "Get a spec",
+        "required_scopes": ["inbox:read"],
+        "api_operations": ["GET /api/projects/{project_id}/signals/spaces/{space_id}/specs/{spec_id}/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "inbox-space-specs-list": {
+        "description": "List specs in a Self-driving space backed by a collection, optionally filtering by state.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "List a space's specs without their bodies, newest first",
+        "title": "List a space's specs",
+        "required_scopes": ["inbox:read"],
+        "api_operations": ["GET /api/projects/{project_id}/signals/spaces/{space_id}/specs/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "inbox-space-specs-update": {
+        "description": "Edit a spec in a Self-driving space backed by a collection. For a body edit, pass `body_version` as `base_version`. On a 409 `spec_conflict`, read the spec again with `inbox-space-specs-get`, reapply your change and retry with the new version.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Change a spec's title, body, state, evidence or owner",
+        "title": "Change a spec",
+        "required_scopes": ["inbox:write"],
+        "api_operations": ["PATCH /api/projects/{project_id}/signals/spaces/{space_id}/specs/{spec_id}/"],
+        "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "inbox-spaces-create": {
+        "description": "Create a Self-driving space backed by a collection. Supply a new folder name or an existing top-level folder ID.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Create a Self-driving space on a new collection, or on an existing one",
+        "title": "Create a space",
+        "required_scopes": ["inbox:write"],
+        "api_operations": ["POST /api/projects/{project_id}/signals/spaces/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "inbox-spaces-delete": {
+        "description": "Delete a Self-driving space backed by a collection. This deletes the space's goals, report links and spec records. The collection, its files and the reports stay. The scouts leave the space and continue running.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Delete a space with its goals and specs' states",
+        "title": "Delete a space",
+        "required_scopes": ["inbox:write"],
+        "api_operations": ["DELETE /api/projects/{project_id}/signals/spaces/{id}/"],
+        "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "inbox-spaces-get": {
+        "description": "Read the goals and counts for a Self-driving space backed by a collection.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Get a space",
+        "title": "Get a space",
+        "required_scopes": ["inbox:read"],
+        "api_operations": ["GET /api/projects/{project_id}/signals/spaces/{id}/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "inbox-spaces-list": {
+        "description": "List Self-driving spaces backed by collections in this project. Spaces organize goals, scouts and reports. Task channels are separate and have their own tools.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "List the project's Self-driving spaces, by name",
+        "title": "List spaces",
+        "required_scopes": ["inbox:read"],
+        "api_operations": ["GET /api/projects/{project_id}/signals/spaces/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "inbox-spaces-setup-start": {
+        "description": "Start a scout to set up a first Self-driving space backed by a collection for the requesting person.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Start a scout that creates one working space for you from the project's activity and its connected repositories: a description, goals, a context document, scouts and recent reports",
+        "title": "Set up a first space",
+        "required_scopes": ["inbox:write"],
+        "api_operations": ["POST /api/projects/{project_id}/signals/spaces/setup/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "inbox-spaces-setup-status": {
+        "description": "Check progress on the requesting person's first Self-driving space backed by a collection.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Read where the space setup that you asked for stands, and the space it created",
+        "title": "Read your first-space setup",
+        "required_scopes": ["inbox:read"],
+        "api_operations": ["GET /api/projects/{project_id}/signals/spaces/setup/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "inbox-spaces-update": {
+        "description": "Rename a Self-driving space backed by a collection or edit its description. Renaming also renames the collection.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Change a space's name, its description, or both",
+        "title": "Rename or describe a space",
+        "required_scopes": ["inbox:write"],
+        "api_operations": ["PATCH /api/projects/{project_id}/signals/spaces/{id}/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
     "inbox-steering-instructions-get": {
         "description": "Read the current project's research, implementation, and scout instructions. Returns only the three instruction fields from the project's Self-driving config singleton, with empty strings for unset roles. Read shared project instructions separately with tasks-config-list. A role's instructions supplement the shared project instructions; scouts also retain their individual briefs.",
         "category": "Signals",
@@ -16055,6 +16463,125 @@
             "readOnlyHint": false
         },
         "feature_flag": "inbox-slack-channel-scouts"
+    },
+    "scout-space-context-update": {
+        "description": "Replace the context notebook in the scout run's Self-driving space backed by a collection. Pass `context_version` from `scout-space-get` as `base_version`. On a 409, read the space again with `scout-space-get`, reapply your change and retry once. Preserve all text a person wrote.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Replace the whole context document with new markdown",
+        "title": "Replace the context document of your space",
+        "required_scopes": ["signal_scout_internal:write"],
+        "api_operations": ["PUT /api/projects/{project_id}/signals/scout/space/context/"],
+        "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "scout-space-get": {
+        "description": "Read the goals, context and open specs of the scout run's Self-driving space backed by a collection.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Read the Self-driving space, a space backed by a collection, that your scout runs in: its name, description, goals, the whole context document and its open specs",
+        "title": "Read the space your scout runs in",
+        "required_scopes": ["signal_scout_internal:write"],
+        "api_operations": ["GET /api/projects/{project_id}/signals/scout/space/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "scout-space-reports-add": {
+        "description": "Link inbox reports to the scout run's Self-driving space backed by a collection. Use this for existing reports. Reports the scout emits are filed in its space automatically.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "File existing reports of the project into your space",
+        "title": "File reports into your space",
+        "required_scopes": ["signal_scout_internal:write"],
+        "api_operations": ["POST /api/projects/{project_id}/signals/scout/space/reports/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "scout-space-setup": {
+        "description": "Create the first Self-driving space backed by a collection with its goals, context, scouts and reports. Only the first-space scout may call this tool, and it may do so only once per run. If any scouts already belong to another space, setup refuses the call and identifies those scouts. Leave them in their current spaces and retry without them.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Create the space that a first-space setup decided on, in one call: its name, description, goals, context document, scouts and reports",
+        "title": "Write the first space",
+        "required_scopes": ["signal_scout_internal:write"],
+        "api_operations": ["POST /api/projects/{project_id}/signals/scout/space/setup/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "scout-space-spec-propose": {
+        "description": "Propose a spec with supporting reports in the scout run's Self-driving space backed by a collection. Propose a spec when two or more reports point to the same missing capability or the same cause. Cite those reports as evidence. The spec stays proposed until a person accepts or dismisses it.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Propose a spec when two or more reports point at the same missing capability or the same cause",
+        "title": "Propose a spec in your space",
+        "required_scopes": ["signal_scout_internal:write"],
+        "api_operations": ["POST /api/projects/{project_id}/signals/scout/space/specs/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "scout-space-spec-update": {
+        "description": "Edit spec evidence or markdown in the scout run's Self-driving space backed by a collection. For a body edit, pass `body_version` from the `scout-space-spec-propose` response as `base_version`. `scout-space-get` lists only the id, title and state of each open spec. On a 409, do not resend the body. You may retry once if the update changes only `evidence_report_ids`. Only a person can change the spec's state.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Change the body or the evidence of a spec in your space",
+        "title": "Update a spec in your space",
+        "required_scopes": ["signal_scout_internal:write"],
+        "api_operations": ["PATCH /api/projects/{project_id}/signals/scout/space/specs/{spec_id}/"],
+        "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
+    },
+    "scout-space-update": {
+        "description": "Update the description or replace the goals of the scout run's Self-driving space backed by a collection.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Change the description of your space, replace its goals, or both",
+        "title": "Update the space your scout runs in",
+        "required_scopes": ["signal_scout_internal:write"],
+        "api_operations": ["PATCH /api/projects/{project_id}/signals/scout/space/"],
+        "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "self-driving-spaces",
+        "feature_flag_behavior": "enable"
     },
     "scout-trial-archive": {
         "description": "Set archived=true to hide a finished trial from history, or false to restore it. Results are retained and no scouts or judges are started. Use the source scout config id and the trial's comparison_id.",

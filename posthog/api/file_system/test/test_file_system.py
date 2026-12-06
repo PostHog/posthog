@@ -3635,7 +3635,7 @@ class TestFileSystemInputValidationAPI(APIBaseTest):
             sorted(FileSystem.objects.filter(team=self.team).values_list("path", flat=True)), expected_paths
         )
 
-    @patch("posthog.api.file_system.file_system.FileSystemViewSet._reject_folder_at", return_value=None)
+    @patch("posthog.models.file_system.tree.FileSystemTree.reject_folder_at", return_value=None)
     def test_move_folder_with_reject_merge_rejects_a_path_taken_after_the_check(self, _mock: MagicMock) -> None:
         folder = FileSystem.objects.create(team=self.team, path="Growth", type="folder", created_by=self.user)
         FileSystem.objects.create(team=self.team, path="Growth/Flag", type="feature_flag", created_by=self.user)

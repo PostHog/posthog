@@ -219,6 +219,22 @@ const ERROR_FILTER_ALLOW_LIST_BY_LOGIC_PATH: Record<string, string> = {
         'products.error_tracking.scenes.ErrorTrackingConfigurationScene.ai_features.aiFeaturesSettingsLogic',
     loadAutoResolveSettings:
         'products.error_tracking.scenes.ErrorTrackingConfigurationScene.auto_resolve.autoResolveSettingsLogic',
+    // Self-driving spaces shell and section tabs render each failure inline with a retry or access message
+    loadSpaces: 'products.signals.spaces.spacesListLogic',
+    loadSpace: 'products.signals.spaces.spaceLogic',
+    loadContext: 'products.signals.spaces.context.spaceContextLogic',
+    loadMemory: 'products.signals.spaces.context.spaceContextLogic',
+    loadNeedsYouReports: 'products.signals.spaces.overview.spaceOverviewLogic',
+    loadMoreNeedsYouReports: 'products.signals.spaces.overview.spaceOverviewLogic',
+    loadProposedSpecs: 'products.signals.spaces.overview.spaceOverviewLogic',
+    loadMoreProposedSpecs: 'products.signals.spaces.overview.spaceOverviewLogic',
+    loadRecentReports: 'products.signals.spaces.overview.spaceOverviewLogic',
+    loadInsightOptions: 'products.signals.spaces.overview.spaceOverviewLogic',
+    loadScouts: 'products.signals.spaces.scouts.spaceScoutsLogic',
+    loadAllProjectScouts: 'products.signals.spaces.scouts.spaceScoutsLogic',
+    loadLatestRuns: 'products.signals.spaces.scouts.spaceScoutsLogic',
+    loadSpecs: 'products.signals.spaces.specs.spaceSpecsLogic',
+    loadSpecDetail: 'products.signals.spaces.specs.spaceSpecsLogic',
 }
 
 // A keyed logic's path ends with its key, so match the owner path as a prefix.
@@ -279,6 +295,10 @@ const NOT_FOUND_SELF_HANDLED_BY_LOGIC_PATH: Record<string, string> = {
     loadEntityDetail: 'products.ai_observability.frontend.redesign.diagnostics.diagnosticsDrawerLogic',
     // The AI visibility brand page says the brand isn't in the catalog
     loadDetail: 'products.webAnalytics.contentAutopilot.contentAutopilotBrandDetailLogic',
+    // The space shell and specs drawer render missing spaces and specs inline
+    loadSpace: 'products.signals.spaces.spaceLogic',
+    loadSpecs: 'products.signals.spaces.specs.spaceSpecsLogic',
+    loadSpecDetail: 'products.signals.spaces.specs.spaceSpecsLogic',
 }
 
 function isNotFoundSelfHandled(error: any, actionKey: string, logicPath: string): boolean {

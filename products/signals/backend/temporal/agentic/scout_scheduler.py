@@ -27,7 +27,7 @@ from posthog.temporal.common.heartbeat import Heartbeater
 from posthog.temporal.common.utils import close_db_connections
 
 from products.cdp.backend.workflow_step_resume import WorkflowStepResumeStatus, emit_workflow_step_resume
-from products.signals.backend.constants import FIRST_REPORT_SCOUT
+from products.signals.backend.constants import FIRST_SPACE_SCOUT, SYSTEM_SCOUT_NAMES
 from products.signals.backend.daily_limit import capture_signal_report_daily_limit_paused, daily_report_limit_gate
 from products.signals.backend.models import SignalScoutConfig
 from products.signals.backend.quota import (
@@ -62,6 +62,7 @@ from products.signals.backend.scout_harness.workflow_trigger_queue import (
     claim_pending_triggers,
     requeue_claimed_triggers,
 )
+from products.signals.backend.spaces.contracts import FirstSpaceRequest
 from products.signals.backend.temporal import metrics
 from products.skills.backend.models.skills import LLMSkill
 
@@ -110,6 +111,9 @@ class RunSignalsScoutInput:
     # tick. 0 for every other trigger, so those runs start at once.
     start_delay_seconds: int = 0
     monitoring_check: MonitoringScoutCheck | None = None
+    # Set only by a first-space dispatch. Stamped on the run row, so the setup the run writes is
+    # bound to the person who asked.
+    first_space_request: FirstSpaceRequest | None = None
 
 
 @frozen
@@ -468,8 +472,9 @@ async def _run_signals_scout(input: RunSignalsScoutInput) -> RunSignalsScoutOutp
                 precheck_rows=input.precheck_rows,
                 precheck_query_source=input.precheck_query_source,
                 first_report_run_id=(
-                    UUID(workflow_run_id) if input.skill_name == FIRST_REPORT_SCOUT and workflow_run_id else None
+                    UUID(workflow_run_id) if input.skill_name in SYSTEM_SCOUT_NAMES and workflow_run_id else None
                 ),
+                first_space_request=input.first_space_request,
             )
         run_started = result.run_id is not None
     except SkillNotFoundError:
@@ -825,6 +830,35 @@ async def start_onboarding_signals_scout_run(
     except WorkflowAlreadyStartedError:
         pass
     return workflow_id
+
+
+@async_to_sync
+async def start_first_space_signals_scout_run(
+    client: Client, *, team_id: int, run_note: str, request: FirstSpaceRequest
+) -> UUID:
+    """Dispatch the first-space scout for one request; return the id its run row will take.
+
+    The run row takes the workflow run's id, so the request can name the run before the row exists.
+    `FAIL` refuses a second start while a run under the stable id is open, raising
+    `WorkflowAlreadyStartedError`. `ALLOW_DUPLICATE` lets each later request reuse the id.
+    """
+    handle = await client.start_workflow(
+        RunSignalsScoutWorkflow.run,
+        RunSignalsScoutInput(
+            team_id=team_id,
+            skill_name=FIRST_SPACE_SCOUT,
+            triggered_by=TRIGGERED_BY_ONBOARDING,
+            run_note=run_note,
+            first_space_request=request,
+        ),
+        id=_off_schedule_run_workflow_id("signals-scout-first-space", team_id, FIRST_SPACE_SCOUT),
+        task_queue=settings.VIDEO_EXPORT_TASK_QUEUE,
+        id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
+        id_conflict_policy=WorkflowIDConflictPolicy.FAIL,
+    )
+    if handle.result_run_id is None:
+        raise RuntimeError("Temporal started the first-space scout without a run id")
+    return UUID(handle.result_run_id)
 
 
 def trial_run_workflow_id(team_id: int, launch_id: str) -> str:

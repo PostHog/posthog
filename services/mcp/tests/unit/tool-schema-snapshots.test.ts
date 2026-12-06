@@ -15,7 +15,7 @@ import { SessionManager } from '@/lib/SessionManager'
 import { getToolsFromContext } from '@/tools'
 import type { Context, Tool, ZodObjectAny } from '@/tools/types'
 
-function createMockContext(): Context {
+function createMockContext(scopes = ['*', ...OAUTH_SCOPES_HIDDEN, 'signal_scout_monitoring:write']): Context {
     return {
         api: {} as any,
         cache: {} as any,
@@ -32,7 +32,7 @@ function createMockContext(): Context {
             // Staff-only tools require their OAuth-hidden scope explicitly on the key
             // (`*` alone does not match) plus a staff user, so grant both here to keep
             // their schemas in the snapshot surface.
-            getApiKey: async () => ({ scopes: ['*', ...OAUTH_SCOPES_HIDDEN, 'signal_scout_monitoring:write'] }),
+            getApiKey: async () => ({ scopes }),
             getAiConsentGiven: async () => true,
             getUser: async () => ({ is_staff: true }),
         } as any,
@@ -95,6 +95,7 @@ async function loadSnapshotTools(): Promise<Tool<ZodObjectAny>[]> {
     const featureFlags = {
         'notebook-app-builder': true,
         'self-driving-usage-display': true,
+        'self-driving-spaces': true,
         'today-rail-nav': true,
         'error-tracking-issue-tags': true,
         tracing: true,
@@ -154,6 +155,10 @@ describe('Tool schema snapshots', () => {
         const shouldUpdateSnapshots = isSnapshotUpdateAll()
         const root = path.resolve(__dirname, '__snapshots__', 'tool-schemas')
         const tools = await loadSnapshotTools()
+        const scoutTools = await getToolsFromContext(createMockContext(['signal_scout_internal:write']), {
+            featureFlags: { 'self-driving-spaces': true },
+        })
+        tools.push(...scoutTools.filter((tool) => tool.name.startsWith('scout-space-')))
 
         expect(tools.length).toBeGreaterThan(0)
 

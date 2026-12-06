@@ -1,0 +1,33 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "insight_short_id": {
+            "anyOf": [
+                {
+                    "maxLength": 12,
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Short ID of a saved insight that shows the goal."
+        },
+        "position": {
+            "description": "Place in the list, from 0. The goals after it move down. Omit to add the goal at the end.",
+            "minimum": 0,
+            "type": "number"
+        },
+        "space_id": {
+            "description": "Identifier of the space.",
+            "type": "string"
+        },
+        "text": {
+            "description": "What the space is trying to achieve, in a sentence.",
+            "maxLength": 500,
+            "type": "string"
+        }
+    },
+    "required": ["space_id", "text"],
+    "type": "object"
+}

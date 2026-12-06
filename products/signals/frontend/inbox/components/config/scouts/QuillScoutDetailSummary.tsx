@@ -2,6 +2,7 @@ import { Badge } from '@posthog/quill'
 
 import type { SignalScoutConfigApi as SignalScoutConfig } from 'products/signals/frontend/generated/api.schemas'
 
+import { ScoutSpaceNote } from '../../../../spaces/scouts/ScoutSpaceNote'
 import { scoutPausedByLine, scoutTurnedOnByLine } from '../../../utils/scoutGroups'
 import { ScoutRollup } from '../../../utils/scoutRunsWindow'
 import { ScoutExemptionBadge } from './ScoutBadges'
@@ -33,6 +34,7 @@ export function QuillScoutDetailSummary({
                 <ScoutRunBillingBadge config={config} />
                 <ScoutOwners config={config} />
             </div>
+            <ScoutSpaceNote spaceId={config.space_id} />
             <ScoutStatusChangeLine config={config} line={scoutPausedByLine(config) ?? scoutTurnedOnByLine(config)} />
             <ScoutSpendLimitStrip config={config} />
             <ScoutHealthStrip config={config} rollup={rollup} noteCount={noteCount} learnedCount={learnedCount} />

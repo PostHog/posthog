@@ -49,6 +49,7 @@ from posthog.test.anti_ssrf import mock_anti_ssrf_dns_lookup
 
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
 from products.engineering_analytics.backend.facade.contracts import GitHubTeamMembership, GitHubTeamRoster
+from products.signals.backend.constants import FIRST_SPACE_REQUEST_KEY, FIRST_SPACE_SCOUT, SYSTEM_SCOUT_NAMES
 from products.signals.backend.daily_limit import DailyReportLimitGate
 from products.signals.backend.models import (
     SignalProjectProfile,
@@ -98,6 +99,7 @@ from products.signals.backend.scout_harness.tools.runs import RUN_SUMMARY_LEAD_C
 from products.signals.backend.scout_harness.tools.scratchpad import NOT_IN_USE_WRITES_KEY
 from products.signals.backend.scout_harness.tools.structured_output import STRUCTURED_OUTPUT_COUNT_KEY
 from products.signals.backend.scout_harness.trial_state import initial_trial_state
+from products.signals.backend.spaces import logic as spaces_logic
 from products.signals.backend.spend_reporting import SpendReporting
 from products.signals.backend.temporal.signal_queries import fetch_report_ids_for_source_ids
 from products.skills.backend.models.skills import LLMSkill, LLMSkillOwner
@@ -264,6 +266,15 @@ class TestScoutHarnessRunsAPI(APIBaseTest):
             self.team, metadata={"triggered_by": "monitoring", "run_note": "Monitoring report context"}
         )
         manual_run = _make_run(self.team, metadata={"triggered_by": "manual", "run_note": "Ordinary scout steering"})
+        first_space_run = _make_run(
+            self.team,
+            skill_name=FIRST_SPACE_SCOUT,
+            metadata={
+                "triggered_by": "manual",
+                "run_note": "# First-space context",
+                FIRST_SPACE_REQUEST_KEY: {"requester_id": self.user.id, "may_create_scouts": True, "emit": True},
+            },
+        )
         if scopes is not None:
             raw = generate_random_token_personal()
             PersonalAPIKey.objects.create(
@@ -290,6 +301,14 @@ class TestScoutHarnessRunsAPI(APIBaseTest):
                 if str(monitoring_run.id) in by_id:
                     assert ("run_note" in by_id[str(monitoring_run.id)]["metadata"]) is allowed
                     assert by_id[str(manual_run.id)]["metadata"]["run_note"] == "Ordinary scout steering"
+            # A first-space run's note describes the person who asked, so no reader sees it.
+            for url in [self._list_url(), self._detail_url(str(first_space_run.id))]:
+                response = self.client.get(url)
+                assert response.status_code == status.HTTP_200_OK, response.content
+                rows = response.json() if isinstance(response.json(), list) else [response.json()]
+                metadata = {row["run_id"]: row for row in rows}[str(first_space_run.id)]["metadata"]
+                assert "run_note" not in metadata
+                assert FIRST_SPACE_REQUEST_KEY not in metadata
 
     @parameterized.expand([(False,), (True,)])
     def test_first_report_runs_are_available_through_the_api(self, is_staff: bool) -> None:
@@ -3838,18 +3857,26 @@ class TestPrecheckQueryValidation(SimpleTestCase):
 
 
 class TestScoutHarnessConfigAPI(APIBaseTest):
-    @parameterized.expand([(False,), (True,)])
-    def test_first_report_config_is_available_but_cannot_be_rerun(self, is_staff: bool) -> None:
+    @parameterized.expand(
+        [
+            (False, "signals-scout-first-report", "This scout runs once during onboarding."),
+            (True, "signals-scout-first-report", "This scout runs once during onboarding."),
+            (False, FIRST_SPACE_SCOUT, "This scout runs only when someone asks Self-driving to set up a space."),
+        ]
+    )
+    def test_first_report_config_is_available_but_cannot_be_rerun(
+        self, is_staff: bool, skill_name: str, detail: str
+    ) -> None:
         self.user.is_staff = is_staff
         self.user.save()
-        self._make_skill("signals-scout-first-report")
-        config = SignalScoutConfig.objects.create(
-            team=self.team, skill_name="signals-scout-first-report", enabled=False
-        )
+        self._make_skill(skill_name)
+        config = SignalScoutConfig.objects.create(team=self.team, skill_name=skill_name, enabled=False)
         response = self.client.get(self._list_url())
         assert response.status_code == 200
         assert [row["skill_name"] for row in response.json()] == [config.skill_name]
-        assert self.client.post(f"{self._detail_url(str(config.id))}run/").status_code == 400
+        run = self.client.post(f"{self._detail_url(str(config.id))}run/")
+        assert run.status_code == 400
+        assert run.json()["detail"] == detail
 
     def _list_url(self) -> str:
         return f"/api/projects/{self.team.id}/signals/scout/configs/"
@@ -3985,6 +4012,20 @@ class TestScoutHarnessConfigAPI(APIBaseTest):
         assert response.status_code == expected_status
         if expected_status == 200:
             assert [response.json()] == listed
+
+    def test_list_by_space_leaves_out_a_space_whose_collection_is_nested(self) -> None:
+        space = spaces_logic.create_space(team=self.team, user=self.user, name="Checkout")
+        SignalScoutConfig.objects.create(team=self.team, skill_name="signals-scout-alpha", space=space)
+        move_url = f"/api/projects/{self.team.id}/file_system/{space.collection_id}/move/"
+
+        nested = self.client.post(move_url, {"new_path": "Archive/Checkout"})
+        hidden = self.client.get(self._list_url(), {"space_id": str(space.id)}).json()
+        restored = self.client.post(move_url, {"new_path": "Checkout"})
+        shown = self.client.get(self._list_url(), {"space_id": str(space.id)}).json()
+
+        assert (nested.status_code, restored.status_code) == (status.HTTP_200_OK, status.HTTP_200_OK)
+        assert hidden == []
+        assert [row["skill_name"] for row in shown] == ["signals-scout-alpha"]
 
     def test_list_excludes_withheld_config(self) -> None:
         # A held-back scout that still has a row (previously seeded, then withheld) is not surfaced
@@ -5087,9 +5128,7 @@ class TestScoutHarnessConfigAPI(APIBaseTest):
     @parameterized.expand([(None, True), ("onboarding", False)])
     def test_sync_materializes_fleet_for_fresh_team(self, surface: str | None, enabled: bool) -> None:
         canonical_names = {c.name for c in discover_canonical_skills()}
-        scout_names = {
-            n for n in canonical_names if n.startswith("signals-scout-") and n != "signals-scout-first-report"
-        }
+        scout_names = {n for n in canonical_names if n.startswith("signals-scout-") and n not in SYSTEM_SCOUT_NAMES}
         companion_names = canonical_names - scout_names
         assert scout_names, "expected canonical signals-scout-* skills on disk"
         assert "authoring-scouts" in companion_names
@@ -5595,14 +5634,24 @@ class TestScoutHarnessConfigAPI(APIBaseTest):
             # `review-hog-` is another product's registered prefix, and both products re-stamp the
             # server-owned category on sync, so registering one as a scout would thrash its tab.
             ("foreign_product_prefix", "review-hog-security", True),
+            (
+                "first_space_system_scout",
+                FIRST_SPACE_SCOUT,
+                True,
+                "This scout is managed by Self-driving and runs when someone sets up a space.",
+            ),
         ]
     )
-    def test_create_rejects_invalid_skill_name(self, _name: str, skill_name: str, make_skill: bool) -> None:
+    def test_create_rejects_invalid_skill_name(
+        self, _name: str, skill_name: str, make_skill: bool, detail: str | None = None
+    ) -> None:
         if make_skill:
             self._make_skill(skill_name)
         response = self.client.post(self._list_url(), data={"skill_name": skill_name}, format="json")
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert not SignalScoutConfig.objects.filter(team=self.team, skill_name=skill_name).exists()
+        if detail is not None:
+            assert response.json()["detail"] == detail
 
     def test_create_registers_a_skill_without_the_scout_prefix(self) -> None:
         # Explicit registration is the only way a bare-named skill becomes a scout, since

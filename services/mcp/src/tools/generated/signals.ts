@@ -11,6 +11,7 @@ import { transformRequestBody, withToolHooks } from '@/tools/tool-hooks'
 import {
     withPostHogUrl,
     withAgentNote,
+    omitResponseFields,
     pickResponseFields,
     withInformationalResponse,
     type WithPostHogUrl,
@@ -810,8 +811,9 @@ const inboxReportsClaim = (): ToolBase<
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/reports/${encodeURIComponent(String(params.id))}/claim/`,
             body,
         })
+        const filtered = omitResponseFields(result, ['space_ids']) as typeof result
         return withAgentNote(
-            await withPostHogUrl(context, result, `/inbox/${result.id}`),
+            await withPostHogUrl(context, filtered, `/inbox/${filtered.id}`),
             "Put this report's `_posthogUrl` in the description of each pull request that fixes it, so that reviewers can see the context. Then attach each pull request to the report with `pull_requests` on this tool.\n"
         )
     },
@@ -982,7 +984,7 @@ const inboxReportsLeaveReviewers = (): ToolBase<ReturnType<typeof InboxReportsLe
 
 const InboxReportsListSchema = () => {
     const SignalsReportsListQueryParams = orvalSchemas.SignalsReportsListQueryParams()
-    return SignalsReportsListQueryParams.extend({
+    return SignalsReportsListQueryParams.omit({ space_id: true }).extend({
         view: SignalsReportsListQueryParams.shape['view'].describe(
             "Inbox view. `for_you` is the user's own inbox: the open, actionable reports that wait for their input, that they claimed, or that name them as a suggested reviewer. Unless you are a scout run, pass `for_you` when the user does not ask for the whole project. The other views are `actionable`, `needs_input`, `needs_decision` (also every failed report), `monitoring` (the fix shipped and its outcome is being verified), `monitoring_recent` (also the resolved and closed reports whose Monitoring ended in the last 14 days), `resolved`, `closed`, `dismissed` (a person or agent dismissed it, it was merged, or its pull request closed without merging), `held_back` (the safety or actionability judge suppressed it before anyone saw it), `not_actionable`, and `all` (suppressed reports included). Each view applies the matching status, actionability, and pull request filters. Without `view`, the list holds every report in the project except the suppressed ones."
         ),
@@ -1144,7 +1146,8 @@ const inboxReportsMerge = (): ToolBase<
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/reports/${encodeURIComponent(String(params.id))}/merge/`,
             body,
         })
-        return await withPostHogUrl(context, result, `/inbox/${params.id}`)
+        const filtered = omitResponseFields(result, ['report.space_ids']) as typeof result
+        return await withPostHogUrl(context, filtered, `/inbox/${params.id}`)
     },
 })
 
@@ -1182,7 +1185,8 @@ const inboxReportsPlanStepDependenciesUpdate = (): ToolBase<
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/reports/${encodeURIComponent(String(params.id))}/plan_steps/${encodeURIComponent(String(params.step_id))}/depends_on/`,
             body,
         })
-        return await withPostHogUrl(context, result, `/inbox/${params.id}`)
+        const filtered = omitResponseFields(result, ['space_ids']) as typeof result
+        return await withPostHogUrl(context, filtered, `/inbox/${params.id}`)
     },
 })
 
@@ -1220,7 +1224,8 @@ const inboxReportsPlanStepsAdd = (): ToolBase<
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/reports/${encodeURIComponent(String(params.id))}/plan_steps/`,
             body,
         })
-        return await withPostHogUrl(context, result, `/inbox/${params.id}`)
+        const filtered = omitResponseFields(result, ['space_ids']) as typeof result
+        return await withPostHogUrl(context, filtered, `/inbox/${params.id}`)
     },
 })
 
@@ -1250,7 +1255,8 @@ const inboxReportsPlanStepsRemove = (): ToolBase<
                 reason: params.reason,
             },
         })
-        return await withPostHogUrl(context, result, `/inbox/${params.id}`)
+        const filtered = omitResponseFields(result, ['space_ids']) as typeof result
+        return await withPostHogUrl(context, filtered, `/inbox/${params.id}`)
     },
 })
 
@@ -1274,8 +1280,9 @@ const inboxReportsRetrieve = (): ToolBase<
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/reports/${encodeURIComponent(String(params.id))}/`,
         })
+        const filtered = omitResponseFields(result, ['space_ids']) as typeof result
         return withAgentNote(
-            await withPostHogUrl(context, result, `/inbox/${result.id}`),
+            await withPostHogUrl(context, filtered, `/inbox/${filtered.id}`),
             "Before you change code, claim the report with inbox-reports-claim and read its work log with inbox-report-artefacts-list. If `assignee` shows another person or their agent, ask your user before you take it over. Put this report's `_posthogUrl` in your pull request description so that reviewers can see the context, then attach the pull request with inbox-reports-claim and `pull_requests`.\n"
         )
     },
@@ -1354,7 +1361,8 @@ const inboxReportsSetState = (): ToolBase<
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/reports/${encodeURIComponent(String(params.id))}/state/`,
             body,
         })
-        return await withPostHogUrl(context, result, `/inbox/${result.id}`)
+        const filtered = omitResponseFields(result, ['space_ids']) as typeof result
+        return await withPostHogUrl(context, filtered, `/inbox/${filtered.id}`)
     },
 })
 
@@ -1384,7 +1392,8 @@ const inboxReportsUpdate = (): ToolBase<
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/reports/${encodeURIComponent(String(params.id))}/`,
             body,
         })
-        return await withPostHogUrl(context, result, `/inbox/${result.id}`)
+        const filtered = omitResponseFields(result, ['space_ids']) as typeof result
+        return await withPostHogUrl(context, filtered, `/inbox/${filtered.id}`)
     },
 })
 
@@ -1758,6 +1767,640 @@ const inboxSourceFilterPreview = (): ToolBase<
     },
 })
 
+const InboxSpaceContextGetSchema = () => {
+    const SignalsSpacesContextRetrieveParams = orvalSchemas.SignalsSpacesContextRetrieveParams()
+    return SignalsSpacesContextRetrieveParams.omit({ project_id: true })
+}
+
+const inboxSpaceContextGet = (): ToolBase<ReturnType<typeof InboxSpaceContextGetSchema>, Schemas.SpaceContext> => ({
+    name: 'inbox-space-context-get',
+    schema: InboxSpaceContextGetSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxSpaceContextGetSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.SpaceContext>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/${encodeURIComponent(String(params.id))}/context/`,
+        })
+        return result
+    },
+})
+
+const InboxSpaceContextUpdateSchema = () => {
+    const SignalsSpacesContextUpdateBody = orvalSchemas.SignalsSpacesContextUpdateBody()
+    const SignalsSpacesContextUpdateParams = orvalSchemas.SignalsSpacesContextUpdateParams()
+    return SignalsSpacesContextUpdateParams.omit({ project_id: true }).extend(SignalsSpacesContextUpdateBody.shape)
+}
+
+const inboxSpaceContextUpdate = (): ToolBase<
+    ReturnType<typeof InboxSpaceContextUpdateSchema>,
+    Schemas.SpaceContext
+> => ({
+    name: 'inbox-space-context-update',
+    schema: InboxSpaceContextUpdateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxSpaceContextUpdateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.markdown !== undefined) {
+            body['markdown'] = params.markdown
+        }
+        if (params.base_version !== undefined) {
+            body['base_version'] = params.base_version
+        }
+        const result = await context.api.request<Schemas.SpaceContext>({
+            method: 'PUT',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/${encodeURIComponent(String(params.id))}/context/`,
+            body,
+        })
+        return result
+    },
+})
+
+const InboxSpaceGoalsCreateSchema = () => {
+    const SignalsSpacesGoalsCreateBody = orvalSchemas.SignalsSpacesGoalsCreateBody()
+    const SignalsSpacesGoalsCreateParams = orvalSchemas.SignalsSpacesGoalsCreateParams()
+    return SignalsSpacesGoalsCreateParams.omit({ project_id: true }).extend(SignalsSpacesGoalsCreateBody.shape)
+}
+
+const inboxSpaceGoalsCreate = (): ToolBase<ReturnType<typeof InboxSpaceGoalsCreateSchema>, Schemas.SpaceGoal> => ({
+    name: 'inbox-space-goals-create',
+    schema: InboxSpaceGoalsCreateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxSpaceGoalsCreateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.text !== undefined) {
+            body['text'] = params.text
+        }
+        if (params.insight_short_id !== undefined) {
+            body['insight_short_id'] = params.insight_short_id
+        }
+        if (params.position !== undefined) {
+            body['position'] = params.position
+        }
+        const result = await context.api.request<Schemas.SpaceGoal>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/${encodeURIComponent(String(params.space_id))}/goals/`,
+            body,
+        })
+        return result
+    },
+})
+
+const InboxSpaceGoalsDeleteSchema = () => {
+    const SignalsSpacesGoalsDestroyParams = orvalSchemas.SignalsSpacesGoalsDestroyParams()
+    return SignalsSpacesGoalsDestroyParams.omit({ project_id: true })
+}
+
+const inboxSpaceGoalsDelete = (): ToolBase<ReturnType<typeof InboxSpaceGoalsDeleteSchema>, unknown> => ({
+    name: 'inbox-space-goals-delete',
+    schema: InboxSpaceGoalsDeleteSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxSpaceGoalsDeleteSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<unknown>({
+            method: 'DELETE',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/${encodeURIComponent(String(params.space_id))}/goals/${encodeURIComponent(String(params.goal_id))}/`,
+        })
+        return result
+    },
+})
+
+const InboxSpaceGoalsListSchema = () => {
+    const SignalsSpacesGoalsListParams = orvalSchemas.SignalsSpacesGoalsListParams()
+    return SignalsSpacesGoalsListParams.omit({ project_id: true })
+}
+
+const inboxSpaceGoalsList = (): ToolBase<
+    ReturnType<typeof InboxSpaceGoalsListSchema>,
+    WithPostHogUrl<Schemas.SpaceGoal[]>
+> => ({
+    name: 'inbox-space-goals-list',
+    schema: InboxSpaceGoalsListSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxSpaceGoalsListSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.SpaceGoal[]>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/${encodeURIComponent(String(params.space_id))}/goals/`,
+        })
+        return await withPostHogUrl(context, result, '/inbox')
+    },
+})
+
+const InboxSpaceGoalsUpdateSchema = () => {
+    const SignalsSpacesGoalsPartialUpdateBody = orvalSchemas.SignalsSpacesGoalsPartialUpdateBody()
+    const SignalsSpacesGoalsPartialUpdateParams = orvalSchemas.SignalsSpacesGoalsPartialUpdateParams()
+    return SignalsSpacesGoalsPartialUpdateParams.omit({ project_id: true }).extend(
+        SignalsSpacesGoalsPartialUpdateBody.shape
+    )
+}
+
+const inboxSpaceGoalsUpdate = (): ToolBase<ReturnType<typeof InboxSpaceGoalsUpdateSchema>, Schemas.SpaceGoal> => ({
+    name: 'inbox-space-goals-update',
+    schema: InboxSpaceGoalsUpdateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxSpaceGoalsUpdateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.text !== undefined) {
+            body['text'] = params.text
+        }
+        if (params.insight_short_id !== undefined) {
+            body['insight_short_id'] = params.insight_short_id
+        }
+        if (params.position !== undefined) {
+            body['position'] = params.position
+        }
+        const result = await context.api.request<Schemas.SpaceGoal>({
+            method: 'PATCH',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/${encodeURIComponent(String(params.space_id))}/goals/${encodeURIComponent(String(params.goal_id))}/`,
+            body,
+        })
+        return result
+    },
+})
+
+const InboxSpaceMemoryListSchema = () => {
+    const SignalsSpacesMemoryListParams = orvalSchemas.SignalsSpacesMemoryListParams()
+    const SignalsSpacesMemoryListQueryParams = orvalSchemas.SignalsSpacesMemoryListQueryParams()
+    return SignalsSpacesMemoryListParams.omit({ project_id: true }).extend(SignalsSpacesMemoryListQueryParams.shape)
+}
+
+const inboxSpaceMemoryList = (): ToolBase<
+    ReturnType<typeof InboxSpaceMemoryListSchema>,
+    WithPostHogUrl<Schemas.PaginatedSpaceMemoryEntryList>
+> => ({
+    name: 'inbox-space-memory-list',
+    schema: InboxSpaceMemoryListSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxSpaceMemoryListSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.PaginatedSpaceMemoryEntryList>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/${encodeURIComponent(String(params.id))}/memory/`,
+            query: {
+                limit: params.limit,
+                offset: params.offset,
+            },
+        })
+        return await withPostHogUrl(context, result, '/inbox')
+    },
+})
+
+const InboxSpaceReportsAddSchema = () => {
+    const SignalsSpacesReportsCreateBody = orvalSchemas.SignalsSpacesReportsCreateBody()
+    const SignalsSpacesReportsCreateParams = orvalSchemas.SignalsSpacesReportsCreateParams()
+    return SignalsSpacesReportsCreateParams.omit({ project_id: true }).extend(SignalsSpacesReportsCreateBody.shape)
+}
+
+const inboxSpaceReportsAdd = (): ToolBase<ReturnType<typeof InboxSpaceReportsAddSchema>, Schemas.Space> => ({
+    name: 'inbox-space-reports-add',
+    schema: InboxSpaceReportsAddSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxSpaceReportsAddSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.report_ids !== undefined) {
+            body['report_ids'] = params.report_ids
+        }
+        const result = await context.api.request<Schemas.Space>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/${encodeURIComponent(String(params.space_id))}/reports/`,
+            body,
+        })
+        return result
+    },
+})
+
+const InboxSpaceReportsListSchema = () => {
+    const SignalsSpacesReportsListParams = orvalSchemas.SignalsSpacesReportsListParams()
+    const SignalsSpacesReportsListQueryParams = orvalSchemas.SignalsSpacesReportsListQueryParams()
+    return SignalsSpacesReportsListParams.omit({ project_id: true }).extend(SignalsSpacesReportsListQueryParams.shape)
+}
+
+const inboxSpaceReportsList = (): ToolBase<
+    ReturnType<typeof InboxSpaceReportsListSchema>,
+    WithPostHogUrl<Schemas.PaginatedSignalReportListList>
+> => ({
+    name: 'inbox-space-reports-list',
+    schema: InboxSpaceReportsListSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxSpaceReportsListSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.PaginatedSignalReportListList>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/${encodeURIComponent(String(params.space_id))}/reports/`,
+            query: {
+                actionability: params.actionability,
+                already_addressed: params.already_addressed,
+                assignee: params.assignee,
+                channel_id: params.channel_id,
+                connected: params.connected,
+                count_only: params.count_only,
+                created_after: params.created_after,
+                created_before: params.created_before,
+                exclude: params.exclude,
+                for_you_first: params.for_you_first,
+                has_implementation_pr: params.has_implementation_pr,
+                include_all_statuses: params.include_all_statuses,
+                include_source_metadata: params.include_source_metadata,
+                include_unlisted: params.include_unlisted,
+                limit: params.limit,
+                needs_you: params.needs_you,
+                offset: params.offset,
+                ordering: params.ordering,
+                plan: params.plan,
+                pr_targets: params.pr_targets,
+                priority: params.priority,
+                ranking_id: params.ranking_id,
+                ranking_min_lift: params.ranking_min_lift,
+                ranking_min_probability: params.ranking_min_probability,
+                scope: params.scope,
+                scout: params.scout,
+                scout_prefix: params.scout_prefix,
+                search: params.search,
+                sort: params.sort,
+                source_id: params.source_id,
+                source_product: params.source_product,
+                status: params.status,
+                suggested_reviewers: params.suggested_reviewers,
+                tags: params.tags,
+                task_id: params.task_id,
+                teammate_uuid: params.teammate_uuid,
+                unclaimed: params.unclaimed,
+                unread: params.unread,
+                use_priority_preference: params.use_priority_preference,
+                view: params.view,
+            },
+        })
+        const filtered = {
+            ...result,
+            results: (result.results ?? []).map((item: any) =>
+                pickResponseFields(item, [
+                    'id',
+                    'title',
+                    'summary_lead',
+                    'status',
+                    'priority',
+                    'work_state',
+                    'scout_name',
+                    'space_ids',
+                ])
+            ),
+        } as typeof result
+        return await withPostHogUrl(
+            context,
+            {
+                ...filtered,
+                results: await Promise.all(
+                    (filtered.results ?? []).map((item) => withPostHogUrl(context, item, `/inbox/${item.id}`))
+                ),
+            },
+            '/inbox'
+        )
+    },
+})
+
+const InboxSpaceReportsRemoveSchema = () => {
+    const SignalsSpacesReportsDestroyParams = orvalSchemas.SignalsSpacesReportsDestroyParams()
+    return SignalsSpacesReportsDestroyParams.omit({ project_id: true })
+}
+
+const inboxSpaceReportsRemove = (): ToolBase<ReturnType<typeof InboxSpaceReportsRemoveSchema>, unknown> => ({
+    name: 'inbox-space-reports-remove',
+    schema: InboxSpaceReportsRemoveSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxSpaceReportsRemoveSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<unknown>({
+            method: 'DELETE',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/${encodeURIComponent(String(params.space_id))}/reports/${encodeURIComponent(String(params.report_id))}/`,
+        })
+        return result
+    },
+})
+
+const InboxSpaceScoutsAddSchema = () => {
+    const SignalsSpacesScoutsCreateBody = orvalSchemas.SignalsSpacesScoutsCreateBody()
+    const SignalsSpacesScoutsCreateParams = orvalSchemas.SignalsSpacesScoutsCreateParams()
+    return SignalsSpacesScoutsCreateParams.omit({ project_id: true }).extend(SignalsSpacesScoutsCreateBody.shape)
+}
+
+const inboxSpaceScoutsAdd = (): ToolBase<ReturnType<typeof InboxSpaceScoutsAddSchema>, Schemas.Space> => ({
+    name: 'inbox-space-scouts-add',
+    schema: InboxSpaceScoutsAddSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxSpaceScoutsAddSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.scout_ids !== undefined) {
+            body['scout_ids'] = params.scout_ids
+        }
+        const result = await context.api.request<Schemas.Space>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/${encodeURIComponent(String(params.space_id))}/scouts/`,
+            body,
+        })
+        return result
+    },
+})
+
+const InboxSpaceScoutsRemoveSchema = () => {
+    const SignalsSpacesScoutsDestroyParams = orvalSchemas.SignalsSpacesScoutsDestroyParams()
+    return SignalsSpacesScoutsDestroyParams.omit({ project_id: true })
+}
+
+const inboxSpaceScoutsRemove = (): ToolBase<ReturnType<typeof InboxSpaceScoutsRemoveSchema>, unknown> => ({
+    name: 'inbox-space-scouts-remove',
+    schema: InboxSpaceScoutsRemoveSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxSpaceScoutsRemoveSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<unknown>({
+            method: 'DELETE',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/${encodeURIComponent(String(params.space_id))}/scouts/${encodeURIComponent(String(params.scout_id))}/`,
+        })
+        return result
+    },
+})
+
+const InboxSpaceSpecsCreateSchema = () => {
+    const SignalsSpacesSpecsCreateBody = orvalSchemas.SignalsSpacesSpecsCreateBody()
+    const SignalsSpacesSpecsCreateParams = orvalSchemas.SignalsSpacesSpecsCreateParams()
+    return SignalsSpacesSpecsCreateParams.omit({ project_id: true }).extend(SignalsSpacesSpecsCreateBody.shape)
+}
+
+const inboxSpaceSpecsCreate = (): ToolBase<ReturnType<typeof InboxSpaceSpecsCreateSchema>, Schemas.SpaceSpec> => ({
+    name: 'inbox-space-specs-create',
+    schema: InboxSpaceSpecsCreateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxSpaceSpecsCreateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.title !== undefined) {
+            body['title'] = params.title
+        }
+        if (params.body_markdown !== undefined) {
+            body['body_markdown'] = params.body_markdown
+        }
+        if (params.evidence_report_ids !== undefined) {
+            body['evidence_report_ids'] = params.evidence_report_ids
+        }
+        if (params.owner_id !== undefined) {
+            body['owner_id'] = params.owner_id
+        }
+        const result = await context.api.request<Schemas.SpaceSpec>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/${encodeURIComponent(String(params.space_id))}/specs/`,
+            body,
+        })
+        return result
+    },
+})
+
+const InboxSpaceSpecsDeleteSchema = () => {
+    const SignalsSpacesSpecsDestroyParams = orvalSchemas.SignalsSpacesSpecsDestroyParams()
+    return SignalsSpacesSpecsDestroyParams.omit({ project_id: true })
+}
+
+const inboxSpaceSpecsDelete = (): ToolBase<ReturnType<typeof InboxSpaceSpecsDeleteSchema>, unknown> => ({
+    name: 'inbox-space-specs-delete',
+    schema: InboxSpaceSpecsDeleteSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxSpaceSpecsDeleteSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<unknown>({
+            method: 'DELETE',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/${encodeURIComponent(String(params.space_id))}/specs/${encodeURIComponent(String(params.spec_id))}/`,
+        })
+        return result
+    },
+})
+
+const InboxSpaceSpecsGetSchema = () => {
+    const SignalsSpacesSpecsRetrieveParams = orvalSchemas.SignalsSpacesSpecsRetrieveParams()
+    return SignalsSpacesSpecsRetrieveParams.omit({ project_id: true })
+}
+
+const inboxSpaceSpecsGet = (): ToolBase<ReturnType<typeof InboxSpaceSpecsGetSchema>, Schemas.SpaceSpecDetail> => ({
+    name: 'inbox-space-specs-get',
+    schema: InboxSpaceSpecsGetSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxSpaceSpecsGetSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.SpaceSpecDetail>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/${encodeURIComponent(String(params.space_id))}/specs/${encodeURIComponent(String(params.spec_id))}/`,
+        })
+        return result
+    },
+})
+
+const InboxSpaceSpecsListSchema = () => {
+    const SignalsSpacesSpecsListParams = orvalSchemas.SignalsSpacesSpecsListParams()
+    const SignalsSpacesSpecsListQueryParams = orvalSchemas.SignalsSpacesSpecsListQueryParams()
+    return SignalsSpacesSpecsListParams.omit({ project_id: true }).extend(SignalsSpacesSpecsListQueryParams.shape)
+}
+
+const inboxSpaceSpecsList = (): ToolBase<
+    ReturnType<typeof InboxSpaceSpecsListSchema>,
+    WithPostHogUrl<Schemas.PaginatedSpaceSpecList>
+> => ({
+    name: 'inbox-space-specs-list',
+    schema: InboxSpaceSpecsListSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxSpaceSpecsListSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.PaginatedSpaceSpecList>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/${encodeURIComponent(String(params.space_id))}/specs/`,
+            query: {
+                limit: params.limit,
+                offset: params.offset,
+                state: params.state,
+            },
+        })
+        return await withPostHogUrl(context, result, '/inbox')
+    },
+})
+
+const InboxSpaceSpecsUpdateSchema = () => {
+    const SignalsSpacesSpecsPartialUpdateBody = orvalSchemas.SignalsSpacesSpecsPartialUpdateBody()
+    const SignalsSpacesSpecsPartialUpdateParams = orvalSchemas.SignalsSpacesSpecsPartialUpdateParams()
+    return SignalsSpacesSpecsPartialUpdateParams.omit({ project_id: true }).extend(
+        SignalsSpacesSpecsPartialUpdateBody.shape
+    )
+}
+
+const inboxSpaceSpecsUpdate = (): ToolBase<ReturnType<typeof InboxSpaceSpecsUpdateSchema>, Schemas.SpaceSpec> => ({
+    name: 'inbox-space-specs-update',
+    schema: InboxSpaceSpecsUpdateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxSpaceSpecsUpdateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.title !== undefined) {
+            body['title'] = params.title
+        }
+        if (params.body_markdown !== undefined) {
+            body['body_markdown'] = params.body_markdown
+        }
+        if (params.base_version !== undefined) {
+            body['base_version'] = params.base_version
+        }
+        if (params.state !== undefined) {
+            body['state'] = params.state
+        }
+        if (params.evidence_report_ids !== undefined) {
+            body['evidence_report_ids'] = params.evidence_report_ids
+        }
+        if (params.owner_id !== undefined) {
+            body['owner_id'] = params.owner_id
+        }
+        const result = await context.api.request<Schemas.SpaceSpec>({
+            method: 'PATCH',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/${encodeURIComponent(String(params.space_id))}/specs/${encodeURIComponent(String(params.spec_id))}/`,
+            body,
+        })
+        return result
+    },
+})
+
+const InboxSpacesCreateSchema = () => {
+    const SignalsSpacesCreateBody = orvalSchemas.SignalsSpacesCreateBody()
+    return SignalsSpacesCreateBody
+}
+
+const inboxSpacesCreate = (): ToolBase<ReturnType<typeof InboxSpacesCreateSchema>, Schemas.Space> => ({
+    name: 'inbox-spaces-create',
+    schema: InboxSpacesCreateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxSpacesCreateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.name !== undefined) {
+            body['name'] = params.name
+        }
+        if (params.collection_id !== undefined) {
+            body['collection_id'] = params.collection_id
+        }
+        if (params.description !== undefined) {
+            body['description'] = params.description
+        }
+        const result = await context.api.request<Schemas.Space>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/`,
+            body,
+        })
+        return result
+    },
+})
+
+const InboxSpacesDeleteSchema = () => {
+    const SignalsSpacesDestroyParams = orvalSchemas.SignalsSpacesDestroyParams()
+    return SignalsSpacesDestroyParams.omit({ project_id: true })
+}
+
+const inboxSpacesDelete = (): ToolBase<ReturnType<typeof InboxSpacesDeleteSchema>, unknown> => ({
+    name: 'inbox-spaces-delete',
+    schema: InboxSpacesDeleteSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxSpacesDeleteSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<unknown>({
+            method: 'DELETE',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/${encodeURIComponent(String(params.id))}/`,
+        })
+        return result
+    },
+})
+
+const InboxSpacesGetSchema = () => {
+    const SignalsSpacesRetrieveParams = orvalSchemas.SignalsSpacesRetrieveParams()
+    return SignalsSpacesRetrieveParams.omit({ project_id: true })
+}
+
+const inboxSpacesGet = (): ToolBase<ReturnType<typeof InboxSpacesGetSchema>, Schemas.Space> => ({
+    name: 'inbox-spaces-get',
+    schema: InboxSpacesGetSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxSpacesGetSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.Space>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/${encodeURIComponent(String(params.id))}/`,
+        })
+        return result
+    },
+})
+
+const InboxSpacesListSchema = () => {
+    const SignalsSpacesListQueryParams = orvalSchemas.SignalsSpacesListQueryParams()
+    return SignalsSpacesListQueryParams
+}
+
+const inboxSpacesList = (): ToolBase<
+    ReturnType<typeof InboxSpacesListSchema>,
+    WithPostHogUrl<Schemas.PaginatedSpaceList>
+> => ({
+    name: 'inbox-spaces-list',
+    schema: InboxSpacesListSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxSpacesListSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.PaginatedSpaceList>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/`,
+            query: {
+                limit: params.limit,
+                offset: params.offset,
+            },
+        })
+        return await withPostHogUrl(context, result, '/inbox')
+    },
+})
+
+const InboxSpacesSetupStartSchema = () => z.object({})
+
+const inboxSpacesSetupStart = (): ToolBase<ReturnType<typeof InboxSpacesSetupStartSchema>, unknown> => ({
+    name: 'inbox-spaces-setup-start',
+    schema: InboxSpacesSetupStartSchema(),
+    handler: async (context: Context, _params: z.infer<ReturnType<typeof InboxSpacesSetupStartSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<unknown>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/setup/`,
+        })
+        return result
+    },
+})
+
+const InboxSpacesSetupStatusSchema = () => z.object({})
+
+const inboxSpacesSetupStatus = (): ToolBase<
+    ReturnType<typeof InboxSpacesSetupStatusSchema>,
+    Schemas.SpaceSetupStatus
+> => ({
+    name: 'inbox-spaces-setup-status',
+    schema: InboxSpacesSetupStatusSchema(),
+    handler: async (context: Context, _params: z.infer<ReturnType<typeof InboxSpacesSetupStatusSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.SpaceSetupStatus>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/setup/`,
+        })
+        return result
+    },
+})
+
+const InboxSpacesUpdateSchema = () => {
+    const SignalsSpacesPartialUpdateBody = orvalSchemas.SignalsSpacesPartialUpdateBody()
+    const SignalsSpacesPartialUpdateParams = orvalSchemas.SignalsSpacesPartialUpdateParams()
+    return SignalsSpacesPartialUpdateParams.omit({ project_id: true }).extend(SignalsSpacesPartialUpdateBody.shape)
+}
+
+const inboxSpacesUpdate = (): ToolBase<ReturnType<typeof InboxSpacesUpdateSchema>, Schemas.Space> => ({
+    name: 'inbox-spaces-update',
+    schema: InboxSpacesUpdateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxSpacesUpdateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.name !== undefined) {
+            body['name'] = params.name
+        }
+        if (params.description !== undefined) {
+            body['description'] = params.description
+        }
+        const result = await context.api.request<Schemas.Space>({
+            method: 'PATCH',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/spaces/${encodeURIComponent(String(params.id))}/`,
+            body,
+        })
+        return result
+    },
+})
+
 const InboxSteeringInstructionsGetSchema = () => z.object({})
 
 const inboxSteeringInstructionsGet = (): ToolBase<
@@ -1985,7 +2628,8 @@ const scoutConfigCreate = (): ToolBase<ReturnType<typeof ScoutConfigCreateSchema
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/scout/configs/`,
             body,
         })
-        return result
+        const filtered = omitResponseFields(result, ['space_id']) as typeof result
+        return filtered
     },
 })
 
@@ -2009,7 +2653,7 @@ const scoutConfigDelete = (): ToolBase<ReturnType<typeof ScoutConfigDeleteSchema
 
 const ScoutConfigListSchema = () => {
     const SignalsScoutConfigListQueryParams = orvalSchemas.SignalsScoutConfigListQueryParams()
-    return SignalsScoutConfigListQueryParams
+    return SignalsScoutConfigListQueryParams.omit({ space_id: true })
 }
 
 const scoutConfigList = (): ToolBase<
@@ -2125,7 +2769,8 @@ const scoutConfigRetrieve = (): ToolBase<
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/scout/configs/${encodeURIComponent(String(params.id))}/`,
         })
-        return await withPostHogUrl(context, result, `/inbox/scouts/${result.skill_name}`)
+        const filtered = omitResponseFields(result, ['space_id']) as typeof result
+        return await withPostHogUrl(context, filtered, `/inbox/scouts/${filtered.skill_name}`)
     },
 })
 
@@ -2149,7 +2794,17 @@ const scoutConfigSync = (): ToolBase<
                 surface: params.surface,
             },
         })
-        return await withPostHogUrl(context, result, '/inbox')
+        const filtered = (
+            Array.isArray(result)
+                ? result.map((item: any) => omitResponseFields(item, ['space_id']))
+                : {
+                      ...(result as any),
+                      results: ((result as any).results ?? []).map((item: any) =>
+                          omitResponseFields(item, ['space_id'])
+                      ),
+                  }
+        ) as typeof result
+        return await withPostHogUrl(context, filtered, '/inbox')
     },
 })
 
@@ -2260,7 +2915,8 @@ const scoutConfigUpdate = (): ToolBase<
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/scout/configs/${encodeURIComponent(String(params.id))}/`,
             body,
         })
-        return await withPostHogUrl(context, result, `/inbox/scouts/${result.skill_name}`)
+        const filtered = omitResponseFields(result, ['space_id']) as typeof result
+        return await withPostHogUrl(context, filtered, `/inbox/scouts/${filtered.skill_name}`)
     },
 })
 
@@ -2298,7 +2954,8 @@ const scoutCreate = (): ToolBase<ReturnType<typeof ScoutCreateSchema>, Schemas.S
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/scout/`,
             body,
         })
-        return result
+        const filtered = omitResponseFields(result, ['config.space_id']) as typeof result
+        return filtered
     },
 })
 
@@ -3484,6 +4141,231 @@ const scoutSlackChannelCreate = (): ToolBase<
     },
 })
 
+const ScoutSpaceContextUpdateSchema = () => {
+    const SignalsScoutSpaceContextUpdateBody = orvalSchemas.SignalsScoutSpaceContextUpdateBody()
+    const SignalsScoutSpaceContextUpdateQueryParams = orvalSchemas.SignalsScoutSpaceContextUpdateQueryParams()
+    return SignalsScoutSpaceContextUpdateQueryParams.extend(SignalsScoutSpaceContextUpdateBody.shape)
+}
+
+const scoutSpaceContextUpdate = (): ToolBase<
+    ReturnType<typeof ScoutSpaceContextUpdateSchema>,
+    Schemas.SpaceContext
+> => ({
+    name: 'scout-space-context-update',
+    schema: ScoutSpaceContextUpdateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof ScoutSpaceContextUpdateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.markdown !== undefined) {
+            body['markdown'] = params.markdown
+        }
+        if (params.base_version !== undefined) {
+            body['base_version'] = params.base_version
+        }
+        const result = await context.api.request<Schemas.SpaceContext>({
+            method: 'PUT',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/scout/space/context/`,
+            body,
+            query: {
+                run_id: params.run_id,
+            },
+        })
+        return result
+    },
+})
+
+const ScoutSpaceGetSchema = () => {
+    const SignalsScoutSpaceRetrieveQueryParams = orvalSchemas.SignalsScoutSpaceRetrieveQueryParams()
+    return SignalsScoutSpaceRetrieveQueryParams
+}
+
+const scoutSpaceGet = (): ToolBase<ReturnType<typeof ScoutSpaceGetSchema>, Schemas.ScoutSpace> => ({
+    name: 'scout-space-get',
+    schema: ScoutSpaceGetSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof ScoutSpaceGetSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.ScoutSpace>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/scout/space/`,
+            query: {
+                run_id: params.run_id,
+            },
+        })
+        return result
+    },
+})
+
+const ScoutSpaceReportsAddSchema = () => {
+    const SignalsScoutSpaceReportsCreateBody = orvalSchemas.SignalsScoutSpaceReportsCreateBody()
+    const SignalsScoutSpaceReportsCreateQueryParams = orvalSchemas.SignalsScoutSpaceReportsCreateQueryParams()
+    return SignalsScoutSpaceReportsCreateQueryParams.extend(SignalsScoutSpaceReportsCreateBody.shape)
+}
+
+const scoutSpaceReportsAdd = (): ToolBase<ReturnType<typeof ScoutSpaceReportsAddSchema>, Schemas.ScoutSpace> => ({
+    name: 'scout-space-reports-add',
+    schema: ScoutSpaceReportsAddSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof ScoutSpaceReportsAddSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.report_ids !== undefined) {
+            body['report_ids'] = params.report_ids
+        }
+        const result = await context.api.request<Schemas.ScoutSpace>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/scout/space/reports/`,
+            body,
+            query: {
+                run_id: params.run_id,
+            },
+        })
+        return result
+    },
+})
+
+const ScoutSpaceSetupSchema = () => {
+    const SignalsScoutSpaceSetupCreateBody = orvalSchemas.SignalsScoutSpaceSetupCreateBody()
+    const SignalsScoutSpaceSetupCreateQueryParams = orvalSchemas.SignalsScoutSpaceSetupCreateQueryParams()
+    return SignalsScoutSpaceSetupCreateQueryParams.extend(SignalsScoutSpaceSetupCreateBody.shape)
+}
+
+const scoutSpaceSetup = (): ToolBase<ReturnType<typeof ScoutSpaceSetupSchema>, Schemas.Space> => ({
+    name: 'scout-space-setup',
+    schema: ScoutSpaceSetupSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof ScoutSpaceSetupSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.name !== undefined) {
+            body['name'] = params.name
+        }
+        if (params.description !== undefined) {
+            body['description'] = params.description
+        }
+        if (params.goals !== undefined) {
+            body['goals'] = params.goals
+        }
+        if (params.context_markdown !== undefined) {
+            body['context_markdown'] = params.context_markdown
+        }
+        if (params.attach_scouts !== undefined) {
+            body['attach_scouts'] = params.attach_scouts
+        }
+        if (params.create_scouts !== undefined) {
+            body['create_scouts'] = params.create_scouts
+        }
+        if (params.report_ids !== undefined) {
+            body['report_ids'] = params.report_ids
+        }
+        const result = await context.api.request<Schemas.Space>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/scout/space/setup/`,
+            body,
+            query: {
+                run_id: params.run_id,
+            },
+        })
+        return result
+    },
+})
+
+const ScoutSpaceSpecProposeSchema = () => {
+    const SignalsScoutSpaceSpecsCreateBody = orvalSchemas.SignalsScoutSpaceSpecsCreateBody()
+    const SignalsScoutSpaceSpecsCreateQueryParams = orvalSchemas.SignalsScoutSpaceSpecsCreateQueryParams()
+    return SignalsScoutSpaceSpecsCreateQueryParams.extend(SignalsScoutSpaceSpecsCreateBody.shape)
+}
+
+const scoutSpaceSpecPropose = (): ToolBase<ReturnType<typeof ScoutSpaceSpecProposeSchema>, Schemas.SpaceSpec> => ({
+    name: 'scout-space-spec-propose',
+    schema: ScoutSpaceSpecProposeSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof ScoutSpaceSpecProposeSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.title !== undefined) {
+            body['title'] = params.title
+        }
+        if (params.body_markdown !== undefined) {
+            body['body_markdown'] = params.body_markdown
+        }
+        if (params.evidence_report_ids !== undefined) {
+            body['evidence_report_ids'] = params.evidence_report_ids
+        }
+        const result = await context.api.request<Schemas.SpaceSpec>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/scout/space/specs/`,
+            body,
+            query: {
+                run_id: params.run_id,
+            },
+        })
+        return result
+    },
+})
+
+const ScoutSpaceSpecUpdateSchema = () => {
+    const SignalsScoutSpaceSpecsPartialUpdateBody = orvalSchemas.SignalsScoutSpaceSpecsPartialUpdateBody()
+    const SignalsScoutSpaceSpecsPartialUpdateParams = orvalSchemas.SignalsScoutSpaceSpecsPartialUpdateParams()
+    const SignalsScoutSpaceSpecsPartialUpdateQueryParams = orvalSchemas.SignalsScoutSpaceSpecsPartialUpdateQueryParams()
+    return SignalsScoutSpaceSpecsPartialUpdateParams.omit({ project_id: true })
+        .extend(SignalsScoutSpaceSpecsPartialUpdateQueryParams.shape)
+        .extend(SignalsScoutSpaceSpecsPartialUpdateBody.shape)
+}
+
+const scoutSpaceSpecUpdate = (): ToolBase<ReturnType<typeof ScoutSpaceSpecUpdateSchema>, Schemas.SpaceSpec> => ({
+    name: 'scout-space-spec-update',
+    schema: ScoutSpaceSpecUpdateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof ScoutSpaceSpecUpdateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.body_markdown !== undefined) {
+            body['body_markdown'] = params.body_markdown
+        }
+        if (params.base_version !== undefined) {
+            body['base_version'] = params.base_version
+        }
+        if (params.evidence_report_ids !== undefined) {
+            body['evidence_report_ids'] = params.evidence_report_ids
+        }
+        const result = await context.api.request<Schemas.SpaceSpec>({
+            method: 'PATCH',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/scout/space/specs/${encodeURIComponent(String(params.spec_id))}/`,
+            body,
+            query: {
+                run_id: params.run_id,
+            },
+        })
+        return result
+    },
+})
+
+const ScoutSpaceUpdateSchema = () => {
+    const SignalsScoutSpacePartialUpdateBody = orvalSchemas.SignalsScoutSpacePartialUpdateBody()
+    const SignalsScoutSpacePartialUpdateQueryParams = orvalSchemas.SignalsScoutSpacePartialUpdateQueryParams()
+    return SignalsScoutSpacePartialUpdateQueryParams.extend(SignalsScoutSpacePartialUpdateBody.shape)
+}
+
+const scoutSpaceUpdate = (): ToolBase<ReturnType<typeof ScoutSpaceUpdateSchema>, Schemas.ScoutSpace> => ({
+    name: 'scout-space-update',
+    schema: ScoutSpaceUpdateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof ScoutSpaceUpdateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.description !== undefined) {
+            body['description'] = params.description
+        }
+        if (params.goals !== undefined) {
+            body['goals'] = params.goals
+        }
+        const result = await context.api.request<Schemas.ScoutSpace>({
+            method: 'PATCH',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/scout/space/`,
+            body,
+            query: {
+                run_id: params.run_id,
+            },
+        })
+        return result
+    },
+})
+
 const ScoutTrialArchiveSchema = () => {
     const SignalsScoutConfigTrialComparisonArchiveBody = orvalSchemas.SignalsScoutConfigTrialComparisonArchiveBody()
     const SignalsScoutConfigTrialComparisonArchiveParams = orvalSchemas.SignalsScoutConfigTrialComparisonArchiveParams()
@@ -3908,7 +4790,8 @@ const signalsScoutConfigCreate = (): ToolBase<
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/scout/configs/`,
             body,
         })
-        return result
+        const filtered = omitResponseFields(result, ['space_id']) as typeof result
+        return filtered
     },
 })
 
@@ -3932,7 +4815,7 @@ const signalsScoutConfigDelete = (): ToolBase<ReturnType<typeof SignalsScoutConf
 
 const SignalsScoutConfigListSchema = () => {
     const SignalsScoutConfigListQueryParams = orvalSchemas.SignalsScoutConfigListQueryParams()
-    return SignalsScoutConfigListQueryParams
+    return SignalsScoutConfigListQueryParams.omit({ space_id: true })
 }
 
 const signalsScoutConfigList = (): ToolBase<
@@ -3952,7 +4835,17 @@ const signalsScoutConfigList = (): ToolBase<
                 tags: params.tags,
             },
         })
-        return await withPostHogUrl(context, result, '/inbox')
+        const filtered = (
+            Array.isArray(result)
+                ? result.map((item: any) => omitResponseFields(item, ['space_id']))
+                : {
+                      ...(result as any),
+                      results: ((result as any).results ?? []).map((item: any) =>
+                          omitResponseFields(item, ['space_id'])
+                      ),
+                  }
+        ) as typeof result
+        return await withPostHogUrl(context, filtered, '/inbox')
     },
 })
 
@@ -3976,7 +4869,17 @@ const signalsScoutConfigSync = (): ToolBase<
                 surface: params.surface,
             },
         })
-        return await withPostHogUrl(context, result, '/inbox')
+        const filtered = (
+            Array.isArray(result)
+                ? result.map((item: any) => omitResponseFields(item, ['space_id']))
+                : {
+                      ...(result as any),
+                      results: ((result as any).results ?? []).map((item: any) =>
+                          omitResponseFields(item, ['space_id'])
+                      ),
+                  }
+        ) as typeof result
+        return await withPostHogUrl(context, filtered, '/inbox')
     },
 })
 
@@ -4087,7 +4990,8 @@ const signalsScoutConfigUpdate = (): ToolBase<
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/scout/configs/${encodeURIComponent(String(params.id))}/`,
             body,
         })
-        return await withPostHogUrl(context, result, `/inbox/scouts/${result.skill_name}`)
+        const filtered = omitResponseFields(result, ['space_id']) as typeof result
+        return await withPostHogUrl(context, filtered, `/inbox/scouts/${filtered.skill_name}`)
     },
 })
 
@@ -4666,6 +5570,30 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'inbox-source-configs-update': inboxSourceConfigsUpdate,
     'inbox-source-filter-catalogs-list': inboxSourceFilterCatalogsList,
     'inbox-source-filter-preview': inboxSourceFilterPreview,
+    'inbox-space-context-get': inboxSpaceContextGet,
+    'inbox-space-context-update': inboxSpaceContextUpdate,
+    'inbox-space-goals-create': inboxSpaceGoalsCreate,
+    'inbox-space-goals-delete': inboxSpaceGoalsDelete,
+    'inbox-space-goals-list': inboxSpaceGoalsList,
+    'inbox-space-goals-update': inboxSpaceGoalsUpdate,
+    'inbox-space-memory-list': inboxSpaceMemoryList,
+    'inbox-space-reports-add': inboxSpaceReportsAdd,
+    'inbox-space-reports-list': inboxSpaceReportsList,
+    'inbox-space-reports-remove': inboxSpaceReportsRemove,
+    'inbox-space-scouts-add': inboxSpaceScoutsAdd,
+    'inbox-space-scouts-remove': inboxSpaceScoutsRemove,
+    'inbox-space-specs-create': inboxSpaceSpecsCreate,
+    'inbox-space-specs-delete': inboxSpaceSpecsDelete,
+    'inbox-space-specs-get': inboxSpaceSpecsGet,
+    'inbox-space-specs-list': inboxSpaceSpecsList,
+    'inbox-space-specs-update': inboxSpaceSpecsUpdate,
+    'inbox-spaces-create': inboxSpacesCreate,
+    'inbox-spaces-delete': inboxSpacesDelete,
+    'inbox-spaces-get': inboxSpacesGet,
+    'inbox-spaces-list': inboxSpacesList,
+    'inbox-spaces-setup-start': inboxSpacesSetupStart,
+    'inbox-spaces-setup-status': inboxSpacesSetupStatus,
+    'inbox-spaces-update': inboxSpacesUpdate,
     'inbox-steering-instructions-get': inboxSteeringInstructionsGet,
     'inbox-steering-instructions-update': inboxSteeringInstructionsUpdate,
     'inbox-usage-get': inboxUsageGet,
@@ -4711,6 +5639,13 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'scout-scratchpad-search': scoutScratchpadSearch,
     'scout-send-message': scoutSendMessage,
     'scout-slack-channel-create': scoutSlackChannelCreate,
+    'scout-space-context-update': scoutSpaceContextUpdate,
+    'scout-space-get': scoutSpaceGet,
+    'scout-space-reports-add': scoutSpaceReportsAdd,
+    'scout-space-setup': scoutSpaceSetup,
+    'scout-space-spec-propose': scoutSpaceSpecPropose,
+    'scout-space-spec-update': scoutSpaceSpecUpdate,
+    'scout-space-update': scoutSpaceUpdate,
     'scout-trial-archive': scoutTrialArchive,
     'scout-trial-create': scoutTrialCreate,
     'scout-trial-get': scoutTrialGet,

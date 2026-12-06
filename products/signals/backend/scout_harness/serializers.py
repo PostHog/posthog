@@ -45,6 +45,7 @@ from products.signals.backend.artefact_schemas import (
     Priority,
 )
 from products.signals.backend.background_pilot import OPT_OUT_DISABLED, capture_background_scout_opted_out
+from products.signals.backend.constants import FIRST_SPACE_REQUEST_KEY, FIRST_SPACE_SCOUT
 from products.signals.backend.enums import SIGNAL_SOURCE_PRODUCT_VALUES, ReportLinkKind, ToolPreset
 from products.signals.backend.models import (
     DEFAULT_SCOUT_REPORT_ACTIONS_PER_DAY,
@@ -424,6 +425,16 @@ class SignalScoutRunSummarySerializer(serializers.Serializer):
     @extend_schema_field(OpenApiTypes.STR)
     def get_summary_lead(self, obj: dict[str, Any]) -> str:
         return run_summary_lead(obj.get("summary"))
+
+    def to_representation(self, instance: Any) -> dict[str, Any]:
+        data = super().to_representation(instance)
+        metadata = data.get("metadata")
+        # A first-space run's note holds the files, repository ownership and reports of the person who
+        # asked, so no reader of the project's run history sees it, whatever they may read elsewhere.
+        if data.get("skill_name") == FIRST_SPACE_SCOUT and isinstance(metadata, dict):
+            metadata.pop("run_note", None)
+            metadata.pop(FIRST_SPACE_REQUEST_KEY, None)
+        return data
 
 
 class SignalScoutRunDetailSerializer(SignalScoutRunSummarySerializer):
@@ -3866,6 +3877,14 @@ class SignalScoutConfigListQuerySerializer(serializers.Serializer):
         ),
     )
 
+    space_id = serializers.UUIDField(
+        required=False,
+        help_text=(
+            "Returns only the scouts that run in this Self-driving space, a space backed by a collection. "
+            "Omit for the whole fleet."
+        ),
+    )
+
     def validate_source_product(self, value: str) -> str:
         if value not in SIGNAL_SOURCE_PRODUCT_VALUES:
             raise serializers.ValidationError(f"`{value}` is not a source product.")
@@ -4354,6 +4373,14 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
         read_only=True,
         help_text="The skill this config controls as a scout. Set at creation, not editable.",
     )
+    space_id = serializers.UUIDField(
+        read_only=True,
+        allow_null=True,
+        help_text=(
+            "The Self-driving space this scout runs in, a space backed by a collection. Null when the scout "
+            "runs project-wide. Not editable here: put a scout in a space with the space's scout endpoints."
+        ),
+    )
     description = serializers.SerializerMethodField(
         help_text=(
             "Human-readable summary of what this scout investigates, sourced from the scout "
@@ -4824,6 +4851,7 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
             "tags",
             "source_product",
             "source_id",
+            "space_id",
             "created_at",
             "updated_at",
         ]

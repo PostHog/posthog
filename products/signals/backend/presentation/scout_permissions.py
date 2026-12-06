@@ -9,6 +9,10 @@ from posthog.permissions import get_authenticator_user_credential
 
 from products.signals.backend.facade.scout_access import CANONICAL_TEAM_ACCESS_DENIED_MESSAGE, has_canonical_team_access
 
+# The token scopes that creating a scout requires. A first-space setup asked for with a credential
+# that lacks them creates no scouts, so the setup cannot do what the credential could not.
+SCOUT_CREATE_SCOPES = ["llm_skill:write", "signal_scout:write"]
+
 
 class ScoutCanonicalTeamAccessPermission(BasePermission):
     """Authorize requests against the project that owns the scout data."""

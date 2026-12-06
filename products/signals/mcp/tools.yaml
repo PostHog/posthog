@@ -578,6 +578,9 @@ tools:
             id:
                 aliases:
                     - report_id
+        response:
+            exclude:
+                - space_ids
     inbox-reports-create:
         operation: signals_reports_create
         enabled: true
@@ -740,6 +743,8 @@ tools:
             change code for a report, read it with inbox-reports-retrieve and claim it with inbox-reports-claim. Put the
             report's `_posthogUrl` in your pull request description so that reviewers can see the context, then attach
             the pull request with inbox-reports-claim and `pull_requests`.
+        exclude_params:
+            - space_id
         param_overrides:
             view:
                 description: >
@@ -832,6 +837,9 @@ tools:
             id:
                 aliases:
                     - survivor_report_id
+        response:
+            exclude:
+                - report.space_ids
     inbox-reports-plan-step-dependencies-update:
         operation: signals_reports_plan_steps_depends_on_update
         enabled: true
@@ -856,6 +864,9 @@ tools:
                     - plan_report_id
         feature_flag: inbox-plan-edits-mcp
         feature_flag_behavior: enable
+        response:
+            exclude:
+                - space_ids
     inbox-reports-plan-steps-add:
         operation: signals_reports_plan_steps_create
         enabled: true
@@ -883,6 +894,9 @@ tools:
                     - plan_report_id
         feature_flag: inbox-plan-edits-mcp
         feature_flag_behavior: enable
+        response:
+            exclude:
+                - space_ids
     inbox-reports-plan-steps-remove:
         operation: signals_reports_plan_steps_destroy
         enabled: true
@@ -908,6 +922,9 @@ tools:
                     - plan_report_id
         feature_flag: inbox-plan-edits-mcp
         feature_flag_behavior: enable
+        response:
+            exclude:
+                - space_ids
     inbox-reports-retrieve:
         operation: signals_reports_retrieve
         enabled: true
@@ -948,6 +965,9 @@ tools:
             id:
                 aliases:
                     - report_id
+        response:
+            exclude:
+                - space_ids
     inbox-reports-search:
         operation: signals_reports_search
         enabled: true
@@ -1003,6 +1023,9 @@ tools:
             report only reached the wrong person, `inbox-reports-leave-reviewers` keeps it open for everyone else, while
             `wrong_assignee` closes it for everyone. Returns 409 when the report's current status does not allow the
             transition. To transition several reports, use `inbox-reports-bulk-set-state`.
+        response:
+            exclude:
+                - space_ids
     inbox-reports-update:
         operation: signals_reports_partial_update
         enabled: true
@@ -1020,6 +1043,9 @@ tools:
             underlying issue better than the generated text does. The pipeline manages every other field: change the
             state with inbox-reports-set-state, and the judgments by appending artefacts with
             inbox-report-artefacts-create. Returns the full updated report.
+        response:
+            exclude:
+                - space_ids
     inbox-reviewer-exclusions-create:
         operation: signals_reviewer_exclusions_create
         enabled: true
@@ -1201,6 +1227,288 @@ tools:
         enabled: false
         disabled_reason: The filter editor checks expressions as people type. Agents check an expression with
             inbox-source-filter-preview, which returns the same error fields.
+    inbox-space-context-get:
+        operation: signals_spaces_context_retrieve
+        enabled: true
+        scopes:
+            - inbox:read
+        description: |
+            Read the context notebook and its version for a Self-driving space backed by a collection.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    inbox-space-context-update:
+        operation: signals_spaces_context_update
+        enabled: true
+        scopes:
+            - inbox:write
+        annotations:
+            readOnly: false
+            destructive: true
+            idempotent: false
+        description: >
+            Replace the context notebook in a Self-driving space backed by a collection. Pass the `version` from
+            `inbox-space-context-get` as `base_version`. On a 409 `context_conflict`, read the context again with
+            `inbox-space-context-get`, reapply your change and retry with the new version.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    inbox-space-goals-create:
+        operation: signals_spaces_goals_create
+        enabled: true
+        scopes:
+            - inbox:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: false
+        description: >
+            Add a goal to a Self-driving space backed by a collection. You can link a saved insight to the goal. A space
+            can have at most ten goals.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    inbox-space-goals-delete:
+        operation: signals_spaces_goals_destroy
+        enabled: true
+        scopes:
+            - inbox:write
+        description: |
+            Remove a goal from a Self-driving space backed by a collection.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    inbox-space-goals-list:
+        operation: signals_spaces_goals_list
+        enabled: true
+        scopes:
+            - inbox:read
+        list: true
+        description: >
+            List the goals of a Self-driving space backed by a collection in position order. A space can have at most
+            ten goals.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    inbox-space-goals-update:
+        operation: signals_spaces_goals_partial_update
+        enabled: true
+        scopes:
+            - inbox:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        description: |
+            Edit a goal in a Self-driving space backed by a collection. Send a null insight ID to clear the link.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    inbox-space-memory-list:
+        operation: signals_spaces_memory_list
+        enabled: true
+        scopes:
+            - inbox:read
+        list: true
+        description: |
+            Read scratchpad entries from scouts assigned to a Self-driving space backed by a collection.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    inbox-space-reports-add:
+        operation: signals_spaces_reports_create
+        enabled: true
+        scopes:
+            - inbox:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        description: |
+            Link up to 100 inbox reports to a Self-driving space backed by a collection. Existing links are kept.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    inbox-space-reports-list:
+        operation: signals_spaces_reports_list
+        enabled: true
+        scopes:
+            - inbox:read
+        enrich_url: '{id}'
+        list: true
+        description: |
+            List inbox reports filed in a Self-driving space backed by a collection.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+        response:
+            include:
+                - id
+                - title
+                - summary_lead
+                - status
+                - priority
+                - work_state
+                - scout_name
+                - space_ids
+    inbox-space-reports-remove:
+        operation: signals_spaces_reports_destroy
+        enabled: true
+        scopes:
+            - inbox:write
+        description: |
+            Unlink an inbox report from a Self-driving space backed by a collection. The report stays in the inbox.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    inbox-space-scouts-add:
+        operation: signals_spaces_scouts_create
+        enabled: true
+        scopes:
+            - inbox:write
+        annotations:
+            readOnly: false
+            destructive: true
+            idempotent: true
+        description: |
+            Attach scouts to a Self-driving space backed by a collection. A scout already assigned elsewhere moves here.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    inbox-space-scouts-remove:
+        operation: signals_spaces_scouts_destroy
+        enabled: true
+        scopes:
+            - inbox:write
+        description: |
+            Detach a scout from a Self-driving space backed by a collection. It resumes watching project-wide.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    inbox-space-specs-create:
+        operation: signals_spaces_specs_create
+        enabled: true
+        scopes:
+            - inbox:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: false
+        description: |
+            Create a draft spec in a Self-driving space backed by a collection. Cite inbox reports as evidence.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    inbox-space-specs-delete:
+        operation: signals_spaces_specs_destroy
+        enabled: true
+        scopes:
+            - inbox:write
+        description: |
+            Delete a spec and its notebook from a Self-driving space backed by a collection.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    inbox-space-specs-get:
+        operation: signals_spaces_specs_retrieve
+        enabled: true
+        scopes:
+            - inbox:read
+        description: |
+            Read a spec, its markdown and its body version in a Self-driving space backed by a collection.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    inbox-space-specs-list:
+        operation: signals_spaces_specs_list
+        enabled: true
+        scopes:
+            - inbox:read
+        list: true
+        description: |
+            List specs in a Self-driving space backed by a collection, optionally filtering by state.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    inbox-space-specs-update:
+        operation: signals_spaces_specs_partial_update
+        enabled: true
+        scopes:
+            - inbox:write
+        annotations:
+            readOnly: false
+            destructive: true
+            idempotent: false
+        description: >
+            Edit a spec in a Self-driving space backed by a collection. For a body edit, pass `body_version` as
+            `base_version`. On a 409 `spec_conflict`, read the spec again with `inbox-space-specs-get`, reapply your
+            change and retry with the new version.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    inbox-spaces-create:
+        operation: signals_spaces_create
+        enabled: true
+        scopes:
+            - inbox:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: false
+        description: >
+            Create a Self-driving space backed by a collection. Supply a new folder name or an existing top-level folder
+            ID.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    inbox-spaces-delete:
+        operation: signals_spaces_destroy
+        enabled: true
+        scopes:
+            - inbox:write
+        description: >
+            Delete a Self-driving space backed by a collection. This deletes the space's goals, report links and spec
+            records. The collection, its files and the reports stay. The scouts leave the space and continue running.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    inbox-spaces-get:
+        operation: signals_spaces_retrieve
+        enabled: true
+        scopes:
+            - inbox:read
+        description: |
+            Read the goals and counts for a Self-driving space backed by a collection.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    inbox-spaces-list:
+        operation: signals_spaces_list
+        enabled: true
+        scopes:
+            - inbox:read
+        list: true
+        description: >
+            List Self-driving spaces backed by collections in this project. Spaces organize goals, scouts and reports.
+            Task channels are separate and have their own tools.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    inbox-spaces-setup-start:
+        operation: signals_spaces_setup_create
+        enabled: true
+        scopes:
+            - inbox:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: false
+        description: |
+            Start a scout to set up a first Self-driving space backed by a collection for the requesting person.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    inbox-spaces-setup-status:
+        operation: signals_spaces_setup_retrieve
+        enabled: true
+        scopes:
+            - inbox:read
+        description: |
+            Check progress on the requesting person's first Self-driving space backed by a collection.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    inbox-spaces-update:
+        operation: signals_spaces_partial_update
+        enabled: true
+        scopes:
+            - inbox:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        description: >
+            Rename a Self-driving space backed by a collection or edit its description. Renaming also renames the
+            collection.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
     inbox-steering-instructions-get:
         operation: signals_config_list
         enabled: true
@@ -1305,6 +1613,9 @@ tools:
             Registering puts the skill's body on the schedule as the scout's prompt, so the call needs `llm_skill:write`
             and editor access to skills on top of `signal_scout:write`, the same bar as `scout-create`. Creating an
             enabled config is activity-logged, since running a scout drives spend.
+        response:
+            exclude:
+                - space_id
     scout-config-delete:
         operation: signals_scout_config_destroy
         enabled: true
@@ -1347,6 +1658,8 @@ tools:
             output destinations, write scopes, failure streak, pre-check queries and their last outcome, structured
             output schema, and owners. Pair with `scout-config-update` to tune them. `run_billing` says whether a
             scout's runs are charged: pausing an `included` scout saves the project nothing.
+        exclude_params:
+            - space_id
         response:
             include:
                 - id
@@ -1401,6 +1714,9 @@ tools:
             when the compact list row does not carry the field you need. `run_billing` says whether the scout's runs are
             charged: pausing an `included` scout saves the project nothing.
         feature_flag: scout-config-retrieve-mcp
+        response:
+            exclude:
+                - space_id
     scout-config-sync:
         operation: signals_scout_config_sync
         enabled: true
@@ -1417,6 +1733,9 @@ tools:
             skills and creates a default-schedule config for any scout lacking one, then returns all scout configs. The
             Temporal coordinator does the same on its next tick; call this when a setup flow needs a tunable fleet
             immediately instead of waiting for the tick. Pair with `scout-config-update` to tune the returned configs.
+        response:
+            exclude:
+                - space_id
     scout-config-update:
         operation: signals_scout_config_update
         enabled: true
@@ -1446,6 +1765,9 @@ tools:
                     Opt-in guard, off by default. On, only the scout's acting user or a project admin may pause, resume,
                     delete, switch to dry run, change the spend limit, or change this flag. It never stops an automatic
                     pause.
+        response:
+            exclude:
+                - space_id
     scout-create:
         operation: signals_scout_create
         enabled: true
@@ -1470,6 +1792,9 @@ tools:
             fields. Reusing an explicit `name` for a different definition returns a conflict.
         exclude_params:
             - suggestion_id
+        response:
+            exclude:
+                - config.space_id
     scout-edit-report:
         operation: signals_scout_edit_report
         enabled: true
@@ -2159,6 +2484,104 @@ tools:
             to problems and requests. The scout text always keeps the rule against copying Slack user ids, names, or
             emails into a report.
         feature_flag: inbox-slack-channel-scouts
+    scout-space-context-update:
+        operation: signals_scout_space_context_update
+        enabled: true
+        scopes:
+            - signal_scout_internal:write
+        annotations:
+            readOnly: false
+            destructive: true
+            idempotent: false
+        description: >
+            Replace the context notebook in the scout run's Self-driving space backed by a collection. Pass
+            `context_version` from `scout-space-get` as `base_version`. On a 409, read the space again with
+            `scout-space-get`, reapply your change and retry once. Preserve all text a person wrote.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    scout-space-get:
+        operation: signals_scout_space_retrieve
+        enabled: true
+        scopes:
+            - signal_scout_internal:write
+        description: |
+            Read the goals, context and open specs of the scout run's Self-driving space backed by a collection.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    scout-space-reports-add:
+        operation: signals_scout_space_reports_create
+        enabled: true
+        scopes:
+            - signal_scout_internal:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        description: >
+            Link inbox reports to the scout run's Self-driving space backed by a collection. Use this for existing
+            reports. Reports the scout emits are filed in its space automatically.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    scout-space-setup:
+        operation: signals_scout_space_setup_create
+        enabled: true
+        scopes:
+            - signal_scout_internal:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: false
+        description: >
+            Create the first Self-driving space backed by a collection with its goals, context, scouts and reports. Only
+            the first-space scout may call this tool, and it may do so only once per run. If any scouts already belong
+            to another space, setup refuses the call and identifies those scouts. Leave them in their current spaces and
+            retry without them.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    scout-space-spec-propose:
+        operation: signals_scout_space_specs_create
+        enabled: true
+        scopes:
+            - signal_scout_internal:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: false
+        description: >
+            Propose a spec with supporting reports in the scout run's Self-driving space backed by a collection. Propose
+            a spec when two or more reports point to the same missing capability or the same cause. Cite those reports
+            as evidence. The spec stays proposed until a person accepts or dismisses it.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    scout-space-spec-update:
+        operation: signals_scout_space_specs_partial_update
+        enabled: true
+        scopes:
+            - signal_scout_internal:write
+        annotations:
+            readOnly: false
+            destructive: true
+            idempotent: false
+        description: >
+            Edit spec evidence or markdown in the scout run's Self-driving space backed by a collection. For a body
+            edit, pass `body_version` from the `scout-space-spec-propose` response as `base_version`. `scout-space-get`
+            lists only the id, title and state of each open spec. On a 409, do not resend the body. You may retry once
+            if the update changes only `evidence_report_ids`. Only a person can change the spec's state.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
+    scout-space-update:
+        operation: signals_scout_space_partial_update
+        enabled: true
+        scopes:
+            - signal_scout_internal:write
+        annotations:
+            readOnly: false
+            destructive: true
+            idempotent: false
+        description: |
+            Update the description or replace the goals of the scout run's Self-driving space backed by a collection.
+        feature_flag: self-driving-spaces
+        feature_flag_behavior: enable
     scout-trial-archive:
         operation: signals_scout_config_trial_comparison_archive
         enabled: true
@@ -2350,6 +2773,9 @@ tools:
         description:
             'DEPRECATED: renamed to scout-config-create. This alias forwards to the same endpoint and will be removed.
             Call scout-config-create directly with the same arguments.'
+        response:
+            exclude:
+                - space_id
     signals-scout-config-delete:
         operation: signals_scout_config_destroy
         enabled: true
@@ -2377,6 +2803,11 @@ tools:
         description:
             'DEPRECATED: renamed to scout-config-list. This alias forwards to the same endpoint and will be removed.
             Call scout-config-list directly with the same arguments.'
+        exclude_params:
+            - space_id
+        response:
+            exclude:
+                - space_id
     signals-scout-config-sync:
         operation: signals_scout_config_sync
         enabled: true
@@ -2391,6 +2822,9 @@ tools:
         description:
             'DEPRECATED: renamed to scout-config-sync. This alias forwards to the same endpoint and will be removed.
             Call scout-config-sync directly with the same arguments.'
+        response:
+            exclude:
+                - space_id
     signals-scout-config-update:
         operation: signals_scout_config_update
         enabled: true
@@ -2417,6 +2851,9 @@ tools:
                     Opt-in guard, off by default. On, only the scout's acting user or a project admin may pause, resume,
                     delete, switch to dry run, change the spend limit, or change this flag. It never stops an automatic
                     pause.
+        response:
+            exclude:
+                - space_id
     signals-scout-edit-report:
         operation: signals_scout_edit_report
         enabled: true

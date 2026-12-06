@@ -64,6 +64,12 @@ The single most important habit: **never let a report just sit**.
 Acting on reports — even dismissing them with a reason — is what trains the fleet, and a scout whose inbox reports nobody ever touches is automatically warned and then paused (`pause_reason=ignored`; Slack-delivered scouts are exempt, since consumption there can't be measured).
 An untended inbox doesn't just decay; it switches the fleet off.
 
+## Give scouts a shared goal
+
+When the space tools are available, use `inbox-spaces-list` to find the Self-driving space for the job. Each space is backed by a top-level collection. Read its goals with `inbox-spaces-get`, or add one with `inbox-space-goals-create`. If a goal links to a saved insight, the scout sees its name and short id as context.
+
+Use the config IDs from `scout-config-list` with `inbox-space-scouts-add`. Each scout works in one space at a time, so assigning it here moves it from its previous space. To review what its scouts have learned, read `inbox-space-memory-list`. To start a first space when the person asks for help with setup, use `inbox-spaces-setup-start` and check `inbox-spaces-setup-status`.
+
 ## Delegating a job
 
 When you want something watched, pick the cheapest path that gets it watched — most jobs don't need a new scout:

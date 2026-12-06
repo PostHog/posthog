@@ -1042,6 +1042,9 @@ tools:
         exclude_params:
             - config.max_messages_per_day
         requires_ai_consent: true
+        response:
+            exclude:
+                - config.space_id
     vision-scanners-scouts-templates-list:
         operation: vision_scanners_scouts_templates_list
         enabled: true

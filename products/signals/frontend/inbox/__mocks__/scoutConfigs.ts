@@ -30,8 +30,8 @@ const MOCK_SCOUT_OWNERS = [
     makeMockOwner(4, 'Devi', 'Osei'),
 ]
 
-function makeMockScout(overrides: MockScoutOverrides): SignalScoutConfigApi {
-    return {
+export function makeMockScout(overrides: MockScoutOverrides, options?: { omitTags?: boolean }): SignalScoutConfigApi {
+    const scout: SignalScoutConfigApi = {
         scout_origin: 'canonical',
         scout_role: 'specialist',
         run_billing: 'billed',
@@ -80,10 +80,15 @@ function makeMockScout(overrides: MockScoutOverrides): SignalScoutConfigApi {
         tool_preset: null,
         source_product: null,
         source_id: null,
+        space_id: null,
         created_at: '2026-06-11T09:00:00Z',
         updated_at: '2026-06-11T09:00:00Z',
         ...overrides,
     }
+    if (options?.omitTags) {
+        delete scout.tags
+    }
+    return scout
 }
 
 export const mockScoutConfigs: SignalScoutConfigApi[] = [

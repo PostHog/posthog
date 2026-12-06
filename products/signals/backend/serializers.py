@@ -123,6 +123,7 @@ from products.signals.backend.source_filters import (
     saved_filter_fingerprint,
 )
 from products.signals.backend.source_issues import source_issues_by_report
+from products.signals.backend.spaces import membership as space_membership
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema
 from products.warehouse_sources.backend.facade.types import ExternalDataSchemaStatus
 
@@ -3208,6 +3209,12 @@ class SignalReportSerializer(serializers.ModelSerializer):
             "The general view lists every report regardless of this value."
         ),
     )
+    space_ids = serializers.SerializerMethodField(
+        help_text=(
+            "The Self-driving spaces that hold this report. A space here is backed by a collection, and is "
+            "unrelated to `channel_id`. Empty when the report is in no space."
+        ),
+    )
     ranking = serializers.SerializerMethodField(
         help_text=(
             "The served ranking model's predictions from the latest ranking score artefact. Its status says "
@@ -3295,6 +3302,7 @@ class SignalReportSerializer(serializers.ModelSerializer):
             "refund_ineligibility_reason",
             "billing_exempt_reason",
             "channel_id",
+            "space_ids",
             "ranking",
             "plan",
         ]
@@ -3767,6 +3775,15 @@ class SignalReportSerializer(serializers.ModelSerializer):
 
     def get_collapsed_note_count(self, obj: SignalReport) -> int:
         return max(0, (obj.corroboration_count or 0) - MAX_SCOUT_REPORT_NOTES)
+
+    @extend_schema_field(serializers.ListField(child=serializers.UUIDField()))
+    def get_space_ids(self, obj: SignalReport) -> list[uuid.UUID]:
+        # The list view loads every row's spaces in one query and sets them on the instance.
+        # Every other caller serializes one report, so one lookup is the whole cost here.
+        space_ids = obj.__dict__.get("space_ids")
+        if space_ids is None:
+            space_ids = space_membership.space_ids_by_report([obj.id]).get(str(obj.id), [])
+        return space_ids
 
     @extend_schema_field(SignalReportRefundSerializer(allow_null=True))
     def get_refund(self, obj: SignalReport) -> dict | None:

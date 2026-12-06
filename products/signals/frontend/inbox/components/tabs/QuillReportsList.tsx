@@ -7,6 +7,7 @@ import { Button, Skeleton, Text } from '@posthog/quill'
 
 import 'scenes/project-homepage/today/Today.scss'
 
+import { ReportSpacesDialog } from '../../../spaces/reports/ReportSpacesDialog'
 import { inboxFiltersLogic } from '../../logics/inboxFiltersLogic'
 import type { MergedReportRow } from '../../utils/flatReportList'
 import { QuillReportRow, QuillReportRowDisplay } from '../cards/QuillReportRow'
@@ -208,6 +209,7 @@ export function QuillReportsList({
                     </div>
                 )}
                 <QuillInboxBulkSelectionBar reports={rows.map(({ report }) => report)} />
+                <ReportSpacesDialog surface="inbox_row" />
             </div>
         </div>
     )

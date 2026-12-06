@@ -1,4 +1,4 @@
-import { MOCK_DEFAULT_USER } from 'lib/api.mock'
+import { MOCK_DEFAULT_TEAM, MOCK_DEFAULT_USER } from 'lib/api.mock'
 
 /* oxlint-disable react-hooks/rules-of-hooks -- useMocks is a test helper, not a React hook */
 import { router } from 'kea-router'
@@ -7,13 +7,17 @@ import posthog from 'posthog-js'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
+import { SPACE_REPORTS_EVENTS } from '../../spaces/reports/spaceReportsAnalytics'
+import { inboxSpaceUrl } from '../../spaces/spaceUrls'
 import { INBOX_EVENTS } from '../inboxAnalytics'
+import { inboxBackPath, inboxReportDetailUrl } from '../utils/inboxReportUrls'
 import {
     appliedInboxSearch,
     buildSignalReportListOrdering,
@@ -39,6 +43,7 @@ const DEFAULT_STATE: InboxFilterState = {
     sortDirection: 'asc',
     searchQuery: '',
     createdWindow: null,
+    spaceId: null,
 }
 
 describe('inboxFiltersLogic', () => {
@@ -106,6 +111,7 @@ describe('inboxFiltersLogic', () => {
                     sortDirection: 'desc',
                     searchQuery: 'checkout crash',
                     createdWindow: null,
+                    spaceId: null,
                 },
                 {
                     scope: 'entire-project',
@@ -522,6 +528,234 @@ describe('inboxFiltersLogic', () => {
                 })
             }
         )
+
+        describe('space_id filter', () => {
+            const SPACE_UUID = '11111111-1111-4111-8111-111111111111'
+            const FLAGS_ON = {
+                [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
+                [FEATURE_FLAGS.SELF_DRIVING_QUILL_UI]: 'test',
+                [FEATURE_FLAGS.SELF_DRIVING_SPACES]: true,
+            }
+            const FLAGS_OFF = {
+                [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
+                [FEATURE_FLAGS.SELF_DRIVING_QUILL_UI]: 'test',
+                [FEATURE_FLAGS.SELF_DRIVING_SPACES]: false,
+            }
+
+            it('round-trips space_id through encode/decode when enabled and ignores it when disabled or malformed', () => {
+                const withSpace: InboxFilterState = { ...DEFAULT_STATE, spaceId: SPACE_UUID }
+                expect(filterSearchParams(withSpace, { spaceFilterAvailable: true })).toEqual({ space_id: SPACE_UUID })
+                expect(parseFilterSearchParams({ space_id: SPACE_UUID }, { spaceFilterAvailable: true })).toEqual(
+                    withSpace
+                )
+                expect(filterSearchParams(withSpace, { spaceFilterAvailable: false })).toEqual({})
+                expect(parseFilterSearchParams({ space_id: SPACE_UUID }, { spaceFilterAvailable: false })).toEqual(
+                    DEFAULT_STATE
+                )
+                expect(parseFilterSearchParams({ space_id: 'not-a-uuid' }, { spaceFilterAvailable: true })).toEqual(
+                    DEFAULT_STATE
+                )
+            })
+
+            it('treats space_id as an unknown URL key when the spaces flag is off, preserving URL rewrites and back links', async () => {
+                featureFlagLogic.actions.setFeatureFlags([], FLAGS_OFF)
+                logic.actions.setPriorityFilter(['P0'])
+                await expectLogic(logic).toFinishAllListeners()
+
+                router.actions.push(urls.inbox('scouts'), { space_id: SPACE_UUID })
+                await expectLogic(logic).toFinishAllListeners()
+
+                expect(logic.values.spaceId).toBeNull()
+                expect(logic.values.activeSpaceId).toBeNull()
+                expect(router.values.searchParams).toEqual({
+                    space_id: SPACE_UUID,
+                    scope: 'entire-project',
+                    priority: 'P0',
+                })
+                expect(inboxReportDetailUrl('report-1', inboxBackPath(router.values.location))).toBe(
+                    `/inbox/reports/report-1?back=${encodeURIComponent(`/inbox/scouts?space_id=${SPACE_UUID}&scope=entire-project&priority=P0`)}`
+                )
+
+                // Subsequent filter rewrites preserve unknown space_id just like HEAD preserves unknown keys.
+                logic.actions.setPriorityFilter(['P1'])
+                await expectLogic(logic).toFinishAllListeners()
+
+                expect(router.values.searchParams).toEqual({
+                    space_id: SPACE_UUID,
+                    scope: 'entire-project',
+                    priority: 'P1',
+                })
+
+                logic.actions.clearFilters()
+                await expectLogic(logic).toFinishAllListeners()
+
+                expect(logic.values.hasActiveFilters).toBe(false)
+                expect(router.values.searchParams).toEqual({ space_id: SPACE_UUID, scope: 'entire-project' })
+            })
+
+            it('syncs space_id with the URL when enabled and clears it on clearFilters', async () => {
+                featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
+                logic.actions.setSpaceId(SPACE_UUID)
+                await expectLogic(logic).toFinishAllListeners()
+
+                expect(logic.values.activeSpaceId).toBe(SPACE_UUID)
+                expect(logic.values.hasActiveFilters).toBe(true)
+                expect(router.values.searchParams.space_id).toBe(SPACE_UUID)
+
+                logic.actions.clearFilters()
+                await expectLogic(logic).toFinishAllListeners()
+
+                expect(logic.values.activeSpaceId).toBeNull()
+                expect(router.values.searchParams.space_id).toBeUndefined()
+            })
+
+            it('reads space_id from the URL once when the spaces gate resolves on and keeps it synced thereafter', async () => {
+                // Pre-populate persisted priority before opening a space_id link while flags are pending.
+                logic.actions.setPriorityFilter(['P0'])
+                await expectLogic(logic).toFinishAllListeners()
+
+                router.actions.push(urls.inbox('reports'), { space_id: SPACE_UUID })
+                await expectLogic(logic).toFinishAllListeners()
+
+                // While flags are pending, space_id is treated as an unknown key and persisted filters reflect into the URL.
+                expect(logic.values.activeSpaceId).toBeNull()
+                expect(logic.values.priorityFilter).toEqual(['P0'])
+                expect(router.values.searchParams).toEqual({ space_id: SPACE_UUID, priority: 'P0' })
+
+                // When the gate resolves on, read space_id from the current URL once via setFilters.
+                await expectLogic(logic, () => {
+                    featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
+                })
+                    .toDispatchActions(['setFilters'])
+                    .toNotHaveDispatchedActions(['spaceFilterAvailabilityChanged'])
+                    .toFinishAllListeners()
+
+                expect(logic.values.activeSpaceId).toBe(SPACE_UUID)
+                expect(logic.values.hasActiveFilters).toBe(true)
+                expect(logic.values.priorityFilter).toEqual(['P0'])
+                expect(router.values.searchParams).toEqual({ space_id: SPACE_UUID, priority: 'P0' })
+
+                // From then on space_id behaves like every other filter in the URL.
+                logic.actions.setSpaceId(null)
+                await expectLogic(logic).toFinishAllListeners()
+
+                expect(logic.values.activeSpaceId).toBeNull()
+                expect(router.values.searchParams).toEqual({ priority: 'P0' })
+            })
+
+            it('clears dormant space state on gate disable so gate-off navigation does not reload, and re-reads space_id on re-enable', async () => {
+                const SPACE_B = '22222222-2222-4222-8222-222222222222'
+                featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
+                logic.actions.setScope('entire-project')
+                logic.actions.setSpaceId(SPACE_UUID)
+                await expectLogic(logic).toFinishAllListeners()
+                expect(logic.values.activeSpaceId).toBe(SPACE_UUID)
+
+                // Turning the gate off clears the dormant space state via spaceFilterAvailabilityChanged.
+                await expectLogic(logic, () => {
+                    featureFlagLogic.actions.setFeatureFlags([], FLAGS_OFF)
+                })
+                    .toDispatchActions(['spaceFilterAvailabilityChanged'])
+                    .toFinishAllListeners()
+
+                expect(logic.values.spaceId).toBeNull()
+                expect(logic.values.activeSpaceId).toBeNull()
+
+                // Navigating to another Inbox URL with the same ordinary filters and a space_id must not dispatch setFilters.
+                await expectLogic(logic, () => {
+                    router.actions.push(urls.inbox('reports'), { scope: 'entire-project', space_id: SPACE_UUID })
+                })
+                    .toNotHaveDispatchedActions(['setFilters'])
+                    .toFinishAllListeners()
+
+                // Navigating to a different space link while off and then re-enabling reads the new space_id from the URL.
+                await expectLogic(logic, () => {
+                    router.actions.push(urls.inbox('reports'), { scope: 'entire-project', space_id: SPACE_B })
+                })
+                    .toNotHaveDispatchedActions(['setFilters'])
+                    .toFinishAllListeners()
+
+                await expectLogic(logic, () => {
+                    featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
+                })
+                    .toDispatchActions(['setFilters'])
+                    .toFinishAllListeners()
+
+                expect(logic.values.spaceId).toBe(SPACE_B)
+                expect(logic.values.activeSpaceId).toBe(SPACE_B)
+            })
+
+            it('keeps space filter off and silent until currentTeamId is known, then hydrates space_id from the URL', async () => {
+                ;(posthog.capture as jest.Mock).mockClear()
+                teamLogic.actions.loadCurrentTeamSuccess(null)
+                featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
+
+                router.actions.push(urls.inbox('reports'), { space_id: SPACE_UUID })
+                await expectLogic(logic).toFinishAllListeners()
+
+                expect(logic.values.spaceFilterAvailable).toBe(false)
+                expect(logic.values.activeSpaceId).toBeNull()
+
+                logic.actions.setSpaceId(SPACE_UUID)
+                logic.actions.setSpaceId(null)
+                await expectLogic(logic).toFinishAllListeners()
+                expect(posthog.capture).not.toHaveBeenCalledWith(SPACE_REPORTS_EVENTS.FILTER_CHANGED, expect.anything())
+
+                await expectLogic(logic, () => {
+                    teamLogic.actions.loadCurrentTeamSuccess(MOCK_DEFAULT_TEAM)
+                })
+                    .toDispatchActions(['setFilters'])
+                    .toFinishAllListeners()
+
+                expect(logic.values.spaceFilterAvailable).toBe(true)
+                expect(logic.values.activeSpaceId).toBe(SPACE_UUID)
+            })
+
+            it.each<[string, Record<string, boolean | string>, boolean, Record<string, string>, string[]]>([
+                [
+                    'leaves the space page URL and saved filters unchanged when the gate is on and team is known',
+                    FLAGS_ON,
+                    true,
+                    {},
+                    ['P0'],
+                ],
+                [
+                    'reflects saved filters on /inbox/spaces/<uuid> when the gate is off',
+                    FLAGS_OFF,
+                    true,
+                    { scope: 'entire-project', priority: 'P0' },
+                    ['P0'],
+                ],
+                [
+                    'reflects saved filters on /inbox/spaces/<uuid> when the gate is on and currentTeamId is unknown',
+                    FLAGS_ON,
+                    false,
+                    { scope: 'entire-project', priority: 'P0' },
+                    ['P0'],
+                ],
+            ])('%s', async (_label, flags, teamKnown, expectedParams, expectedPriorities) => {
+                if (!teamKnown) {
+                    teamLogic.actions.loadCurrentTeamSuccess(null)
+                }
+                featureFlagLogic.actions.setFeatureFlags([], flags)
+                logic.actions.setPriorityFilter(['P0'])
+                await expectLogic(logic).toFinishAllListeners()
+
+                router.actions.push(inboxSpaceUrl(SPACE_UUID))
+                await expectLogic(logic).toFinishAllListeners()
+
+                expect(router.values.location.pathname).toBe(`/project/997${inboxSpaceUrl(SPACE_UUID)}`)
+                expect(router.values.searchParams).toEqual(expectedParams)
+                expect(logic.values.priorityFilter).toEqual(expectedPriorities)
+
+                if (flags === FLAGS_ON && teamKnown) {
+                    router.actions.push(inboxSpaceUrl(SPACE_UUID), { priority: 'P1' })
+                    await expectLogic(logic).toFinishAllListeners()
+                    expect(router.values.searchParams).toEqual({ priority: 'P1' })
+                    expect(logic.values.priorityFilter).toEqual(['P0'])
+                }
+            })
+        })
     })
 
     describe('stored sort migration', () => {

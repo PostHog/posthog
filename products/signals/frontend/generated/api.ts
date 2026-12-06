@@ -46,12 +46,20 @@ import type {
     PaginatedSignalReportCheckListApi,
     PaginatedSignalReportListListApi,
     PaginatedSignalSourceConfigListApi,
+    PaginatedSpaceListApi,
+    PaginatedSpaceMemoryEntryListApi,
+    PaginatedSpaceSpecListApi,
     PatchedPullRequestReviewCommentUpdateApi,
     PatchedReviewerExclusionUpdateApi,
+    PatchedScoutSpaceSpecUpdateApi,
+    PatchedScoutSpaceUpdateApi,
     PatchedSignalReportArtefactLogUpdateApi,
     PatchedSignalReportContentUpdateApi,
     PatchedSignalScoutConfigUpdateApi,
     PatchedSignalSourceConfigApi,
+    PatchedSpaceGoalUpdateApi,
+    PatchedSpaceSpecUpdateApi,
+    PatchedSpaceUpdateApi,
     PauseResponseApi,
     PauseUntilRequestApi,
     PersonalRankingApi,
@@ -90,6 +98,9 @@ import type {
     ScoutRubricGenerateApi,
     ScoutRubricSaveApi,
     ScoutRunIdsBatchRequestApi,
+    ScoutSpaceApi,
+    ScoutSpaceSetupApi,
+    ScoutSpaceSpecProposeApi,
     ScoutSuggestionItemApi,
     ScoutSuggestionRefreshApi,
     ScoutSuggestionSetApi,
@@ -211,7 +222,18 @@ import type {
     SignalsScoutRunsRecentEmissionsParams,
     SignalsScoutRunsRecentPerScoutParams,
     SignalsScoutScratchpadSearchParams,
+    SignalsScoutSpaceContextUpdateParams,
+    SignalsScoutSpacePartialUpdateParams,
+    SignalsScoutSpaceReportsCreateParams,
+    SignalsScoutSpaceRetrieveParams,
+    SignalsScoutSpaceSetupCreateParams,
+    SignalsScoutSpaceSpecsCreateParams,
+    SignalsScoutSpaceSpecsPartialUpdateParams,
     SignalsSourceConfigsListParams,
+    SignalsSpacesListParams,
+    SignalsSpacesMemoryListParams,
+    SignalsSpacesReportsListParams,
+    SignalsSpacesSpecsListParams,
     SlackChannelScoutCreateApi,
     SlackChannelScoutCreateResponseApi,
     SlackScoutChannelSourcesApi,
@@ -221,6 +243,18 @@ import type {
     SourceFilterPreviewResponseApi,
     SourceFilterValidateResponseApi,
     SourceSpendApi,
+    SpaceApi,
+    SpaceContextApi,
+    SpaceContextUpdateApi,
+    SpaceCreateApi,
+    SpaceGoalApi,
+    SpaceGoalCreateApi,
+    SpaceReportsAddApi,
+    SpaceScoutsAddApi,
+    SpaceSetupStatusApi,
+    SpaceSpecApi,
+    SpaceSpecCreateApi,
+    SpaceSpecDetailApi,
     SpendOverviewApi,
     SubmitMonitoringResultRequestApi,
     SubmitMonitoringResultResponseApi,
@@ -2296,7 +2330,7 @@ export const getSignalsScoutConfigListUrl = (projectId: string, params?: Signals
 }
 
 /**
- * List the per-(team, skill) scout configs for this project. Each row includes its `display_name` (the label people read), its `skill_name` (the permanent identifier), its schedule (rolling `run_interval_minutes`, or a project-local `run_cron_schedule` when set), `enabled`, `emit` posture, and `tags`. A freshly authored scout skill appears here once its config is registered, either explicitly via create or by the coordinator's next tick. Pass `tags` to narrow the fleet to the scouts carrying at least one of the given labels, `search` to narrow it to the scouts matching a substring of either name, and `source_product` to narrow it to the scouts another product stood up, such as Slack channel scouts.
+ * List the per-(team, skill) scout configs for this project. Each row includes its `display_name` (the label people read), its `skill_name` (the permanent identifier), its schedule (rolling `run_interval_minutes`, or a project-local `run_cron_schedule` when set), `enabled`, `emit` posture, and `tags`. A freshly authored scout skill appears here once its config is registered, either explicitly via create or by the coordinator's next tick. Pass `tags` to narrow the fleet to the scouts carrying at least one of the given labels, `search` to narrow it to the scouts matching a substring of either name, `source_product` to narrow it to the scouts another product stood up, such as Slack channel scouts, and `space_id` to narrow it to the scouts that run in one Self-driving space.
  * @summary List scout configs
  */
 export const signalsScoutConfigList = async (
@@ -3708,6 +3742,255 @@ export const signalsScoutScratchpadForget = async (
     })
 }
 
+export const getSignalsScoutSpaceRetrieveUrl = (projectId: string, params: SignalsScoutSpaceRetrieveParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/signals/scout/space/?${stringifiedParams}`
+        : `/api/projects/${projectId}/signals/scout/space/`
+}
+
+/**
+ * Read the Self-driving space, a space backed by a collection, that your scout runs in: its name, description, goals, the whole context document and its open specs.
+ * @summary Read the space your scout runs in
+ */
+export const signalsScoutSpaceRetrieve = async (
+    projectId: string,
+    params: SignalsScoutSpaceRetrieveParams,
+    options?: RequestInit
+): Promise<ScoutSpaceApi> => {
+    return apiMutator<ScoutSpaceApi>(getSignalsScoutSpaceRetrieveUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getSignalsScoutSpacePartialUpdateUrl = (
+    projectId: string,
+    params: SignalsScoutSpacePartialUpdateParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/signals/scout/space/?${stringifiedParams}`
+        : `/api/projects/${projectId}/signals/scout/space/`
+}
+
+/**
+ * Change the description of your space, replace its goals, or both.
+ * @summary Update the space your scout runs in
+ */
+export const signalsScoutSpacePartialUpdate = async (
+    projectId: string,
+    params: SignalsScoutSpacePartialUpdateParams,
+    patchedScoutSpaceUpdateApi?: PatchedScoutSpaceUpdateApi,
+    options?: RequestInit
+): Promise<ScoutSpaceApi> => {
+    return apiMutator<ScoutSpaceApi>(getSignalsScoutSpacePartialUpdateUrl(projectId, params), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(patchedScoutSpaceUpdateApi),
+    })
+}
+
+export const getSignalsScoutSpaceContextUpdateUrl = (
+    projectId: string,
+    params: SignalsScoutSpaceContextUpdateParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/signals/scout/space/context/?${stringifiedParams}`
+        : `/api/projects/${projectId}/signals/scout/space/context/`
+}
+
+/**
+ * Replace the whole context document with new markdown. Send the version you read. On a conflict, read the space again and retry once. Do not rewrite or delete text that a person wrote.
+ * @summary Replace the context document of your space
+ */
+export const signalsScoutSpaceContextUpdate = async (
+    projectId: string,
+    spaceContextUpdateApi: SpaceContextUpdateApi,
+    params: SignalsScoutSpaceContextUpdateParams,
+    options?: RequestInit
+): Promise<SpaceContextApi> => {
+    return apiMutator<SpaceContextApi>(getSignalsScoutSpaceContextUpdateUrl(projectId, params), {
+        ...options,
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(spaceContextUpdateApi),
+    })
+}
+
+export const getSignalsScoutSpaceReportsCreateUrl = (
+    projectId: string,
+    params: SignalsScoutSpaceReportsCreateParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/signals/scout/space/reports/?${stringifiedParams}`
+        : `/api/projects/${projectId}/signals/scout/space/reports/`
+}
+
+/**
+ * File existing reports of the project into your space. The reports you emit are filed there without this call.
+ * @summary File reports into your space
+ */
+export const signalsScoutSpaceReportsCreate = async (
+    projectId: string,
+    spaceReportsAddApi: SpaceReportsAddApi,
+    params: SignalsScoutSpaceReportsCreateParams,
+    options?: RequestInit
+): Promise<ScoutSpaceApi> => {
+    return apiMutator<ScoutSpaceApi>(getSignalsScoutSpaceReportsCreateUrl(projectId, params), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(spaceReportsAddApi),
+    })
+}
+
+export const getSignalsScoutSpaceSetupCreateUrl = (projectId: string, params: SignalsScoutSpaceSetupCreateParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/signals/scout/space/setup/?${stringifiedParams}`
+        : `/api/projects/${projectId}/signals/scout/space/setup/`
+}
+
+/**
+ * Create the space that a first-space setup decided on, in one call: its name, description, goals, context document, scouts and reports. Only the first-space scout may call it, once per run.
+ * @summary Write the first space
+ */
+export const signalsScoutSpaceSetupCreate = async (
+    projectId: string,
+    scoutSpaceSetupApi: ScoutSpaceSetupApi,
+    params: SignalsScoutSpaceSetupCreateParams,
+    options?: RequestInit
+): Promise<SpaceApi> => {
+    return apiMutator<SpaceApi>(getSignalsScoutSpaceSetupCreateUrl(projectId, params), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(scoutSpaceSetupApi),
+    })
+}
+
+export const getSignalsScoutSpaceSpecsCreateUrl = (projectId: string, params: SignalsScoutSpaceSpecsCreateParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/signals/scout/space/specs/?${stringifiedParams}`
+        : `/api/projects/${projectId}/signals/scout/space/specs/`
+}
+
+/**
+ * Propose a spec when two or more reports point at the same missing capability or the same cause. The spec waits as proposed until a person accepts or dismisses it.
+ * @summary Propose a spec in your space
+ */
+export const signalsScoutSpaceSpecsCreate = async (
+    projectId: string,
+    scoutSpaceSpecProposeApi: ScoutSpaceSpecProposeApi,
+    params: SignalsScoutSpaceSpecsCreateParams,
+    options?: RequestInit
+): Promise<SpaceSpecApi> => {
+    return apiMutator<SpaceSpecApi>(getSignalsScoutSpaceSpecsCreateUrl(projectId, params), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(scoutSpaceSpecProposeApi),
+    })
+}
+
+export const getSignalsScoutSpaceSpecsPartialUpdateUrl = (
+    projectId: string,
+    specId: string,
+    params: SignalsScoutSpaceSpecsPartialUpdateParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/signals/scout/space/specs/${specId}/?${stringifiedParams}`
+        : `/api/projects/${projectId}/signals/scout/space/specs/${specId}/`
+}
+
+/**
+ * Change the body or the evidence of a spec in your space. You cannot change its state.
+ * @summary Update a spec in your space
+ */
+export const signalsScoutSpaceSpecsPartialUpdate = async (
+    projectId: string,
+    specId: string,
+    params: SignalsScoutSpaceSpecsPartialUpdateParams,
+    patchedScoutSpaceSpecUpdateApi?: PatchedScoutSpaceSpecUpdateApi,
+    options?: RequestInit
+): Promise<SpaceSpecApi> => {
+    return apiMutator<SpaceSpecApi>(getSignalsScoutSpaceSpecsPartialUpdateUrl(projectId, specId, params), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(patchedScoutSpaceSpecUpdateApi),
+    })
+}
+
 export const getSignalsScoutSuggestionsListUrl = (projectId: string) => {
     return `/api/projects/${projectId}/signals/scout/suggestions/`
 }
@@ -4001,6 +4284,550 @@ export const signalsSourceSpend = async (projectId: string, options?: RequestIni
     return apiMutator<SourceSpendApi[]>(getSignalsSourceSpendUrl(projectId), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getSignalsSpacesListUrl = (projectId: string, params?: SignalsSpacesListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/signals/spaces/?${stringifiedParams}`
+        : `/api/projects/${projectId}/signals/spaces/`
+}
+
+/**
+ * List the project's Self-driving spaces, by name. A space is one area of your product that Self-driving looks after, backed by a collection. It is not a task channel.
+ * @summary List spaces
+ */
+export const signalsSpacesList = async (
+    projectId: string,
+    params?: SignalsSpacesListParams,
+    options?: RequestInit
+): Promise<PaginatedSpaceListApi> => {
+    return apiMutator<PaginatedSpaceListApi>(getSignalsSpacesListUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getSignalsSpacesCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/signals/spaces/`
+}
+
+/**
+ * Create a Self-driving space on a new collection, or on an existing one. The space gets a context document, a notebook filed in the collection, for people and scouts to fill in.
+ * @summary Create a space
+ */
+export const signalsSpacesCreate = async (
+    projectId: string,
+    spaceCreateApi?: SpaceCreateApi,
+    options?: RequestInit
+): Promise<SpaceApi> => {
+    return apiMutator<SpaceApi>(getSignalsSpacesCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(spaceCreateApi),
+    })
+}
+
+export const getSignalsSpacesRetrieveUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/signals/spaces/${id}/`
+}
+
+/**
+ * @summary Get a space
+ */
+export const signalsSpacesRetrieve = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<SpaceApi> => {
+    return apiMutator<SpaceApi>(getSignalsSpacesRetrieveUrl(projectId, id), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getSignalsSpacesPartialUpdateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/signals/spaces/${id}/`
+}
+
+/**
+ * Change a space's name, its description, or both. A new name renames the collection.
+ * @summary Rename or describe a space
+ */
+export const signalsSpacesPartialUpdate = async (
+    projectId: string,
+    id: string,
+    patchedSpaceUpdateApi?: PatchedSpaceUpdateApi,
+    options?: RequestInit
+): Promise<SpaceApi> => {
+    return apiMutator<SpaceApi>(getSignalsSpacesPartialUpdateUrl(projectId, id), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(patchedSpaceUpdateApi),
+    })
+}
+
+export const getSignalsSpacesDestroyUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/signals/spaces/${id}/`
+}
+
+/**
+ * Delete a space with its goals and specs' states. The collection and every file in it stay, and the space's scouts keep running project-wide.
+ * @summary Delete a space
+ */
+export const signalsSpacesDestroy = async (projectId: string, id: string, options?: RequestInit): Promise<void> => {
+    return apiMutator<void>(getSignalsSpacesDestroyUrl(projectId, id), {
+        ...options,
+        method: 'DELETE',
+    })
+}
+
+export const getSignalsSpacesContextRetrieveUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/signals/spaces/${id}/context/`
+}
+
+/**
+ * Read the markdown document that tells scouts what a space is for and what they learned in it.
+ * @summary Read a space's context document
+ */
+export const signalsSpacesContextRetrieve = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<SpaceContextApi> => {
+    return apiMutator<SpaceContextApi>(getSignalsSpacesContextRetrieveUrl(projectId, id), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getSignalsSpacesContextUpdateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/signals/spaces/${id}/context/`
+}
+
+/**
+ * Replace the whole context document with new markdown. Send the version you read. The write is refused when someone else changed the document after it.
+ * @summary Replace a space's context document
+ */
+export const signalsSpacesContextUpdate = async (
+    projectId: string,
+    id: string,
+    spaceContextUpdateApi: SpaceContextUpdateApi,
+    options?: RequestInit
+): Promise<SpaceContextApi> => {
+    return apiMutator<SpaceContextApi>(getSignalsSpacesContextUpdateUrl(projectId, id), {
+        ...options,
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(spaceContextUpdateApi),
+    })
+}
+
+export const getSignalsSpacesMemoryListUrl = (
+    projectId: string,
+    id: string,
+    params?: SignalsSpacesMemoryListParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/signals/spaces/${id}/memory/?${stringifiedParams}`
+        : `/api/projects/${projectId}/signals/spaces/${id}/memory/`
+}
+
+/**
+ * List the scratchpad entries that runs of a space's scouts wrote, newest first. Read-only. An entry of kind `learned` is something a scout decided a later run should know.
+ * @summary List what a space's scouts remember
+ */
+export const signalsSpacesMemoryList = async (
+    projectId: string,
+    id: string,
+    params?: SignalsSpacesMemoryListParams,
+    options?: RequestInit
+): Promise<PaginatedSpaceMemoryEntryListApi> => {
+    return apiMutator<PaginatedSpaceMemoryEntryListApi>(getSignalsSpacesMemoryListUrl(projectId, id, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getSignalsSpacesGoalsListUrl = (projectId: string, spaceId: string) => {
+    return `/api/projects/${projectId}/signals/spaces/${spaceId}/goals/`
+}
+
+/**
+ * List what a space is trying to achieve, in order. A space holds at most ten goals.
+ * @summary List a space's goals
+ */
+export const signalsSpacesGoalsList = async (
+    projectId: string,
+    spaceId: string,
+    options?: RequestInit
+): Promise<SpaceGoalApi[]> => {
+    return apiMutator<SpaceGoalApi[]>(getSignalsSpacesGoalsListUrl(projectId, spaceId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getSignalsSpacesGoalsCreateUrl = (projectId: string, spaceId: string) => {
+    return `/api/projects/${projectId}/signals/spaces/${spaceId}/goals/`
+}
+
+/**
+ * Add a goal: a sentence, and optionally the saved insight that shows it.
+ * @summary Add a goal to a space
+ */
+export const signalsSpacesGoalsCreate = async (
+    projectId: string,
+    spaceId: string,
+    spaceGoalCreateApi: SpaceGoalCreateApi,
+    options?: RequestInit
+): Promise<SpaceGoalApi> => {
+    return apiMutator<SpaceGoalApi>(getSignalsSpacesGoalsCreateUrl(projectId, spaceId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(spaceGoalCreateApi),
+    })
+}
+
+export const getSignalsSpacesGoalsPartialUpdateUrl = (projectId: string, spaceId: string, goalId: string) => {
+    return `/api/projects/${projectId}/signals/spaces/${spaceId}/goals/${goalId}/`
+}
+
+/**
+ * Change a goal's text, its insight, or its place in the list.
+ * @summary Change a goal
+ */
+export const signalsSpacesGoalsPartialUpdate = async (
+    projectId: string,
+    spaceId: string,
+    goalId: string,
+    patchedSpaceGoalUpdateApi?: PatchedSpaceGoalUpdateApi,
+    options?: RequestInit
+): Promise<SpaceGoalApi> => {
+    return apiMutator<SpaceGoalApi>(getSignalsSpacesGoalsPartialUpdateUrl(projectId, spaceId, goalId), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(patchedSpaceGoalUpdateApi),
+    })
+}
+
+export const getSignalsSpacesGoalsDestroyUrl = (projectId: string, spaceId: string, goalId: string) => {
+    return `/api/projects/${projectId}/signals/spaces/${spaceId}/goals/${goalId}/`
+}
+
+/**
+ * @summary Remove a goal
+ */
+export const signalsSpacesGoalsDestroy = async (
+    projectId: string,
+    spaceId: string,
+    goalId: string,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getSignalsSpacesGoalsDestroyUrl(projectId, spaceId, goalId), {
+        ...options,
+        method: 'DELETE',
+    })
+}
+
+export const getSignalsSpacesReportsListUrl = (
+    projectId: string,
+    spaceId: string,
+    params?: SignalsSpacesReportsListParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/signals/spaces/${spaceId}/reports/?${stringifiedParams}`
+        : `/api/projects/${projectId}/signals/spaces/${spaceId}/reports/`
+}
+
+/**
+ * List the reports in one Self-driving space. Takes every filter of the report list, and returns the same rows.
+ * @summary List a space's reports
+ */
+export const signalsSpacesReportsList = async (
+    projectId: string,
+    spaceId: string,
+    params?: SignalsSpacesReportsListParams,
+    options?: RequestInit
+): Promise<PaginatedSignalReportListListApi> => {
+    return apiMutator<PaginatedSignalReportListListApi>(getSignalsSpacesReportsListUrl(projectId, spaceId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getSignalsSpacesReportsCreateUrl = (projectId: string, spaceId: string) => {
+    return `/api/projects/${projectId}/signals/spaces/${spaceId}/reports/`
+}
+
+/**
+ * Put reports in a space. A report can be in several spaces. A report that is already in the space stays as it is, so the request is safe to repeat.
+ * @summary Put reports in a space
+ */
+export const signalsSpacesReportsCreate = async (
+    projectId: string,
+    spaceId: string,
+    spaceReportsAddApi: SpaceReportsAddApi,
+    options?: RequestInit
+): Promise<SpaceApi> => {
+    return apiMutator<SpaceApi>(getSignalsSpacesReportsCreateUrl(projectId, spaceId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(spaceReportsAddApi),
+    })
+}
+
+export const getSignalsSpacesReportsDestroyUrl = (projectId: string, spaceId: string, reportId: string) => {
+    return `/api/projects/${projectId}/signals/spaces/${spaceId}/reports/${reportId}/`
+}
+
+/**
+ * Take a report out of a space. The report itself stays.
+ * @summary Take a report out of a space
+ */
+export const signalsSpacesReportsDestroy = async (
+    projectId: string,
+    spaceId: string,
+    reportId: string,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getSignalsSpacesReportsDestroyUrl(projectId, spaceId, reportId), {
+        ...options,
+        method: 'DELETE',
+    })
+}
+
+export const getSignalsSpacesScoutsCreateUrl = (projectId: string, spaceId: string) => {
+    return `/api/projects/${projectId}/signals/spaces/${spaceId}/scouts/`
+}
+
+/**
+ * Put scouts in a space, so that they read its description, goals and context, and file their reports into it. A scout runs in one space. A scout that is in another space moves here.
+ * @summary Put scouts in a space
+ */
+export const signalsSpacesScoutsCreate = async (
+    projectId: string,
+    spaceId: string,
+    spaceScoutsAddApi: SpaceScoutsAddApi,
+    options?: RequestInit
+): Promise<SpaceApi> => {
+    return apiMutator<SpaceApi>(getSignalsSpacesScoutsCreateUrl(projectId, spaceId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(spaceScoutsAddApi),
+    })
+}
+
+export const getSignalsSpacesScoutsDestroyUrl = (projectId: string, spaceId: string, scoutId: string) => {
+    return `/api/projects/${projectId}/signals/spaces/${spaceId}/scouts/${scoutId}/`
+}
+
+/**
+ * Take a scout out of a space. The scout keeps running project-wide.
+ * @summary Take a scout out of a space
+ */
+export const signalsSpacesScoutsDestroy = async (
+    projectId: string,
+    spaceId: string,
+    scoutId: string,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getSignalsSpacesScoutsDestroyUrl(projectId, spaceId, scoutId), {
+        ...options,
+        method: 'DELETE',
+    })
+}
+
+export const getSignalsSpacesSpecsListUrl = (
+    projectId: string,
+    spaceId: string,
+    params?: SignalsSpacesSpecsListParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/signals/spaces/${spaceId}/specs/?${stringifiedParams}`
+        : `/api/projects/${projectId}/signals/spaces/${spaceId}/specs/`
+}
+
+/**
+ * List a space's specs without their bodies, newest first. A spec describes something to build, and cites the reports that are the evidence for it.
+ * @summary List a space's specs
+ */
+export const signalsSpacesSpecsList = async (
+    projectId: string,
+    spaceId: string,
+    params?: SignalsSpacesSpecsListParams,
+    options?: RequestInit
+): Promise<PaginatedSpaceSpecListApi> => {
+    return apiMutator<PaginatedSpaceSpecListApi>(getSignalsSpacesSpecsListUrl(projectId, spaceId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getSignalsSpacesSpecsCreateUrl = (projectId: string, spaceId: string) => {
+    return `/api/projects/${projectId}/signals/spaces/${spaceId}/specs/`
+}
+
+/**
+ * Create a spec in a space as a draft. Its body is a markdown notebook in the collection.
+ * @summary Write a spec
+ */
+export const signalsSpacesSpecsCreate = async (
+    projectId: string,
+    spaceId: string,
+    spaceSpecCreateApi: SpaceSpecCreateApi,
+    options?: RequestInit
+): Promise<SpaceSpecApi> => {
+    return apiMutator<SpaceSpecApi>(getSignalsSpacesSpecsCreateUrl(projectId, spaceId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(spaceSpecCreateApi),
+    })
+}
+
+export const getSignalsSpacesSpecsRetrieveUrl = (projectId: string, spaceId: string, specId: string) => {
+    return `/api/projects/${projectId}/signals/spaces/${spaceId}/specs/${specId}/`
+}
+
+/**
+ * Read one spec with its body, as markdown.
+ * @summary Get a spec
+ */
+export const signalsSpacesSpecsRetrieve = async (
+    projectId: string,
+    spaceId: string,
+    specId: string,
+    options?: RequestInit
+): Promise<SpaceSpecDetailApi> => {
+    return apiMutator<SpaceSpecDetailApi>(getSignalsSpacesSpecsRetrieveUrl(projectId, spaceId, specId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getSignalsSpacesSpecsPartialUpdateUrl = (projectId: string, spaceId: string, specId: string) => {
+    return `/api/projects/${projectId}/signals/spaces/${spaceId}/specs/${specId}/`
+}
+
+/**
+ * Change a spec's title, body, state, evidence or owner. A body write needs the body version you read. A state change must be one of the allowed moves.
+ * @summary Change a spec
+ */
+export const signalsSpacesSpecsPartialUpdate = async (
+    projectId: string,
+    spaceId: string,
+    specId: string,
+    patchedSpaceSpecUpdateApi?: PatchedSpaceSpecUpdateApi,
+    options?: RequestInit
+): Promise<SpaceSpecApi> => {
+    return apiMutator<SpaceSpecApi>(getSignalsSpacesSpecsPartialUpdateUrl(projectId, spaceId, specId), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(patchedSpaceSpecUpdateApi),
+    })
+}
+
+export const getSignalsSpacesSpecsDestroyUrl = (projectId: string, spaceId: string, specId: string) => {
+    return `/api/projects/${projectId}/signals/spaces/${spaceId}/specs/${specId}/`
+}
+
+/**
+ * Delete a spec and the notebook that holds its body.
+ * @summary Delete a spec
+ */
+export const signalsSpacesSpecsDestroy = async (
+    projectId: string,
+    spaceId: string,
+    specId: string,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getSignalsSpacesSpecsDestroyUrl(projectId, spaceId, specId), {
+        ...options,
+        method: 'DELETE',
+    })
+}
+
+export const getSignalsSpacesSetupRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/signals/spaces/setup/`
+}
+
+/**
+ * Read where the space setup that you asked for stands, and the space it created.
+ * @summary Read your first-space setup
+ */
+export const signalsSpacesSetupRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<SpaceSetupStatusApi> => {
+    return apiMutator<SpaceSetupStatusApi>(getSignalsSpacesSetupRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getSignalsSpacesSetupCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/signals/spaces/setup/`
+}
+
+/**
+ * Start a scout that creates one working space for you from the project's activity and its connected repositories: a description, goals, a context document, scouts and recent reports. Runs once per request. Read the result with the status endpoint.
+ * @summary Set up a first space
+ */
+export const signalsSpacesSetupCreate = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<SpaceSetupStatusApi> => {
+    return apiMutator<SpaceSetupStatusApi>(getSignalsSpacesSetupCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
     })
 }
 

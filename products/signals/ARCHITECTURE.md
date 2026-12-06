@@ -879,6 +879,376 @@ Tracks which source records have been emitted as signals. Owned by the signals a
 
 ---
 
+## Spaces
+
+A space is one area of a product that Self-driving looks after, such as "Checkout" or "Mobile app".
+It is a top-level Library collection with Self-driving data attached: a description, goals, scouts, reports, a context document and specs.
+It is not a task channel (`Channel` in `products/tasks`), which the desktop app also calls a space.
+
+The `self-driving-spaces` flag gates the feature in two places only.
+The frontend shows spaces when `isSelfDrivingSpacesEnabled` (`products/signals/frontend/spaces/selfDrivingSpaces.ts`) is true, which needs both `isSelfDrivingQuillUi` and the flag.
+Every space MCP tool in `products/signals/mcp/tools.yaml` carries `feature_flag: self-driving-spaces`.
+The backend checks no flag: the models, the endpoints and the scout prompt section are always there.
+The existing report and scout config tools hide the space parameter and fields (`exclude_params` and `response.exclude`), so their schemas do not change when the flag is off.
+
+### Data model
+
+The five tables are in `backend/spaces/models.py`, and each uses `TeamScopedRootMixin`.
+A space belongs to the project's main environment (`logic.canonical_team`), and `SignalSpace.objects.for_team` resolves a child environment to it.
+Read spaces through `SignalSpace.live(team_id)`.
+It keeps a space only while its collection row exists and is a top-level folder (`SignalSpace.live_q`).
+
+| Table                     | Points at                                                                                                     | Notes                                                                                                                                                |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SignalSpace`             | `collection`: one-to-one with the `FileSystem` folder row, by id. `context_notebook`: `Notebook`, `SET_NULL`. | The space has no name of its own: its name is the folder's name (`logic.space_name`). `description` holds up to 2,000 characters.                    |
+| `SignalSpaceGoal`         | `space` (`CASCADE`), `insight` (`SET_NULL`)                                                                   | Text up to 500 characters, ordered by `position`, at most 10 per space.                                                                              |
+| `SignalSpaceReport`       | `space` (`CASCADE`), `report` (`CASCADE`)                                                                     | A report's membership of a space. A report can be in several spaces. Unique on `(space, report)`. `source` is `scout`, `person`, `agent` or `merge`. |
+| `SignalSpaceSpec`         | `space` (`CASCADE`), `notebook` (one-to-one, `CASCADE`)                                                       | The notebook is the body. The row holds `state`, `owner` and `proposed_by_scout`.                                                                    |
+| `SignalSpaceSpecEvidence` | `spec` (`CASCADE`), `report` (`CASCADE`)                                                                      | A report that a spec cites. Unique on `(spec, report)`, at most 50 per spec.                                                                         |
+| `SignalScoutConfig.space` | `SignalSpace`, `SET_NULL`                                                                                     | A scout runs in at most one space. Null means that it runs project-wide.                                                                             |
+
+| Event                                     | Result                                                                                                                                                                                        |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `logic.delete_space` (the API delete)     | Deletes the space row, its goals, report links, specs and evidence. Its scouts go back to running project-wide. The collection and every file in it stay, the context and spec notebooks too. |
+| A Library delete of the collection        | Django's cascade from the folder row deletes the space, with the same result. The files in the folder follow the Library's own delete rules.                                                  |
+| A raw delete of the folder row            | `collection` has no database constraint, so the space row stays. `live` hides it, and `prune_orphaned_spaces` deletes it the next time `create_space` runs.                                   |
+| The collection moves under another folder | The space is hidden, not deleted. It shows again when the folder moves back to the top level.                                                                                                 |
+| A report is deleted                       | Its links and its evidence rows go with it. A report with status `deleted` keeps its links.                                                                                                   |
+| A notebook row is deleted (not trashed)   | A context notebook leaves `context_notebook` null, and the next read creates a new one. A spec notebook deletes its spec row.                                                                 |
+| An insight is deleted                     | The goal keeps its text.                                                                                                                                                                      |
+
+Reports and scouts are linked through Self-driving's own tables, not filed as file-system rows in the collection, and neither `SignalReport` nor `SignalScoutConfig` uses `FileSystemSyncMixin`.
+So a report can be in several spaces, a space delete leaves its reports in place, and reports do not fill the project tree.
+
+### Layout
+
+| Path                                        | What belongs there                                                                                                                                                       |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `backend/spaces/models.py`                  | The tables above.                                                                                                                                                        |
+| `backend/spaces/contracts.py`               | The frozen dataclasses that the services return, and the errors that they raise (`NoSpace`, `ContextConflict`, `SpecConflict`, `InvalidSpecTransition`, `SetupRefused`). |
+| `backend/spaces/logic.py`                   | Create, rename and delete a space. Goals, attaching and detaching scouts, and the counts.                                                                                |
+| `backend/spaces/membership.py`              | Which reports are in which spaces: add, remove, the `in_space` filter, `space_ids_by_report`, and the filing and inheritance hooks.                                      |
+| `backend/spaces/documents.py`               | The context document, the memory list, specs and their evidence.                                                                                                         |
+| `backend/spaces/scout_api.py`               | What a scout run may read and write in its own space, and the dispatch helpers that the runner calls.                                                                    |
+| `backend/spaces/prompt_block.py`            | `build_space_prompt_block`, the space section of an agent's prompt. It reads no data, so any runner can call it.                                                         |
+| `backend/spaces/setup.py`                   | The first-space scout: the note that a request gathers, the start and the status of a request, and the one write that sets up the space.                                 |
+| `backend/facade/spaces.py`                  | What the HTTP layer calls. It finds the live space for the request's team, finds a scout run, and passes the request's environment as `report_team_id`.                  |
+| `backend/presentation/spaces.py`            | The person routes, and `space_errors`, which turns service errors into responses.                                                                                        |
+| `backend/presentation/scout_spaces.py`      | The scout routes (`SignalScoutSpaceViewSet`).                                                                                                                            |
+| `backend/presentation/space_serializers.py` | The request and response serializers of both.                                                                                                                            |
+| `backend/views.py`                          | `SignalSpaceReportViewSet`, the `space_id` filter of the report list, and `space_ids` on report rows.                                                                    |
+
+`SignalSpaceReportViewSet` lists a space's reports by running `SignalReportViewSet` with `forced_space_id`, so it takes the other filters of the report list and returns the same rows. The space in the path wins over a `space_id` query parameter.
+Scout configs carry a read-only `space_id` and take a `space_id` list filter (`scout_harness/serializers.py`, `scout_harness/views.py`).
+A person puts a scout in a space or takes it out through the nested `scouts/` route of the space, not through the config API.
+That route refuses the built-in scouts in `SYSTEM_SCOUT_NAMES` as unknown scouts, because the scout pickers leave them out.
+
+### HTTP surfaces
+
+|           | Person routes                                                                                                                                                   | Scout routes                                                                              |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Paths     | `signals/spaces/`, with `setup/` on the list, `context/` and `memory/` on a space, and the nested `goals/`, `reports/`, `scouts/` and `specs/`                  | `signals/scout/space/`, with `context/`, `reports/`, `setup/`, `specs/` and `specs/<id>/` |
+| Callers   | A person, through a session, a personal API key or an OAuth token                                                                                               | A scout run, through its sandbox token only                                               |
+| Scopes    | `inbox:read` for a read and `inbox:write` for a write. A grant on one inbox object is enough only to list a space's reports (`requires_resource_level_access`). | `signal_scout_internal:write`, and every request names its `run_id`                       |
+| MCP tools | `inbox-spaces-*` and `inbox-space-*`                                                                                                                            | `scout-space-*`                                                                           |
+
+The paths are under `/api/projects/:id/`.
+The first-space setup has three of them: `POST signals/spaces/setup/` (`inbox-spaces-setup-start`) starts a setup, `GET signals/spaces/setup/` (`inbox-spaces-setup-status`) reads it, and `POST signals/scout/space/setup/` (`scout-space-setup`) writes the space (see First-space scout).
+The scope object of `signal_scout_internal:write` is internal, so `APIScopePermission` refuses session auth and a token with the `*` scope on the scout routes.
+A scout token also carries `inbox:read` and `inbox:write`, so `BaseSpaceViewSet.check_permissions` refuses a scout token on the person routes (`is_scout_sandbox_request`).
+A scout reaches only its own space:
+
+1. `SignalScoutSpaceViewSet._run` answers 404 when `run_id` names a run of another task than the task the token was minted for.
+2. The facade (`_found_scout_run`) answers `no_space` for a trial run and 400 for a run that is not in progress.
+3. `scout_api` takes the space from the run's scout, never from the request, and it must be the space stamped on the run (see Run time). If not, the answer is 404 `no_space`.
+4. The person the run acts for, the task's creator, must still pass `may_use_space`. If not, the answer is 403.
+
+A space belongs to the main environment and covers every environment of the project.
+A request from a child environment sees the same spaces, and `ScoutCanonicalTeamAccessPermission` requires access to the main environment.
+A report belongs to one environment, and every person request acts on the reports of its own environment only: adding and removing, the `open_reports` count, the report list, and spec evidence.
+`documents._replace_evidence` replaces only the evidence from the request's environment.
+Evidence from other environments stays, is hidden from the reader, and still counts toward the limit of 50.
+A scout run works only in the main environment, so its writes act on the reports of that environment.
+
+| Code                  | Status | When                                                                                                  |
+| --------------------- | ------ | ----------------------------------------------------------------------------------------------------- |
+| `no_space`            | 404    | The scout is in no space, or not in the space stamped on the run.                                     |
+| `context_conflict`    | 409    | The context changed after `base_version`. `extra.current_version` holds the new version.              |
+| `spec_conflict`       | 409    | The spec's body changed after `base_version`. `extra.current_version` holds the new version.          |
+| `folder_exists`       | 409    | Another folder already has the new or renamed collection name. Nothing is merged.                     |
+| `state` field error   | 400    | The spec cannot move to that state.                                                                   |
+| A `SetupRefused` code | 400    | A first-space setup cannot start or cannot be written. The First-space scout section lists the codes. |
+
+### How a report reaches a space
+
+| Path                                                               | Code                                                                                                               | `source` |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ | -------- |
+| A scout in the space emits it                                      | `create_scout_report` calls `membership.file_scout_report` in the transaction that creates the report              | `scout`  |
+| A scout files an existing report                                   | `scout-space-reports-add`, `scout_api.add_run_space_reports`                                                       | `scout`  |
+| A person adds it through a session                                 | `POST signals/spaces/<id>/reports/`, the facade's `add_reports`                                                    | `person` |
+| A person's agent adds it with a personal API key or an OAuth token | `inbox-space-reports-add` or the same route. `_by_agent` is true when the request carries token scopes.            | `agent`  |
+| The first-space scout files it when it sets up the space           | `scout-space-setup`, `setup._file_reports` calls `membership.add_reports`                                          | `scout`  |
+| It is the survivor of a merge                                      | `merge_reports` calls `inherit_report_spaces`, and the survivor joins every live space of the sources              | `merge`  |
+| It is a recurrence fork                                            | `assign_and_emit_signal_activity` calls `inherit_report_spaces`, and the fork joins every live space of the parent | `merge`  |
+
+`file_scout_report` files a report only when all of these are true:
+
+- `create_scout_report` got a run. A report that a person writes through `UserReportAuthor` has no run, so it is never filed.
+- The run has a `scout_config_id` and a `space_id` stamp.
+- The scout is in a live space, and that space is the stamped one.
+- That is still true after the space row is locked `FOR KEY SHARE`.
+
+`edit_report` files nothing.
+A report that is already in the space keeps its link and the link's first `source` (`ignore_conflicts`).
+No other path writes a link: the pipeline does not sort reports into spaces, and reingestion does not carry membership (see Known limits).
+
+### Run time
+
+`_arun_signals_scout` resolves the space once per run, and only when the run is not a trial, the config has a `space_id`, and the team is the project's main environment (`is_root_team`).
+A run in a child environment gets no space, because its token does not cover the environment that owns the space.
+`_dispatch_space` reads the live space again, drops it when the acting user fails `may_use_space`, and loads the prompt fields as that user, so the prompt never names a goal insight that the run cannot open.
+A failed read gives no space.
+A failed read of the prompt fields keeps the space without its prompt section, because the space adds only steering and a stamp.
+
+`build_run_prompt` renders `build_space_prompt_block` in the per-run block, after the messages section and before the run identity, so the cached prefix is the same for runs with and without a space.
+The section holds the name, the description, the goals, the first `PROMPT_CONTEXT_CHARS` (6,000) characters of the context document, and the rules for work in a space.
+All text that people and agents wrote sits inside a `<space_content>` fence, and the block escapes any text that would close it.
+A dry run (`emit` off) gets rules with no write step.
+The block's wording counts toward `harness_prompt_version` through `_RENDERED_IMPORTS`.
+
+These keys of `SignalScoutRun.metadata` concern spaces.
+`_create_run_row` stamps all of them except `first_space_id`, which the setup write adds:
+
+| Key                    | Stamped on                              | Value                                                                                                                                                      |
+| ---------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `space_block_rendered` | Every run                               | Whether the prompt carried the space section. Also a property of `signals_scout_run_started` and `signals_scout_run_finished`.                             |
+| `space_id`             | A run in a space                        | The space that the run was dispatched in.                                                                                                                  |
+| `space_dry_run`        | A run in a space                        | `not config.emit` at dispatch.                                                                                                                             |
+| `first_space_request`  | A first-space run                       | `requester_id`, `may_create_scouts` and `emit` of the request (`FirstSpaceRequest`, `FIRST_SPACE_REQUEST_KEY`). The setup write checks the run against it. |
+| `first_space_id`       | A first-space run that set up its space | The space that the run created (`SETUP_SPACE_KEY`). A second setup call from the run finds it and is refused.                                              |
+
+The stamp, not the config, decides what a run can reach.
+`scout_api._run_space` answers `no_space` when the scout is not in the stamped space, so a scout acts only on the space that it was dispatched in, even when the prompt section failed to render.
+A write also needs `space_dry_run` to be `False` and the live config's `emit` to be on (`_write_access`).
+`_guarded_write` runs the write in one transaction and checks again as its last step, under a `FOR NO KEY UPDATE` lock on the scout config row (`_recheck_write_access`).
+A move to another space or an emit change that commits while the write runs makes the write roll back, and none can commit between that check and the write's commit.
+
+### Context document and specs
+
+Both are markdown notebooks filed in the collection, so they show in the Library and people edit them in the notebook editor.
+The services reach notebooks only through the notebooks facade.
+Spaces writes the notebook title as the first level-1 heading, leaving it empty for a multiline title so the editor uses the title field.
+Person and scout routes hide the first line only when it is a level-1 heading whose text matches the heading Spaces writes for the current title, ignoring surrounding spaces and tabs.
+A spec title change, with or without a body edit, advances the notebook version once and publishes the change to open editors.
+
+`create_space` creates the context document from `CONTEXT_TEMPLATE`, titled `<name> context`.
+A write through Spaces holds at most `MAX_CONTEXT_BYTES` (100,000 bytes).
+A write sends `base_version`, and `replace_notebook_markdown` compares it under the notebook row lock: a stale version gets 409 `context_conflict`.
+When the notebook is in the trash or gone, the next read or write (`documents._context_document`) creates a new one from the template in the collection and points the space at it.
+When the old notebook is in the trash, the new one starts at its version plus one, so a write based on the old notebook gets a conflict.
+The old notebook stays in the trash.
+
+A spec's notebook is in `<collection>/Specs`, and `create_spec` creates that folder when it is missing.
+The notebook's title is the spec's title.
+A body update needs `base_version`, and a stale one gets 409 `spec_conflict`.
+`delete_spec` moves the notebook to the trash and deletes the spec row.
+
+| State       | Next states                 |
+| ----------- | --------------------------- |
+| `proposed`  | `draft`, `dismissed`        |
+| `draft`     | `ready`, `dismissed`        |
+| `ready`     | `draft`, `building`, `done` |
+| `building`  | `ready`, `done`             |
+| `dismissed` | `draft`                     |
+| `done`      | none                        |
+
+A scout creates a spec as `proposed` and never changes a state: `scout-space-spec-update` takes only the body and the evidence.
+A person creates a spec as `draft` and moves it along `documents._TRANSITIONS`. Any other move gets a 400.
+Every person write on a spec also needs edit access to its notebook.
+
+A spec whose notebook is in the trash, or hidden from the person reading, is left out of lists and counts, and a read or an update of it answers 404.
+The open specs that a scout reads leave out only a trashed notebook, because a scout run checks no notebook access.
+A delete of a spec whose notebook is in the trash removes only the row, but it still needs edit access to that notebook.
+Restoring the notebook brings the spec back.
+
+The memory list (`documents.list_memory`) shows the scratchpad entries that runs of the space's current scouts wrote.
+`kind` is `learned` for a key that starts with `learned:`.
+
+### First-space scout
+
+The first-space scout (`signals-scout-first-space`, `FIRST_SPACE_SCOUT`) sets up one space for the person who asks: a name, a description, goals, a context document, scouts and recent reports.
+It is the second built-in scout in `SYSTEM_SCOUT_NAMES`, next to the first-report scout.
+The code is in `backend/spaces/setup.py`.
+
+Only a request starts it: `POST signals/spaces/setup/`, which the "Set one up for me" button on an empty spaces list and `inbox-spaces-setup-start` call.
+The backend does not check that the project has no spaces yet.
+Nothing else starts it:
+
+- `register_missing_configs`, `live_scout_skill_names`, suggestions and quick setup leave out every name in `SYSTEM_SCOUT_NAMES`, so the coordinator never schedules it.
+- The scout config `run` endpoint refuses it.
+- Onboarding activation dispatches only the first-report and general scouts.
+- `_arun_signals_scout` refuses a first-space run whose trigger is not `onboarding`, and only `start_first_space_signals_scout_run` sends that trigger for this scout.
+- `reserved_scout_name_error` refuses its name for a new scout.
+
+#### Start
+
+`start_first_space_setup` runs these steps in order:
+
+1. `_check_gates` applies the gates in the table below. The ones it shares with the first-report dispatch keep their order, but the two sets differ. The table also lists the refusal codes of the later steps.
+2. `build_first_space_context` gathers the note (see below).
+3. `_stamp_request` creates the scout config when it is missing (`enabled` off, `emit` on) and locks it `FOR UPDATE`. It refuses `run_in_flight` when a first-space run is in flight or a request is pending. Then it writes the requester to `enabled_by` and the request time to `last_run_at` with `update`, which adds no activity log entry. It commits before the dispatch, because the runner reads `enabled_by` to choose the person it acts for, and the run can start before the request's own transaction commits.
+4. `start_first_space_signals_scout_run` starts the workflow under one stable id per project. `WorkflowIDConflictPolicy.FAIL` refuses a second start while a run is open (`run_in_flight`). The run row takes the workflow run's id, so the 202 response names `run_id` before the row exists. A failed dispatch clears `last_run_at` (`_clear_pending`) and keeps `enabled_by`, so a run that Temporal did start still acts for the requester.
+
+A request is pending for `DISPATCH_TIMEOUT` (10 minutes) after `last_run_at`, until a first-space run row is created after it.
+After that time the request counts as failed and no longer blocks a new one.
+
+| Code                                  | When                                                                                                             |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `ai_consent_required`                 | The organization has not approved AI data processing.                                                            |
+| `scouts_cannot_emit`                  | Scout findings are off for the project (`InboxOnboardingReconciler.scouts_can_emit`).                            |
+| `not_enrolled`, `daily_run_budget`    | `check_fleet_gates` refuses.                                                                                     |
+| `quota_limited`, `daily_report_limit` | `check_spend_gates` refuses.                                                                                     |
+| `run_in_flight`                       | A first-space run is in flight, a request is pending, or Temporal has an open run under the workflow id.         |
+| `not_a_member`                        | The person is not an active member of the project.                                                               |
+| `scout_spend_limit_reached`           | The first-space scout's own spend limit is reached (`check_scout_spend_limit`).                                  |
+| `scout_not_ready`                     | The project has no copy of the skill that the run can load yet.                                                  |
+| `acting_user_mismatch`                | `resolve_scout_acting_user_id` names another member, because that member edited the project's copy of the skill. |
+
+`GET signals/spaces/setup/` (`first_space_setup_status`) answers with the first rule that matches.
+A run of the person is a first-space run whose `first_space_request.requester_id` is that person.
+
+1. `enabled_by` names the person and no run of the person was created after `last_run_at`: `running` while `last_run_at` is less than 10 minutes old, then `failed`.
+2. The person has no run: `none`.
+3. The person's latest run has `first_space_id`: `done`, with that `space_id`, also when that space was deleted since.
+4. The person's latest run is live (`live_lane_runs`): `running`. Otherwise `failed`.
+
+#### The note
+
+The request gathers the note as the person who asked, before the dispatch, and sends it as the run's `run_note`, under the heading `# First-space context`.
+It holds `may_create_scouts`, `organization` (member count, project count, active subscription), `project` (from the stored project profile, read without a build), `person`, `github`, `spaces`, `collections`, `scouts`, `recent_reports`, `not_gathered` and `truncated`.
+These limits apply:
+
+- **Main environment only.** The items that the person created or opened recently come from the main environment, through the Library's access filter (`visible`), with shortcuts left out. The run's task is in the main environment, and a reader of the task can lack access to a sibling environment. Collection names cover every environment, through the same filter.
+- **Access rules.** When the project has an `AccessControl` row for insights, dashboards, notebooks or feature flags, on the type or on one object of that type, the note leaves out the titles of that type and says so in `not_gathered` (`_shareable_footprint_types`).
+- **GitHub.** Repository lists come from the cache only (`allow_refresh=False`), for the first 3 installations, without archived repositories. The top-level directories of the 3 most recently pushed repositories come from the file tree that the repository cache holds. The only GitHub calls read the `CODEOWNERS` file of those 3 repositories. A rule goes into the note only when it names the person's own login or email, and it carries the pattern and those matched handles, never the other owners. A team owner never matches. GitHub teams come from the synced team roster.
+- **Reports.** Recent reports are there only when the person may read reports (`may_read_reports`). They are the main environment's reports of the last 30 days that were visible in the inbox at some time, not deleted and not merged into another report.
+- **Other reads.** App URLs keep only the scheme, the host and the path. The scout list leaves out `SYSTEM_SCOUT_NAMES` and withheld skills.
+- **Caps.** Each list has a cap, such as 20 items, 30 repositories, 50 spaces, 50 collections, 100 scouts and 200 reports. `truncated` names each list that a cap cut.
+- **Byte budget.** The whole note must fit in `_MAX_CONTEXT_BYTES` (64 KiB), because it goes through Temporal into the prompt. `_fit_budget` halves the lists in `_BUDGET_TRIM_ORDER` and then drops the product description, and `truncated` names each cut.
+- **`not_gathered`.** It always names the hosts and screens that people use and whether the organization pays with credits, which no stored record holds (`_UNAVAILABLE`). It also names some reads that failed or that the request left out, such as a missing project profile, a failed GitHub read, an access rule, or no access to reports.
+
+The note is part of the run's prompt, so any person who can read the run's task can read the note.
+Only the scout run history hides it: the run serializers leave out `run_note` and `first_space_request` for a first-space run.
+
+#### The setup write
+
+`scout-space-setup` (`apply_first_space_setup`) writes the whole space in one transaction, as the requester, once per run.
+The body (`ScoutSpaceSetupSerializer`) holds `name`, `description`, 1 to 3 `goals`, `context_markdown`, up to 50 `attach_scouts` (skill names), up to 3 `create_scouts` (`ScoutDraft`: display name, instructions, tags) and up to 50 `report_ids`.
+The serializer checks the list lengths, the name and the context size first, and answers a failure with a field error, not with a code below.
+Steps 1 and 2 of the scout-route checks in HTTP surfaces apply first.
+The setup does not use the scout's space, so steps 3 and 4 do not apply, and `_requester` checks the requester instead.
+A second call from the same run writes nothing, because the run row is the first lock and `first_space_id` is checked under it.
+The new scouts are created before the space, so the billing read in scout creation holds no space or file row.
+The setup checks the scouts in `attach_scouts` again under their row locks, and never takes a scout out of a space.
+It files, as `scout`, any report of the main environment that `report_ids` names, not only the reports in the note.
+
+| Code                                                 | When                                                                                                                                                       |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not_first_space_run`                                | The run belongs to another scout.                                                                                                                          |
+| `over_limit`                                         | The setup has more than 3 goals, 3 new scouts or 50 reports. Only a caller that skips the serializer gets it.                                              |
+| `unknown_scouts`                                     | A name in `attach_scouts` is not a scout of the project, or it is a system or withheld scout.                                                              |
+| `scouts_in_other_space`                              | A scout in `attach_scouts` is already in a space.                                                                                                          |
+| `already_set_up`                                     | The run already has `first_space_id`.                                                                                                                      |
+| `requester_unavailable`                              | The run row has no valid `first_space_request`, the task's creator is not the requester, the scout config is gone, or the requester fails `may_use_space`. |
+| `dry_run`                                            | `emit` is off on the config now, or `first_space_request.emit` is false.                                                                                   |
+| `cannot_create_scouts`                               | The setup has new scouts but the request's credential could not create scouts, or scout creation refuses, such as for a trial or billing reason.           |
+| `invalid_scout`, `scout_exists`                      | A new scout fails validation, or a concurrent create of the same definition won and the setup would adopt its scout.                                       |
+| `name_taken`, `invalid_name`                         | Another folder has the name, or the name is not valid.                                                                                                     |
+| `invalid_goal`, `invalid_context`, `invalid_reports` | The goals, the context or the reports fail the checks of their own writes.                                                                                 |
+
+The requester check (`_requester`) exists because the runner falls back to another member when the requester lost access before the run started, and a run that starts late acts for whoever the config names by then.
+
+**Credential rule.** `_may_create_scouts` decides at the start whether the request's credential could create a scout through `POST signals/scout/`.
+A session carries no token scopes and that endpoint checks none for it, so a session may.
+A token with `*` may.
+Any other token needs `SCOUT_CREATE_SCOPES` (`llm_skill:write` and `signal_scout:write`), legacy scope fallbacks included.
+The result goes into the note and into `first_space_request.may_create_scouts`.
+The setup creates new scouts through `create_scout_with_generated_slug` as the requester, with no authenticator (`_SetupRequest`), so the person's own checks on scout creation still apply.
+
+**Emit posture.** `_stamp_request` reads the config's `emit` under its row lock, and the dispatch stamps it as `first_space_request.emit`.
+The setup write needs that stamp and the live `emit` to be on, so a run dispatched dry stays dry when `emit` comes on later.
+
+### Row locks
+
+Every write in a space takes its locks in the order its row shows.
+The lock names:
+
+- **FOR UPDATE** and **NO KEY UPDATE** come from `select_for_update`. **KEY SHARE** comes from `membership.lock_key_share`, which locks in id order.
+- **File rows** means `FileSystemTree.lock_file_rows`: FOR UPDATE in id order, the only lock a write takes on existing file rows.
+- **Folder-path lock** means the `file-system-folder-path:<project>:<path>` advisory lock in `FileSystemTree.reject_folder_at`.
+- **Report-link lock** means the `signals-report-link:<team>` advisory lock in `SignalReportArtefact.validated_report_link_write`.
+- **Scout config** means the scout config row NO KEY UPDATE in `_recheck_write_access`, the last lock of every scout write except the first-space setup.
+
+| Writer                                                                                                      | Lock order                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ----------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Description or goals, by a person or a scout (`logic.update_space` without a rename, `logic._locked_goals`) | Space NO KEY UPDATE, then a goal write locks only the goal rows that it changes. A scout then takes its scout config.                                                                                                                                                                                                                                                                                                 |
+| Rename (`logic.update_space`)                                                                               | File rows and the folder-path lock (both in `FileSystemTree.move`), then space NO KEY UPDATE.                                                                                                                                                                                                                                                                                                                         |
+| Context (`documents.replace_context`)                                                                       | Space NO KEY UPDATE only when the notebook must be created again, in a transaction that commits first on the person route. Notebook FOR UPDATE. A scout's `_guarded_write` keeps the space lock through the notebook write, then takes its scout config.                                                                                                                                                              |
+| Add reports (`membership.add_reports`)                                                                      | Space NO KEY UPDATE, reports KEY SHARE, link inserts. A scout then takes its scout config.                                                                                                                                                                                                                                                                                                                            |
+| Remove a report (`membership.remove_report`)                                                                | One link delete.                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Create or propose a spec (`documents.create_spec`)                                                          | Space NO KEY UPDATE, the folder-path lock for `Specs`, notebook insert, spec insert, evidence delete, reports KEY SHARE, evidence inserts. A scout then takes its scout config.                                                                                                                                                                                                                                       |
+| Spec update (`documents.update_spec`)                                                                       | Notebook FOR UPDATE, file rows when the title changes, spec FOR UPDATE. Then only for the fields that the request changes: evidence delete, reports KEY SHARE and evidence inserts, the body update, the notebook rename. A scout then takes its scout config.                                                                                                                                                        |
+| Spec delete (`documents.delete_spec`)                                                                       | Notebook FOR UPDATE, file rows, spec FOR UPDATE, the notebook's move to the trash when it is live, spec delete.                                                                                                                                                                                                                                                                                                       |
+| Space delete (`logic.delete_space`, `logic.prune_orphaned_spaces`)                                          | Space FOR UPDATE, spec rows FOR UPDATE in id order, then the cascade, which deletes evidence and sets the scouts' space to null before it deletes the specs.                                                                                                                                                                                                                                                          |
+| `logic.attach_scouts`                                                                                       | Space NO KEY UPDATE, scout rows FOR UPDATE in id order.                                                                                                                                                                                                                                                                                                                                                               |
+| `logic.detach_scout`                                                                                        | One update of the scout row.                                                                                                                                                                                                                                                                                                                                                                                          |
+| Scout emit filing (`file_scout_report`, inside `create_scout_report`)                                       | Source-issue locks when the report names issues, report insert, then the new report FOR UPDATE and the report-link lock when the report carries links, run row FOR UPDATE (`_record_report_emit`), space KEY SHARE SKIP LOCKED, link insert.                                                                                                                                                                          |
+| Report action reservation (`reserve_scout_report_action`, not a space write)                                | Scout config FOR UPDATE, run row FOR UPDATE.                                                                                                                                                                                                                                                                                                                                                                          |
+| Structured output (`_reserve_capacity`, not a space write)                                                  | Run row FOR UPDATE, scout config FOR UPDATE.                                                                                                                                                                                                                                                                                                                                                                          |
+| Report merge (`merge_reports`)                                                                              | Reports FOR UPDATE in id order, report-link lock, space KEY SHARE (`inherit_report_spaces`), link inserts.                                                                                                                                                                                                                                                                                                            |
+| Recurrence fork (`assign_and_emit_signal_activity`)                                                         | Parent report FOR UPDATE, fork insert, space KEY SHARE (`inherit_report_spaces`), then the report-link lock for the fork's `recurrence_of` link.                                                                                                                                                                                                                                                                      |
+| `logic.create_space`                                                                                        | Orphaned spaces as in a space delete, then the adopted folder's file rows or the folder-path lock for a new folder, notebook insert, space insert.                                                                                                                                                                                                                                                                    |
+| A Library delete of the collection (`_delete_files` in `posthog/api/file_system/file_system.py`)            | File rows, notebook saves, folder row delete. Its cascade deletes the space without a lock on the space's specs first.                                                                                                                                                                                                                                                                                                |
+| First-space setup (`setup.apply_first_space_setup`)                                                         | Run row FOR UPDATE. The new scouts' inserts, with the organization trial advisory lock when one claims a trial. Then as `logic.create_space`, the goals, the context, space NO KEY UPDATE and the target scout configs FOR UPDATE in id order (`_lock_attachable_scouts`, then again in `attach_scouts`), reports as an add, and the run row's metadata save. It takes no lock on the first-space scout's own config. |
+
+These rules keep the orders compatible:
+
+- **File rows come before the space row.** A write that locks existing file rows takes them first. A write that holds a live space row never waits for an existing file row: it only inserts new ones. `create_space` locks orphaned space rows before the adopted folder's file rows, but an orphan has no folder row, so no write that holds file rows waits for it.
+- **The space row comes before scout config rows.** `attach_scouts` and a space delete take the space first, `detach_scout` takes only the scout row, and a scout write takes its scout config last.
+- **A notebook row comes before its file rows, and both come before the spec row.** Every notebook save locks the notebook row before its file row, and `documents._lock_spec` follows the same order.
+- **A space delete locks its spec rows before the cascade starts.** A spec write locks its spec row before its evidence, and the cascade deletes evidence before specs, so both take the spec first.
+- **Evidence rows come before report rows.** `_replace_evidence` deletes evidence before it locks reports, which is the order of a report delete's cascade.
+- **Reports are locked KEY SHARE, in id order, before links or evidence are inserted.** The foreign key checks at commit lock them in insert order and could cross a merge that holds some of them FOR UPDATE. The lock also keeps each report until commit.
+- **Emit filing locks its run row before it files.** A filing that gets the space lock holds it until commit, and a Library delete holds scout config rows while it waits to delete the space. Structured output holds the run row while it waits for the scout config row. So an emit that held the space row while it waited for its run row would close a cycle.
+- **The filing never waits for a space row.** A space delete holds the space row while it waits for scout config rows, and the reservation holds a scout config row while it waits for the run row. So an emit that held its run row while it waited for the space row would close a cycle. The filing takes the space KEY SHARE with SKIP LOCKED. Only a delete takes a lock on the space row that conflicts with KEY SHARE, so a skipped row is a space being deleted, and the emit files nothing in it.
+- **A writer that can hold report rows FOR UPDATE, or the report-link lock, takes the space row KEY SHARE.** These are scout emit filing, the merge and the recurrence fork. A person's add can hold the space NO KEY UPDATE while it waits for a report that a merge holds. KEY SHARE does not wait for NO KEY UPDATE, so the cycle cannot close. The merge and the fork still wait for a space delete.
+- **Only a delete takes the space row FOR UPDATE.** NO KEY UPDATE lets links go on being inserted, because their foreign key checks take KEY SHARE, and two NO KEY UPDATE writes on one space run one after the other. FOR UPDATE stops a link from committing between Django's collection of dependent rows and the delete.
+
+These races are accepted:
+
+- Scout emit filing checks the scout's space again after it locks the space row. A detach or a collection move that commits after that check does not stop the filing.
+- An emit files nothing when a delete of its space already holds a conflicting lock on the space row as the emit files, even when that delete then rolls back. A delete that has not reached the space row yet, such as a Library delete that is still locking file rows, does not stop the filing.
+- A collection move takes no space lock, so a write that already holds the space row commits even when the move hides the space meanwhile.
+- A Library delete of the collection does not lock the space's specs before its cascade, and it saves notebooks after it locks their file rows. It can cross a spec write that holds a notebook row.
+
+When two transactions still wait on each other, Postgres detects the deadlock and aborts one of the two transactions.
+
+### Known limits
+
+- Reingestion does not carry membership. `delete_report_activity` marks a report `deleted`, which keeps its links, and the reingested signals go through the pipeline again without the old report's links. `delete_team_reports_activity` deletes every report of the team, and its links and evidence with it.
+- Nothing sorts pipeline reports into spaces. Only the paths in the table above put a report in a space.
+- No write on a space, its goals, links or specs adds an activity log entry. `attach_scouts` and `detach_scout` change the scout row with `update`, so the scout's activity log does not show the move either.
+- There is no access control per space. Access to spaces is project-wide, and a person's access to the context and spec bodies follows the access of their notebooks. A scout run checks no notebook access.
+- A trial run and a run in a child environment get no space.
+- A scout that moves to another space during a run loses its space while it is not in the stamped space: the scout routes answer `no_space`, and its new reports are not filed.
+- The memory list follows each scout's current space, so a scout's entries move with it.
+- A rename moves only the files that the person can see. Files hidden from them stay at the old path, as with a rename in the Library.
+- A spec created, or a context document created again, while the collection is renamed can stay at the old path. The rename locks the space row only after its move, so a write that takes the space row first reads the old committed path and inserts its rows there, and the move does not see those rows.
+- A status request forgets an accepted setup request that never got a run row, when another person's request replaces the stamp on the config. The status then answers from the person's latest run, or `none`.
+- An `emit` switch-off on the first-space scout that commits while a setup write runs does not stop the write. `_requester` reads the config without a lock, and the setup takes no lock on the first-space scout's own config.
+
+---
+
 ## ClickHouse Storage
 
 Signals are stored in the **`posthog_document_embeddings`** table, which is shared across products (error tracking, session replay, AI observability, etc.).
@@ -1902,6 +2272,7 @@ products/signals/
 │   │       ├── scratchpad.py        # remember / forget / search_scratchpad — read/write/delete SignalScratchpad
 │   │       ├── profile.py           # project_profile_* — read SignalProjectProfile snapshot
 │   │       └── runs.py              # runs_* — read past SignalScoutRun rows for dedupe
+│   ├── spaces/                      # Self-driving spaces: models and services (see Spaces)
 │   ├── github_issues/               # Placeholder directory
 │   ├── management/
 │   │   ├── AGENTS.md

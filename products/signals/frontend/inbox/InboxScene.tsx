@@ -15,6 +15,10 @@ import { urls } from 'scenes/urls'
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 
+import { LazySpacePage } from '../spaces/LazySpacePage'
+import { LazySpacesList } from '../spaces/LazySpacesList'
+import { reportSelfDrivingSpacesExposure, useSelfDrivingSpacesEnabled } from '../spaces/selfDrivingSpaces'
+import { isSpaceId } from '../spaces/spaceTypes'
 import { CardSkeleton } from './components/cards/CardSkeleton'
 import { QuillScoutSceneTitle } from './components/config/scouts/QuillScoutSceneTitle'
 import { ScoutDetailView } from './components/config/scouts/ScoutDetailView'
@@ -79,7 +83,15 @@ function ScoutTemplateDraftModal(): JSX.Element | null {
     )
 }
 
-function ActiveTabBody({ tab }: { tab: InboxTabKey }): JSX.Element | null {
+function ActiveTabBody({
+    tab,
+    spacesEnabled,
+    visible,
+}: {
+    tab: InboxTabKey
+    spacesEnabled: boolean
+    visible: boolean
+}): JSX.Element | null {
     switch (tab) {
         case 'reports':
             return <ReportsTab />
@@ -93,19 +105,22 @@ function ActiveTabBody({ tab }: { tab: InboxTabKey }): JSX.Element | null {
             return <ScoutsRoster />
         case 'sources':
             return <SourcesTab />
+        case 'spaces':
+            return spacesEnabled ? <LazySpacesList visible={visible} /> : null
         // Old-layout tab segments are redirected before they can become active.
         default:
             return null
     }
 }
 
-function InboxListView(): JSX.Element {
+function InboxListView({ visible }: { visible: boolean }): JSX.Element {
     const { activeTab, scoutsInAutomate, homePaneHidesTabs } = useValues(inboxSceneLogic)
     const { onboardingMode } = useValues(inboxOnboardingLogic)
     // Self-driving isn't set up and the inbox is empty: the welcome page replaces the whole list
     // view, tab bar included, so the onboarding is the whole story – just run the one command.
     const onboarding = onboardingMode === 'takeover'
     const quillUi = useSelfDrivingQuillUi()
+    const spacesEnabled = useSelfDrivingSpacesEnabled()
     // The takeover verdict is still settling: commit to neither UI. Rendering the tab bar here is
     // what caused the normal inbox to flash in and get replaced by the welcome page.
     const pending = onboardingMode === 'pending'
@@ -148,7 +163,7 @@ function InboxListView(): JSX.Element {
                 ) : onboarding ? (
                     <InboxOnboardingEntry />
                 ) : (
-                    <ActiveTabBody tab={activeTab} />
+                    <ActiveTabBody tab={activeTab} spacesEnabled={spacesEnabled} visible={visible} />
                 )}
             </div>
         </div>
@@ -223,9 +238,53 @@ function InboxRunsPanel(): JSX.Element {
     return <RunsTab runs={signalRuns} loading={signalRunsLoading} />
 }
 
+function resolveActiveSpaceId(params: {
+    spacesEnabled: boolean
+    isTriageOpen: boolean
+    isFindingsOpen: boolean
+    isScratchpadOpen: boolean
+    isRunsOpen: boolean
+    selectedScoutSkillName: string | null
+    selectedReportId: string | null
+    selectedSpaceId: string | null
+}): string | null {
+    const blockedByOtherSurface =
+        params.isTriageOpen ||
+        params.isFindingsOpen ||
+        params.isScratchpadOpen ||
+        params.isRunsOpen ||
+        Boolean(params.selectedScoutSkillName) ||
+        Boolean(params.selectedReportId)
+    if (!params.spacesEnabled || blockedByOtherSurface) {
+        return null
+    }
+    return isSpaceId(params.selectedSpaceId ?? undefined) ? params.selectedSpaceId : null
+}
+
+function hasOpenInboxDetail(params: {
+    selectedReportId: string | null
+    selectedScoutSkillName: string | null
+    activeSpaceId: string | null
+    isScratchpadOpen: boolean
+    isFindingsOpen: boolean
+    isRunsOpen: boolean
+    isTriageOpen: boolean
+}): boolean {
+    return (
+        !!params.selectedReportId ||
+        !!params.selectedScoutSkillName ||
+        !!params.activeSpaceId ||
+        params.isScratchpadOpen ||
+        params.isFindingsOpen ||
+        params.isRunsOpen ||
+        params.isTriageOpen
+    )
+}
+
 export function InboxScene(): JSX.Element {
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const quillUi = useSelfDrivingQuillUi()
+    const spacesEnabled = useSelfDrivingSpacesEnabled()
     const { featureFlags, receivedFeatureFlags } = useValues(featureFlagLogic)
     const {
         activeTab,
@@ -233,6 +292,8 @@ export function InboxScene(): JSX.Element {
         selectedReport,
         selectedReportLoading,
         selectedScoutSkillName,
+        selectedSpaceId,
+        pendingSpacesRoute,
         isScratchpadOpen,
         isFindingsOpen,
         isRunsOpen,
@@ -249,17 +310,30 @@ export function InboxScene(): JSX.Element {
     const backOverride =
         typeof rawBack === 'string' && rawBack.startsWith('/') && !rawBack.startsWith('//') ? rawBack : null
 
-    // Full-width surfaces (report, scout, the scout panels, runs, triage mode) render over the list,
+    const activeSpaceId = resolveActiveSpaceId({
+        spacesEnabled,
+        isTriageOpen,
+        isFindingsOpen,
+        isScratchpadOpen,
+        isRunsOpen,
+        selectedScoutSkillName,
+        selectedReportId,
+        selectedSpaceId,
+    })
+
+    // Full-width surfaces (report, scout, space, the scout panels, runs, triage mode) render over the list,
     // but the list view stays *mounted* (just hidden) rather than being unmounted. That keeps
     // `reportListLogic` and the scroll container alive, so clicking "back" lands on the same scroll
     // position with the same loaded pages — instead of remounting and resetting to the first page.
-    const showDetail =
-        !!selectedReportId ||
-        !!selectedScoutSkillName ||
-        isScratchpadOpen ||
-        isFindingsOpen ||
-        isRunsOpen ||
-        isTriageOpen
+    const showDetail = hasOpenInboxDetail({
+        selectedReportId,
+        selectedScoutSkillName,
+        activeSpaceId,
+        isScratchpadOpen,
+        isFindingsOpen,
+        isRunsOpen,
+        isTriageOpen,
+    })
 
     // `t` opens triage mode from the report list. Not while a surface covers the list, not while
     // the inbox is locked behind onboarding.
@@ -288,6 +362,7 @@ export function InboxScene(): JSX.Element {
     useEffect(() => {
         if (receivedFeatureFlags) {
             reportSelfDrivingQuillUiExposure(featureFlags)
+            reportSelfDrivingSpacesExposure(featureFlags)
         }
     }, [featureFlags, receivedFeatureFlags])
 
@@ -297,6 +372,10 @@ export function InboxScene(): JSX.Element {
 
     // Onboarding locks the tabs, or is still deciding, so the header shows no tab actions until it unlocks them.
     const tabUnlocked = onboardingMode !== 'takeover' && onboardingMode !== 'pending'
+
+    if (pendingSpacesRoute) {
+        return <SceneContent className="@container/inbox gap-y-0 border-b-0 flex-1 min-h-0" />
+    }
 
     return (
         <SceneContent className="@container/inbox gap-y-0 border-b-0 flex-1 min-h-0">
@@ -327,7 +406,7 @@ export function InboxScene(): JSX.Element {
                     {onboardingMode !== 'takeover' && onboardingMode !== 'pending' && (
                         <InboxValueSummary visible={!showDetail} />
                     )}
-                    <InboxListView />
+                    <InboxListView visible={!showDetail} />
                 </div>
             </div>
 
@@ -350,6 +429,10 @@ export function InboxScene(): JSX.Element {
                         </InboxPanelView>
                     ) : scoutDetailSkillName ? (
                         <ScoutDetailView skillName={scoutDetailSkillName} />
+                    ) : activeSpaceId ? (
+                        <div className="flex min-h-0 flex-1 flex-col overflow-auto">
+                            <LazySpacePage key={activeSpaceId} spaceId={activeSpaceId} />
+                        </div>
                     ) : selectedReport ? (
                         <InboxDetailView report={selectedReport} />
                     ) : selectedReportLoading ? (

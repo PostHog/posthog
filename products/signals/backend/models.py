@@ -64,6 +64,13 @@ from products.signals.backend.implementation_authorization import Implementation
 from products.signals.backend.rated_usage_models import SignalRatedUsage as SignalRatedUsage
 from products.signals.backend.report_checks import MAX_CHECK_TITLE_LENGTH
 from products.signals.backend.report_monitoring_aggregation import MonitoringAggregation
+from products.signals.backend.spaces.models import (
+    SignalSpace as SignalSpace,
+    SignalSpaceGoal as SignalSpaceGoal,
+    SignalSpaceReport as SignalSpaceReport,
+    SignalSpaceSpec as SignalSpaceSpec,
+    SignalSpaceSpecEvidence as SignalSpaceSpecEvidence,
+)
 from products.signals.backend.trial.models import (  # noqa: F401 -- register Signals' durable trial ledger
     SignalTrialGrant,
 )
@@ -3596,6 +3603,12 @@ class SignalScoutConfig(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
     source_product = models.CharField(max_length=100, choices=signal_source_product_choices, null=True, blank=True)
     source_id = models.CharField(max_length=200, null=True, blank=True)
 
+    # The space this scout runs in. A scout runs in at most one space, and a scout with no space
+    # runs project-wide. SET_NULL so that deleting a space detaches its scouts and they keep running.
+    space = models.ForeignKey(
+        SignalSpace, on_delete=models.SET_NULL, null=True, blank=True, db_index=False, related_name="scouts"
+    )
+
     class Meta:
         verbose_name = "Signal scout config"
         verbose_name_plural = "Signal scout configs"
@@ -3603,6 +3616,9 @@ class SignalScoutConfig(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
         indexes = [
             # The owning product's lookup: "which scouts belong to this object of mine".
             models.Index(fields=["team", "source_product", "source_id"], name="scout_config_source_idx"),
+            # Deleting a space looks its scouts up by `space` alone. Few scouts are in a space, so
+            # the index holds only those rows.
+            models.Index(fields=["space"], name="scout_config_space_idx", condition=models.Q(space__isnull=False)),
         ]
         constraints = [
             models.UniqueConstraint(fields=["team", "skill_name"], name="unique_scout_config_per_team_skill"),

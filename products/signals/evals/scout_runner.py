@@ -35,7 +35,7 @@ from products.signals.backend.models import (
     SignalTeamConfig,
 )
 from products.signals.backend.scout_harness.limits import TRIGGERED_BY_ONBOARDING
-from products.signals.backend.scout_harness.runner import arun_signals_scout
+from products.signals.backend.scout_harness.runner import RunResult, arun_signals_scout
 from products.signals.backend.scout_harness.tools.profile import compute_project_profile
 from products.tasks.backend.facade import api as tasks_api
 from products.tasks.backend.facade.agents import CustomPromptSandboxContext, TurnPollTimeout
@@ -178,6 +178,36 @@ async def finish_scout_eval(
             logger.warning("Could not sweep interrupted scout eval sandbox", exc_info=True)
 
 
+async def close_scout_eval(
+    run: asyncio.Task[RunResult],
+    team_id: int,
+    task_run: TaskRunDTO | None,
+    *,
+    successful: bool,
+    provider: SandboxProviderStrategy,
+    on_cleanup: Callable[[], Awaitable[None]] | None,
+    log: logging.Logger,
+) -> None:
+    """Cancel the scout run if it is still going, then finish the eval's workflow and sandbox.
+
+    `log` is the caller's module logger, so a cleanup failure is logged under the eval that ran.
+    """
+    if not run.done():
+        run.cancel()
+        await asyncio.gather(run, return_exceptions=True)
+    completion_task = asyncio.create_task(
+        finish_scout_eval(team_id, task_run, successful=successful, provider=provider, on_cleanup=on_cleanup)
+    )
+    try:
+        await asyncio.shield(completion_task)
+    except asyncio.CancelledError:
+        try:
+            await asyncio.shield(completion_task)
+        except Exception:
+            log.warning("Could not finish cancelled scout eval cleanup", exc_info=True)
+        raise
+
+
 async def run_first_report_scout(
     case: SandboxedEvalCase,
     context: CustomPromptSandboxContext,
@@ -255,19 +285,12 @@ async def run_first_report_scout(
             artifacts.stderr = result.last_message or "Scout investigation failed"
         return EvalCaseResult(artifacts=artifacts, raw_log=raw_log, trace_id=str(task_run.id))
     finally:
-        if not run.done():
-            run.cancel()
-            await asyncio.gather(run, return_exceptions=True)
-        completion_task = asyncio.create_task(
-            finish_scout_eval(
-                context.team_id, task_run, successful=successful, provider=provider, on_cleanup=on_cleanup
-            )
+        await close_scout_eval(
+            run,
+            context.team_id,
+            task_run,
+            successful=successful,
+            provider=provider,
+            on_cleanup=on_cleanup,
+            log=logger,
         )
-        try:
-            await asyncio.shield(completion_task)
-        except asyncio.CancelledError:
-            try:
-                await asyncio.shield(completion_task)
-            except Exception:
-                logger.warning("Could not finish cancelled scout eval cleanup", exc_info=True)
-            raise

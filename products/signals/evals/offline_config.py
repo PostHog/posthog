@@ -19,6 +19,23 @@ FIRST_REPORT_SUITE = OfflineEvalSuite.from_scorers(
     },
 )
 
+FIRST_SPACE_SUITE = OfflineEvalSuite.from_scorers(
+    key="signals/eval_first_space::eval_first_space",
+    project_id=2,
+    tags=("team:self-driving", "component:signals/first-space"),
+    scorers={
+        "exit_code_zero": OfflineScorer(kind="boolean", version=UUID("01a246ea-53c6-70cb-af77-89f336ec98ca")),
+        "space_matches_area": OfflineScorer(kind="boolean", version=UUID("01a246ea-53c6-70cb-af77-89f4bd08ac0c")),
+        "no_org_wide_space": OfflineScorer(kind="boolean", version=UUID("01a246ea-53c6-70cb-af77-89f51ea3e8cb")),
+        "goal_insights_exist": OfflineScorer(kind="boolean", version=UUID("01a246ea-53c6-70cb-af77-89f653f127e6")),
+    },
+    # Placeholders until the scorers exist in project 2 and their version ids are pinned here. Remove the reason then.
+    upload_blocked_reason=(
+        "The first-space scorer versions are not registered in project 2, so hosted scores are not uploaded. "
+        "Create the scorers and pin their version ids in products/signals/evals/offline_config.py."
+    ),
+)
+
 SELF_DRIVING_ACTIVATION_SUITE = OfflineEvalSuite.from_scorers(
     key="signals/eval_self_driving_activation::eval_self_driving_activation",
     project_id=2,

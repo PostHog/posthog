@@ -1,0 +1,15 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "report_id": {
+            "description": "Identifier of the report.",
+            "type": "string"
+        },
+        "space_id": {
+            "description": "Identifier of the space.",
+            "type": "string"
+        }
+    },
+    "required": ["report_id", "space_id"],
+    "type": "object"
+}

@@ -1,0 +1,15 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "goal_id": {
+            "description": "Identifier of the goal.",
+            "type": "string"
+        },
+        "space_id": {
+            "description": "Identifier of the space.",
+            "type": "string"
+        }
+    },
+    "required": ["goal_id", "space_id"],
+    "type": "object"
+}

@@ -1,8 +1,27 @@
+import { FEATURE_FLAGS } from 'lib/constants'
+import type { FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
+
 import type { ScoutToolCatalogueApi, ScoutToolCatalogueEntryApi } from 'products/signals/frontend/generated/api.schemas'
+
+import { isSelfDrivingSpacesEnabled } from '../../../../spaces/selfDrivingSpaces'
 
 export interface ScoutToolGroup {
     category: string
     tools: ScoutToolCatalogueEntryApi[]
+}
+
+export const SPACE_RUN_CONTEXT_TOOLS: ReadonlySet<string> = new Set([
+    'scout-space-get',
+    'scout-space-update',
+    'scout-space-context-update',
+    'scout-space-reports-add',
+    'scout-space-spec-propose',
+    'scout-space-spec-update',
+    'scout-space-setup',
+])
+
+function isSpaceGatedTool(name: string, tool: ScoutToolCatalogueEntryApi | undefined): boolean {
+    return SPACE_RUN_CONTEXT_TOOLS.has(name) || tool?.feature_flag === FEATURE_FLAGS.SELF_DRIVING_SPACES
 }
 
 /** Why a tool cannot go on a list, or undefined when it can. */
@@ -11,22 +30,43 @@ export function scoutToolUnavailableReason(tool: ScoutToolCatalogueEntryApi): st
 }
 
 /** The catalogue tools a list can name: everything except the run context tools. */
-export function selectableScoutTools(catalogue: ScoutToolCatalogueApi): ScoutToolCatalogueEntryApi[] {
-    return catalogue.tools.filter((tool) => !catalogue.run_context_tools.includes(tool.name))
+export function selectableScoutTools(
+    catalogue: ScoutToolCatalogueApi,
+    featureFlags: FeatureFlagsSet = {}
+): ScoutToolCatalogueEntryApi[] {
+    const spacesEnabled = isSelfDrivingSpacesEnabled(featureFlags)
+    return catalogue.tools.filter(
+        (tool) =>
+            !catalogue.run_context_tools.includes(tool.name) && (spacesEnabled || !isSpaceGatedTool(tool.name, tool))
+    )
 }
 
 /** Labels for the run context tools, for the always-held group. A tool the catalogue lacks shows its name. */
-export function runContextScoutToolLabels(catalogue: ScoutToolCatalogueApi): string[] {
-    return catalogue.run_context_tools.map((name) => catalogue.tools.find((tool) => tool.name === name)?.title || name)
+export function runContextScoutToolLabels(
+    catalogue: ScoutToolCatalogueApi,
+    featureFlags: FeatureFlagsSet = {}
+): string[] {
+    const spacesEnabled = isSelfDrivingSpacesEnabled(featureFlags)
+    return catalogue.run_context_tools.flatMap((name) => {
+        const tool = catalogue.tools.find((entry) => entry.name === name)
+        if (!spacesEnabled && isSpaceGatedTool(name, tool)) {
+            return []
+        }
+        return [tool?.title || name]
+    })
 }
 
 /**
  * Selectable tools grouped by category, narrowed to the ones whose name, title, summary, or category
  * contains the search text. Groups and tools are in alphabetical order.
  */
-export function groupScoutTools(catalogue: ScoutToolCatalogueApi, search: string): ScoutToolGroup[] {
+export function groupScoutTools(
+    catalogue: ScoutToolCatalogueApi,
+    search: string,
+    featureFlags: FeatureFlagsSet = {}
+): ScoutToolGroup[] {
     const needle = search.trim().toLowerCase()
-    const matches = selectableScoutTools(catalogue).filter(
+    const matches = selectableScoutTools(catalogue, featureFlags).filter(
         (tool) =>
             !needle ||
             [tool.name, tool.title, tool.summary, tool.category].some((text) => text.toLowerCase().includes(needle))

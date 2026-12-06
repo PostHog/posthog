@@ -29691,7 +29691,11 @@
         },
         "response": {
             "list": false,
-            "filter": null,
+            "filter": {
+                "kind": "omit",
+                "fields": ["space_ids"],
+                "expandable": []
+            },
             "stripNulls": false,
             "enrich": {
                 "kind": "item",
@@ -30240,7 +30244,11 @@
         },
         "response": {
             "list": false,
-            "filter": null,
+            "filter": {
+                "kind": "omit",
+                "fields": ["report.space_ids"],
+                "expandable": []
+            },
             "stripNulls": false,
             "enrich": {
                 "kind": "item",
@@ -30291,7 +30299,11 @@
         },
         "response": {
             "list": false,
-            "filter": null,
+            "filter": {
+                "kind": "omit",
+                "fields": ["space_ids"],
+                "expandable": []
+            },
             "stripNulls": false,
             "enrich": {
                 "kind": "item",
@@ -30346,7 +30358,11 @@
         },
         "response": {
             "list": false,
-            "filter": null,
+            "filter": {
+                "kind": "omit",
+                "fields": ["space_ids"],
+                "expandable": []
+            },
             "stripNulls": false,
             "enrich": {
                 "kind": "item",
@@ -30394,7 +30410,11 @@
         },
         "response": {
             "list": false,
-            "filter": null,
+            "filter": {
+                "kind": "omit",
+                "fields": ["space_ids"],
+                "expandable": []
+            },
             "stripNulls": false,
             "enrich": {
                 "kind": "item",
@@ -30436,7 +30456,11 @@
         },
         "response": {
             "list": false,
-            "filter": null,
+            "filter": {
+                "kind": "omit",
+                "fields": ["space_ids"],
+                "expandable": []
+            },
             "stripNulls": false,
             "enrich": {
                 "kind": "item",
@@ -30569,7 +30593,11 @@
         },
         "response": {
             "list": false,
-            "filter": null,
+            "filter": {
+                "kind": "omit",
+                "fields": ["space_ids"],
+                "expandable": []
+            },
             "stripNulls": false,
             "enrich": {
                 "kind": "item",
@@ -30618,7 +30646,11 @@
         },
         "response": {
             "list": false,
-            "filter": null,
+            "filter": {
+                "kind": "omit",
+                "fields": ["space_ids"],
+                "expandable": []
+            },
             "stripNulls": false,
             "enrich": {
                 "kind": "item",
@@ -31142,6 +31174,1154 @@
                 {
                     "param": "scope_ids",
                     "key": "scope_ids"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-space-context-get": {
+        "name": "inbox-space-context-get",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/signals/spaces/{id}/context/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-space-context-update": {
+        "name": "inbox-space-context-update",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "PUT",
+            "path": "/api/projects/{project_id}/signals/spaces/{id}/context/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "markdown",
+                    "key": "markdown"
+                },
+                {
+                    "param": "base_version",
+                    "key": "base_version"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-space-goals-create": {
+        "name": "inbox-space-goals-create",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/signals/spaces/{space_id}/goals/",
+            "pathParams": ["space_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "text",
+                    "key": "text"
+                },
+                {
+                    "param": "insight_short_id",
+                    "key": "insight_short_id"
+                },
+                {
+                    "param": "position",
+                    "key": "position"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-space-goals-delete": {
+        "name": "inbox-space-goals-delete",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "DELETE",
+            "path": "/api/projects/{project_id}/signals/spaces/{space_id}/goals/{goal_id}/",
+            "pathParams": ["goal_id", "space_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-space-goals-list": {
+        "name": "inbox-space-goals-list",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/signals/spaces/{space_id}/goals/",
+            "pathParams": ["space_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": true,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": {
+                "kind": "list",
+                "baseUrl": "/inbox"
+            },
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-space-goals-update": {
+        "name": "inbox-space-goals-update",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "PATCH",
+            "path": "/api/projects/{project_id}/signals/spaces/{space_id}/goals/{goal_id}/",
+            "pathParams": ["goal_id", "space_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "text",
+                    "key": "text"
+                },
+                {
+                    "param": "insight_short_id",
+                    "key": "insight_short_id"
+                },
+                {
+                    "param": "position",
+                    "key": "position"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-space-memory-list": {
+        "name": "inbox-space-memory-list",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/signals/spaces/{id}/memory/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "limit",
+                    "key": "limit",
+                    "csv": false
+                },
+                {
+                    "param": "offset",
+                    "key": "offset",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": true,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": {
+                "kind": "list",
+                "baseUrl": "/inbox"
+            },
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-space-reports-add": {
+        "name": "inbox-space-reports-add",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/signals/spaces/{space_id}/reports/",
+            "pathParams": ["space_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "report_ids",
+                    "key": "report_ids"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-space-reports-list": {
+        "name": "inbox-space-reports-list",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/signals/spaces/{space_id}/reports/",
+            "pathParams": ["space_id"],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "actionability",
+                    "key": "actionability",
+                    "csv": false
+                },
+                {
+                    "param": "already_addressed",
+                    "key": "already_addressed",
+                    "csv": false
+                },
+                {
+                    "param": "assignee",
+                    "key": "assignee",
+                    "csv": false
+                },
+                {
+                    "param": "channel_id",
+                    "key": "channel_id",
+                    "csv": false
+                },
+                {
+                    "param": "connected",
+                    "key": "connected",
+                    "csv": false
+                },
+                {
+                    "param": "count_only",
+                    "key": "count_only",
+                    "csv": false
+                },
+                {
+                    "param": "created_after",
+                    "key": "created_after",
+                    "csv": false
+                },
+                {
+                    "param": "created_before",
+                    "key": "created_before",
+                    "csv": false
+                },
+                {
+                    "param": "exclude",
+                    "key": "exclude",
+                    "csv": false
+                },
+                {
+                    "param": "for_you_first",
+                    "key": "for_you_first",
+                    "csv": false
+                },
+                {
+                    "param": "has_implementation_pr",
+                    "key": "has_implementation_pr",
+                    "csv": false
+                },
+                {
+                    "param": "include_all_statuses",
+                    "key": "include_all_statuses",
+                    "csv": false
+                },
+                {
+                    "param": "include_source_metadata",
+                    "key": "include_source_metadata",
+                    "csv": false
+                },
+                {
+                    "param": "include_unlisted",
+                    "key": "include_unlisted",
+                    "csv": false
+                },
+                {
+                    "param": "limit",
+                    "key": "limit",
+                    "csv": false
+                },
+                {
+                    "param": "needs_you",
+                    "key": "needs_you",
+                    "csv": false
+                },
+                {
+                    "param": "offset",
+                    "key": "offset",
+                    "csv": false
+                },
+                {
+                    "param": "ordering",
+                    "key": "ordering",
+                    "csv": false
+                },
+                {
+                    "param": "plan",
+                    "key": "plan",
+                    "csv": false
+                },
+                {
+                    "param": "pr_targets",
+                    "key": "pr_targets",
+                    "csv": false
+                },
+                {
+                    "param": "priority",
+                    "key": "priority",
+                    "csv": false
+                },
+                {
+                    "param": "ranking_id",
+                    "key": "ranking_id",
+                    "csv": false
+                },
+                {
+                    "param": "ranking_min_lift",
+                    "key": "ranking_min_lift",
+                    "csv": false
+                },
+                {
+                    "param": "ranking_min_probability",
+                    "key": "ranking_min_probability",
+                    "csv": false
+                },
+                {
+                    "param": "scope",
+                    "key": "scope",
+                    "csv": false
+                },
+                {
+                    "param": "scout",
+                    "key": "scout",
+                    "csv": false
+                },
+                {
+                    "param": "scout_prefix",
+                    "key": "scout_prefix",
+                    "csv": false
+                },
+                {
+                    "param": "search",
+                    "key": "search",
+                    "csv": false
+                },
+                {
+                    "param": "sort",
+                    "key": "sort",
+                    "csv": false
+                },
+                {
+                    "param": "source_id",
+                    "key": "source_id",
+                    "csv": false
+                },
+                {
+                    "param": "source_product",
+                    "key": "source_product",
+                    "csv": false
+                },
+                {
+                    "param": "status",
+                    "key": "status",
+                    "csv": false
+                },
+                {
+                    "param": "suggested_reviewers",
+                    "key": "suggested_reviewers",
+                    "csv": false
+                },
+                {
+                    "param": "tags",
+                    "key": "tags",
+                    "csv": false
+                },
+                {
+                    "param": "task_id",
+                    "key": "task_id",
+                    "csv": false
+                },
+                {
+                    "param": "teammate_uuid",
+                    "key": "teammate_uuid",
+                    "csv": false
+                },
+                {
+                    "param": "unclaimed",
+                    "key": "unclaimed",
+                    "csv": false
+                },
+                {
+                    "param": "unread",
+                    "key": "unread",
+                    "csv": false
+                },
+                {
+                    "param": "use_priority_preference",
+                    "key": "use_priority_preference",
+                    "csv": false
+                },
+                {
+                    "param": "view",
+                    "key": "view",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": true,
+            "filter": {
+                "kind": "pick",
+                "fields": [
+                    "id",
+                    "title",
+                    "summary_lead",
+                    "status",
+                    "priority",
+                    "work_state",
+                    "scout_name",
+                    "space_ids"
+                ],
+                "selectable": false
+            },
+            "stripNulls": false,
+            "enrich": {
+                "kind": "list_items",
+                "baseUrl": "/inbox",
+                "joiner": "/",
+                "prefix": "",
+                "field": "id",
+                "suffix": ""
+            },
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-space-reports-remove": {
+        "name": "inbox-space-reports-remove",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "DELETE",
+            "path": "/api/projects/{project_id}/signals/spaces/{space_id}/reports/{report_id}/",
+            "pathParams": ["report_id", "space_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-space-scouts-add": {
+        "name": "inbox-space-scouts-add",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/signals/spaces/{space_id}/scouts/",
+            "pathParams": ["space_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "scout_ids",
+                    "key": "scout_ids"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-space-scouts-remove": {
+        "name": "inbox-space-scouts-remove",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "DELETE",
+            "path": "/api/projects/{project_id}/signals/spaces/{space_id}/scouts/{scout_id}/",
+            "pathParams": ["scout_id", "space_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-space-specs-create": {
+        "name": "inbox-space-specs-create",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/signals/spaces/{space_id}/specs/",
+            "pathParams": ["space_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "title",
+                    "key": "title"
+                },
+                {
+                    "param": "body_markdown",
+                    "key": "body_markdown"
+                },
+                {
+                    "param": "evidence_report_ids",
+                    "key": "evidence_report_ids"
+                },
+                {
+                    "param": "owner_id",
+                    "key": "owner_id"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-space-specs-delete": {
+        "name": "inbox-space-specs-delete",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "DELETE",
+            "path": "/api/projects/{project_id}/signals/spaces/{space_id}/specs/{spec_id}/",
+            "pathParams": ["space_id", "spec_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-space-specs-get": {
+        "name": "inbox-space-specs-get",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/signals/spaces/{space_id}/specs/{spec_id}/",
+            "pathParams": ["space_id", "spec_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-space-specs-list": {
+        "name": "inbox-space-specs-list",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/signals/spaces/{space_id}/specs/",
+            "pathParams": ["space_id"],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "limit",
+                    "key": "limit",
+                    "csv": false
+                },
+                {
+                    "param": "offset",
+                    "key": "offset",
+                    "csv": false
+                },
+                {
+                    "param": "state",
+                    "key": "state",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": true,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": {
+                "kind": "list",
+                "baseUrl": "/inbox"
+            },
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-space-specs-update": {
+        "name": "inbox-space-specs-update",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "PATCH",
+            "path": "/api/projects/{project_id}/signals/spaces/{space_id}/specs/{spec_id}/",
+            "pathParams": ["space_id", "spec_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "title",
+                    "key": "title"
+                },
+                {
+                    "param": "body_markdown",
+                    "key": "body_markdown"
+                },
+                {
+                    "param": "base_version",
+                    "key": "base_version"
+                },
+                {
+                    "param": "state",
+                    "key": "state"
+                },
+                {
+                    "param": "evidence_report_ids",
+                    "key": "evidence_report_ids"
+                },
+                {
+                    "param": "owner_id",
+                    "key": "owner_id"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-spaces-create": {
+        "name": "inbox-spaces-create",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/signals/spaces/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "name",
+                    "key": "name"
+                },
+                {
+                    "param": "collection_id",
+                    "key": "collection_id"
+                },
+                {
+                    "param": "description",
+                    "key": "description"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-spaces-delete": {
+        "name": "inbox-spaces-delete",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "DELETE",
+            "path": "/api/projects/{project_id}/signals/spaces/{id}/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-spaces-get": {
+        "name": "inbox-spaces-get",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/signals/spaces/{id}/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-spaces-list": {
+        "name": "inbox-spaces-list",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/signals/spaces/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "limit",
+                    "key": "limit",
+                    "csv": false
+                },
+                {
+                    "param": "offset",
+                    "key": "offset",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": true,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": {
+                "kind": "list",
+                "baseUrl": "/inbox"
+            },
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-spaces-setup-start": {
+        "name": "inbox-spaces-setup-start",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/signals/spaces/setup/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-spaces-setup-status": {
+        "name": "inbox-spaces-setup-status",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/signals/spaces/setup/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-spaces-update": {
+        "name": "inbox-spaces-update",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "PATCH",
+            "path": "/api/projects/{project_id}/signals/spaces/{id}/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "name",
+                    "key": "name"
+                },
+                {
+                    "param": "description",
+                    "key": "description"
                 }
             ],
             "injectBody": {},
@@ -45295,7 +46475,11 @@
         },
         "response": {
             "list": false,
-            "filter": null,
+            "filter": {
+                "kind": "omit",
+                "fields": ["space_id"],
+                "expandable": []
+            },
             "stripNulls": false,
             "enrich": null,
             "agentNote": null,
@@ -45468,7 +46652,11 @@
         },
         "response": {
             "list": false,
-            "filter": null,
+            "filter": {
+                "kind": "omit",
+                "fields": ["space_id"],
+                "expandable": []
+            },
             "stripNulls": false,
             "enrich": {
                 "kind": "item",
@@ -45514,7 +46702,11 @@
         },
         "response": {
             "list": true,
-            "filter": null,
+            "filter": {
+                "kind": "omit",
+                "fields": ["space_id"],
+                "expandable": []
+            },
             "stripNulls": false,
             "enrich": {
                 "kind": "list",
@@ -45650,7 +46842,11 @@
         },
         "response": {
             "list": false,
-            "filter": null,
+            "filter": {
+                "kind": "omit",
+                "fields": ["space_id"],
+                "expandable": []
+            },
             "stripNulls": false,
             "enrich": {
                 "kind": "item",
@@ -45715,7 +46911,11 @@
         },
         "response": {
             "list": false,
-            "filter": null,
+            "filter": {
+                "kind": "omit",
+                "fields": ["config.space_id"],
+                "expandable": []
+            },
             "stripNulls": false,
             "enrich": null,
             "agentNote": null,
@@ -47556,6 +48756,350 @@
             "validators": []
         }
     },
+    "scout-space-context-update": {
+        "name": "scout-space-context-update",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "PUT",
+            "path": "/api/projects/{project_id}/signals/scout/space/context/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "run_id",
+                    "key": "run_id",
+                    "csv": false
+                }
+            ],
+            "body": [
+                {
+                    "param": "markdown",
+                    "key": "markdown"
+                },
+                {
+                    "param": "base_version",
+                    "key": "base_version"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "scout-space-get": {
+        "name": "scout-space-get",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/signals/scout/space/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "run_id",
+                    "key": "run_id",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "scout-space-reports-add": {
+        "name": "scout-space-reports-add",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/signals/scout/space/reports/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "run_id",
+                    "key": "run_id",
+                    "csv": false
+                }
+            ],
+            "body": [
+                {
+                    "param": "report_ids",
+                    "key": "report_ids"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "scout-space-setup": {
+        "name": "scout-space-setup",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/signals/scout/space/setup/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "run_id",
+                    "key": "run_id",
+                    "csv": false
+                }
+            ],
+            "body": [
+                {
+                    "param": "name",
+                    "key": "name"
+                },
+                {
+                    "param": "description",
+                    "key": "description"
+                },
+                {
+                    "param": "goals",
+                    "key": "goals"
+                },
+                {
+                    "param": "context_markdown",
+                    "key": "context_markdown"
+                },
+                {
+                    "param": "attach_scouts",
+                    "key": "attach_scouts"
+                },
+                {
+                    "param": "create_scouts",
+                    "key": "create_scouts"
+                },
+                {
+                    "param": "report_ids",
+                    "key": "report_ids"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "scout-space-spec-propose": {
+        "name": "scout-space-spec-propose",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/signals/scout/space/specs/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "run_id",
+                    "key": "run_id",
+                    "csv": false
+                }
+            ],
+            "body": [
+                {
+                    "param": "title",
+                    "key": "title"
+                },
+                {
+                    "param": "body_markdown",
+                    "key": "body_markdown"
+                },
+                {
+                    "param": "evidence_report_ids",
+                    "key": "evidence_report_ids"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "scout-space-spec-update": {
+        "name": "scout-space-spec-update",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "PATCH",
+            "path": "/api/projects/{project_id}/signals/scout/space/specs/{spec_id}/",
+            "pathParams": ["spec_id"],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "run_id",
+                    "key": "run_id",
+                    "csv": false
+                }
+            ],
+            "body": [
+                {
+                    "param": "body_markdown",
+                    "key": "body_markdown"
+                },
+                {
+                    "param": "base_version",
+                    "key": "base_version"
+                },
+                {
+                    "param": "evidence_report_ids",
+                    "key": "evidence_report_ids"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "scout-space-update": {
+        "name": "scout-space-update",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "PATCH",
+            "path": "/api/projects/{project_id}/signals/scout/space/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "run_id",
+                    "key": "run_id",
+                    "csv": false
+                }
+            ],
+            "body": [
+                {
+                    "param": "description",
+                    "key": "description"
+                },
+                {
+                    "param": "goals",
+                    "key": "goals"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "scout-trial-archive": {
         "name": "scout-trial-archive",
         "kind": "http",
@@ -48470,7 +50014,11 @@
         },
         "response": {
             "list": false,
-            "filter": null,
+            "filter": {
+                "kind": "omit",
+                "fields": ["space_id"],
+                "expandable": []
+            },
             "stripNulls": false,
             "enrich": null,
             "agentNote": null,
@@ -48550,7 +50098,11 @@
         },
         "response": {
             "list": true,
-            "filter": null,
+            "filter": {
+                "kind": "omit",
+                "fields": ["space_id"],
+                "expandable": []
+            },
             "stripNulls": false,
             "enrich": {
                 "kind": "list",
@@ -48591,7 +50143,11 @@
         },
         "response": {
             "list": true,
-            "filter": null,
+            "filter": {
+                "kind": "omit",
+                "fields": ["space_id"],
+                "expandable": []
+            },
             "stripNulls": false,
             "enrich": {
                 "kind": "list",
@@ -48727,7 +50283,11 @@
         },
         "response": {
             "list": false,
-            "filter": null,
+            "filter": {
+                "kind": "omit",
+                "fields": ["space_id"],
+                "expandable": []
+            },
             "stripNulls": false,
             "enrich": {
                 "kind": "item",
@@ -57117,7 +58677,11 @@
         },
         "response": {
             "list": false,
-            "filter": null,
+            "filter": {
+                "kind": "omit",
+                "fields": ["config.space_id"],
+                "expandable": []
+            },
             "stripNulls": false,
             "enrich": null,
             "agentNote": null,

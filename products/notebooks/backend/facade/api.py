@@ -76,6 +76,52 @@ async def aget_notebook(team_id: int, short_id: str, *, include_deleted: bool = 
     return _to_notebook_data(notebook) if notebook is not None else None
 
 
+def live_notebook_short_ids(team_id: int, notebook_ids: Iterable[UUID]) -> dict[UUID, str]:
+    """The short ID of each of these notebooks, by notebook ID, in one query. Deleted notebooks are left out."""
+    return logic.live_notebook_short_ids(team_id, notebook_ids)
+
+
+def live_notebook_headers(
+    team_id: int, notebook_ids: Iterable[UUID], *, user_id: int | None
+) -> dict[UUID, contracts.NotebookHeader]:
+    return logic.live_notebook_headers(team_id, notebook_ids, user_id=user_id)
+
+
+def get_markdown_notebook(team_id: int, notebook_id: UUID, *, user_id: int | None) -> contracts.MarkdownNotebook | None:
+    return logic.get_markdown_notebook(team_id, notebook_id, user_id=user_id)
+
+
+def lock_notebook_for_edit(team_id: int, notebook_id: UUID, *, user_id: int | None) -> bool:
+    return logic.lock_notebook_for_edit(team_id, notebook_id, user_id=user_id)
+
+
+def replace_notebook_markdown(
+    team_id: int,
+    notebook_id: UUID,
+    *,
+    markdown: str,
+    base_version: int,
+    user_id: int | None,
+    prepend_current_title: bool = False,
+) -> contracts.MarkdownNotebook:
+    return logic.replace_notebook_markdown(
+        team_id,
+        notebook_id,
+        markdown=markdown,
+        base_version=base_version,
+        user_id=user_id,
+        prepend_current_title=prepend_current_title,
+    )
+
+
+def rename_notebook(team_id: int, notebook_id: UUID, *, title: str, user_id: int | None) -> None:
+    logic.rename_notebook(team_id, notebook_id, title=title, user_id=user_id)
+
+
+def delete_notebook(team_id: int, notebook_id: UUID, *, user_id: int | None) -> None:
+    logic.delete_notebook(team_id, notebook_id, user_id=user_id)
+
+
 def get_notebook_short_ids_for_creator(project_id: int, user_id: int) -> list[str]:
     return logic.get_notebook_short_ids_for_creator(project_id, user_id)
 
@@ -186,6 +232,45 @@ def create_notebook(
         created_by_id=created_by_id,
         last_modified_by_id=last_modified_by_id,
         visibility=visibility,
+    )
+    transaction.on_commit(
+        lambda: capture_notebook_created(
+            short_id=notebook.short_id,
+            creation_source=creation_source,
+            team_id=team_id,
+            created_by_id=created_by_id,
+            visibility=notebook.visibility,
+            node_count=notebook_node_count(notebook.content),
+        )
+    )
+    return _to_notebook_data(notebook)
+
+
+def create_markdown_notebook_in_folder(
+    team_id: int,
+    *,
+    title: str,
+    markdown: str,
+    folder: str,
+    user_id: int | None,
+    created_by_id: int | None,
+    creation_source: str = NotebookCreationSource.SERVER,
+    replaces_notebook_id: UUID | None = None,
+) -> contracts.NotebookData:
+    """Create a markdown notebook filed in `folder`, a file system path, in place of the default notebooks folder.
+
+    The notebook keeps the default visibility, because any other visibility removes its file system entry.
+    A notebook that replaces `replaces_notebook_id`, deleted or not, starts at a version above that notebook's.
+    Raises `NotebookCellLimitExceeded` when the markdown holds more cells than a notebook allows.
+    """
+    notebook = logic.create_markdown_notebook_in_folder(
+        team_id,
+        title=title,
+        markdown=markdown,
+        folder=folder,
+        user_id=user_id,
+        created_by_id=created_by_id,
+        replaces_notebook_id=replaces_notebook_id,
     )
     transaction.on_commit(
         lambda: capture_notebook_created(

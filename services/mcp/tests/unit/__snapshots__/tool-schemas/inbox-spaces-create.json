@@ -1,0 +1,20 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "collection_id": {
+            "description": "An existing collection to make into a space. It must be a top-level folder with no space yet.",
+            "type": "string"
+        },
+        "description": {
+            "description": "What Self-driving should handle in the space.",
+            "maxLength": 2000,
+            "type": "string"
+        },
+        "name": {
+            "description": "Name of the space. Creates a new collection with this name. Give either `name` or `collection_id`.",
+            "maxLength": 100,
+            "type": "string"
+        }
+    },
+    "type": "object"
+}

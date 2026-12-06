@@ -8,11 +8,15 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import type { FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
 import { isUUIDLike } from 'lib/utils/guards'
+import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
 import type { UserType } from '~/types'
 
+import { captureInboxSpaceFilterChanged } from '../../spaces/reports/spaceReportsAnalytics'
+import { isSelfDrivingSpacesEnabled } from '../../spaces/selfDrivingSpaces'
+import { isSpaceId, type SpaceId } from '../../spaces/spaceTypes'
 import {
     INBOX_CREATED_WINDOW_OPTIONS,
     INBOX_MODEL_SORT_OPTIONS,
@@ -92,6 +96,7 @@ export function isDefaultStateFilter(stateFilter: InboxReportSectionKey[]): bool
 
 // Query-param keys that mirror the filter state so a view can be shared via URL.
 const FILTER_URL_KEYS = ['scope', 'source', 'scout', 'tags', 'priority', 'state', 'sort', 'search', 'created'] as const
+const SPACE_ID_URL_KEY = 'space_id'
 
 // The list API rejects a request with more tags than a report can carry (`SignalReport.MAX_TAGS`).
 export const INBOX_TAG_FILTER_MAX = 10
@@ -117,19 +122,20 @@ function currentSortField(field: string): InboxSortField {
     return RENAMED_SORT_FIELDS[field] ?? (field as InboxSortField)
 }
 
-/** The sorts behind a flag that the current user can use. */
-interface FlaggedSortAvailability {
+/** The filters and sorts behind a flag that the current user can use. */
+interface FlaggedFilterAvailability {
     modelSortAvailable?: boolean
+    spaceFilterAvailable?: boolean
 }
 
-function isOfferedSortKey(key: string, { modelSortAvailable = false }: FlaggedSortAvailability): boolean {
+function isOfferedSortKey(key: string, { modelSortAvailable = false }: FlaggedFilterAvailability): boolean {
     return VALID_SORT_KEYS.has(key) || (modelSortAvailable && VALID_MODEL_SORT_KEYS.has(key))
 }
 
 function isOfferedSort(
     field: InboxSortField,
     direction: InboxSortDirection,
-    availability: FlaggedSortAvailability
+    availability: FlaggedFilterAvailability
 ): boolean {
     return isOfferedSortKey(`${field}:${direction}`, availability)
 }
@@ -145,6 +151,7 @@ export interface InboxFilterState {
     sortDirection: InboxSortDirection
     searchQuery: string
     createdWindow: InboxCreatedWindow | null
+    spaceId?: SpaceId | null
 }
 
 function parseScopeParam(raw: unknown): InboxScope {
@@ -199,7 +206,7 @@ function parseSlugListParam(raw: unknown): string[] {
  */
 export function parseFilterSearchParams(
     searchParams: Record<string, any>,
-    availability: FlaggedSortAvailability = {}
+    availability: FlaggedFilterAvailability = {}
 ): InboxFilterState {
     let sortField = DEFAULT_SORT_FIELD
     let sortDirection = DEFAULT_SORT_DIRECTION
@@ -224,6 +231,10 @@ export function parseFilterSearchParams(
         createdWindow: VALID_CREATED_WINDOWS.has(searchParams.created)
             ? (searchParams.created as InboxCreatedWindow)
             : null,
+        spaceId:
+            availability.spaceFilterAvailable && isSpaceId(searchParams[SPACE_ID_URL_KEY])
+                ? searchParams[SPACE_ID_URL_KEY]
+                : null,
     }
 }
 
@@ -248,8 +259,59 @@ function sameSet(a: string[], b: string[]): boolean {
     return a.length === b.length && [...a].sort().join(',') === [...b].sort().join(',')
 }
 
+function applySpaceSearchParam(
+    params: Record<string, string>,
+    spaceId: SpaceId | null | undefined,
+    spaceFilterAvailable: boolean | undefined
+): void {
+    const spaceAllowed = spaceFilterAvailable ?? true
+    if (spaceAllowed && spaceId && isSpaceId(spaceId)) {
+        params[SPACE_ID_URL_KEY] = spaceId
+    }
+}
+
+function hasFilterUrlParams(searchParams: Record<string, any>, spaceFilterAvailable: boolean): boolean {
+    return (
+        FILTER_URL_KEYS.some((key) => key in searchParams) || (spaceFilterAvailable && SPACE_ID_URL_KEY in searchParams)
+    )
+}
+
+function haveFilterListsChanged(values: InboxFilterState, parsed: InboxFilterState): boolean {
+    return (
+        !sameSet(values.sourceProductFilter, parsed.sourceProductFilter) ||
+        !sameSet(values.scoutFilter, parsed.scoutFilter) ||
+        !sameSet(values.tagFilter, parsed.tagFilter) ||
+        !sameSet(values.priorityFilter, parsed.priorityFilter) ||
+        !sameSet(values.stateFilter, parsed.stateFilter)
+    )
+}
+
+function haveFilterScalarsChanged(
+    values: InboxFilterState & { spaceFilterAvailable: boolean },
+    parsed: InboxFilterState
+): boolean {
+    return (
+        values.scope !== parsed.scope ||
+        values.sortField !== parsed.sortField ||
+        values.sortDirection !== parsed.sortDirection ||
+        values.searchQuery !== parsed.searchQuery ||
+        values.createdWindow !== parsed.createdWindow ||
+        (values.spaceFilterAvailable && (values.spaceId ?? null) !== parsed.spaceId)
+    )
+}
+
+function hasFilterStateChanged(
+    values: InboxFilterState & { spaceFilterAvailable: boolean },
+    parsed: InboxFilterState
+): boolean {
+    return haveFilterScalarsChanged(values, parsed) || haveFilterListsChanged(values, parsed)
+}
+
 /** Build the query params that mirror the current (non-default) filter state. Defaults are omitted so a shared URL stays clean. */
-export function filterSearchParams(values: InboxFilterState): Record<string, string> {
+export function filterSearchParams(
+    values: InboxFilterState,
+    availability: { spaceFilterAvailable?: boolean } = {}
+): Record<string, string> {
     const params: Record<string, string> = {}
     if (values.scope !== INBOX_SCOPE_FOR_YOU) {
         params.scope = values.scope
@@ -280,6 +342,7 @@ export function filterSearchParams(values: InboxFilterState): Record<string, str
     if (values.createdWindow) {
         params.created = values.createdWindow
     }
+    applySpaceSearchParam(params, values.spaceId, availability.spaceFilterAvailable)
     return params
 }
 
@@ -296,12 +359,18 @@ export function inboxReportsUrlForTag(values: InboxFilterState, tag: string): st
  * drop stale filter keys, then write the current non-default filter state back on. `replace: true`
  * keeps filter toggles out of the browser history.
  */
-function currentUrlWithFilters(values: InboxFilterState): [string, Record<string, any>, any, { replace: boolean }] {
+function currentUrlWithFilters(
+    values: InboxFilterState,
+    availability: { spaceFilterAvailable?: boolean } = {}
+): [string, Record<string, any>, any, { replace: boolean }] {
     const searchParams = { ...router.values.searchParams }
     for (const key of FILTER_URL_KEYS) {
         delete searchParams[key]
     }
-    Object.assign(searchParams, filterSearchParams(values))
+    if (availability.spaceFilterAvailable) {
+        delete searchParams[SPACE_ID_URL_KEY]
+    }
+    Object.assign(searchParams, filterSearchParams(values, availability))
     return [router.values.location.pathname, searchParams, router.values.hashParams, { replace: true }]
 }
 
@@ -348,6 +417,8 @@ export function buildSignalReportListSortParams(
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
 export interface inboxFiltersLogicValues {
     featureFlags: FeatureFlagsSet // featureFlagLogic
+    receivedFeatureFlags: boolean // featureFlagLogic
+    currentTeamId: number | null // teamLogic
     user: UserType | null // userLogic
     activeCreatedWindow: InboxCreatedWindow | null
     activeScope: InboxScope
@@ -355,6 +426,7 @@ export interface inboxFiltersLogicValues {
     activeSortDirection: InboxSortDirection
     activeSortField: InboxSortField
     activeSourceProductFilter: string[]
+    activeSpaceId: SpaceId | null
     activeTagFilter: string[]
     allReportsByDefault: boolean
     availableReviewers: InboxReviewerOption[]
@@ -380,6 +452,8 @@ export interface inboxFiltersLogicValues {
     sortField: InboxSortField
     sourceFilterAvailable: boolean
     sourceProductFilter: string[]
+    spaceFilterAvailable: boolean
+    spaceId: SpaceId | null
     stateFilter: (
         | 'closed'
         | 'dismissed'
@@ -483,10 +557,16 @@ export interface inboxFiltersLogicActions {
     setSourceFilter: (selection: InboxSourceSelection | null) => {
         selection: InboxSourceSelection | null
     }
+    setSpaceId: (spaceId: SpaceId | null) => {
+        spaceId: string | null
+    }
     setTagFilter: (tags: string[]) => {
         tags: string[]
     }
     sourceFilterAvailabilityChanged: () => {
+        value: true
+    }
+    spaceFilterAvailabilityChanged: () => {
         value: true
     }
     tagFilterAvailabilityChanged: () => {
@@ -539,7 +619,8 @@ export interface inboxFiltersLogicMeta {
             sortField: InboxSortField,
             sortDirection: InboxSortDirection,
             searchQuery: string,
-            createdWindow: InboxCreatedWindow | null
+            createdWindow: InboxCreatedWindow | null,
+            activeSpaceId: string | null
         ) => InboxFilterState
         hasActiveFilters: (
             searchQuery: string,
@@ -547,7 +628,8 @@ export interface inboxFiltersLogicMeta {
             activeScoutFilter: string[],
             activeTagFilter: string[],
             priorityFilter: SignalReportPriority[],
-            activeCreatedWindow: InboxCreatedWindow | null
+            activeCreatedWindow: InboxCreatedWindow | null,
+            activeSpaceId: string | null
         ) => boolean
         isScopedToMe: (activeScope: InboxScope, user: UserType | null) => boolean
         needsYouScopeAvailable: (featureFlags: FeatureFlagsSet) => boolean
@@ -574,6 +656,12 @@ export interface inboxFiltersLogicMeta {
         activeScoutFilter: (scoutFilter: string[], sourceFilterAvailable: boolean) => string[]
         tagFilterAvailable: (featureFlags: FeatureFlagsSet) => boolean
         activeTagFilter: (tagFilter: string[], tagFilterAvailable: boolean) => string[]
+        spaceFilterAvailable: (
+            featureFlags: FeatureFlagsSet,
+            receivedFeatureFlags: boolean,
+            currentTeamId: number | null
+        ) => boolean
+        activeSpaceId: (spaceId: string | null, spaceFilterAvailable: boolean) => SpaceId | null
         visibleStateFilter: (
             stateFilter: (
                 | 'closed'
@@ -603,7 +691,8 @@ export interface inboxFiltersLogicMeta {
             activeSortField: InboxSortField,
             activeSourceProductFilter: string[],
             activeScoutFilter: string[],
-            activeTagFilter: string[]
+            activeTagFilter: string[],
+            activeSpaceId: string | null
         ) => number
     }
 }
@@ -634,7 +723,14 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
     path(['scenes', 'inbox', 'logics', 'inboxFiltersLogic']),
 
     connect(() => ({
-        values: [featureFlagLogic, ['featureFlags'], userLogic, ['user']],
+        values: [
+            featureFlagLogic,
+            ['featureFlags', 'receivedFeatureFlags'],
+            userLogic,
+            ['user'],
+            teamLogic,
+            ['currentTeamId'],
+        ],
     })),
 
     actions({
@@ -666,6 +762,8 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
         setTagFilter: (tags: string[]) => ({ tags }),
         // Like `sourceFilterAvailabilityChanged`, for the Tags filter flag.
         tagFilterAvailabilityChanged: true,
+        setSpaceId: (spaceId: SpaceId | null) => ({ spaceId }),
+        spaceFilterAvailabilityChanged: true,
         // Fires when the Needs you flag changes while the Needs you scope is stored, so the lists
         // reload with the scope they now apply.
         needsYouScopeAvailabilityChanged: true,
@@ -756,6 +854,11 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
                 captureQueryChange(selection?.kind === 'scout' ? 'scout' : 'source_product'),
             toggleTag: () => captureQueryChange('tags'),
             setTagFilter: () => captureQueryChange('tags'),
+            setSpaceId: ({ spaceId }) => {
+                if (values.spaceFilterAvailable) {
+                    captureInboxSpaceFilterChanged(spaceId)
+                }
+            },
             togglePriority: () => captureQueryChange('priority'),
             setPriorityFilter: () => captureQueryChange('priority'),
             toggleState: () => captureQueryChange('state'),
@@ -917,6 +1020,15 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
                 clearFilters: () => DEFAULT_STATE_FILTER,
             },
         ],
+        spaceId: [
+            null as SpaceId | null,
+            {
+                setSpaceId: (_, { spaceId }) => spaceId,
+                setFilters: (_, { filters }) => filters.spaceId ?? null,
+                spaceFilterAvailabilityChanged: () => null,
+                clearFilters: () => null,
+            },
+        ],
     }),
 
     selectors({
@@ -932,6 +1044,7 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
                 s.sortDirection,
                 s.searchQuery,
                 s.createdWindow,
+                s.activeSpaceId,
             ],
             (
                 scope: InboxScope,
@@ -943,7 +1056,8 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
                 sortField: InboxSortField,
                 sortDirection: InboxSortDirection,
                 searchQuery: string,
-                createdWindow: InboxCreatedWindow | null
+                createdWindow: InboxCreatedWindow | null,
+                activeSpaceId: SpaceId | null
             ): InboxFilterState => ({
                 scope,
                 sourceProductFilter,
@@ -955,6 +1069,7 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
                 sortDirection,
                 searchQuery,
                 createdWindow,
+                spaceId: activeSpaceId,
             }),
         ],
         // Whether any server-side list-narrowing filter is active. Scope and sort are excluded: they
@@ -970,6 +1085,7 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
                 s.activeTagFilter,
                 s.priorityFilter,
                 s.activeCreatedWindow,
+                s.activeSpaceId,
             ],
             (
                 searchQuery: string,
@@ -977,14 +1093,16 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
                 scoutFilter: string[],
                 tagFilter: string[],
                 priorityFilter: SignalReportPriority[],
-                activeCreatedWindow: InboxCreatedWindow | null
+                activeCreatedWindow: InboxCreatedWindow | null,
+                activeSpaceId: SpaceId | null
             ): boolean =>
                 appliedInboxSearch(searchQuery) !== undefined ||
                 sourceProductFilter.length > 0 ||
                 scoutFilter.length > 0 ||
                 tagFilter.length > 0 ||
                 priorityFilter.length > 0 ||
-                activeCreatedWindow !== null,
+                activeCreatedWindow !== null ||
+                activeSpaceId !== null,
         ],
         isScopedToMe: [
             (s) => [s.activeScope, s.user],
@@ -1074,6 +1192,16 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
             (s) => [s.tagFilter, s.tagFilterAvailable],
             (tagFilter: string[], tagFilterAvailable: boolean): string[] => (tagFilterAvailable ? tagFilter : []),
         ],
+        spaceFilterAvailable: [
+            (s) => [s.featureFlags, s.receivedFeatureFlags, s.currentTeamId],
+            (featureFlags: FeatureFlagsSet, receivedFeatureFlags: boolean, currentTeamId: number | null): boolean =>
+                receivedFeatureFlags && isSelfDrivingSpacesEnabled(featureFlags) && currentTeamId !== null,
+        ],
+        activeSpaceId: [
+            (s) => [s.spaceId, s.spaceFilterAvailable],
+            (spaceId: SpaceId | null, spaceFilterAvailable: boolean): SpaceId | null =>
+                spaceFilterAvailable && spaceId && isSpaceId(spaceId) ? spaceId : null,
+        ],
         // The stored state filter can name states the current user cannot see: a staff-only state
         // from a shared link, or one persisted before staff access changed. The list and the filter
         // control read this narrowed view, so a hidden state can never strand the list on a
@@ -1094,6 +1222,7 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
                 s.activeSourceProductFilter,
                 s.activeScoutFilter,
                 s.activeTagFilter,
+                s.activeSpaceId,
             ],
             (
                 visibleStateFilter: InboxReportSectionKey[],
@@ -1102,7 +1231,8 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
                 activeSortField: InboxSortField,
                 activeSourceProductFilter: string[],
                 activeScoutFilter: string[],
-                activeTagFilter: string[]
+                activeTagFilter: string[],
+                activeSpaceId: SpaceId | null
             ): number => {
                 const defaultCreatedWindow = isRankingSortField(activeSortField) ? MODEL_SORT_DEFAULT_WINDOW : null
                 return [
@@ -1111,6 +1241,7 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
                     activeCreatedWindow !== null && activeCreatedWindow !== defaultCreatedWindow,
                     activeSourceProductFilter.length > 0 || activeScoutFilter.length > 0,
                     activeTagFilter.length > 0,
+                    activeSpaceId !== null,
                 ].filter(Boolean).length
             },
         ],
@@ -1140,6 +1271,18 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
                 actions.needsYouScopeAvailabilityChanged()
             }
         },
+        spaceFilterAvailable: (available: boolean, wasAvailable: boolean | undefined) => {
+            if (available && wasAvailable === false) {
+                const rawSpaceId = router.values.searchParams[SPACE_ID_URL_KEY]
+                if (isSpaceId(rawSpaceId) && values.spaceId !== rawSpaceId) {
+                    actions.setFilters({ ...values.filterState, spaceId: rawSpaceId })
+                    return
+                }
+            }
+            if (wasAvailable && !available && values.spaceId !== null) {
+                actions.spaceFilterAvailabilityChanged()
+            }
+        },
     })),
 
     // Before `urlToAction`, so a shared link still wins over the migrated sort.
@@ -1154,7 +1297,8 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
 
     actionToUrl(({ values }) => {
         // Every filter mutation rewrites the current URL from the full (non-default) filter state.
-        const toUrl = (): [string, Record<string, any>, any, { replace: boolean }] => currentUrlWithFilters(values)
+        const toUrl = (): [string, Record<string, any>, any, { replace: boolean }] =>
+            currentUrlWithFilters(values, { spaceFilterAvailable: values.spaceFilterAvailable })
         // `setFilters` is intentionally absent: it only fires while hydrating from the URL, which is
         // already the source of truth in that path, so re-deriving the URL from it would be redundant.
         return {
@@ -1170,6 +1314,7 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
             setSourceFilter: toUrl,
             toggleTag: toUrl,
             setTagFilter: toUrl,
+            setSpaceId: toUrl,
             togglePriority: toUrl,
             setPriorityFilter: toUrl,
             toggleState: toUrl,
@@ -1180,11 +1325,10 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
 
     urlToAction(({ actions, values }) => {
         const applyFromUrl = (_: unknown, searchParams: Record<string, any>): void => {
-            const hasFilterParams = FILTER_URL_KEYS.some((key) => key in searchParams)
-            if (!hasFilterParams) {
+            if (!hasFilterUrlParams(searchParams, values.spaceFilterAvailable)) {
                 // Bare inbox URL: keep the persisted state, but reflect any non-default filters back
                 // into the URL so the current view is immediately shareable.
-                const desired = filterSearchParams(values)
+                const desired = filterSearchParams(values, { spaceFilterAvailable: values.spaceFilterAvailable })
                 if (Object.keys(desired).length > 0) {
                     router.actions.replace(
                         router.values.location.pathname,
@@ -1198,27 +1342,22 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
             // A shared link is authoritative: apply the params it carries and reset the rest to defaults.
             // Only dispatch when something actually changed — urlToAction also fires on plain navigation
             // (opening a report, switching tabs), and we don't want a redundant list refresh each time.
-            const parsed = parseFilterSearchParams(searchParams, { modelSortAvailable: values.modelSortAvailable })
-            const changed =
-                values.scope !== parsed.scope ||
-                !sameSet(values.sourceProductFilter, parsed.sourceProductFilter) ||
-                !sameSet(values.scoutFilter, parsed.scoutFilter) ||
-                !sameSet(values.tagFilter, parsed.tagFilter) ||
-                !sameSet(values.priorityFilter, parsed.priorityFilter) ||
-                !sameSet(values.stateFilter, parsed.stateFilter) ||
-                values.sortField !== parsed.sortField ||
-                values.sortDirection !== parsed.sortDirection ||
-                values.searchQuery !== parsed.searchQuery ||
-                values.createdWindow !== parsed.createdWindow
-            if (changed) {
+            const parsed = parseFilterSearchParams(searchParams, {
+                modelSortAvailable: values.modelSortAvailable,
+                spaceFilterAvailable: values.spaceFilterAvailable,
+            })
+            if (hasFilterStateChanged(values, parsed)) {
                 actions.setFilters(parsed)
             }
         }
 
+        const isSpacesRouteActive = (tab: string | undefined): boolean =>
+            tab === 'spaces' && values.spaceFilterAvailable
+
         return {
             [urls.inbox()]: applyFromUrl,
             [urls.inbox(':tab')]: ({ tab }, searchParams) => {
-                if (tab !== 'scout-trials') {
+                if (tab !== 'scout-trials' && !isSpacesRouteActive(tab)) {
                     applyFromUrl({ tab }, searchParams)
                 }
             },
@@ -1228,7 +1367,11 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
             [urls.inboxTriage()]: applyFromUrl,
             [urls.inboxScout(':skillName')]: applyFromUrl,
             [urls.inboxScout(':skillName', ':findingId')]: applyFromUrl,
-            [urls.inboxReport(':tab', ':reportId')]: applyFromUrl,
+            [urls.inboxReport(':tab', ':reportId')]: ({ tab, reportId }, searchParams) => {
+                if (!isSpacesRouteActive(tab)) {
+                    applyFromUrl({ tab, reportId }, searchParams)
+                }
+            },
         }
     }),
 

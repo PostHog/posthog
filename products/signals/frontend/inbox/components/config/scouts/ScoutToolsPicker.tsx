@@ -4,6 +4,8 @@ import { useState } from 'react'
 import { IconCheck } from '@posthog/icons'
 import { LemonButton, LemonCheckbox, LemonInput, LemonModal, LemonTag, Spinner } from '@posthog/lemon-ui'
 
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+
 import type { ScoutToolCatalogueApi, ToolPresetEnumApi } from 'products/signals/frontend/generated/api.schemas'
 
 import { scoutToolCatalogueLogic } from '../../../logics/scoutToolCatalogueLogic'
@@ -118,9 +120,11 @@ function ToolCatalogueBody({
     onChange: (tools: string[], preset?: ToolPresetEnumApi | null) => void
 }): JSX.Element {
     const [search, setSearch] = useState('')
-    const groups = groupScoutTools(catalogue, search)
-    const selectable = new Set(selectableScoutTools(catalogue).map((tool) => tool.name))
-    const alwaysHeld = runContextScoutToolLabels(catalogue)
+    const { featureFlags, receivedFeatureFlags } = useValues(featureFlagLogic)
+    const activeFeatureFlags = receivedFeatureFlags ? featureFlags : {}
+    const groups = groupScoutTools(catalogue, search, activeFeatureFlags)
+    const selectable = new Set(selectableScoutTools(catalogue, activeFeatureFlags).map((tool) => tool.name))
+    const alwaysHeld = runContextScoutToolLabels(catalogue, activeFeatureFlags)
     const writeScopes = deriveScoutToolWriteScopes(catalogue, selected)
     const toggle = (name: string, checked: boolean): void => {
         onChange(checked ? [...selected, name] : selected.filter((tool) => tool !== name))

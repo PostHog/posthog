@@ -1,9 +1,11 @@
 import { useValues } from 'kea'
 import { combineUrl, router } from 'kea-router'
 
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { urls } from 'scenes/urls'
 
+import { isSelfDrivingSpacesEnabled } from '../../spaces/selfDrivingSpaces'
 import { INBOX_TAB_LABEL } from '../types'
 
 /**
@@ -32,12 +34,41 @@ export function useInboxReportDetailUrl(): (reportId: string) => string {
     return (reportId) => inboxReportDetailUrl(reportId, backUrl)
 }
 
+function isSpacesBackLabelEnabled(): boolean {
+    try {
+        const mounted = featureFlagLogic.findMounted()
+        return Boolean(
+            mounted && mounted.values.receivedFeatureFlags && isSelfDrivingSpacesEnabled(mounted.values.featureFlags)
+        )
+    } catch {
+        return false
+    }
+}
+
+function spacesBackLabel(path: string, spacesEnabled?: boolean): string | null {
+    const spacesBase = urls.inbox('spaces')
+    const isSpacesList = path === spacesBase
+    const isSpaceDetail = path.startsWith(`${spacesBase}/`)
+    if (!isSpacesList && !isSpaceDetail) {
+        return null
+    }
+    const showSpacesLabel = spacesEnabled ?? isSpacesBackLabelEnabled()
+    if (!showSpacesLabel) {
+        return 'Back'
+    }
+    return isSpacesList ? INBOX_TAB_LABEL.spaces : 'Space'
+}
+
 /** The report header's back button label for a `?back=` path, named for where it goes. */
-export function inboxReportBackLabel(backUrl: string): string {
+export function inboxReportBackLabel(backUrl: string, spacesEnabled?: boolean): string {
     if (backUrl.startsWith(urls.inboxTriage())) {
         return 'Triage'
     }
     const path = backUrl.split(/[?#]/)[0]
+    const spacesLabel = spacesBackLabel(path, spacesEnabled)
+    if (spacesLabel !== null) {
+        return spacesLabel
+    }
     switch (path) {
         case urls.inbox('monitoring'):
             return INBOX_TAB_LABEL.monitoring

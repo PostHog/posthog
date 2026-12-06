@@ -11,6 +11,8 @@ import { urls } from 'scenes/urls'
 
 import { todayShellLogic } from '~/layout/today/todayShellLogic'
 
+import { useSelfDrivingSpacesEnabled } from '../../../spaces/selfDrivingSpaces'
+import { SpacesInboxHeaderControls } from '../../../spaces/SpacesInboxHeaderControls'
 import { inboxSceneLogic } from '../../inboxSceneLogic'
 import { forYouCountLogic } from '../../logics/forYouCountLogic'
 import { reportListLogic, sectionListLogicProps } from '../../logics/reportListLogic'
@@ -20,6 +22,11 @@ import { InboxSettingsButton } from './InboxSettingsButton'
 import { InboxTriageButton } from './InboxTriageButton'
 import { QuillInboxFilterMenu } from './QuillInboxFilterMenu'
 
+function resolveInboxHeaderTabs(monitoringEnabled: boolean, spacesEnabled: boolean): InboxTabKey[] {
+    const tabs: InboxTabKey[] = INBOX_TAB_KEYS.filter((key) => key !== 'monitoring' || monitoringEnabled)
+    return spacesEnabled ? [...tabs, 'spaces'] : tabs
+}
+
 export function QuillInboxHeader(): JSX.Element {
     const { activeTab, scoutsInAutomate, homePaneHidesTabs } = useValues(inboxSceneLogic)
     const { phoneLayout } = useValues(todayShellLogic)
@@ -28,7 +35,8 @@ export function QuillInboxHeader(): JSX.Element {
     const openCount = needsDecision === null || monitoring === null ? null : needsDecision + monitoring
     const { forYouCount } = useValues(forYouCountLogic)
     const monitoringEnabled = useFeatureFlag('SIGNALS_REPORT_MONITORING')
-    const tabKeys = INBOX_TAB_KEYS.filter((key) => key !== 'monitoring' || monitoringEnabled)
+    const spacesEnabled = useSelfDrivingSpacesEnabled()
+    const tabKeys = resolveInboxHeaderTabs(monitoringEnabled, spacesEnabled)
     const subtitle =
         activeTab !== 'reports' || openCount === null
             ? INBOX_TAB_DESCRIPTION[activeTab]
@@ -67,6 +75,12 @@ export function QuillInboxHeader(): JSX.Element {
                         </Tabs>
                     )}
                     <div className="ml-auto flex shrink-0 items-center gap-1.5 pb-1.5">
+                        <SpacesInboxHeaderControls
+                            spacesEnabled={spacesEnabled}
+                            activeTab={activeTab}
+                            scoutsInAutomate={scoutsInAutomate}
+                            homePaneHidesTabs={homePaneHidesTabs}
+                        />
                         {activeTab === 'scouts' && <ScoutsRosterActions />}
                         {activeTab === 'reports' && (
                             <>

@@ -9,7 +9,14 @@ from products.signals.backend.presentation.monitor_pr import MonitorPRViewSet, P
 from products.signals.backend.presentation.onboarding import InboxOnboardingViewSet
 from products.signals.backend.presentation.reviewer_exclusions import SignalReviewerExclusionViewSet
 from products.signals.backend.presentation.scout_rubrics import SignalScoutRubricViewSet
+from products.signals.backend.presentation.scout_spaces import SignalScoutSpaceViewSet
 from products.signals.backend.presentation.slack_channel_scouts import SlackChannelScoutViewSet
+from products.signals.backend.presentation.spaces import (
+    SignalSpaceGoalViewSet,
+    SignalSpaceScoutViewSet,
+    SignalSpaceSpecViewSet,
+    SignalSpaceViewSet,
+)
 from products.signals.backend.presentation.spend import (
     SignalMonthlyUsageViewSet,
     SignalSourceSpendViewSet,
@@ -72,6 +79,17 @@ def register_routes(routers: RouterRegistry) -> None:
         "project_signals_reviewer_exclusions",
         ["team_id"],
     )
+    # Self-driving spaces: collections with Self-driving data attached. Unrelated to task channels.
+    signal_spaces_router = routers.projects.register(
+        r"signals/spaces", SignalSpaceViewSet, "project_signal_spaces", ["team_id"]
+    )
+    for prefix, viewset, basename in (
+        ("goals", SignalSpaceGoalViewSet, "project_signal_space_goals"),
+        ("reports", signals.SignalSpaceReportViewSet, "project_signal_space_reports"),
+        ("scouts", SignalSpaceScoutViewSet, "project_signal_space_scouts"),
+        ("specs", SignalSpaceSpecViewSet, "project_signal_space_specs"),
+    ):
+        signal_spaces_router.register(prefix, viewset, basename, ["team_id", "space_id"])
     routers.projects.register(r"signals", SignalViewSet, "project_signals", ["team_id"])
     signal_reports_router = routers.projects.register(
         r"signals/reports", signals.SignalReportViewSet, "project_signal_reports", ["team_id"]
@@ -158,4 +176,7 @@ def register_routes(routers: RouterRegistry) -> None:
         "project_signals_scout_suggestions",
         ["team_id"],
     )
+    # What a scout run reads and writes in its own space, under `signals/scout/space/`. Registered
+    # before the scout viewset, whose detail route would otherwise read `space` as a scout's name.
+    routers.projects.register(r"signals/scout", SignalScoutSpaceViewSet, "project_signals_scout_space", ["team_id"])
     routers.projects.register(r"signals/scout", SignalScoutViewSet, "project_signals_scout", ["team_id"])

@@ -1,0 +1,20 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "scout_ids": {
+            "description": "Scouts to put in the space. A scout runs in one space, so a scout in another space moves here.",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "type": "array"
+        },
+        "space_id": {
+            "description": "Identifier of the space.",
+            "type": "string"
+        }
+    },
+    "required": ["space_id", "scout_ids"],
+    "type": "object"
+}

@@ -5,6 +5,9 @@ import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMe
 
 import { todayShellLogic } from '~/layout/today/todayShellLogic'
 
+import { ReportAddToSpaceMenuItem } from '../../../spaces/reports/ReportAddToSpaceMenuItem'
+import { useSelfDrivingSpacesEnabled } from '../../../spaces/selfDrivingSpaces'
+import { SignalReport } from '../../types'
 import { ReportDetailAction } from './ReportDetailActions'
 import { QuillReportClaim } from './useQuillReportClaim'
 
@@ -12,14 +15,26 @@ const INLINE_ACTION_LIMIT = 2
 // The owner in the fact line holds the take-over action, so the action list does not repeat it.
 const OWNER_ACTION_KEYS = ['takeover']
 
+function hasFactMenuItems(
+    menuActionsCount: number,
+    claimMenuItemsCount: number,
+    spacesEnabled: boolean,
+    report: SignalReport | undefined
+): boolean {
+    return menuActionsCount + claimMenuItemsCount > 0 || (spacesEnabled && Boolean(report))
+}
+
 export function QuillReportFactActions({
+    report,
     claim,
     actions,
 }: {
+    report?: SignalReport
     claim: QuillReportClaim
     actions: ReportDetailAction[]
 }): JSX.Element {
     const { phoneLayout } = useValues(todayShellLogic)
+    const spacesEnabled = useSelfDrivingSpacesEnabled()
     const listed = actions.filter((action) => !OWNER_ACTION_KEYS.includes(action.key))
     const inlineActions = phoneLayout ? [] : listed.slice(0, INLINE_ACTION_LIMIT)
     const menuActions = phoneLayout ? listed : listed.slice(INLINE_ACTION_LIMIT)
@@ -61,7 +76,7 @@ export function QuillReportFactActions({
                     {action.label}
                 </Button>
             ))}
-            {menuActions.length + claimMenuItems.length > 0 && (
+            {hasFactMenuItems(menuActions.length, claimMenuItems.length, spacesEnabled, report) && (
                 <DropdownMenu>
                     <DropdownMenuTrigger
                         render={
@@ -98,6 +113,7 @@ export function QuillReportFactActions({
                                 {action.label}
                             </DropdownMenuItem>
                         ))}
+                        {spacesEnabled && report && <ReportAddToSpaceMenuItem report={report} />}
                     </DropdownMenuContent>
                 </DropdownMenu>
             )}

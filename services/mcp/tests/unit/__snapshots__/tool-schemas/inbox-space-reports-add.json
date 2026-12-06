@@ -1,0 +1,20 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "report_ids": {
+            "description": "Reports to put in the space. A report that is already in the space stays as it is.",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": "array"
+        },
+        "space_id": {
+            "description": "Identifier of the space.",
+            "type": "string"
+        }
+    },
+    "required": ["space_id", "report_ids"],
+    "type": "object"
+}

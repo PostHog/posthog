@@ -85,7 +85,7 @@ from products.signals.backend.activity_summary.search import (
 )
 from products.signals.backend.artefact_schemas import ReviewerState
 from products.signals.backend.background_pilot import OPT_OUT_DELETED, capture_background_scout_opted_out
-from products.signals.backend.constants import SYSTEM_SCOUT_NAMES
+from products.signals.backend.constants import FIRST_SPACE_SCOUT, SYSTEM_SCOUT_NAMES
 from products.signals.backend.facade.source_scouts import SOURCE_TEMPLATE_METADATA_KEYS
 from products.signals.backend.models import (
     DEFAULT_SCOUT_REPORT_ACTIONS_PER_DAY,
@@ -98,7 +98,10 @@ from products.signals.backend.models import (
     SignalScoutRun,
 )
 from products.signals.backend.pipeline_identity import pipeline_writer_identity
-from products.signals.backend.presentation.scout_permissions import ScoutCanonicalTeamAccessPermission
+from products.signals.backend.presentation.scout_permissions import (
+    SCOUT_CREATE_SCOPES,
+    ScoutCanonicalTeamAccessPermission,
+)
 from products.signals.backend.report_access import may_read_reports, may_write_reports
 from products.signals.backend.report_charts import ChartSize
 from products.signals.backend.report_check_final_agents import MonitoringScoutResult, submit_monitoring_scout_result
@@ -312,6 +315,7 @@ from products.signals.backend.scout_harness.trial_access import (
 from products.signals.backend.scout_harness.trial_views import ScoutTrialConfigMixin
 from products.signals.backend.scout_report import InvalidScoutReportError
 from products.signals.backend.scout_report_actions import stored_report_actions
+from products.signals.backend.spaces.models import SignalSpace
 from products.signals.backend.task_attribution import resolve_request_attribution
 from products.signals.backend.tasks import enqueue_project_profile_build
 from products.signals.backend.trial.service import TrialService
@@ -3905,7 +3909,7 @@ class SignalScoutViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         AccessControlPermission,
         ScoutCanonicalTeamAccessPermission,
     ]
-    required_scopes = ["llm_skill:write", "signal_scout:write"]
+    required_scopes = SCOUT_CREATE_SCOPES
     scope_object = "llm_skill"
     queryset = LLMSkill.objects.all()
     pagination_class = None
@@ -4146,8 +4150,9 @@ class SignalScoutConfigViewSet(ScoutTrialConfigMixin, TeamAndOrgViewSetMixin, vi
             "set), `enabled`, `emit` posture, and `tags`. A freshly authored scout skill appears here "
             "once its config is registered, either explicitly via create or by the coordinator's next "
             "tick. Pass `tags` to narrow the fleet to the scouts carrying at least one of the given "
-            "labels, `search` to narrow it to the scouts matching a substring of either name, and "
-            "`source_product` to narrow it to the scouts another product stood up, such as Slack channel scouts."
+            "labels, `search` to narrow it to the scouts matching a substring of either name, "
+            "`source_product` to narrow it to the scouts another product stood up, such as Slack channel scouts, "
+            "and `space_id` to narrow it to the scouts that run in one Self-driving space."
         ),
         operation_id="signals_scout_config_list",
     )
@@ -4180,6 +4185,9 @@ class SignalScoutConfigViewSet(ScoutTrialConfigMixin, TeamAndOrgViewSetMixin, vi
             queryset = queryset.filter(Q(display_name__icontains=search) | Q(skill_name__icontains=search))
         if source_product := query.get("source_product"):
             queryset = queryset.filter(source_product=source_product)
+        if space_id := query.get("space_id"):
+            # A space whose collection is not a live top-level folder is hidden, so it holds no scouts here.
+            queryset = queryset.filter(SignalSpace.live_q("space__"), space_id=space_id)
         # Ordered by the label the reader sees rather than by the identifier, which no surface shows
         # first. A scout with no name of its own falls back to its slug, which is close enough to the
         # label the clients derive from it to keep the two kinds interleaved instead of clumping the
@@ -4469,6 +4477,8 @@ class SignalScoutConfigViewSet(ScoutTrialConfigMixin, TeamAndOrgViewSetMixin, vi
         if config is None:
             raise exceptions.NotFound()
         skill_name = config.skill_name
+        if skill_name == FIRST_SPACE_SCOUT:
+            raise exceptions.ValidationError("This scout runs only when someone asks Self-driving to set up a space.")
         if skill_name in SYSTEM_SCOUT_NAMES:
             raise exceptions.ValidationError("This scout runs once during onboarding.")
         # A withheld scout is invisible across the whole config API (it's excluded from list), so a

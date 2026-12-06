@@ -439,6 +439,10 @@ inbox-reports-list
 }
 ```
 
+## Review reports in a Self-driving space
+
+When the space tools are available, find the space with `inbox-spaces-list` and pass its `id` to `inbox-space-reports-list`. An empty space can belong to a project with an active inbox. A report can belong to several spaces. Use `inbox-space-reports-add` to file it or `inbox-space-reports-remove` to unlink it from this space. To see which specs cite reports as evidence, use `inbox-space-specs-list` and open a spec with `inbox-space-specs-get`.
+
 ## Workflow: filter by topic or source
 
 "Are there any reports about <topic>?" — start with `inbox-reports-search`:

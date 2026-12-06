@@ -759,6 +759,22 @@ def escape_inline_markdown_text(text: str) -> str:
     return re.sub(r"<(?=\/?(?:u>|ref[\s>]|mention[\s>]))", r"\\<", escaped)
 
 
+def markdown_with_title(title: str | None, body: str) -> str:
+    # A multiline title cannot fit in a heading. An empty title row makes the editor fall back to the title field.
+    heading = "" if title is None or re.search(r"[\r\n\u2028\u2029]", title) else escape_inline_markdown_text(title)
+    return f"# {heading}\n\n{body}" if body else f"# {heading}"
+
+
+def markdown_without_title(title: str | None, markdown: str) -> str:
+    first_line, *body = re.split(r"(?:\r\n?|\n){1,2}", markdown, maxsplit=1)
+    if first_line != "#" and not first_line.startswith(("# ", "#\t")):
+        return markdown
+    expected = markdown_with_title(title, "").removeprefix("# ").strip(" \t")
+    if first_line[1:].strip(" \t") != expected:
+        return markdown
+    return body[0] if body else ""
+
+
 def _escape_non_intraword_underscores(text: str) -> str:
     output: list[str] = []
     for index, character in enumerate(text):

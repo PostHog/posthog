@@ -21,8 +21,9 @@ from posthog.test.base import BaseTest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.apps import apps
-from django.db import OperationalError, transaction
+from django.db import OperationalError, connection, transaction
 from django.test import SimpleTestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 import pytest_asyncio
@@ -37,7 +38,9 @@ from temporalio.service import RPCError, RPCStatusCode
 from temporalio.testing import ActivityEnvironment
 
 from posthog.clickhouse.query_tagging import get_query_tags
+from posthog.dataclasses import frozen
 from posthog.models import Organization, OrganizationMembership, Team, User
+from posthog.models.file_system.file_system import FileSystem
 from posthog.models.integration import Integration
 from posthog.models.scoping import team_scope, unscoped
 from posthog.models.utils import uuid7
@@ -46,7 +49,7 @@ from posthog.sync import database_sync_to_async
 from posthog.test.cascade_delete import delete_skipping_empty_tables
 
 from products.signals.backend.agent_runtime import AgentRuntime
-from products.signals.backend.constants import BEST_MATCH_REASON_PREFIX
+from products.signals.backend.constants import BEST_MATCH_REASON_PREFIX, FIRST_SPACE_REQUEST_KEY
 from products.signals.backend.daily_limit import DailyReportLimitGate
 from products.signals.backend.first_report_experiment import DISPATCHED_VARIANT_KEY
 from products.signals.backend.models import (
@@ -98,6 +101,7 @@ from products.signals.backend.scout_harness.runner import (
     _ai_stage,
     _background_backoff_props,
     _create_run_row,
+    _dispatch_space,
     _failure_streak_runs_in_window,
     _inbox_reports_search_available,
     _memory_upkeep_is_live,
@@ -122,6 +126,10 @@ from products.signals.backend.scout_harness.trial_launch import (
 )
 from products.signals.backend.scout_harness.trial_result import get_trial_workflow_status
 from products.signals.backend.scout_harness.workflow_trigger_queue import enqueue_workflow_trigger
+from products.signals.backend.spaces.contracts import FirstSpaceRequest, Goal, GoalInsight, ScoutSpace
+from products.signals.backend.spaces.logic import create_space
+from products.signals.backend.spaces.prompt_block import build_space_prompt_block
+from products.signals.backend.spaces.scout_api import load_space_for_prompt
 from products.signals.backend.task_profiles import FIRST_REPORT_SCOUT, SCOUT, SCOUT_FULL_NETWORK
 from products.signals.backend.temporal.agentic.scout_scheduler import (
     EvaluateScoutPrecheckOutput,
@@ -132,6 +140,7 @@ from products.signals.backend.temporal.agentic.scout_scheduler import (
     check_signals_scout_config_runnable_activity,
     evaluate_signals_scout_precheck_activity,
     run_signals_scout_activity,
+    start_first_space_signals_scout_run,
     start_trial_signals_scout_run,
 )
 from products.signals.backend.trial.billing import TrialBillingStatus, TrialContinuation
@@ -558,6 +567,53 @@ class TestPromptCacheablePrefix(SimpleTestCase):
             "outside-team-change",
         ):
             assert value not in head, f"{value} interpolated above the per-run block"
+
+    @parameterized.expand([("signal", []), ("report", ["emit_report", "edit_report"])])
+    def test_space_section_is_the_only_difference_for_a_scout_in_a_space(
+        self, _name: str, allowed_tools: list[str]
+    ) -> None:
+        space = ScoutSpace(
+            id=UUID(int=1),
+            name="Checkout",
+            description="Everything between the cart and the receipt.",
+            goals=[
+                Goal(
+                    id=UUID(int=2),
+                    text="Fewer failed payments",
+                    position=0,
+                    insight=GoalInsight(short_id="aB3dE5", name="Payment failures", url="https://app.example.com"),
+                )
+            ],
+            context_markdown="## Learned\n- 2026-11-30: retries hide card declines.",
+            context_version=4,
+            open_specs=[],
+        )
+
+        def prompt(in_space: ScoutSpace | None) -> str:
+            return build_run_prompt(
+                LoadedSkill(
+                    name="signals-scout-space-probe",
+                    version=7,
+                    body="watch",
+                    description="d",
+                    allowed_tools=allowed_tools,
+                    files=[],
+                    skill_id="skill-1",
+                    origin="custom",
+                    authors=[],
+                ),
+                run_id="00000000-0000-0000-0000-000000000abc",
+                team_id=987654,
+                started_at=datetime(2026, 5, 1, 12, 34, 56, tzinfo=UTC),
+                project_has_governed_metrics=True,
+                space=in_space,
+            )
+
+        without_space = prompt(None)
+        head, identity, tail = without_space.rpartition("# Your run identity")
+
+        assert "# Your space" not in without_space
+        assert prompt(space) == f"{head}{build_space_prompt_block(space)}\n\n{identity}{tail}"
 
     @parameterized.expand([("live", False), ("dry_run", True)])
     def test_messages_section_renders_only_route_config_so_runs_of_one_config_share_it(
@@ -2760,6 +2816,221 @@ async def test_run_acts_as_the_skill_creator_when_one_resolves(ateam, aorganizat
 
 @pytest.mark.asyncio
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    "emit,read_fails,self_parented",
+    [
+        pytest.param(True, False, False, id="live"),
+        pytest.param(False, False, False, id="dry_run"),
+        pytest.param(True, True, False, id="read_fails"),
+        pytest.param(True, False, True, id="project_that_names_itself_as_parent"),
+    ],
+)
+async def test_run_of_a_scout_in_a_space_describes_the_space_and_stamps_it(
+    ateam, aorganization, aerrors_skill, emit, read_fails, self_parented
+):
+    def _seed_space() -> UUID:
+        if self_parented:
+            Team.objects.filter(id=ateam.id).update(parent_team_id=ateam.id)
+        creator = User.objects.create_and_join(
+            aorganization, f"space-owner-{random.randint(1, 99999)}@example.com", None
+        )
+        aerrors_skill.created_by = creator
+        aerrors_skill.save()
+        space = create_space(team=ateam, user=creator, name="Checkout", description="From cart to receipt.")
+        SignalScoutConfig.objects.for_team(ateam.id).create(
+            team=ateam, skill_name="signals-scout-errors", space=space, emit=emit
+        )
+        return space.id
+
+    space_id = await database_sync_to_async(_seed_space, thread_sensitive=False)()
+    session, result = await database_sync_to_async(_make_fake_session, thread_sensitive=False)(ateam)
+    captured: dict = {}
+
+    async def _capture_start(*args, before_task_dispatch=None, **kwargs):
+        captured.update(kwargs)
+        if before_task_dispatch is not None:
+            await database_sync_to_async(before_task_dispatch)(session.task_run.id)
+        return session, result
+
+    with (
+        patch("products.signals.backend.scout_harness.runner.MultiTurnSession.start", new=_capture_start),
+        patch(
+            "products.signals.backend.scout_harness.runner.get_or_create_signals_sandbox_env",
+            return_value="env-id",
+        ),
+        patch(
+            "products.signals.backend.temporal.agentic.resolve_acting_user_id_for_team",
+            return_value=42,
+        ),
+        patch(
+            "products.signals.backend.scout_harness.runner.load_space_for_prompt",
+            wraps=load_space_for_prompt,
+            side_effect=RuntimeError("database unavailable") if read_fails else None,
+        ),
+        patch("products.signals.backend.scout_harness.runner.posthoganalytics.capture") as capture,
+    ):
+        run_result = await arun_signals_scout(team_id=ateam.id, skill_name="signals-scout-errors")
+
+    rendered = not read_fails
+    bridge = await database_sync_to_async(SignalScoutRun.all_teams.get)(id=run_result.run_id)
+    assert (bridge.metadata or {})["space_id"] == str(space_id)
+    assert (bridge.metadata or {})["space_dry_run"] is not emit
+    assert (bridge.metadata or {})["space_block_rendered"] is rendered
+    assert [call.kwargs["properties"]["space_block_rendered"] for call in capture.call_args_list] == [rendered] * 2
+    assert ("Name: Checkout\nDescription: From cart to receipt." in captured["prompt"]) is rendered
+    assert ("scout-space-context-update" in captured["prompt"]) is (rendered and emit)
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
+async def test_run_acting_for_a_person_outside_the_project_gets_no_space(ateam, aorganization, aerrors_skill):
+    def _seed_space() -> int:
+        member = User.objects.create_and_join(aorganization, f"member-{random.randint(1, 99999)}@example.com", None)
+        space = create_space(team=ateam, user=member, name="Checkout", description="From cart to receipt.")
+        SignalScoutConfig.objects.for_team(ateam.id).create(team=ateam, skill_name="signals-scout-errors", space=space)
+        return User.objects.create(email=f"outsider-{random.randint(1, 99999)}@example.com").id
+
+    outsider_id = await database_sync_to_async(_seed_space, thread_sensitive=False)()
+    session, result = await database_sync_to_async(_make_fake_session, thread_sensitive=False)(ateam)
+    captured: dict = {}
+
+    async def _capture_start(*args, before_task_dispatch=None, **kwargs):
+        captured.update(kwargs)
+        if before_task_dispatch is not None:
+            await database_sync_to_async(before_task_dispatch)(session.task_run.id)
+        return session, result
+
+    with (
+        patch("products.signals.backend.scout_harness.runner.MultiTurnSession.start", new=_capture_start),
+        patch(
+            "products.signals.backend.scout_harness.runner.get_or_create_signals_sandbox_env",
+            return_value="env-id",
+        ),
+        patch(
+            "products.signals.backend.temporal.agentic.resolve_acting_user_id_for_team",
+            return_value=outsider_id,
+        ),
+    ):
+        run_result = await arun_signals_scout(team_id=ateam.id, skill_name="signals-scout-errors")
+
+    assert captured["context"].user_id == outsider_id
+    bridge = await database_sync_to_async(SignalScoutRun.all_teams.get)(id=run_result.run_id)
+    assert "space_id" not in (bridge.metadata or {})
+    assert (bridge.metadata or {})["space_block_rendered"] is False
+    assert "# Your space" not in captured["prompt"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
+async def test_run_that_fails_before_its_prompt_is_built_reports_no_space_section(ateam, aorganization, aerrors_skill):
+    def _seed_space() -> ScoutSpace:
+        owner = User.objects.create_and_join(aorganization, f"space-owner-{random.randint(1, 99999)}@example.com", None)
+        aerrors_skill.created_by = owner
+        aerrors_skill.save()
+        space = create_space(team=ateam, user=owner, name="Checkout")
+        SignalScoutConfig.objects.for_team(ateam.id).create(team=ateam, skill_name="signals-scout-errors", space=space)
+        return ScoutSpace(
+            id=space.id,
+            name="Checkout",
+            description="",
+            goals=[],
+            context_markdown="",
+            context_version=1,
+            open_specs=[],
+        )
+
+    prompt_space = await database_sync_to_async(_seed_space, thread_sensitive=False)()
+
+    with (
+        patch("products.signals.backend.scout_harness.runner.load_space_for_prompt", return_value=prompt_space),
+        patch(
+            "products.signals.backend.scout_harness.runner.get_or_create_signals_sandbox_env",
+            side_effect=RuntimeError("sandbox environment unavailable"),
+        ),
+        patch(
+            "products.signals.backend.temporal.agentic.resolve_acting_user_id_for_team",
+            return_value=42,
+        ),
+        patch("products.signals.backend.scout_harness.runner.posthoganalytics.capture") as capture,
+    ):
+        run_result = await arun_signals_scout(team_id=ateam.id, skill_name="signals-scout-errors")
+
+    assert run_result.status == "failed"
+    finished = [
+        call.kwargs["properties"]
+        for call in capture.call_args_list
+        if call.kwargs["event"] == "signals_scout_run_finished"
+    ]
+    assert [properties["space_block_rendered"] for properties in finished] == [False]
+
+
+@frozen
+class _ChildEnvironment:
+    team_id: int
+    member_id: int
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
+async def test_run_in_a_child_environment_gets_no_space(ateam, aorganization, aerrors_skill):
+    def _seed_space() -> _ChildEnvironment:
+        member = User.objects.create_and_join(aorganization, f"member-{random.randint(1, 99999)}@example.com", None)
+        space = create_space(team=ateam, user=member, name="Checkout", description="From cart to receipt.")
+        SignalScoutConfig.objects.for_team(ateam.id).create(team=ateam, skill_name="signals-scout-errors", space=space)
+        child = Team.objects.create(
+            organization=aorganization, project=ateam.project, parent_team=ateam, name="Staging"
+        )
+        LLMSkill.objects.create(team=child, name="signals-scout-errors", description="Errors scout", body="scout")
+        return _ChildEnvironment(team_id=child.id, member_id=member.id)
+
+    child = await database_sync_to_async(_seed_space, thread_sensitive=False)()
+    session, result = await database_sync_to_async(
+        lambda: _make_fake_session(Team.objects.get(id=child.team_id)), thread_sensitive=False
+    )()
+    captured: dict = {}
+
+    async def _capture_start(*args, before_task_dispatch=None, **kwargs):
+        captured.update(kwargs)
+        if before_task_dispatch is not None:
+            await database_sync_to_async(before_task_dispatch)(session.task_run.id)
+        return session, result
+
+    with (
+        patch("products.signals.backend.scout_harness.runner.MultiTurnSession.start", new=_capture_start),
+        patch(
+            "products.signals.backend.scout_harness.runner.get_or_create_signals_sandbox_env",
+            return_value="env-id",
+        ),
+        patch(
+            "products.signals.backend.temporal.agentic.resolve_acting_user_id_for_team",
+            return_value=child.member_id,
+        ),
+    ):
+        run_result = await arun_signals_scout(team_id=child.team_id, skill_name="signals-scout-errors")
+
+    assert captured["context"].team_id == child.team_id
+    bridge = await database_sync_to_async(SignalScoutRun.all_teams.get)(id=run_result.run_id)
+    assert "space_id" not in (bridge.metadata or {})
+    assert "# Your space" not in captured["prompt"]
+
+
+class TestDispatchSpace(BaseTest):
+    def test_a_scout_whose_space_is_gone_loads_no_acting_user(self) -> None:
+        space = create_space(team=self.team, user=self.user, name="Checkout")
+        config = SignalScoutConfig.objects.for_team(self.team.id).create(
+            team=self.team, skill_name="signals-scout-general", space=space
+        )
+        # The file system API deletes an empty folder without Django's cascade, which leaves the space row.
+        FileSystem.objects.filter(pk=space.collection_id)._raw_delete(FileSystem.objects.db)
+
+        with CaptureQueriesContext(connection) as queries:
+            assert _dispatch_space(self.team, config, self.user.id) is None
+
+        assert not any('"posthog_user"' in query["sql"] for query in queries.captured_queries)
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
 async def test_run_passes_the_per_scout_server_selection_and_no_credential_owner(ateam, aerrors_skill):
     # A scout is a team resource: its runs mount only team-scoped grants, gated by the
     # config's per-scout server selection, and never delegate anyone's personal grants.
@@ -3618,6 +3889,75 @@ async def test_first_report_experiment_restarts_and_records_assignment(
     assert events["signals_scout_run_finished"]["report_delivered"] is False
 
 
+@pytest.mark.parametrize(
+    "skill_name,message",
+    [
+        ("signals-scout-first-report", "The first-report scout only accepts onboarding dispatches."),
+        (
+            "signals-scout-first-space",
+            "The first-space scout runs only when someone asks Self-driving to set up a space.",
+        ),
+    ],
+)
+def test_a_system_scout_refuses_a_dispatch_it_was_not_built_for(skill_name: str, message: str) -> None:
+    with pytest.raises(ValueError) as refused:
+        async_to_sync(arun_signals_scout)(team_id=123, skill_name=skill_name, triggered_by="schedule")
+
+    assert str(refused.value) == message
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
+async def test_a_first_space_dispatch_stamps_its_request_on_the_run_row(ateam: Team) -> None:
+    await database_sync_to_async(LLMSkill.objects.create)(
+        team=ateam,
+        name="signals-scout-first-space",
+        description="First space",
+        body="Set up a space",
+        metadata={"seeded_by": HARNESS_SEEDED_BY},
+    )
+    request = FirstSpaceRequest(requester_id=7, may_create_scouts=False, emit=True)
+    workflow_run_id = str(uuid4())
+    started: list[RunSignalsScoutInput] = []
+
+    async def start_workflow(_workflow: object, workflow_input: RunSignalsScoutInput, **_options: object) -> object:
+        started.append(workflow_input)
+        return SimpleNamespace(result_run_id=workflow_run_id)
+
+    client = MagicMock()
+    client.start_workflow = start_workflow
+    run_id = await sync_to_async(start_first_space_signals_scout_run)(
+        client,
+        team_id=ateam.id,
+        run_note="# First-space context",
+        request=request,
+    )
+    session, result = await database_sync_to_async(_make_fake_session, thread_sensitive=False)(ateam)
+
+    async def start(*args: object, before_task_dispatch: Callable[[UUID], object] | None = None, **kwargs: object):
+        if before_task_dispatch is not None:
+            await database_sync_to_async(before_task_dispatch)(session.task_run.id)
+        return session, result
+
+    with (
+        patch("products.signals.backend.scout_harness.runner.MultiTurnSession.start", new=start),
+        patch("products.signals.backend.scout_harness.runner.get_or_create_signals_sandbox_env", return_value="env-id"),
+        patch("products.signals.backend.temporal.agentic.resolve_acting_user_id_for_team", return_value=42),
+    ):
+        env = ActivityEnvironment()
+        env.info = replace(env.info, workflow_run_id=workflow_run_id)
+        (workflow_input,) = started
+        outcome = await env.run(run_signals_scout_activity, workflow_input)
+
+    assert str(outcome.run_id) == str(run_id)
+    run = await database_sync_to_async(SignalScoutRun.objects.get)(team=ateam, id=run_id)
+    assert (run.metadata or {})[FIRST_SPACE_REQUEST_KEY] == {
+        "requester_id": 7,
+        "may_create_scouts": False,
+        "emit": True,
+    }
+
+
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("same_execution", [False, True])
@@ -4194,7 +4534,7 @@ async def test_every_runner_ending_sends_the_runs_queued_messages(ateam, aerrors
     seeded: list[SignalScoutMessage] = []
 
     async def fake_spawn(**kwargs):
-        seeded.append(await database_sync_to_async(seed_queued_message)(kwargs["config"], kwargs["run_id"]))
+        seeded.append(await database_sync_to_async(seed_queued_message)(kwargs["shape"].config, kwargs["run_id"]))
         if ending == "failed":
             raise RuntimeError("sandbox lost")
         if ending == "cancelled":
@@ -4495,8 +4835,11 @@ async def test_cancelled_run_re_raises(ateam, aerrors_skill):
 @pytest.mark.django_db
 async def test_activity_returns_completed_outcome(ateam):
     TaskRun = apps.get_model("tasks", "TaskRun")
+    received: dict = {}
+    request = FirstSpaceRequest(requester_id=7, may_create_scouts=True, emit=True)
 
-    async def fake_arun(**_kwargs):
+    async def fake_arun(**kwargs):
+        received.update(kwargs)
         return RunResult(
             run_id="abc",
             task_run_id="def",
@@ -4514,7 +4857,7 @@ async def test_activity_returns_completed_outcome(ateam):
         env = ActivityEnvironment()
         output = await env.run(
             run_signals_scout_activity,
-            RunSignalsScoutInput(team_id=ateam.id, skill_name="signals-scout-errors"),
+            RunSignalsScoutInput(team_id=ateam.id, skill_name="signals-scout-errors", first_space_request=request),
         )
 
     assert output.run_id == "abc"
@@ -4522,6 +4865,7 @@ async def test_activity_returns_completed_outcome(ateam):
     assert output.status == "completed"
     assert output.skill_version == 2
     assert output.skip_reason is None
+    assert received["first_space_request"] == request
 
 
 @pytest.mark.asyncio
@@ -5023,11 +5367,14 @@ class TestRunRowProvenanceStamps(BaseTest):
         # default must still be stamped, not omitted.
         assert stamped["business_knowledge_maintained"] is False
         assert stamped["strict_reviewer_selection"] is False
+        assert stamped["space_block_rendered"] is False
         # The routing triple stays absent on the default-model path, so its keys can't be
         # confused with the always-present provenance keys.
         assert not any(key in stamped for key in _ROUTED_MODEL_KEYS)
 
-    @parameterized.expand([("business_knowledge_maintained",), ("strict_reviewer_selection",)])
+    @parameterized.expand(
+        [("business_knowledge_maintained",), ("strict_reviewer_selection",), ("space_block_rendered",)]
+    )
     def test_stamps_prompt_fork_when_set(self, fork: str) -> None:
         # The section rides on every run and the flag/source state behind it can change, so the
         # resolved boolean is stamped write-once — an eval or A/B compares only runs given the
@@ -5041,6 +5388,7 @@ class TestRunRowProvenanceStamps(BaseTest):
             skill=self._skill(allowed_tools=["emit_report"], origin="custom"),
             business_knowledge_maintained=fork == "business_knowledge_maintained",
             strict_reviewer_selection=fork == "strict_reviewer_selection",
+            space_block_rendered=fork == "space_block_rendered",
         )
         assert (run.metadata or {})[fork] is True
 
@@ -5055,8 +5403,16 @@ class TestRunRowProvenanceStamps(BaseTest):
             config=config,
             skill=skill,
             run_note="Focus on the checkout regression.",
+            first_space_request=FirstSpaceRequest(requester_id=self.user.id, may_create_scouts=False, emit=False),
         )
         assert (steered.metadata or {})["run_note"] == "Focus on the checkout regression."
+        # A first-space write acts only for the person this names, creates scouts only when it allows,
+        # and writes only when the scout could write at dispatch.
+        assert (steered.metadata or {})[FIRST_SPACE_REQUEST_KEY] == {
+            "requester_id": self.user.id,
+            "may_create_scouts": False,
+            "emit": False,
+        }
 
         scheduled = _create_run_row(
             run_id=uuid7(),
@@ -5066,6 +5422,7 @@ class TestRunRowProvenanceStamps(BaseTest):
             skill=skill,
         )
         assert "run_note" not in (scheduled.metadata or {})
+        assert FIRST_SPACE_REQUEST_KEY not in (scheduled.metadata or {})
 
 
 @pytest.mark.asyncio

@@ -90413,6 +90413,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly channel_id: string | null;
+      /** The Self-driving spaces that hold this report. A space here is backed by a collection, and is unrelated to `channel_id`. Empty when the report is in no space. */
+      readonly space_ids: readonly string[];
       /** The served ranking model's predictions from the latest ranking score artefact. Its status says whether the report is scored, stale or unscored, or that the user cannot see the ranking model. */
       readonly ranking: ReportRanking;
       /** The plan this report leads or is a step of, with every step in it. A report that other reports link to with `part_of` is a plan. Null when the report is in no plan, and always null in list responses, because finding a plan's steps costs several queries per report. */
@@ -90711,6 +90713,219 @@ export namespace Schemas {
       results: Snapshot[];
       /** Count of this run's snapshots that match the other filters and whose identifier is quarantined now. Excluded from results unless include_quarantined=true is passed. This can differ from the run's own counts, which use the quarantines at gating time. */
       quarantined_count?: number;
+    }
+
+    export interface SpaceGoalInsight {
+      /** Short ID of the saved insight. */
+      readonly short_id: string;
+      /** Name of the insight. */
+      readonly name: string;
+      /** Link to the insight in PostHog. */
+      readonly url: string;
+    }
+
+    export interface SpaceGoal {
+      /** Identifier of the goal. */
+      readonly id: string;
+      /** What the space is trying to achieve. */
+      readonly text: string;
+      /** Place in the space's list of goals, from 0. */
+      readonly position: number;
+      /** The saved insight that shows the goal. Null when the goal has none, or when you cannot view it. */
+      readonly insight: SpaceGoalInsight | null;
+    }
+
+    export interface SpaceCounts {
+      /** Reports in the space that are not resolved, closed, failed or dismissed. */
+      readonly open_reports: number;
+      /** Scouts that run in the space. */
+      readonly scouts: number;
+      /** Specs in the space that are proposed, draft, ready or building. */
+      readonly open_specs: number;
+    }
+
+    export interface Space {
+      /** Identifier of the space. */
+      readonly id: string;
+      /** Name of the space, which is the name of its collection. */
+      readonly name: string;
+      /** What Self-driving handles in the space. Scouts that run in the space read it. */
+      readonly description: string;
+      /** Identifier of the collection, a top-level folder of the file system. */
+      readonly collection_id: string;
+      /** File system path of the collection. */
+      readonly collection_path: string;
+      /**
+         * Short ID of the notebook that holds the space's context document. Null when it was deleted.
+         * @nullable
+         */
+      readonly context_notebook_short_id: string | null;
+      /** The space's goals, in order. */
+      readonly goals: readonly SpaceGoal[];
+      /** How much the space holds. */
+      readonly counts: SpaceCounts;
+      /** Who created the space. */
+      readonly created_by: UserBasic | null;
+      /** When the space was created. */
+      readonly created_at: string;
+      /** When the space's name or description changed. */
+      readonly updated_at: string;
+    }
+
+    export interface PaginatedSpaceList {
+      count: number;
+      /** @nullable */
+      next?: string | null;
+      /** @nullable */
+      previous?: string | null;
+      results: Space[];
+    }
+
+    /**
+     * * `learned` - Learned
+     * * `other` - Other
+     */
+    export type SpaceMemoryKindEnum = typeof SpaceMemoryKindEnum[keyof typeof SpaceMemoryKindEnum];
+
+
+    export const SpaceMemoryKindEnum = {
+      Learned: 'learned',
+      Other: 'other',
+    } as const;
+
+    export interface SpaceMemoryEntry {
+      /** Key of the scratchpad entry. */
+      readonly key: string;
+      /** What the scout wrote. */
+      readonly content: string;
+      /** `learned` for an entry whose key starts with `learned:`. `other` for every other entry.
+       *
+       * * `learned` - Learned
+       * * `other` - Other */
+      readonly kind: SpaceMemoryKindEnum;
+      /**
+         * Skill name of the scout whose run wrote the entry.
+         * @nullable
+         */
+      readonly scout_name: string | null;
+      /** When the entry last changed. */
+      readonly updated_at: string;
+    }
+
+    export interface PaginatedSpaceMemoryEntryList {
+      count: number;
+      /** @nullable */
+      next?: string | null;
+      /** @nullable */
+      previous?: string | null;
+      results: SpaceMemoryEntry[];
+    }
+
+    /**
+     * * `proposed` - Proposed
+     * * `draft` - Draft
+     * * `ready` - Ready
+     * * `building` - Building
+     * * `done` - Done
+     * * `dismissed` - Dismissed
+     */
+    export type SignalSpaceSpecStateEnum = typeof SignalSpaceSpecStateEnum[keyof typeof SignalSpaceSpecStateEnum];
+
+
+    export const SignalSpaceSpecStateEnum = {
+      Proposed: 'proposed',
+      Draft: 'draft',
+      Ready: 'ready',
+      Building: 'building',
+      Done: 'done',
+      Dismissed: 'dismissed',
+    } as const;
+
+    /**
+     * * `person` - Person
+     * * `scout` - Scout
+     */
+    export type SpaceSpecProposerKindEnum = typeof SpaceSpecProposerKindEnum[keyof typeof SpaceSpecProposerKindEnum];
+
+
+    export const SpaceSpecProposerKindEnum = {
+      Person: 'person',
+      Scout: 'scout',
+    } as const;
+
+    export interface SpaceSpecProposer {
+      /** Whether a person or a scout wrote the spec.
+       *
+       * * `person` - Person
+       * * `scout` - Scout */
+      readonly kind: SpaceSpecProposerKindEnum;
+      /** The person's name, or the scout's skill name. */
+      readonly name: string;
+    }
+
+    export interface SpaceSpecEvidence {
+      /** Identifier of the cited report. */
+      readonly report_id: string;
+      /**
+         * Title of the cited report.
+         * @nullable
+         */
+      readonly title: string | null;
+      /** Status of the cited report.
+       *
+       * * `potential` - Potential
+       * * `candidate` - Candidate
+       * * `in_progress` - In Progress
+       * * `pending_input` - Pending Input
+       * * `ready` - Ready
+       * * `monitoring` - Monitoring
+       * * `resolved` - Resolved
+       * * `closed` - Closed
+       * * `failed` - Failed
+       * * `deleted` - Deleted
+       * * `suppressed` - Suppressed */
+      readonly status: SignalReportStatusEnum;
+    }
+
+    export interface SpaceSpec {
+      /** Identifier of the spec. */
+      readonly id: string;
+      /** Title of the spec. */
+      readonly title: string;
+      /** `proposed` when a scout wrote it and no person accepted it yet. `draft` while a person works on it. `ready` when an agent can build it. Then `building` and `done`. `dismissed` when a person turned it down.
+       *
+       * * `proposed` - Proposed
+       * * `draft` - Draft
+       * * `ready` - Ready
+       * * `building` - Building
+       * * `done` - Done
+       * * `dismissed` - Dismissed */
+      readonly state: SignalSpaceSpecStateEnum;
+      /** The person who owns the spec. */
+      readonly owner: UserBasic | null;
+      /** Who wrote the spec. */
+      readonly proposed_by: SpaceSpecProposer;
+      /** The reports that the spec cites as evidence. */
+      readonly evidence: readonly SpaceSpecEvidence[];
+      /** Number of reports the spec cites. */
+      readonly evidence_count: number;
+      /** Short ID of the notebook that holds the spec's body. */
+      readonly notebook_short_id: string;
+      /** Version of the body. Send it as `base_version` when you write the body. */
+      readonly body_version: number;
+      /** When the spec was created. */
+      readonly created_at: string;
+      /** When the spec's state or evidence changed. */
+      readonly updated_at: string;
+    }
+
+    export interface PaginatedSpaceSpecList {
+      count: number;
+      /** @nullable */
+      next?: string | null;
+      /** @nullable */
+      previous?: string | null;
+      results: SpaceSpec[];
     }
 
     /**
@@ -103669,6 +103884,48 @@ export namespace Schemas {
       archived?: boolean;
     }
 
+    export interface PatchedScoutSpaceSpecUpdate {
+      /** The whole new body, as markdown. Needs `base_version`. At most 100000 bytes. */
+      body_markdown?: string;
+      /**
+         * The `body_version` you read. A body write is refused when the body changed after it.
+         * @minimum 0
+         */
+      base_version?: number;
+      /**
+         * The reports that the spec cites as evidence. Replaces the current list.
+         * @maxItems 50
+         */
+      evidence_report_ids?: string[];
+    }
+
+    export interface ScoutSpaceGoalDraft {
+      /**
+         * What the space is trying to achieve, in a sentence.
+         * @maxLength 500
+         */
+      text: string;
+      /**
+         * Short ID of a saved insight that shows the goal. Give one only when you confirmed it exists.
+         * @maxLength 12
+         * @nullable
+         */
+      insight_short_id?: string | null;
+    }
+
+    export interface PatchedScoutSpaceUpdate {
+      /**
+         * What Self-driving should handle in the space.
+         * @maxLength 2000
+         */
+      description?: string;
+      /**
+         * The space's goals, in order. Replaces the whole list.
+         * @maxItems 10
+         */
+      goals?: ScoutSpaceGoalDraft[];
+    }
+
     export interface PatchedServiceAccountAPIKeyWrite {
       /**
          * Name given to the API key.
@@ -104299,6 +104556,72 @@ export namespace Schemas {
        * * `ask_per_thread` - Ask once for each thread
        * * `allow` - Allow anyone */
       thread_join_mode?: SlackThreadJoinModeEnum | null;
+    }
+
+    export interface PatchedSpaceGoalUpdate {
+      /**
+         * New text of the goal.
+         * @maxLength 500
+         */
+      text?: string;
+      /**
+         * Short ID of a saved insight that shows the goal. Send null to remove the insight.
+         * @maxLength 12
+         * @nullable
+         */
+      insight_short_id?: string | null;
+      /**
+         * New place in the list, from 0. The other goals move to make room.
+         * @minimum 0
+         */
+      position?: number;
+    }
+
+    export interface PatchedSpaceSpecUpdate {
+      /**
+         * New title of the spec.
+         * @maxLength 200
+         */
+      title?: string;
+      /** The whole new body, as markdown. Needs `base_version`. At most 100000 bytes. */
+      body_markdown?: string;
+      /**
+         * The `body_version` you read. A body write is refused when the body changed after it.
+         * @minimum 0
+         */
+      base_version?: number;
+      /** New state. The allowed moves are `proposed` to `draft` or `dismissed`, `draft` to `ready` or `dismissed`, `ready` to `draft`, `building` or `done`, `building` to `ready` or `done`, and `dismissed` to `draft`.
+       *
+       * * `proposed` - Proposed
+       * * `draft` - Draft
+       * * `ready` - Ready
+       * * `building` - Building
+       * * `done` - Done
+       * * `dismissed` - Dismissed */
+      state?: SignalSpaceSpecStateEnum;
+      /**
+         * The reports that the spec cites as evidence. Replaces the current list.
+         * @maxItems 50
+         */
+      evidence_report_ids?: string[];
+      /**
+         * ID of the organization member who owns the spec. Send null to remove the owner.
+         * @nullable
+         */
+      owner_id?: number | null;
+    }
+
+    export interface PatchedSpaceUpdate {
+      /**
+         * New name of the space. Renames the collection and moves every file in it.
+         * @maxLength 100
+         */
+      name?: string;
+      /**
+         * What Self-driving should handle in the space.
+         * @maxLength 2000
+         */
+      description?: string;
     }
 
     export type PatchedSubscriptionWriteContextsItem = {
@@ -118285,6 +118608,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly channel_id: string | null;
+      /** The Self-driving spaces that hold this report. A space here is backed by a collection, and is unrelated to `channel_id`. Empty when the report is in no space. */
+      readonly space_ids: readonly string[];
       /** The served ranking model's predictions from the latest ranking score artefact. Its status says whether the report is scored, stale or unscored, or that the user cannot see the ranking model. */
       readonly ranking: ReportRanking;
       /** The plan this report leads or is a step of, with every step in it. A report that other reports link to with `part_of` is a plan. Null when the report is in no plan, and always null in list responses, because finding a plan's steps costs several queries per report. */
@@ -123067,6 +123392,11 @@ export namespace Schemas {
          * @nullable
          */
       readonly source_id: string | null;
+      /**
+         * The Self-driving space this scout runs in, a space backed by a collection. Null when the scout runs project-wide. Not editable here: put a scout in a space with the space's scout endpoints.
+         * @nullable
+         */
+      readonly space_id: string | null;
       readonly created_at: string;
       /** When this config last changed: an edit through this API, or a status change the system made such as an automatic pause. A scheduled run does not bump it — the coordinator stamps `last_run_at` with a direct write — so this reads as when the scout was last tuned rather than when it last ran. */
       readonly updated_at: string;
@@ -124278,6 +124608,110 @@ export namespace Schemas {
       name: string;
       /** Every scope a token minted from this preset carries, including the internal ones. */
       scopes: string[];
+    }
+
+    export interface ScoutSpaceOpenSpec {
+      /** Identifier of the spec. */
+      readonly id: string;
+      /** Title of the spec. */
+      readonly title: string;
+      /** State of the spec.
+       *
+       * * `proposed` - Proposed
+       * * `draft` - Draft
+       * * `ready` - Ready
+       * * `building` - Building
+       * * `done` - Done
+       * * `dismissed` - Dismissed */
+      readonly state: SignalSpaceSpecStateEnum;
+    }
+
+    export interface ScoutSpace {
+      /** Identifier of the space. */
+      readonly id: string;
+      /** Name of the space. */
+      readonly name: string;
+      /** What Self-driving handles in the space. */
+      readonly description: string;
+      /** The space's goals, in order. */
+      readonly goals: readonly SpaceGoal[];
+      /** The whole context document, as markdown. */
+      readonly context_markdown: string;
+      /** Version of the context document. Send it as `base_version` when you write. */
+      readonly context_version: number;
+      /** The space's specs that are proposed, draft, ready or building. */
+      readonly open_specs: readonly ScoutSpaceOpenSpec[];
+    }
+
+    export interface ScoutSpaceScoutDraft {
+      /**
+         * Name of the new scout.
+         * @maxLength 200
+         */
+      display_name: string;
+      /**
+         * What the scout looks at and what it reports, limited to the space's area.
+         * @maxLength 20000
+         */
+      instructions: string;
+      /**
+         * Tags for the new scout.
+         * @maxItems 10
+         * @items.maxLength 50
+         */
+      tags?: string[];
+    }
+
+    export interface ScoutSpaceSetup {
+      /**
+         * Name of the space to create.
+         * @maxLength 100
+         */
+      name: string;
+      /**
+         * What Self-driving should handle in the space.
+         * @maxLength 2000
+         */
+      description: string;
+      /**
+         * One to three goals for the space, in order.
+         * @minItems 1
+         * @maxItems 3
+         */
+      goals: ScoutSpaceGoalDraft[];
+      /** The context document, as markdown. State only what you verified. Put what you could not determine under “Open questions”. */
+      context_markdown: string;
+      /**
+         * Skill names of existing scouts to put in the space.
+         * @maxItems 50
+         * @items.maxLength 200
+         */
+      attach_scouts?: string[];
+      /**
+         * Up to three new scouts to create in the space.
+         * @maxItems 3
+         */
+      create_scouts?: ScoutSpaceScoutDraft[];
+      /**
+         * Recent reports whose content clearly belongs in the space.
+         * @maxItems 50
+         */
+      report_ids?: string[];
+    }
+
+    export interface ScoutSpaceSpecPropose {
+      /**
+         * Title of the spec.
+         * @maxLength 200
+         */
+      title: string;
+      /** The body of the spec, as markdown. Cite insights, flags and other entities as markdown links to their pages in PostHog. At most 100000 bytes. */
+      body_markdown: string;
+      /**
+         * The reports that point at the same missing capability or the same cause.
+         * @maxItems 50
+         */
+      evidence_report_ids?: string[];
     }
 
     export interface ScoutSpend {
@@ -130408,11 +130842,211 @@ export namespace Schemas {
       errors_by_source: SourceValidationErrorsBySource;
     }
 
+    export interface SpaceConflictExtra {
+      /** The document's version now. Read the document again, then send this as `base_version`. */
+      current_version: number;
+    }
+
+    export interface SpaceConflictError {
+      /** Kind of error, such as `validation_error`. */
+      type: string;
+      /** Machine-readable reason, such as `folder_exists` or `context_conflict`. */
+      code: string;
+      /** What went wrong. */
+      detail: string;
+      /**
+         * The request field the error is about, when there is one.
+         * @nullable
+         */
+      attr: string | null;
+      /** What a retry needs. */
+      extra: SpaceConflictExtra;
+    }
+
+    export interface SpaceContext {
+      /** Short ID of the notebook that holds the context document. */
+      readonly notebook_short_id: string;
+      /** The whole context document, as markdown. */
+      readonly markdown: string;
+      /** Version of the document. Send it as `base_version` when you write. */
+      readonly version: number;
+      /** When the document last changed. */
+      readonly updated_at: string;
+      /** Who last changed the document. Null when a scout did. */
+      readonly updated_by: UserBasic | null;
+    }
+
+    export interface SpaceContextUpdate {
+      /** The whole new document, as markdown. At most 100000 bytes. */
+      markdown: string;
+      /**
+         * The `version` you read. The write is refused when the document changed after it.
+         * @minimum 0
+         */
+      base_version: number;
+    }
+
+    export interface SpaceCreate {
+      /**
+         * Name of the space. Creates a new collection with this name. Give either `name` or `collection_id`.
+         * @maxLength 100
+         */
+      name?: string;
+      /** An existing collection to make into a space. It must be a top-level folder with no space yet. */
+      collection_id?: string;
+      /**
+         * What Self-driving should handle in the space.
+         * @maxLength 2000
+         */
+      description?: string;
+    }
+
+    export interface SpaceError {
+      /** Kind of error, such as `validation_error`. */
+      type: string;
+      /** Machine-readable reason, such as `folder_exists` or `context_conflict`. */
+      code: string;
+      /** What went wrong. */
+      detail: string;
+      /**
+         * The request field the error is about, when there is one.
+         * @nullable
+         */
+      attr: string | null;
+    }
+
+    export interface SpaceGoalCreate {
+      /**
+         * What the space is trying to achieve, in a sentence.
+         * @maxLength 500
+         */
+      text: string;
+      /**
+         * Short ID of a saved insight that shows the goal.
+         * @maxLength 12
+         * @nullable
+         */
+      insight_short_id?: string | null;
+      /**
+         * Place in the list, from 0. The goals after it move down. Omit to add the goal at the end.
+         * @minimum 0
+         */
+      position?: number;
+    }
+
+    export interface SpaceReportsAdd {
+      /**
+         * Reports to put in the space. A report that is already in the space stays as it is.
+         * @minItems 1
+         * @maxItems 100
+         */
+      report_ids: string[];
+    }
+
+    export interface SpaceScoutsAdd {
+      /**
+         * Scouts to put in the space. A scout runs in one space, so a scout in another space moves here.
+         * @minItems 1
+         * @maxItems 50
+         */
+      scout_ids: string[];
+    }
+
     /**
      * The setup task that was started for the channel.
      */
     export interface SpaceSetupStartedDTO {
       task_id: string;
+    }
+
+    /**
+     * * `none` - None
+     * * `running` - Running
+     * * `done` - Done
+     * * `failed` - Failed
+     */
+    export type SpaceSetupStatusEnum = typeof SpaceSetupStatusEnum[keyof typeof SpaceSetupStatusEnum];
+
+
+    export const SpaceSetupStatusEnum = {
+      None: 'none',
+      Running: 'running',
+      Done: 'done',
+      Failed: 'failed',
+    } as const;
+
+    export interface SpaceSetupStatus {
+      /** `none` when you asked for no setup. `running` while the scout works. `done` when the space exists. `failed` when the run ended without a space.
+       *
+       * * `none` - None
+       * * `running` - Running
+       * * `done` - Done
+       * * `failed` - Failed */
+      readonly status: SpaceSetupStatusEnum;
+      /**
+         * Identifier of the scout run that does the setup.
+         * @nullable
+         */
+      readonly run_id: string | null;
+      /**
+         * Identifier of the space the setup created. Set when `done`.
+         * @nullable
+         */
+      readonly space_id: string | null;
+    }
+
+    export interface SpaceSpecCreate {
+      /**
+         * Title of the spec.
+         * @maxLength 200
+         */
+      title: string;
+      /** The body of the spec, as markdown. Cite insights, flags and other entities as markdown links to their pages in PostHog. At most 100000 bytes. */
+      body_markdown: string;
+      /**
+         * Reports that the spec cites as evidence. They need not be in the space.
+         * @maxItems 50
+         */
+      evidence_report_ids?: string[];
+      /**
+         * ID of the organization member who owns the spec.
+         * @nullable
+         */
+      owner_id?: number | null;
+    }
+
+    export interface SpaceSpecDetail {
+      /** Identifier of the spec. */
+      readonly id: string;
+      /** Title of the spec. */
+      readonly title: string;
+      /** `proposed` when a scout wrote it and no person accepted it yet. `draft` while a person works on it. `ready` when an agent can build it. Then `building` and `done`. `dismissed` when a person turned it down.
+       *
+       * * `proposed` - Proposed
+       * * `draft` - Draft
+       * * `ready` - Ready
+       * * `building` - Building
+       * * `done` - Done
+       * * `dismissed` - Dismissed */
+      readonly state: SignalSpaceSpecStateEnum;
+      /** The person who owns the spec. */
+      readonly owner: UserBasic | null;
+      /** Who wrote the spec. */
+      readonly proposed_by: SpaceSpecProposer;
+      /** The reports that the spec cites as evidence. */
+      readonly evidence: readonly SpaceSpecEvidence[];
+      /** Number of reports the spec cites. */
+      readonly evidence_count: number;
+      /** Short ID of the notebook that holds the spec's body. */
+      readonly notebook_short_id: string;
+      /** Version of the body. Send it as `base_version` when you write the body. */
+      readonly body_version: number;
+      /** When the spec was created. */
+      readonly created_at: string;
+      /** When the spec's state or evidence changed. */
+      readonly updated_at: string;
+      /** The body of the spec, as markdown. It cites insights, flags and other entities as markdown links to their pages in PostHog. */
+      readonly body_markdown: string;
     }
 
     /**
@@ -160730,6 +161364,10 @@ export namespace Schemas {
      */
     source_product?: string;
     /**
+     * Narrow to the reports in one Self-driving space, a space backed by a collection. This is not a task channel: use `channel_id` for that. Absent or empty means every report.
+     */
+    space_id?: string;
+    /**
      * Comma-separated list of statuses to include. Valid values: potential, candidate, in_progress, pending_input, ready, monitoring, resolved, closed, failed, suppressed. Defaults to all statuses except suppressed.
      */
     status?: string;
@@ -161046,6 +161684,10 @@ export namespace Schemas {
      */
     source_product?: string;
     /**
+     * Narrow to the reports in one Self-driving space, a space backed by a collection. This is not a task channel: use `channel_id` for that. Absent or empty means every report.
+     */
+    space_id?: string;
+    /**
      * Comma-separated list of PostHog user UUIDs. Reports are kept if their suggested reviewers include any of the given users.
      */
     suggested_reviewers?: string;
@@ -161095,6 +161737,10 @@ export namespace Schemas {
      * @minLength 1
      */
     source_product?: string;
+    /**
+     * Returns only the scouts that run in this Self-driving space, a space backed by a collection. Omit for the whole fleet.
+     */
+    space_id?: string;
     /**
      * Comma-separated tags, e.g. `revenue,on-call`. Returns the scouts carrying at least one of them. Values are normalized the same way stored tags are, so `On Call` matches `on-call`. Omit for the whole fleet.
      * @minLength 1
@@ -161529,6 +162175,55 @@ export namespace Schemas {
     text?: string;
     };
 
+    export type SignalsScoutSpaceRetrieveParams = {
+    /**
+     * Identifier of your scout run. The space is the one your scout runs in.
+     */
+    run_id: string;
+    };
+
+    export type SignalsScoutSpacePartialUpdateParams = {
+    /**
+     * Identifier of your scout run. The space is the one your scout runs in.
+     */
+    run_id: string;
+    };
+
+    export type SignalsScoutSpaceContextUpdateParams = {
+    /**
+     * Identifier of your scout run. The space is the one your scout runs in.
+     */
+    run_id: string;
+    };
+
+    export type SignalsScoutSpaceReportsCreateParams = {
+    /**
+     * Identifier of your scout run. The space is the one your scout runs in.
+     */
+    run_id: string;
+    };
+
+    export type SignalsScoutSpaceSetupCreateParams = {
+    /**
+     * Identifier of your scout run. The space is the one your scout runs in.
+     */
+    run_id: string;
+    };
+
+    export type SignalsScoutSpaceSpecsCreateParams = {
+    /**
+     * Identifier of your scout run. The space is the one your scout runs in.
+     */
+    run_id: string;
+    };
+
+    export type SignalsScoutSpaceSpecsPartialUpdateParams = {
+    /**
+     * Identifier of your scout run. The space is the one your scout runs in.
+     */
+    run_id: string;
+    };
+
     export type SignalsSourceConfigsListParams = {
     /**
      * Number of results to return per page.
@@ -161539,6 +162234,237 @@ export namespace Schemas {
      */
     offset?: number;
     };
+
+    export type SignalsSpacesListParams = {
+    /**
+     * Number of results to return per page.
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    };
+
+    export type SignalsSpacesMemoryListParams = {
+    /**
+     * Number of results to return per page.
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    };
+
+    export type SignalsSpacesReportsListParams = {
+    /**
+     * Comma-separated actionability judgments to include. Valid values: immediately_actionable, requires_human_input, not_actionable. Reports without a judgment are excluded.
+     */
+    actionability?: string;
+    /**
+     * Filter by whether the latest actionability judgment says the issue is already being handled. False also includes older reports where that judgment did not record a value.
+     */
+    already_addressed?: boolean;
+    /**
+     * 'me' returns reports claimed by exactly the requesting actor: the user, the internal task, or the MCP agent. 'mine' returns every report the requesting user claimed: their own claims and claims by MCP agents acting for them. Internal task claims are not included.
+     */
+    assignee?: SignalsSpacesReportsListAssignee;
+    /**
+     * Narrow to reports assigned to one space (channel). Absent or empty means all reports regardless of assignment.
+     */
+    channel_id?: string;
+    /**
+     * Comma-separated ways the requesting user is connected to a report; a report matching any of them is kept. 'assigned': the user claimed it, themselves or through their MCP agents, as with assignee=mine. 'suggested_reviewer': it names the user as a suggested reviewer, as with scope=for_me.
+     */
+    connected?: string;
+    /**
+     * Return the filtered total with an empty results page. Skips report ordering, serialization, and decorative metadata lookups. Defaults to false.
+     */
+    count_only?: boolean;
+    /**
+     * ISO 8601 datetime. Keeps reports created at or after this time.
+     */
+    created_after?: string;
+    /**
+     * ISO 8601 datetime. Keeps reports created before this time. Use it for reports older than a cutoff, instead of reading every page.
+     */
+    created_before?: string;
+    /**
+     * Report ids to leave out of the results and counts, for example the reports a client already shows, as repeated parameters or comma-separated. The other reports keep their order. At most 100.
+     * @maxItems 100
+     */
+    exclude?: string[];
+    /**
+     * Put the reports `view=for_you` returns before every other report, each part in the requested order. Lets a client that shows a For you group page through it before the rest. Defaults to false.
+     */
+    for_you_first?: boolean;
+    /**
+     * Filter reports by whether an implementation pull request is attached. 'true' keeps only reports with a PR; 'false' keeps only those without. Pair with count_only=true to return only the filtered total.
+     */
+    has_implementation_pr?: boolean;
+    /**
+     * When true, the list includes reports in every status with no default exclusions applied — currently that adds suppressed (dismissed) reports, which are otherwise hidden. Use it to see the full inbox state (e.g. deduplicating before creating a report) and read each row's status (plus dismissal_reason/dismissal_note on dismissed rows) before acting. Deleted reports are terminal and never returned. Defaults to false, which keeps the existing default exclusions. Ignored when an explicit 'status' filter is set — that filter alone decides which statuses are returned.
+     */
+    include_all_statuses?: boolean;
+    /**
+     * Fill `source_products` and `scout_name` on each row. These come from ClickHouse, so pass false to skip that lookup and get the page from Postgres only: rows then carry an empty `source_products` and a null `scout_name`. Load them after with `source_metadata`. Defaults to true.
+     */
+    include_source_metadata?: boolean;
+    /**
+     * Include reports kept out of the shared inbox. A report is kept out when the scout that authored it turned off its `inbox` output destination. Defaults to false. Fetching a report by id always works, whatever this value is.
+     */
+    include_unlisted?: boolean;
+    /**
+     * Number of results to return per page.
+     * @maximum 1000
+     */
+    limit?: number;
+    /**
+     * 'true' keeps only the reports that need the requesting user: the ones waiting on their input (pending_input and naming them as a suggested reviewer) and the ones they claimed, themselves or through their MCP agents. 'false' leaves those out. Combine with sort=personal to order them by the user's personal ranking.
+     */
+    needs_you?: boolean;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    /**
+     * Comma-separated ordering clauses. Each clause is a field name optionally prefixed with '-' for descending. Allowed fields: status, is_suggested_reviewer, signal_count, total_weight, priority, created_at, updated_at, id, ranking_open, ranking_action, ranking_fix. Defaults to '-is_suggested_reviewer,status,-updated_at'. Each ranking_<outcome> field sorts by the served ranking model's probability for that public outcome, with unscored reports last in either direction. Read inbox-ranking-outcomes-list for what each outcome means. The ranking fields need staff or the inbox model sort rollout: other users get a 400.
+     */
+    ordering?: string;
+    /**
+     * Keep only the steps of this plan report, in plan order: the same reports, in the same order, as `plan.steps` on the plan report. Archived steps are included without `include_all_statuses`. Other filters still apply. A report with no steps returns an empty page.
+     */
+    plan?: string;
+    /**
+     * Requires task_id. When true, keeps only the reports that the task's pull requests and commits link to: its source report, the reports the task attached a pull request to, and its pipeline, legacy and assignment associations. A report that the task only claimed is kept only when the task has no other report.
+     */
+    pr_targets?: boolean;
+    /**
+     * Comma-separated list of priorities to include. Valid values: P0, P1, P2, P3, P4. Reports without a priority assignment are excluded when this filter is set.
+     */
+    priority?: string;
+    /**
+     * For sort=recommended and sort=personal when the ranker is personal: the ranking_id of the first page. Pass it on later pages, so a new personal ranking does not reorder them. When that ranking no longer exists, the latest one applies.
+     */
+    ranking_id?: string;
+    /**
+     * Comma-separated <outcome>:<lift> pairs, e.g. fix:2,open:1.5. Keeps reports whose served ranking lift is at least the value for every named outcome. Outcomes: open, action, fix. Read inbox-ranking-outcomes-list for what each outcome means. A report edited after its last score matches on that score. Unscored reports never match. Needs staff or the inbox model sort rollout: other users get a 400.
+     */
+    ranking_min_lift?: string;
+    /**
+     * Comma-separated <outcome>:<probability> pairs, e.g. fix:0.3. Keeps reports whose served ranking probability is at least the value for every named outcome. Outcomes: open, action, fix. Read inbox-ranking-outcomes-list for what each outcome means. A report edited after its last score matches on that score. Unscored reports never match. Needs staff or the inbox model sort rollout: other users get a 400.
+     */
+    ranking_min_probability?: string;
+    /**
+     * Reviewer scope: for_me, entire_project, or teammate. Pass teammate_uuid with teammate.
+     */
+    scope?: string;
+    /**
+     * Comma-separated list of scout skill_name slugs (e.g. signals-scout-error-tracking). Reports are kept if at least one of their contributing signals was authored by one of these scouts. Combines with source_product as an AND.
+     */
+    scout?: string;
+    /**
+     * Scout skill_name prefix (e.g. signals-scout-customer-analytics). Reports are kept if at least one of their contributing signals was authored by a scout whose skill_name starts with this prefix — new scouts in the family match without callers listing every name. Combines with the other filters as an AND.
+     */
+    scout_prefix?: string;
+    /**
+     * Case-insensitive substring match against report title and summary.
+     */
+    search?: string;
+    /**
+     * Inbox sort preset: priority, recommended, personal, last_updated, newest, or oldest. Ignored when ordering is supplied. recommended and personal put the reports of a stored personal ranking first, by rank, then the reports it folded, then every other report in priority order. With scope=teammate they read the teammate's stored ranking, else yours. They only read the stored ranking and never start a build. With no stored personal ranking, or a teammate outside the organization, they give the priority order. The response's ranker field names the order used, and its ranking_pill field says whether to show score pills.
+     */
+    sort?: string;
+    /**
+     * Comma-separated list of source record ids. Reports are kept if at least one of their contributing signals came from one of these records — e.g. pass a support ticket's UUID to see what the inbox already found for that ticket. Requires exactly one source_product, since a source id is only unique within its product.
+     */
+    source_id?: string;
+    /**
+     * Comma-separated list of source products to include. Reports are kept if at least one of their contributing signals comes from one of these products (e.g. error_tracking, session_replay).
+     */
+    source_product?: string;
+    /**
+     * Comma-separated list of statuses to include. Valid values: potential, candidate, in_progress, pending_input, ready, monitoring, resolved, closed, failed, suppressed. Defaults to all statuses except suppressed.
+     */
+    status?: string;
+    /**
+     * Comma-separated list of PostHog user UUIDs. Reports are kept if their suggested reviewers include any of the given users.
+     */
+    suggested_reviewers?: string;
+    /**
+     * Keep only reports that carry at least one of these tags, as repeated parameters or comma-separated, for example `billing,on-call`. Values are normalized the same way stored tags are, so `On Call` matches `on-call`. At most 10. Omit for reports with any tags or none.
+     * @maxItems 10
+     */
+    tags?: string[];
+    /**
+     * Only reports associated with this task (via the report's task associations).
+     */
+    task_id?: string;
+    /**
+     * PostHog user UUID used when scope=teammate.
+     */
+    teammate_uuid?: string;
+    /**
+     * Filter by whether the report has no active claim and no draft, open, or unknown PR. True returns the reports with no work in progress. Suggested reviewers do not count as a claim. Resolved reports are never unclaimed. A suppressed report can be unclaimed, but it cannot be claimed until it is restored.
+     */
+    unclaimed?: boolean;
+    /**
+     * Filter by the current user's report read state.
+     */
+    unread?: boolean;
+    /**
+     * When true and priority is omitted, include priorities at or above the requesting user's personal PR-generation threshold, falling back to the project threshold.
+     */
+    use_priority_preference?: boolean;
+    /**
+     * Apply an inbox view: actionable, for_you, needs_input, needs_decision, monitoring, monitoring_recent, resolved, closed, dismissed, held_back, not_actionable, or all. Each view applies the corresponding status, actionability, and implementation-PR filters. monitoring holds the reports whose outcome is being verified after implementation. monitoring_recent adds the resolved and closed reports whose Monitoring ended in the last 14 days, each with its `monitoring_outcome` and the final state of every check. for_you holds the open, actionable reports that wait for the requesting user's input, that they claimed, or that name them as a suggested reviewer. needs_decision also includes failed reports without a judgment. dismissed and held_back split the suppressed reports: dismissed holds the ones a person or agent dismissed, merged, or whose pull request closed without merging; held_back holds the ones the safety or actionability judge suppressed before anyone saw them. Each row's suppression_source says which.
+     */
+    view?: string;
+    };
+
+    export type SignalsSpacesReportsListAssignee = typeof SignalsSpacesReportsListAssignee[keyof typeof SignalsSpacesReportsListAssignee];
+
+
+    export const SignalsSpacesReportsListAssignee = {
+      Me: 'me',
+      Mine: 'mine',
+    } as const;
+
+    export type SignalsSpacesSpecsListParams = {
+    /**
+     * Number of results to return per page.
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    /**
+     * Only list the specs in this state.
+     *
+     * * `proposed` - Proposed
+     * * `draft` - Draft
+     * * `ready` - Ready
+     * * `building` - Building
+     * * `done` - Done
+     * * `dismissed` - Dismissed
+     * @minLength 1
+     */
+    state?: SignalsSpacesSpecsListState;
+    };
+
+    export type SignalsSpacesSpecsListState = typeof SignalsSpacesSpecsListState[keyof typeof SignalsSpacesSpecsListState];
+
+
+    export const SignalsSpacesSpecsListState = {
+      Proposed: 'proposed',
+      Draft: 'draft',
+      Ready: 'ready',
+      Building: 'building',
+      Done: 'done',
+      Dismissed: 'dismissed',
+    } as const;
 
     export type SignalsMonthlyUsageParams = {
     /**
