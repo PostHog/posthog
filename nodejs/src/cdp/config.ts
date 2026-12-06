@@ -140,6 +140,8 @@ export type CdpConfig = ClickhouseConfig & {
     // Check the cdp_valkey_mirror_operations_total mismatch/failed counts for a feature before
     // flipping it: hog-watcher reads a missing key as healthy with a full token bucket.
     CDP_VALKEY_READ_FEATURES: string
+    CDP_DEACTIVATED_ORGANIZATIONS_MODE: string
+    CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS: string
     // Counts crashed attempts of each Kafka cyclotron batch in CDP Valkey.
     //   "off"     - no counting.
     //   "shadow"  - a batch that crashed the worker MAX_ATTEMPTS times is logged and counted, then processed.
@@ -235,10 +237,6 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_INTAKE_DLQ_PRODUCER: CdpProducerName
     // Per pod: batch email requests in flight. A batch over the cap gets 503 over_capacity.
     CDP_TRANSACTIONAL_EMAIL_BATCH_MAX_REQUESTS: number
-    CDP_TRANSACTIONAL_CYCLOTRON_MAX_CONNECTIONS: number
-    CDP_TRANSACTIONAL_CYCLOTRON_STATEMENT_TIMEOUT_MS: number
-    CDP_TRANSACTIONAL_CYCLOTRON_CONNECTION_TIMEOUT_MS: number
-    CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS: number
     CDP_INTAKE_MSK_PRODUCER: CdpProducerName
     // Replay worker. Scaled to zero replicas; an operator scales it up to drain the topic.
     CDP_DLQ_REPLAY_TOPIC: string
@@ -393,9 +391,6 @@ export type CdpConfig = ClickhouseConfig & {
     // Email reputation evaluator (daily Temporal-scheduled bounce/complaint snapshots for workflows email)
 }
 
-export const DEV_DEFAULT_SEALED_STATE_KEY = '00feed0000feed0000feed0000feed00'
-export const DEV_DEFAULT_TRANSACTIONAL_EMAIL_JWT_SECRET = 'local-dev-workflows-transactional-email-jwt'
-
 export function getDefaultCdpConfig(): CdpConfig {
     return {
         ...getDefaultClickhouseConfig(),
@@ -426,7 +421,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_CYCLOTRON_JOB_QUEUE_CONSUMER_KIND: 'hog',
         CDP_CYCLOTRON_JOB_QUEUE_CONSUMER_MODE: 'kafka',
         CDP_CYCLOTRON_STRIP_PERSON_FROM_STATE_TEAMS: '',
-        CDP_SEALED_STATE_KEYS: isDevEnv() || isTestEnv() ? DEV_DEFAULT_SEALED_STATE_KEY : '',
+        CDP_SEALED_STATE_KEYS: isDevEnv() || isTestEnv() ? '00feed0000feed0000feed0000feed00' : '',
 
         CDP_LEGACY_EVENT_CONSUMER_GROUP_ID: 'clickhouse-plugin-server-async-onevent',
         CDP_LEGACY_EVENT_CONSUMER_TOPIC: KAFKA_EVENTS_JSON,
@@ -488,6 +483,8 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_VALKEY_READER_PORT: 6379,
         CDP_VALKEY_TLS: false,
         CDP_VALKEY_READ_FEATURES: '',
+        CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'off',
+        CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS: '5000',
         CDP_BATCH_QUARANTINE_MODE: 'off',
         CDP_BATCH_QUARANTINE_MAX_ATTEMPTS: 3,
         CDP_BATCH_QUARANTINE_KEY_TTL_SECONDS: 60 * 60,
@@ -568,10 +565,6 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_INTAKE_DLQ_DRAIN: false,
         CDP_INTAKE_DLQ_PRODUCER: MSK_CDP_INTAKE_PRODUCER,
         CDP_TRANSACTIONAL_EMAIL_BATCH_MAX_REQUESTS: 8,
-        CDP_TRANSACTIONAL_CYCLOTRON_MAX_CONNECTIONS: 10,
-        CDP_TRANSACTIONAL_CYCLOTRON_STATEMENT_TIMEOUT_MS: 2000,
-        CDP_TRANSACTIONAL_CYCLOTRON_CONNECTION_TIMEOUT_MS: 1000,
-        CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS: 25000,
         CDP_INTAKE_MSK_PRODUCER: MSK_CDP_INTAKE_PRODUCER,
         CDP_DLQ_REPLAY_TOPIC: KAFKA_CDP_EVENTS_DLQ,
 
@@ -664,7 +657,7 @@ export function getDefaultCdpConfig(): CdpConfig {
             (isTestEnv() || isDevEnv()) && !isHostedCloud() ? 'local-dev-cdp-liquid-validate-jwt' : '',
         // Dev/test default must match Django's (posthog/settings/data_stores.py).
         WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET:
-            isTestEnv() || isDevEnv() ? DEV_DEFAULT_TRANSACTIONAL_EMAIL_JWT_SECRET : '',
+            isTestEnv() || isDevEnv() ? 'local-dev-workflows-transactional-email-jwt' : '',
         // Dev/test default must match Django's (posthog/settings/data_stores.py).
         WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET:
             isTestEnv() || isDevEnv() ? 'local-dev-workflows-transactional-push-jwt' : '',
