@@ -11,6 +11,7 @@ from posthog.hogql import ast
 from posthog.hogql.functions.mapping import find_hogql_aggregation, find_hogql_function, find_hogql_posthog_function
 from posthog.hogql.visitor import TraversingVisitor
 
+from products.signals.backend.contracts import MIN_OCCURRENCE_SOURCES
 from products.signals.backend.emission.fetchers.data_warehouse import data_warehouse_record_fetcher
 from products.signals.backend.emission.google_search_console_opportunities import google_search_console_record_fetcher
 from products.signals.backend.emission.registry import (
@@ -229,6 +230,7 @@ class TestSignalSourceTableConfigValidation:
 
 # Captured at import, before the _clean_registry fixture can touch it.
 _REGISTERED_IDENTITIES = sorted({(c.source_product, c.source_type) for c in _SIGNAL_TABLE_CONFIGS.values()})
+_SIGNAL_TABLE_CONFIGS_AT_IMPORT = list(_SIGNAL_TABLE_CONFIGS.values())
 
 
 def _field_choices(field_name: str) -> set[str]:
@@ -265,6 +267,12 @@ class TestAutoRegistered:
     def test_registered_identity_is_an_enableable_config_choice(self, source_product: str, source_type: str) -> None:
         assert source_product in _field_choices("source_product")
         assert source_type in _field_choices("source_type")
+
+
+# The serializer accepts the minimum keys from the contract set without importing the emitters.
+def test_min_occurrence_sources_match_the_registered_occurrence_fields() -> None:
+    with_counts = {(c.source_product, c.source_type) for c in _SIGNAL_TABLE_CONFIGS_AT_IMPORT if c.occurrence_fields}
+    assert with_counts == set(MIN_OCCURRENCE_SOURCES)
 
 
 class TestRegisteredConfigsBuildValidHogQL:
