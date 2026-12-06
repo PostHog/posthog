@@ -2,7 +2,6 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import timedelta
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 from posthog.test.base import BaseTest
@@ -11,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 from django.test import override_settings
 
 import pytest_asyncio
-from asgiref.sync import async_to_sync, sync_to_async
+from asgiref.sync import async_to_sync
 from parameterized import parameterized
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
@@ -45,6 +44,7 @@ from products.data_catalog.backend.temporal.usage_scan.workflows import (
     DataCatalogUsageScanWorkflow,
     DataCatalogUsageScheduleWorkflow,
 )
+from products.data_catalog.backend.tests.threads import on_test_thread
 
 QUEUE = "test-data-catalog-usage-scan"
 _ACTIVITIES = "products.data_catalog.backend.temporal.usage_scan.activities"
@@ -189,11 +189,6 @@ async def test_a_failed_team_does_not_stop_the_effectiveness_run(environment: Wo
     assert result == {"teams": 3, "measured": 1, "skipped": 1, "failed": 1}
 
 
-def _on_test_thread(function: Any, thread_sensitive: bool = False) -> Any:
-    # The test's transaction is visible only on the test thread's database connection.
-    return sync_to_async(function, thread_sensitive=True)
-
-
 class TestUncoveredStepLeavesServedProjects(BaseTest):
     @parameterized.expand(
         [
@@ -221,7 +216,7 @@ class TestUncoveredStepLeavesServedProjects(BaseTest):
                 "products.data_catalog.backend.logic.proposed_metrics_gate.posthoganalytics.evaluate_flags",
                 return_value=SimpleNamespace(get_flag_payload=lambda _key: payload),
             ),
-            patch(f"{_ACTIVITIES}.database_sync_to_async", _on_test_thread),
+            patch(f"{_ACTIVITIES}.database_sync_to_async", on_test_thread),
             patch(f"{_ACTIVITIES}.find_uncovered_into_snapshot", AsyncMock(return_value=7)),
         ):
             written = async_to_sync(run)()
