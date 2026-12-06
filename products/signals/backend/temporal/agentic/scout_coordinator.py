@@ -787,31 +787,31 @@ def _collect_planned_runs(
     except Exception:
         logger.exception("signals_scout coordinator: withheld release exposure capture failed; continuing")
 
-    lane_dues: list[tuple[BackgroundEnrollment, set[int], list[_BackgroundDueRun]]] = []
+    lane_dues: list[tuple[BackgroundEnrollment, list[_BackgroundDueRun]]] = []
     for lane in background_lanes or ():
         if not lane.enabled:
             continue
-        listed_team_ids = lane_team_ids.get(lane.skill_name, set())
-        lane_due = _collect_background_runs(
+        lane_due, lane_spend_limited = _collect_background_runs(
             lane,
-            listed_team_ids,
+            lane_team_ids.get(lane.skill_name, set()),
             team_configs,
             default_team_config,
             now,
-            spend_limit_candidates,
             start_delay_spread_seconds=start_delay_spread_seconds,
         )
-        lane_dues.append((lane, listed_team_ids, lane_due))
+        spend_limit_candidates.extend(lane_spend_limited)
+        lane_dues.append((lane, lane_due))
 
     # One spend read for every due config. Background runs leave before the lane budget admits
     # them, so an over-limit scout does not take a slot from the lane.
     over_limit, spend_limited = _over_spend_limit(
-        [*due, *(d.run for _, _, lane_due in lane_dues for d in lane_due)], spend_limit_candidates, now
+        [*due, *(d.run for _, lane_due in lane_dues for d in lane_due)], spend_limit_candidates, now
     )
     due = [d for d in due if d.config_pk not in over_limit]
 
     lane_ticks: list[_BackgroundLaneTick] = []
-    for lane, listed_team_ids, lane_due in lane_dues:
+    for lane, lane_due in lane_dues:
+        listed_team_ids = lane_team_ids.get(lane.skill_name, set())
         lane_due = [d for d in lane_due if d.run.config_pk not in over_limit]
         admitted = [d.run for d in lane_due]
         runs_last_24h: int | None = None
@@ -1598,14 +1598,11 @@ def _collect_background_runs(
     team_configs: dict[int, dict],
     default_team_config: dict,
     now: datetime,
-    spend_limit_candidates: list[SignalScoutConfig],
     *,
     start_delay_spread_seconds: int = 0,
-) -> list[_BackgroundDueRun]:
-    """Due runs for background configs on listed teams whose organization approved AI data processing.
-
-    Appends each due config that carries a spend limit to `spend_limit_candidates`, so the caller
-    reads their spend together with the project's own scouts.
+) -> tuple[list[_BackgroundDueRun], list[SignalScoutConfig]]:
+    """Due runs for background configs on listed teams whose organization approved AI data processing,
+    and the due configs that carry a spend limit, so the caller reads their spend with the rest.
 
     Checks consent again at dispatch, because an organization can withdraw it after its config was
     created. Breaker-paused background configs get their probes here too, so no background run
@@ -1615,13 +1612,13 @@ def _collect_background_runs(
     previous run makes it due at the band interval again, before the stamp stores level 0.
     """
     if not listed_team_ids:
-        return []
+        return [], []
     if background.require_precheck and not canonical_precheck_query_for(background.skill_name):
         logger.warning(
             "signals_scout coordinator: background lane requires a pre-check its skill does not ship; skipping it",
             skill_name=background.skill_name,
         )
-        return []
+        return [], []
     configs = list(
         SignalScoutConfig.all_teams.filter(
             Q(enabled=True)
@@ -1640,6 +1637,7 @@ def _collect_background_runs(
         ).values_list("team_id", flat=True)
     )
     due: list[_BackgroundDueRun] = []
+    spend_limited: list[SignalScoutConfig] = []
     live_skills = {background.skill_name}
     engaged = (
         _engaged_team_ids(
@@ -1682,7 +1680,7 @@ def _collect_background_runs(
                 ]
             )
         if runs and has_spend_limit(config):
-            spend_limit_candidates.append(config)
+            spend_limited.append(config)
         for run in runs:
             due.append(
                 _BackgroundDueRun(
@@ -1693,7 +1691,7 @@ def _collect_background_runs(
                     due_age_s=(now - config.created_at).total_seconds() if never_run else max(0.0, run.overdue_s),
                 )
             )
-    return due
+    return due, spend_limited
 
 
 def _overdue_seconds(
