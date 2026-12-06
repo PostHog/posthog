@@ -407,7 +407,17 @@ def check_release_age(name: str, version: str, metadata: Mapping[str, Any], now:
         raise Refused(reason)
 
 
-def check_replayed(lockfile: str, replayed: Mapping[str, Any], head: Mapping[str, Any]) -> None:
+def check_boot(lockfile: str, base: Mapping[str, Any] | None, head: Mapping[str, Any] | None) -> None:
+    # The boot document pins pnpm and the config dependencies pnpm installs before any setting
+    # applies, so it is held to the merge base, as `packageManager` is by `check_manifest`.
+    if base != head:
+        raise Refused(f"{lockfile} changes the boot document that pins pnpm")
+
+
+LockfileDocuments = tuple[Mapping[str, Any] | None, Mapping[str, Any]]
+
+
+def check_replayed(lockfile: str, replayed: LockfileDocuments, head: LockfileDocuments) -> None:
     if replayed != head:
         raise Refused(f"pnpm writes a different {lockfile} for this update")
 

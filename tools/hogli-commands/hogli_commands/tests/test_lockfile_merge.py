@@ -90,6 +90,12 @@ class TestLockfileMerge:
     ) -> None:
         assert missing_resolutions(_lockfile(importer_deps, packages, snapshots, version)) == expected
 
+    def test_reads_the_graph_behind_a_boot_document(self) -> None:
+        boot = "---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    configDependencies: {}\n\npackages:\n\n  pnpm@12.23.0: {}\n\n---\n"
+        graph = _lockfile("      posthog-js:\n        specifier: 'catalog:'\n        version: 1.433.6\n")
+
+        assert missing_resolutions(boot + graph) == ["posthog-js@1.433.6"]
+
     def test_the_repos_own_lockfile_is_clean(self) -> None:
         # A parser regression that reports a false positive here would warn on
         # every push, so this guards the checked-in lockfile rather than a fixture.

@@ -2764,11 +2764,13 @@ function unquoteYamlKey(key) {
     return key.replace(/^(['"])(.*)\1$/, '$2')
 }
 
+// pnpm 12 can write a boot document (its own pin and config dependencies) ahead of the
+// dependency graph, which is always the last document. The pin also lives in package.json.
 function parsePnpmLockfile(text) {
     const sections = new Map()
     let section = null
     let entry = null
-    for (const line of text.split('\n')) {
+    for (const line of text.split(/^---$/m).at(-1).split('\n')) {
         if (!line.trim()) {
             continue
         }

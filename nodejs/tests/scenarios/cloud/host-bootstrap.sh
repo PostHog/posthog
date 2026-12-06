@@ -5,8 +5,9 @@ AWS_CLI_VERSION=2.22.0
 AWS_CLI_SHA256=f315aa564190a12ae05a05bd8ab7b0645dd4a1ad71ce9e47dae4ff3dfeee8ceb
 RUSTUP_VERSION=1.29.3
 RUSTUP_INIT_SHA256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
-PNPM_VERSION=11.28.5
-PNPM_SHA256=1ef4e447a68713656064f3f174c0f44719960a043a3fe2299169d08cf1dbf8ee
+PNPM_VERSION=12.24.0
+PNPM_SHA256=92500010cc606f831510e8b734c16cb99fd328eff33b7063ea7a4f2f0ee28c1d
+PNPM_EXE_SHA256=a4a731ad9a906c36764287a57a4f8891f13b77577896a6120fc7bff4d1e46d3e
 RUST_TOOLCHAIN=1.91.1
 SQLX_CLI_VERSION=0.8.0
 UV_VERSION=0.13.10
@@ -75,7 +76,14 @@ install_node_and_pnpm() {
     echo "${PNPM_SHA256}  /tmp/pnpm.tgz" | sha256sum --check --strict
     mkdir -p /usr/local/lib/pnpm
     tar -xzf /tmp/pnpm.tgz -C /usr/local/lib/pnpm --strip-components 1
-    ln -sf /usr/local/lib/pnpm/bin/pnpm.mjs /usr/local/bin/pnpm
+    # pnpm's install script replaces the tarball's `pnpm` placeholder with the binary from
+    # @pnpm/exe.linux-x64. Extracting the tarball skips that script, so this does the same replacement.
+    # Without it, the placeholder runs pnpm through Node.js and downloads the binary on first use.
+    curl -fsSL "https://registry.npmjs.org/@pnpm/exe.linux-x64/-/exe.linux-x64-${PNPM_VERSION}.tgz" -o /tmp/pnpm-exe.tgz
+    echo "${PNPM_EXE_SHA256}  /tmp/pnpm-exe.tgz" | sha256sum --check --strict
+    tar -xzf /tmp/pnpm-exe.tgz -O package/pnpm >/usr/local/lib/pnpm/pnpm
+    chmod 0755 /usr/local/lib/pnpm/pnpm
+    ln -sf /usr/local/lib/pnpm/pnpm /usr/local/bin/pnpm
 }
 
 install_sqlx_cli() {

@@ -102,18 +102,18 @@ class Location:
 # that matched lines would see a different file than the proof, for example when a comment
 # follows `packages:`, and every package it misses would pass the gate unscanned.
 def pnpm_packages(lockfile: str) -> set[Package]:
-    if not lockfile:
-        return set()
-    document = yaml.load(lockfile, Loader=YAML_LOADER)
-    entries = document.get("packages") if isinstance(document, dict) else None
-    if not isinstance(entries, dict | None):
-        raise ValueError("pnpm-lock.yaml has a `packages` entry that is not a mapping")
-    slash_separated_keys = float(str(document.get("lockfileVersion", 9))) < 6
     packages: set[Package] = set()
-    for key, entry in (entries or {}).items():
-        name, version = pnpm_key(str(key), slash_separated_keys)
-        if name and version:
-            packages.add(Package("npm", name, version, pnpm_source(entry)))
+    # pnpm installs the packages of every document: a boot document with pnpm itself and any
+    # config dependencies can precede the dependency graph.
+    for document in yaml.load_all(lockfile, Loader=YAML_LOADER):
+        entries = document.get("packages") if isinstance(document, dict) else None
+        if not isinstance(entries, dict | None):
+            raise ValueError("pnpm-lock.yaml has a `packages` entry that is not a mapping")
+        slash_separated_keys = float(str(document.get("lockfileVersion", 9))) < 6
+        for key, entry in (entries or {}).items():
+            name, version = pnpm_key(str(key), slash_separated_keys)
+            if name and version:
+                packages.add(Package("npm", name, version, pnpm_source(entry)))
     return packages
 
 

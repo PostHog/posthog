@@ -45,12 +45,6 @@ catalog:
     tsup: ^9.0.0
     typescript: ^5.5.0
 
-ignoredBuiltDependencies:
-    # koffi's loader uses the prebuilt @koromix/koffi-<plat>-<arch> package, never the install-script build
-    - koffi
-    - msw
-    - protobufjs
-
 minimumReleaseAge: 10080
 
 minimumReleaseAgeExclude:
@@ -156,6 +150,3 @@ allowBuilds:
 
 # Keep `pnpm run` from starting an install, as the root workspace does.
 verifyDepsBeforeRun: false
-# Installs without a terminal (flox activation, agent hooks, CI) abort when pnpm asks before
-# it rebuilds node_modules after a store or layout change, so rebuild without asking.
-confirmModulesPurge: false
