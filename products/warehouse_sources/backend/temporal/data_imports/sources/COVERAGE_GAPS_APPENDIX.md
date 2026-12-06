@@ -13044,10 +13044,10 @@ Diffed against: <https://api.scarf.sh/static/api-v2.yaml>
 - [x] `Package aggregates export (GET /v2/packages/{owner}/aggregates)` — Aggregated download counts per package and period, cheaper than raw events (medium) → `daily_aggregates` (built on `GET /v3/insights/{owner}/aggregations/export`, which the spec names as the replacement for the deprecated v2 route; daily rollup, by-total breakdown, incremental on `date`)
 - [x] `Company package rollup (GET /v2/companies/{owner}/package-rollup)` — Event rollup per company and package (medium) → `company_package_rollup` (daily rollup, incremental on `date`)
 - [x] `Company pixel rollup (GET /v2/companies/{owner}/pixel-rollup)` — Event rollup per company and tracking pixel (medium) → `company_pixel_rollup` (daily rollup, incremental on `date`)
-- [ ] `Collections (GET /v2/collections/{owner})` — Groupings of packages, to roll up downloads by product (medium)
-- [ ] `Organization members (GET /v2/organizations/{organization_name}/members)` — Members and roles of the organization (low)
-- [ ] `Package domains (GET /v2/packages/{owner}/{package_id}/domains)` — Custom domains per package, a fan-out under packages (low)
-- [ ] `Package routes (GET /v2/packages/{owner}/{package_id}/routes)` — File package routes, only for File Packages (low)
+- [x] `Collections (GET /v2/collections/{owner})` — Groupings of packages, to roll up downloads by product (medium) → `collections` (container image collections by domain and name pattern, full refresh)
+- [x] `Organization members (GET /v2/organizations/{organization_name}/members)` — Members and roles of the organization (low) → `organization_members` (full refresh)
+- [x] `Package domains (GET /v2/packages/{owner}/{package_id}/domains)` — Custom domains per package, a fan-out under packages (low) → `package_domains` (fan-out over packages, full refresh)
+- [x] `Package routes (GET /v2/packages/{owner}/{package_id}/routes)` — File package routes, only for File Packages (low) → `package_routes` (fan-out over file packages, paged by the last route id, full refresh)
 - [ ] `Tracking pixel domains (GET /v2/tracking-pixels/{owner}/{tracking_pixel_id}/domains)` — Domains per tracking pixel, a fan-out under pixels (low)
 
 Note: Parsed the v2 OpenAPI YAML. We sync packages, tracking pixels, the two event exports and the company rollup. The scoring, aggregates and rollup routes are CSV exports like our existing rollup, so they can reuse that export path. Imports, filters, search and AI chat routes were left out as write or query actions. The v3 public AI provider adoption route is unauthenticated market data and was not judged.
