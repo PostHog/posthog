@@ -13,7 +13,12 @@ export function describeVariables(text: string): string {
 export function describeLinkTarget(link: string): string {
     const firstTag = link.search(TEMPLATE_TAG)
     const fixed = firstTag === -1 ? link : link.slice(0, firstTag)
-    if (firstTag !== -1 && !/^\s*[a-z][a-z0-9+.-]*:\/\/[^/?#\\]+[/?#\\]/i.test(fixed)) {
+    // Checked as a URL parser reads it, which drops tabs and line breaks, so they can't hide where the host ends.
+    let parsed = fixed.replace(/[\t\n\r]/g, '')
+    while (parsed !== '' && parsed.charCodeAt(0) <= 0x20) {
+        parsed = parsed.slice(1)
+    }
+    if (firstTag !== -1 && !/^[a-z][a-z0-9+.-]*:\/\/[^/?#\\]+[/?#\\]/i.test(parsed)) {
         return ' [where it leads is decided when it is sent]'
     }
     let url: URL
