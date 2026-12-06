@@ -19,6 +19,7 @@ from django.conf import settings
 
 import s3fs
 import duckdb
+import psycopg
 import pyarrow as pa
 import pyarrow.parquet as pq
 from parameterized import parameterized
@@ -1182,22 +1183,61 @@ def test_cleanup_skips_a_closed_connection_without_reporting(monkeypatch):
     capture.assert_not_called()
 
 
-def test_cleanup_aborts_a_broken_connection_without_reporting(monkeypatch):
+_CATALOG_SECRET = "fake-catalog-secret"
+_CATALOG_CONNINFO = f"host=catalog.example.com port=5432 user=tenant_user password={_CATALOG_SECRET} dbname=tenant_db"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        psycopg.OperationalError("SSL connection has been closed unexpectedly"),
+        psycopg.errors.InternalError_(
+            f'IO Error: Unable to connect to Postgres at "{_CATALOG_CONNINFO}": connection refused'
+        ),
+        psycopg.errors.InternalError_(
+            "IO Error: Failed to query most recent snapshot for DuckLake: "
+            "FATAL:  server login has been failing, cached error: connect failed (server_login_retry)"
+        ),
+    ],
+)
+def test_cleanup_aborts_a_broken_connection_without_reporting(monkeypatch, error):
     sleep = MagicMock()
     capture = MagicMock()
     monkeypatch.setattr(registration_module.time, "sleep", sleep)
     monkeypatch.setattr(registration_module, "capture_exception", capture)
     conn = MagicMock()
     conn.closed = False
-    conn.execute.side_effect = registration_module.psycopg.OperationalError(
-        "SSL connection has been closed unexpectedly"
-    )
+    conn.execute.side_effect = error
 
     registration_module._cleanup_registration_tables(conn, "schema", ["__ph_register_x", "__ph_previous_x"])
 
     assert conn.execute.call_count == 1
     sleep.assert_not_called()
     capture.assert_not_called()
+
+
+def test_duckgres_errors_leave_the_connection_without_the_catalog_password(monkeypatch):
+    capture = MagicMock()
+    monkeypatch.setattr(registration_module.time, "sleep", MagicMock())
+    monkeypatch.setattr(registration_module, "capture_exception", capture)
+    conn = MagicMock()
+    conn.closed = False
+    conn.execute.side_effect = psycopg.errors.InternalError_(
+        f'IO Error: Failed to attach catalog "{_CATALOG_CONNINFO}"'
+    )
+    monkeypatch.setattr(registration_module, "_open_duckgres_connection", lambda team_id: contextlib.nullcontext(conn))
+
+    with pytest.raises(psycopg.errors.InternalError_) as raised:
+        with registration_module._connect_to_duckgres_for_team(1) as connection:
+            registration_module._cleanup_registration_tables(connection, "schema", ["__ph_register_x"])
+            connection.execute("SELECT 1")
+
+    (captured,) = [call.args[0] for call in capture.call_args_list]
+    for error in (captured, raised.value):
+        assert isinstance(error, psycopg.errors.InternalError_)
+        assert _CATALOG_SECRET not in str(error)
+        assert "password=[REDACTED]" in str(error)
+    assert raised.value.__suppress_context__ and raised.value.__cause__ is None
 
 
 @pytest.mark.asyncio
@@ -1405,12 +1445,25 @@ def test_cleanup_activity_drops_requested_tables_and_sweeps_stale_ones(monkeypat
     assert "CAST" in sweep_query and "AS INTERVAL" in sweep_query
 
 
-def test_cleanup_activity_survives_sweep_failure(monkeypatch):
+@pytest.mark.parametrize(
+    "error,reported",
+    [
+        (RuntimeError("metadata catalog unavailable"), True),
+        (
+            psycopg.errors.InternalError_(
+                f'IO Error: Unable to connect to Postgres at "{_CATALOG_CONNINFO}": connection refused'
+            ),
+            False,
+        ),
+    ],
+)
+def test_cleanup_activity_survives_sweep_failure(monkeypatch, error, reported):
     conn = MagicMock()
+    capture = MagicMock()
 
     def execute(query: object) -> MagicMock:
         if "FROM __ducklake_metadata_ducklake.ducklake_table" in str(query):
-            raise RuntimeError("metadata catalog unavailable")
+            raise error
         return MagicMock()
 
     conn.execute.side_effect = execute
@@ -1420,7 +1473,7 @@ def test_cleanup_activity_survives_sweep_failure(monkeypatch):
         lambda team_id: contextlib.nullcontext(conn),
     )
     monkeypatch.setattr(registration_module, "setup_duckgres_session", MagicMock())
-    monkeypatch.setattr(registration_module, "capture_exception", MagicMock())
+    monkeypatch.setattr(registration_module, "capture_exception", capture)
 
     registration_module.cleanup_ducklake_registration_tables_activity(
         registration_module.DuckLakeRegisterCleanupInputs(
@@ -1433,6 +1486,7 @@ def test_cleanup_activity_survives_sweep_failure(monkeypatch):
     executed = [str(call.args[0]) for call in conn.execute.call_args_list]
     assert sum("DROP TABLE IF EXISTS" in query and "__ph_register_abc" in query for query in executed) == 1
     assert sum("DROP TABLE IF EXISTS" in query and "__ph_previous_abc" in query for query in executed) == 1
+    assert capture.called is reported
 
 
 def test_sweep_query_executes_on_duckdb_and_applies_the_guards():

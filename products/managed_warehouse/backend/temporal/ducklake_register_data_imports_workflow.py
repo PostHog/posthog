@@ -26,9 +26,11 @@ from temporalio.exceptions import ApplicationError
 
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
+from posthog.helpers.url_scrubbing import scrub_log_text
 from posthog.models import Team
 from posthog.sync import database_sync_to_async
 from posthog.temporal.common.base import PostHogWorkflow
+from posthog.temporal.common.db_errors import is_transient_db_error
 from posthog.temporal.common.heartbeat_sync import HeartbeaterSync
 from posthog.temporal.common.logger import get_logger
 from posthog.temporal.common.metrics import ExecutionTimeRecorder
@@ -1208,6 +1210,47 @@ def _should_publish_prepared_generation(inputs: DuckLakeRegisterDataImportsActiv
 
 @contextlib.contextmanager
 def _connect_to_duckgres_for_team(team_id: int) -> Iterator[psycopg.Connection]:
+    try:
+        with _open_duckgres_connection(team_id) as conn:
+            yield conn
+    except psycopg.Error as error:
+        redacted = _without_connection_secrets(error)
+        if redacted is error:
+            raise
+        raise redacted from None
+
+
+# When Duckgres cannot reach its Postgres catalog, the error holds the catalog's libpq connection string with the
+# password in it.
+_CATALOG_UNREACHABLE_MARKER = "Unable to connect to Postgres at"
+
+
+def _without_connection_secrets(error: BaseException) -> BaseException:
+    """Return a copy of the error without credentials in its message, or the error itself when it has none.
+
+    The copy keeps the type and the traceback, and drops the exception chain, which can hold the same text.
+    """
+    message = str(error)
+    redacted_message = scrub_log_text(message)
+    if redacted_message == message:
+        return error
+    try:
+        redacted = type(error)(redacted_message)
+    except Exception:
+        redacted = RuntimeError(redacted_message)
+    return redacted.with_traceback(error.__traceback__)
+
+
+def _is_duckgres_connection_failure(error: BaseException) -> bool:
+    return (
+        isinstance(error, psycopg.OperationalError | psycopg.InterfaceError)
+        or is_transient_db_error(error)
+        or _CATALOG_UNREACHABLE_MARKER in str(error)
+    )
+
+
+@contextlib.contextmanager
+def _open_duckgres_connection(team_id: int) -> Iterator[psycopg.Connection]:
     if is_dev_mode():
         conninfo = make_duckgres_conninfo(team_id, application_name="ducklake-register")
         with psycopg.connect(conninfo, autocommit=True, options=_DUCKGRES_REGISTER_WORKER_OPTIONS) as conn:
@@ -1525,20 +1568,21 @@ def _cleanup_registration_tables(conn: psycopg.Connection, schema_name: str, tab
             try:
                 _drop_registration_table(conn, schema_name, table_name)
                 break
-            except (psycopg.OperationalError, psycopg.InterfaceError):
-                LOGGER.warning(
-                    "Aborted DuckLake registration cleanup on a broken connection; the workflow cleanup finalizer will retry",
-                    table_name=f"{schema_name}.{table_name}",
-                )
-                return
             except Exception as error:
+                # Duckgres reports a lost catalog connection as InternalError, so the type alone does not tell.
+                if _is_duckgres_connection_failure(error):
+                    LOGGER.warning(
+                        "Aborted DuckLake registration cleanup on a broken connection; the workflow cleanup finalizer will retry",
+                        table_name=f"{schema_name}.{table_name}",
+                    )
+                    return
                 if attempt == _CLEANUP_DROP_ATTEMPTS:
                     LOGGER.error(
                         "Failed to clean up DuckLake registration table; the workflow cleanup finalizer will retry",
                         table_name=f"{schema_name}.{table_name}",
                         exc_info=True,
                     )
-                    capture_exception(error)
+                    capture_exception(_without_connection_secrets(error))
                 else:
                     time.sleep(_CLEANUP_DROP_RETRY_SECONDS * attempt)
 
@@ -1647,7 +1691,8 @@ def cleanup_ducklake_registration_tables_activity(inputs: DuckLakeRegisterCleanu
             # The sweep is opportunistic: this attempt's own tables are already
             # dropped, and the next registration in this schema sweeps again.
             logger.warning("Stale registration table sweep failed", error=str(error))
-            capture_exception(error)
+            if not _is_duckgres_connection_failure(error):
+                capture_exception(_without_connection_secrets(error))
         else:
             if swept:
                 logger.info("Swept stale DuckLake registration tables", table_names=swept)
