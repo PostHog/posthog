@@ -18,7 +18,14 @@ from posthog.models.team import Team
 
 from products.aeo.backend.dataforseo import ENDPOINTS, LiveResult, answer_markdown, build_engine, post_live, source_urls
 from products.aeo.backend.engine_settings import list_engine_settings, update_engine_setting
-from products.aeo.backend.engines import CHATGPT_APP, GEMINI_APP, MAX_ANSWER_TEXT_LENGTH, _ThreadSessions
+from products.aeo.backend.engines import (
+    CHATGPT_APP,
+    GEMINI_APP,
+    GOOGLE_AI_MODE,
+    GOOGLE_AI_OVERVIEW,
+    MAX_ANSWER_TEXT_LENGTH,
+    _ThreadSessions,
+)
 from products.aeo.backend.facade.contracts import EngineNotFoundError, EngineSettingUpdate
 from products.aeo.backend.models import AEOCitationCheck
 from products.aeo.backend.runner import revoke_closed_engines, run_citation_checks
@@ -254,7 +261,13 @@ KEYWORD_TASK = {"keyword": ENCODED_PRIVACY_PROMPT, "location_code": 2840, "langu
             "/v3/ai_optimization/chat_gpt/llm_scraper/live/advanced",
             {**KEYWORD_TASK, "force_web_search": True},
         ),
+        (GOOGLE_AI_MODE, "/v3/serp/google/ai_mode/live/advanced", KEYWORD_TASK),
         (GEMINI_APP, "/v3/ai_optimization/gemini/llm_scraper/live/advanced", KEYWORD_TASK),
+        (
+            GOOGLE_AI_OVERVIEW,
+            "/v3/serp/google/organic/live/advanced",
+            {**KEYWORD_TASK, "load_async_ai_overview": True},
+        ),
     ]
 )
 def test_a_dataforseo_engine_sends_only_the_prompt_and_the_market(engine: str, path: str, task: dict[str, Any]) -> None:
@@ -292,7 +305,9 @@ def test_a_dataforseo_engine_sends_only_the_prompt_and_the_market(engine: str, p
             1,
             0.004,
         ),
-        ("prompt_longer_than_the_engine_takes", CHATGPT_APP, "q" * 2001, None, "prompt_too_long", 0, None),
+        ("prompt_longer_than_the_engine_takes", GOOGLE_AI_MODE, "q" * 701, None, "prompt_too_long", 0, None),
+        # Organic search bills five times for a search operator, so the prompt is not sent.
+        ("search_operator", GOOGLE_AI_OVERVIEW, "best storage site:example.com", None, "search_operator", 0, None),
     ]
 )
 def test_a_dataforseo_check_that_did_not_answer_is_a_failed_check(
