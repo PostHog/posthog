@@ -3060,12 +3060,13 @@ class TestWebStatsTableNoJoinFastPath(ClickhouseTestMixin, APIBaseTest):
         assert len(join) >= 2
 
     def _create_server_only_sessions(self, count: int) -> None:
-        # Sessions whose only events are server-side, like a team that also sends AI or backend events with a
-        # $session_id. They sit in the sessions table but no web analytics query reads them.
+        # Sessions whose only events are server-side, like a team that also sends backend events with a $session_id.
+        # They sit in the sessions table but no web analytics query reads them. AI and MCP events would not do: the
+        # sessions tables leave them out.
         for index in range(count):
             _create_event(
                 team=self.team,
-                event="$ai_generation",
+                event="invoice_paid",
                 distinct_id="organic",
                 timestamp=f"2025-01-1{index % 5}T08:00:00Z",
                 properties={"$session_id": str(uuid7(f"2025-01-1{index % 5}"))},
@@ -3406,7 +3407,7 @@ class TestWebStatsTableNoJoinFastPath(ClickhouseTestMixin, APIBaseTest):
         for day in ("2024-05-01", "2024-07-01", "2024-09-01"):
             _create_event(
                 team=self.team,
-                event="$ai_generation",
+                event="invoice_paid",
                 distinct_id="organic",
                 timestamp=f"{day}T08:00:00Z",
                 properties={"$session_id": str(uuid7(day))},

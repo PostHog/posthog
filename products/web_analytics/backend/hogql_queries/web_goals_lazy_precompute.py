@@ -66,6 +66,14 @@ _FAMILY = "web_goals"
 # are positive auto-increment integers, so -1 is safe.
 DENOMINATOR_ACTION_ID = -1
 
+# A session with only $ai_* or $mcp_* events has no session row (see
+# posthog/models/raw_sessions/excluded_events.py). The LEFT JOIN then reads the type defaults: an empty
+# session_id and a 1970 $start_timestamp, which no period filter accepts. Such a session anchors on the time
+# of its own first event, so that a goal it converts still counts. Use this inside a GROUP BY session id.
+GOAL_SESSION_START_TIMESTAMP_SQL = (
+    "if(empty(any(session.session_id)), min(events.timestamp), min(session.$start_timestamp))"
+)
+
 # Maximum number of actions the precompute will cover. Matches the runner's
 # hard limit of 5 actions exactly — precomputing more would be
 # wasted INSERT work the runner never reads. If the live UX ever expands
@@ -260,7 +268,7 @@ FROM (
     FROM (
         SELECT
             any(events.person_id) AS session_person_id,
-            min(session.$start_timestamp) AS start_timestamp,
+            {GOAL_SESSION_START_TIMESTAMP_SQL} AS start_timestamp,
             {{events_session_id}} AS session_id,
             {count_aliases}
         FROM events
@@ -274,8 +282,8 @@ FROM (
         )
         GROUP BY session_id
         HAVING and(
-            toStartOfHour(min(session.$start_timestamp)) >= {{time_window_min}},
-            toStartOfHour(min(session.$start_timestamp)) < {{time_window_max}}
+            toStartOfHour({GOAL_SESSION_START_TIMESTAMP_SQL}) >= {{time_window_min}},
+            toStartOfHour({GOAL_SESSION_START_TIMESTAMP_SQL}) < {{time_window_max}}
         )
     )
 )
@@ -283,12 +291,7 @@ GROUP BY time_window_start, action_id
 """
 
 
-def ensure_web_goals_precomputed(
-    runner: "WebGoalsQueryRunner",
-    actions: Sequence,
-    time_range_start: datetime,
-    time_range_end: datetime,
-) -> LazyComputationResult:
+def _insert_placeholders(runner: "WebGoalsQueryRunner", actions: Sequence) -> dict[str, ast.Expr]:
     placeholders: dict[str, ast.Expr] = {
         "events_session_id": _events_session_id_expr(runner),
         "action_or_expr": _action_or_expr(actions, runner.team),
@@ -301,7 +304,15 @@ def ensure_web_goals_precomputed(
     for n, action in enumerate(actions):
         placeholders[f"action_{n}_expr"] = action_to_expr(action, team=runner.team)
         placeholders[f"action_{n}_id"] = ast.Constant(value=int(action.id))
+    return placeholders
 
+
+def ensure_web_goals_precomputed(
+    runner: "WebGoalsQueryRunner",
+    actions: Sequence,
+    time_range_start: datetime,
+    time_range_end: datetime,
+) -> LazyComputationResult:
     return web_ensure_precomputed(
         runner=runner,
         family=_FAMILY,
@@ -311,7 +322,7 @@ def ensure_web_goals_precomputed(
         time_range_end=time_range_end,
         ttl_seconds=lazy_ttl_schedule(runner.team),
         table=LazyComputationTable.WEB_GOALS_PREAGGREGATED,
-        placeholders=placeholders,
+        placeholders=_insert_placeholders(runner, actions),
         query_type="web_goals_lazy_insert",
         spill_to_disk=True,  # per-action GROUP BY over a sessions join; can build a large hash table
     )

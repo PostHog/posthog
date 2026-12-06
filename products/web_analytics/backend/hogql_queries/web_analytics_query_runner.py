@@ -134,7 +134,7 @@ SESSION_ID_SET_FEATURE_FLAG_KEY = "web-analytics-session-id-set"
 SESSION_RESTRICTION_FEATURE_FLAG_KEY = "web-analytics-session-restriction"
 # The restriction costs one more scan of the matching events, and it saves the aggregation of every session it
 # drops. It pays only when the range holds enough sessions for that saving to exceed the extra scan, and when most
-# of those sessions have no matching event, as for a team whose sessions also come from server-side or AI events.
+# of those sessions have no matching event, as for a team whose sessions also come from server-side events.
 SESSION_RESTRICTION_MIN_SESSIONS_IN_RANGE = 2_000_000
 SESSION_RESTRICTION_MAX_MATCHING_SHARE = 0.5
 
