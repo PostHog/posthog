@@ -508,34 +508,42 @@ def _request_error(e: requests.RequestException) -> str:
 class ClaudeWebSearchEngine:
     """Claude with Anthropic's native web_search server tool, via the AI gateway."""
 
+    name = CLAUDE_WEB_SEARCH
+    mode = CheckMode.WEB_SEARCH
+
     def __init__(self, model: str | None = None) -> None:
-        self.model = model or settings.AEO_ANTHROPIC_MODEL
-        self.mode = CheckMode.WEB_SEARCH
-        self.name = CLAUDE_WEB_SEARCH
+        self.model = model or self._default_model()
         gateway = resolve_ai_gateway_config()
         if gateway is None:
             raise ValueError("AI gateway is not configured (AI_GATEWAY_URL / AI_GATEWAY_API_KEY)")
         self._gateway = gateway
         self._sessions = _gateway_sessions()
 
+    def _default_model(self) -> str:
+        return settings.AEO_ANTHROPIC_MODEL
+
+    def _tools(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "type": ANTHROPIC_WEB_SEARCH_TOOL_TYPE,
+                "name": "web_search",
+                "max_uses": MAX_WEB_SEARCHES_PER_PROMPT,
+                # This tool version runs searches from code execution by default. Claude then reads
+                # the results through encrypted stdout, and the answer text carries no citations.
+                # Direct calls attach web_search_result_location citations, and they keep the tool
+                # eligible for zero data retention.
+                "allowed_callers": ["direct"],
+            }
+        ]
+
     def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck:
         payload: dict[str, Any] = {
             "model": self.model,
             "max_tokens": CLAUDE_MAX_OUTPUT_TOKENS,
             "messages": [{"role": "user", "content": prompt}],
-            "tools": [
-                {
-                    "type": ANTHROPIC_WEB_SEARCH_TOOL_TYPE,
-                    "name": "web_search",
-                    "max_uses": MAX_WEB_SEARCHES_PER_PROMPT,
-                    # This tool version runs searches from code execution by default. Claude then reads
-                    # the results through encrypted stdout, and the answer text carries no citations.
-                    # Direct calls attach web_search_result_location citations, and they keep the tool
-                    # eligible for zero data retention.
-                    "allowed_callers": ["direct"],
-                }
-            ],
         }
+        if tools := self._tools():
+            payload["tools"] = tools
         headers = gateway_request_headers(
             self._gateway, trace_id=trace_id, properties=custom_properties, anthropic=True
         )
@@ -554,43 +562,19 @@ class ClaudeWebSearchEngine:
         return CitationCheck(engine=self.name, model=self.model, mode=self.mode, trace_id=trace_id, error=error)
 
 
-class GeminiNoSearchEngine:
+class GeminiNoSearchEngine(ClaudeWebSearchEngine):
     """Gemini through the gateway's Anthropic-format /messages path, which the gateway translates to Gemini's
     generateContent. It never searches: Google's search grounding terms forbid storing and analysing the results,
     so the gateway does not offer the tool."""
 
-    def __init__(self, model: str | None = None) -> None:
-        self.model = model or settings.AEO_GEMINI_MODEL
-        self.mode = CheckMode.NO_SEARCH
-        self.name = GEMINI_NO_SEARCH
-        gateway = resolve_ai_gateway_config()
-        if gateway is None:
-            raise ValueError("AI gateway is not configured (AI_GATEWAY_URL / AI_GATEWAY_API_KEY)")
-        self._gateway = gateway
-        self._sessions = _gateway_sessions()
+    name = GEMINI_NO_SEARCH
+    mode = CheckMode.NO_SEARCH
 
-    def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck:
-        payload: dict[str, Any] = {
-            "model": self.model,
-            "max_tokens": CLAUDE_MAX_OUTPUT_TOKENS,
-            "messages": [{"role": "user", "content": prompt}],
-        }
-        headers = gateway_request_headers(
-            self._gateway, trace_id=trace_id, properties=custom_properties, anthropic=True
-        )
-        try:
-            body = gateway_post_json(
-                self._sessions.get(), self._gateway.url.rstrip("/") + "/messages", headers, payload
-            )
-        except requests.RequestException as e:
-            return self._check(trace_id, error=_request_error(e))
-        parsed = parse_anthropic_citations(body)
-        if (truncated := anthropic_truncated_error(body, parsed.cited_urls)) is not None:
-            return self._check(trace_id, error=truncated)
-        return _answered_check(self, trace_id, parsed)
+    def _default_model(self) -> str:
+        return settings.AEO_GEMINI_MODEL
 
-    def _check(self, trace_id: str, *, error: str) -> CitationCheck:
-        return CitationCheck(engine=self.name, model=self.model, mode=self.mode, trace_id=trace_id, error=error)
+    def _tools(self) -> list[dict[str, Any]]:
+        return []
 
 
 def _post_gateway_responses(
