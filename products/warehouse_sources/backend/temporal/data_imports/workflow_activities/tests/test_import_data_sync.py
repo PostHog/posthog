@@ -15,6 +15,7 @@ from unittest import mock
 from django.db import InterfaceError, InternalError, OperationalError
 from django.test import override_settings
 
+import fakeredis
 import redis.exceptions as redis_exceptions
 import deltalake.exceptions
 from jsonpath_ng.exceptions import JsonPathParserError
@@ -34,6 +35,7 @@ from products.warehouse_sources.backend.models.external_data_destination import 
 from products.warehouse_sources.backend.models.external_data_destination_delivery import ExternalDataDestinationDelivery
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import (
+    SYNC_RUN_STALLED_MESSAGE,
     WORKER_RESTART_ERROR_MESSAGE,
     ExternalDataSchema,
 )
@@ -86,6 +88,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.res
     RESTClientNonRetryableError,
     RESTClientRetryableError,
 )
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.resumable import ResumableSourceManager
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import (
     UNKNOWN_RESOURCE_PREFIX,
     UnknownResourceError,
@@ -102,6 +105,7 @@ from products.warehouse_sources.backend.temporal.data_imports.workflow_activitie
     import_data_activity_sync,
 )
 from products.warehouse_sources.backend.types import DataWarehouseTableFormat, IncrementalFieldType
+from products.warehouse_sources_queue.backend.sdk import BatchQueue
 
 
 class _FakeAsyncCM:
@@ -354,6 +358,14 @@ class TestJobToContinue(BaseTest):
                 "webhook",
                 True,
             ),
+            (
+                "heartbeat_timeout",
+                ExternalDataJob.Status.FAILED,
+                SYNC_RUN_STALLED_MESSAGE,
+                "incremental",
+                "incremental",
+                True,
+            ),
             ("user_cancel", ExternalDataJob.Status.FAILED, "Sync cancelled by user", "webhook", "webhook", False),
             ("source_error", ExternalDataJob.Status.FAILED, "401 Unauthorized", "webhook", "webhook", False),
             ("completed", ExternalDataJob.Status.COMPLETED, None, "webhook", "webhook", False),
@@ -375,7 +387,7 @@ class TestJobToContinue(BaseTest):
             ),
         ]
     )
-    def test_only_a_job_stopped_by_worker_restarts_hands_its_cursor_to_the_next_job(
+    def test_only_a_job_that_posthog_stopped_hands_its_cursor_to_the_next_job(
         self, _name: str, status: str, latest_error: str | None, previous_sync_type: str, sync_type: str, expected: bool
     ) -> None:
         source = ExternalDataSource.objects.create(
@@ -399,19 +411,19 @@ class TestJobToContinue(BaseTest):
 
         assert [continued.id for continued in jobs_to_continue] == ([previous.id] if expected else [])
 
-    def test_the_chain_stops_at_the_first_job_that_worker_restarts_did_not_stop(self) -> None:
+    def test_the_chain_stops_at_the_first_job_that_posthog_did_not_stop(self) -> None:
         source = ExternalDataSource.objects.create(
             source_id=str(uuid.uuid4()), connection_id=str(uuid.uuid4()), team=self.team, source_type="Stripe"
         )
         schema = ExternalDataSchema.objects.create(name="Charge", team=self.team, source=source, sync_type="webhook")
 
-        def stopped() -> ExternalDataJob:
+        def stopped(latest_error: str = WORKER_RESTART_ERROR_MESSAGE) -> ExternalDataJob:
             return ExternalDataJob.objects.create(
                 team=self.team,
                 pipeline=source,
                 schema=schema,
                 status=ExternalDataJob.Status.FAILED,
-                latest_error=WORKER_RESTART_ERROR_MESSAGE,
+                latest_error=latest_error,
                 schema_snapshot={"sync_type": "webhook"},
             )
 
@@ -419,7 +431,7 @@ class TestJobToContinue(BaseTest):
         completed = ExternalDataJob.objects.create(
             team=self.team, pipeline=source, schema=schema, status=ExternalDataJob.Status.COMPLETED
         )
-        older, newer = stopped(), stopped()
+        older, newer = stopped(SYNC_RUN_STALLED_MESSAGE), stopped()
         job = ExternalDataJob.objects.create(
             team=self.team, pipeline=source, schema=schema, status=ExternalDataJob.Status.RUNNING
         )
@@ -431,6 +443,71 @@ class TestJobToContinue(BaseTest):
         jobs_to_continue = cast(Any, module._jobs_to_continue).func(job, schema)
 
         assert [continued.id for continued in jobs_to_continue] == [newer.id, older.id]
+
+    @parameterized.expand(
+        [
+            ("three_stalls_without_new_rows", [500, 500, 500, 500], True),
+            ("two_stalls_without_new_rows", [500, 500, 500], False),
+            ("stalls_that_sync_new_rows", [900, 700, 500, 300], False),
+            ("a_stall_with_new_rows_breaks_the_run", [500, 500, 600, 500, 500], False),
+        ]
+    )
+    def test_a_job_reads_from_the_start_after_stalled_jobs_that_synced_no_new_rows(
+        self, _name: str, rows_newest_first: list[int], reads_from_start: bool
+    ) -> None:
+        source = ExternalDataSource.objects.create(
+            source_id=str(uuid.uuid4()), connection_id=str(uuid.uuid4()), team=self.team, source_type="Zendesk"
+        )
+        schema = ExternalDataSchema.objects.create(
+            name="ticket_comments", team=self.team, source=source, sync_type="incremental"
+        )
+        stalled = [
+            ExternalDataJob.objects.create(
+                team=self.team,
+                pipeline=source,
+                schema=schema,
+                status=ExternalDataJob.Status.FAILED,
+                latest_error=SYNC_RUN_STALLED_MESSAGE,
+                schema_snapshot={"sync_type": "incremental"},
+                rows_synced=rows,
+            )
+            for rows in rows_newest_first
+        ]
+        job = ExternalDataJob.objects.create(
+            team=self.team, pipeline=source, schema=schema, status=ExternalDataJob.Status.RUNNING
+        )
+        for minutes, previous in enumerate(stalled, start=1):
+            ExternalDataJob.objects.filter(id=previous.id).update(
+                created_at=job.created_at - timedelta(minutes=minutes)
+            )
+
+        jobs_to_continue = cast(Any, module._jobs_to_continue).func(job, schema)
+
+        assert [continued.id for continued in jobs_to_continue] == (
+            [] if reads_from_start else [previous.id for previous in stalled]
+        )
+
+    def test_a_job_continues_the_newest_cursor_of_the_chain(self) -> None:
+        @dataclasses.dataclass(frozen=True)
+        class Position:
+            cursor: str
+
+        def manager(job_id: str) -> ResumableSourceManager[Position]:
+            return ResumableSourceManager[Position](mock.MagicMock(team_id=self.team.pk, job_id=job_id), Position)
+
+        stalled_before_import, stopped_with_cursor = (ExternalDataJob(id=uuid.uuid4()) for _ in range(2))
+        with mock.patch.object(ResumableSourceManager, "_get_redis") as get_redis:
+            get_redis.return_value.__enter__.return_value = fakeredis.FakeRedis()
+            interrupted = manager(str(stopped_with_cursor.id))
+            interrupted.save_state(Position(cursor="ticket_40"))
+            interrupted.confirm()
+            interrupted.commit()
+            next_job = manager(str(uuid.uuid4()))
+
+            continued = module._continue_newest_cursor(next_job, [stalled_before_import, stopped_with_cursor])
+
+            assert continued is stopped_with_cursor
+            assert next_job.load_state() == Position(cursor="ticket_40")
 
     def test_the_continuing_job_bills_the_usage_of_the_job_it_continues_once(self) -> None:
         source = ExternalDataSource.objects.create(
@@ -1422,12 +1499,17 @@ async def test_reset_run_drops_cursors_but_preserves_sync_history(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "reset_pipeline,copied,continues",
-    [(False, True, True), (False, False, True), (True, False, False)],
-    ids=["first_execution", "later_execution", "reset"],
+    "reset_pipeline,copied,finished_job_ids,continues",
+    [
+        (False, True, set(), True),
+        (False, False, set(), True),
+        (True, False, set(), False),
+        (False, True, {"interrupted-job"}, False),
+    ],
+    ids=["first_execution", "later_execution", "reset", "interrupted_job_finished_its_extraction"],
 )
 async def test_a_resumable_run_continues_the_cursor_of_the_interrupted_job_unless_it_resets(
-    reset_pipeline: bool, copied: bool, continues: bool
+    reset_pipeline: bool, copied: bool, finished_job_ids: set[str], continues: bool
 ) -> None:
     source = mock.MagicMock(spec=ResumableSource)
     source.parse_config.return_value = {}
@@ -1437,16 +1519,19 @@ async def test_a_resumable_run_continues_the_cursor_of_the_interrupted_job_unles
 
     interrupted = mock.MagicMock(id="interrupted-job", workflow_run_id="interrupted-run")
     earlier = mock.MagicMock(id="earlier-job", workflow_run_id="earlier-run")
+    # A later execution of the continuing job finds the state its first execution copied.
+    manager.has_job_state.return_value = not copied
     manager.continue_from_job.return_value = copied
 
     with (
         _patched_activity_reaching_run(source, schema) as run_mock,
         mock.patch.object(module, "_jobs_to_continue", new=mock.AsyncMock(return_value=[interrupted, earlier])),
+        mock.patch.object(BatchQueue, "get_jobs_with_final_batch_sync", return_value=finished_job_ids),
         mock.patch.object(module, "_carry_billable_usage", new=mock.AsyncMock()) as carry,
     ):
         await import_data_activity_sync(dataclasses.replace(_inputs_no_reset(), reset_pipeline=reset_pipeline))
 
-    if continues:
+    if continues and copied:
         manager.continue_from_job.assert_called_once_with("interrupted-job")
     else:
         manager.continue_from_job.assert_not_called()
@@ -1469,6 +1554,7 @@ async def test_a_full_refresh_to_an_external_destination_reads_the_source_from_t
     source.parse_config.return_value = {}
     source.source_for_pipeline.return_value = mock.MagicMock()
     manager = source.get_resumable_source_manager.return_value
+    manager.has_job_state.return_value = False
     manager.continue_from_job.return_value = True
     schema = _incremental_schema(is_incremental=is_incremental, lookback_seconds=None)
     interrupted = mock.MagicMock(id="interrupted-job", workflow_run_id="interrupted-run")
@@ -1477,6 +1563,7 @@ async def test_a_full_refresh_to_an_external_destination_reads_the_source_from_t
         _patched_activity_reaching_run(source, schema) as run_mock,
         mock.patch.object(module, "external_destination_ids_for", return_value=external_destination_ids),
         mock.patch.object(module, "_jobs_to_continue", new=mock.AsyncMock(return_value=[interrupted])),
+        mock.patch.object(BatchQueue, "get_jobs_with_final_batch_sync", return_value=set()),
         mock.patch.object(module, "_carry_billable_usage", new=mock.AsyncMock()),
     ):
         await import_data_activity_sync(_inputs_no_reset())

@@ -47,6 +47,7 @@ from products.warehouse_sources.backend.models.external_data_schema import (
     AUTO_DISABLED_JOB_ERROR,
     DUPLICATE_PRIMARY_KEY_DISABLED_MESSAGE,
     MISSING_PRIMARY_KEY_DISABLED_MESSAGE,
+    SYNC_RUN_STALLED_MESSAGE,
     UNSUPPORTED_SYNC_TYPE_DISABLED_MESSAGE,
     UNSUPPORTED_SYNC_TYPE_ERROR,
     WORKER_RESTART_ERROR_MESSAGE,
@@ -361,13 +362,6 @@ TRANSIENT_VENDOR_UNAVAILABLE_MESSAGE = (
 SYNC_RUN_TOO_LONG_MESSAGE = (
     "This sync ran longer than PostHog allows and stopped before it finished. Switch this table to "
     "incremental sync, or sync less data, so the next run finishes in time."
-)
-
-# An activity that stopped heartbeating, that no worker picked up in time, or a bookkeeping activity
-# (job creation, billing check) that ran past its one-minute budget. All are PostHog-side and clear
-# on their own, so the copy asks nothing of the customer.
-SYNC_RUN_STALLED_MESSAGE = (
-    "This sync stopped making progress on PostHog's side and did not finish. The next sync runs on schedule."
 )
 
 # A retryable failure that outlives its retries keeps whatever the driver said, so `latest_error`

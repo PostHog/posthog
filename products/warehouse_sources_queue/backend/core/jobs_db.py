@@ -1056,6 +1056,17 @@ _UNFINISHED_BATCHES_OF_JOBS_SQL = f"""
       AND b.latest_state <> 'succeeded'
 """
 
+# Reads the batches of a few jobs through ``sb_job_id_idx``.
+_JOBS_WITH_FINAL_BATCH_SQL = f"""
+    SELECT DISTINCT b.job_id
+    FROM {BATCH_TABLE} b
+    WHERE b.job_id = ANY(%(job_ids)s)
+      AND b.team_id = %(team_id)s
+      AND b.schema_id = %(schema_id)s
+      AND b.created_at > now() - interval '{PARTITION_PRUNING_INTERVAL}'
+      AND b.is_final_batch
+"""
+
 
 # Batch metadata key for the watermark that the loaded batches of a run cover once this batch and
 # every earlier batch of the run are loaded. Only the producer writes it (see `get_loaded_prefix_sync`).
@@ -1533,6 +1544,35 @@ def _sync_connection_pool(database_url: str, connect_timeout_seconds: int) -> _S
             pool = _SyncConnectionPool(database_url, connect_timeout_seconds=connect_timeout_seconds)
             _SYNC_POOLS[key] = pool
         return pool
+
+
+def _read_with_statement_timeout(
+    database_url: str,
+    *,
+    connect_timeout_seconds: int,
+    statement_timeout_ms: int,
+    sql: str,
+    params: dict[str, Any],
+) -> list[tuple[Any, ...]]:
+    """Run one read on the small sync pool, retrying once on a connection the queue DB dropped while idle.
+
+    Raises ``psycopg.errors.QueryCanceled`` past ``statement_timeout_ms``.
+    """
+    pool = _sync_connection_pool(database_url, connect_timeout_seconds)
+    for attempt in (1, 2):
+        with pool.connection() as conn:
+            try:
+                # The timeout is transaction-local, so it never leaks into the pooled session.
+                with conn.transaction():
+                    conn.execute("SELECT set_config('statement_timeout', %s, true)", (str(statement_timeout_ms),))
+                    return conn.execute(sql, params).fetchall()
+            except psycopg.errors.QueryCanceled:
+                raise
+            except psycopg.OperationalError:
+                pool.discard(conn)
+                if attempt == 2:
+                    raise
+    raise AssertionError("unreachable")
 
 
 def _lease_is_held(conn: psycopg.Connection[Any], *, team_id: int, schema_id: str, owner_token: str) -> bool:
@@ -2167,33 +2207,19 @@ class BatchQueue:
 
         Raises ``psycopg.errors.QueryCanceled`` past ``statement_timeout_ms``.
         """
-        pool = _sync_connection_pool(database_url, connect_timeout_seconds)
-        params = {
-            "team_id": team_id,
-            "schema_id": schema_id,
-            "run_uuid": run_uuid,
-            "before_batch_index": before_batch_index,
-        }
-        for attempt in (1, 2):
-            with pool.connection() as conn:
-                try:
-                    # The timeout is transaction-local, so it never leaks into the pooled session.
-                    with conn.transaction():
-                        conn.execute("SELECT set_config('statement_timeout', %s, true)", (str(statement_timeout_ms),))
-                        row = conn.execute(_UNFINISHED_EARLIER_BATCHES_SQL, params).fetchone()
-                except psycopg.errors.QueryCanceled:
-                    raise
-                except psycopg.OperationalError:
-                    pool.discard(conn)
-                    if attempt == 2:
-                        raise
-                    continue
-                assert row is not None
-                count, first_batch_index, states = row
-                return UnfinishedEarlierBatches(
-                    count=count, first_batch_index=first_batch_index, states=tuple(sorted(states))
-                )
-        raise AssertionError("unreachable")
+        [(count, first_batch_index, states)] = _read_with_statement_timeout(
+            database_url,
+            connect_timeout_seconds=connect_timeout_seconds,
+            statement_timeout_ms=statement_timeout_ms,
+            sql=_UNFINISHED_EARLIER_BATCHES_SQL,
+            params={
+                "team_id": team_id,
+                "schema_id": schema_id,
+                "run_uuid": run_uuid,
+                "before_batch_index": before_batch_index,
+            },
+        )
+        return UnfinishedEarlierBatches(count=count, first_batch_index=first_batch_index, states=tuple(sorted(states)))
 
     @staticmethod
     def get_unfinished_batches_of_jobs_sync(
@@ -2214,32 +2240,37 @@ class BatchQueue:
 
         Raises ``psycopg.errors.QueryCanceled`` past ``statement_timeout_ms``.
         """
-        pool = _sync_connection_pool(database_url, connect_timeout_seconds)
-        params = {
-            "team_id": team_id,
-            "schema_id": schema_id,
-            "job_ids": job_ids,
-        }
-        for attempt in (1, 2):
-            with pool.connection() as conn:
-                try:
-                    # The timeout is transaction-local, so it never leaks into the pooled session.
-                    with conn.transaction():
-                        conn.execute("SELECT set_config('statement_timeout', %s, true)", (str(statement_timeout_ms),))
-                        row = conn.execute(_UNFINISHED_BATCHES_OF_JOBS_SQL, params).fetchone()
-                except psycopg.errors.QueryCanceled:
-                    raise
-                except psycopg.OperationalError:
-                    pool.discard(conn)
-                    if attempt == 2:
-                        raise
-                    continue
-                assert row is not None
-                count, first_batch_index, states = row
-                return UnfinishedEarlierBatches(
-                    count=count, first_batch_index=first_batch_index, states=tuple(sorted(states))
-                )
-        raise AssertionError("unreachable")
+        [(count, first_batch_index, states)] = _read_with_statement_timeout(
+            database_url,
+            connect_timeout_seconds=connect_timeout_seconds,
+            statement_timeout_ms=statement_timeout_ms,
+            sql=_UNFINISHED_BATCHES_OF_JOBS_SQL,
+            params={"team_id": team_id, "schema_id": schema_id, "job_ids": job_ids},
+        )
+        return UnfinishedEarlierBatches(count=count, first_batch_index=first_batch_index, states=tuple(sorted(states)))
+
+    @staticmethod
+    def get_jobs_with_final_batch_sync(
+        database_url: str,
+        *,
+        team_id: int,
+        schema_id: str,
+        job_ids: list[str],
+        connect_timeout_seconds: int = 10,
+        statement_timeout_ms: int = UNFINISHED_EARLIER_BATCHES_STATEMENT_TIMEOUT_MS,
+    ) -> set[str]:
+        """The jobs of ``job_ids`` that queued the final batch of a run, which means their extraction finished.
+
+        Raises ``psycopg.errors.QueryCanceled`` past ``statement_timeout_ms``.
+        """
+        rows = _read_with_statement_timeout(
+            database_url,
+            connect_timeout_seconds=connect_timeout_seconds,
+            statement_timeout_ms=statement_timeout_ms,
+            sql=_JOBS_WITH_FINAL_BATCH_SQL,
+            params={"team_id": team_id, "schema_id": schema_id, "job_ids": job_ids},
+        )
+        return {str(job_id) for (job_id,) in rows}
 
     @staticmethod
     def get_loaded_prefix_sync(

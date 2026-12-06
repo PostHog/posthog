@@ -87,6 +87,12 @@ WORKER_RESTART_ERROR_MESSAGE = (
     "This sync run was interrupted too many times by restarts on PostHog's side, so it did not finish. "
     "It will run again automatically. No action is needed."
 )
+# An activity that stopped heartbeating, that no worker picked up in time, or a bookkeeping activity
+# (job creation, billing check) that ran past its one-minute budget. All are PostHog-side and clear
+# on their own, so the copy asks nothing of the customer.
+SYNC_RUN_STALLED_MESSAGE = (
+    "This sync stopped making progress on PostHog's side and did not finish. The next sync runs on schedule."
+)
 AUTO_DISABLED_JOB_ERROR = "Sync stopped because of an error that retrying would not fix"
 
 # `Any_Source_Errors` rewrites the raised exception into this copy, so a blocked schema carries it

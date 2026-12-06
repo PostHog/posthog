@@ -279,6 +279,17 @@ class ResumableSourceManager(Generic[ResumableData]):
             self._logger.debug(f"Clearing the resumable source state of the job. key={base}, keys={len(keys)}")
             self._write_with_stale_replica_retry(redis_client, lambda: redis_client.delete(*keys))
 
+    def has_job_state(self) -> bool:
+        """Whether this job holds resume state of its own, in any namespace."""
+        with self._get_redis() as redis_client:
+            return self._has_job_state(redis_client)
+
+    def _has_job_state(self, redis_client: redis.Redis) -> bool:
+        base = self._job_key(self._inputs.job_id)
+        return (
+            bool(redis_client.exists(base)) or next(iter(redis_client.scan_iter(match=f"{base}:*")), None) is not None
+        )
+
     def continue_from_job(self, job_id: str) -> bool:
         """Copy the resume state that `job_id` committed to this job, and return whether `job_id` had any.
 
@@ -293,7 +304,7 @@ class ResumableSourceManager(Generic[ResumableData]):
         target_base = self._job_key(self._inputs.job_id)
         found = 0
         with self._write_fence.writing(), self._get_redis() as redis_client:
-            if redis_client.exists(target_base) or next(iter(redis_client.scan_iter(match=f"{target_base}:*")), None):
+            if self._has_job_state(redis_client):
                 self._logger.debug(f"Not continuing another job: this job has resume state. key={target_base}")
                 return False
             for source_key in [source_base, *redis_client.scan_iter(match=f"{source_base}:*")]:
