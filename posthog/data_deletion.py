@@ -82,6 +82,7 @@ def compile_event_uuid_query(
         context=HogQLContext(team_id=team.pk, user=user, apply_events_retention_floor=False),
         variables=parsed_variables,
         modifiers=HogQLQueryModifiers(sessionTableVersion=session_table_version) if session_table_version else None,
+        fall_back_to_sessions_v2=session_table_version is None,
         workload=Workload.OFFLINE,
         ch_user=ch_user,
         limit_context=None,
