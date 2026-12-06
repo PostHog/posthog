@@ -1,3 +1,4 @@
+import os
 import time
 from copy import deepcopy
 from typing import Any
@@ -380,6 +381,24 @@ class TestGetClientTestGuard(SimpleTestCase):
         client = get_client(disabled=False)
         assert client is not None
         self.assertFalse(client.disabled)
+
+    @parameterized.expand(
+        [
+            # Hobby passes the literal string "false" by default, which is truthy as a raw env value.
+            ("env_false_string_keeps_capture_on", "false", False, False),
+            ("opted_out", "true", True, True),
+        ]
+    )
+    def test_default_follows_parsed_opt_out_setting(
+        self, _name: str, env_value: str, opt_out: bool, expected_disabled: bool
+    ) -> None:
+        with (
+            patch.dict(os.environ, {"OPT_OUT_CAPTURE": env_value}),
+            override_settings(TEST=False, OPT_OUT_CAPTURE=opt_out),
+        ):
+            client = get_client(send=False, enable_local_evaluation=False)
+        assert client is not None
+        self.assertEqual(client.disabled, expected_disabled)
 
     def test_unknown_region_returns_nothing(self) -> None:
         self.assertIsNone(get_client(region="MARS"))
