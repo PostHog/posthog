@@ -1,56 +1,46 @@
-// PROTOTYPE (throwaway): the real views each layout drills into. Nothing here is rebuilt: Reputation, Channels,
-// the send calendar, templates and the opt-out, suppression and settings pages are the shipped components.
+// PROTOTYPE (throwaway): the views behind each tab. The send calendar, templates, settings and webhooks are the
+// shipped components; Messages, Activity, Audience, Health and Channels are the Round 2 prototype views.
 import { useActions, useValues } from 'kea'
-import { useState } from 'react'
 
-import { LemonSegmentedButton } from '@posthog/lemon-ui'
+import { IconArrowRight } from '@posthog/icons'
+import { LemonButton, LemonSegmentedButton } from '@posthog/lemon-ui'
 
 import { Settings } from 'scenes/settings/Settings'
 
 import type { MessagingOverviewApi } from 'products/workflows/frontend/generated/api.schemas'
 
-import { MessageChannels } from '../../Channels/MessageChannels'
-import { OptOutScene } from '../../OptOuts/OptOutScene'
 import { SendCalendar } from '../../SendCalendar/SendCalendar'
-import { SuppressionScene } from '../../Suppression/SuppressionScene'
 import { MessageTemplatesTable } from '../../TemplateLibrary/MessageTemplatesTable'
-import { WorkflowsReputation } from '../../Workflows/Reputation/WorkflowsReputation'
+import { TransactionalWebhooks } from '../../Transactional/webhooks/TransactionalWebhooks'
 import { MESSAGING_DATE_RANGES, MessagingDateRange, messagingOverviewLogic } from '../messagingOverviewLogic'
 import { ActivityLog } from './ActivityLog'
-import { HeroChart } from './HeroChart'
+import { AudienceSection } from './audience/AudienceSection'
+import { ChannelsSection } from './channels/ChannelsSection'
+import { HealthSection } from './health/HealthSection'
 import { MessagesTable } from './MessagesTable'
+import { setPrototypeParams } from './prototypeParams'
 
 export type SectionKey =
     | 'overview'
     | 'messages'
     | 'activity'
+    | 'audience'
     | 'calendar'
     | 'templates'
     | 'health'
     | 'channels'
     | 'settings'
-    | 'performance'
 
 export const SECTION_LABELS: Record<SectionKey, string> = {
     overview: 'Overview',
     messages: 'Messages',
     activity: 'Activity',
+    audience: 'Audience',
     calendar: 'Calendar',
     templates: 'Templates',
     health: 'Health',
     channels: 'Channels',
     settings: 'Settings',
-    performance: 'Performance',
-}
-
-export const SECTION_DESCRIPTIONS: Partial<Record<SectionKey, string>> = {
-    activity: 'Every email sent from this project, across workflows, broadcasts and transactional email.',
-    calendar: 'Planned and past sends of your broadcasts and scheduled workflows.',
-    templates: 'Reusable email and push templates.',
-    health: 'Sending reputation, limits and the signals behind them.',
-    channels: 'Email domains, push credentials and SMS providers you send from.',
-    settings: 'Opt-outs, the suppression list and messaging settings.',
-    performance: 'How your messages move people from sent to converted.',
 }
 
 export function DateRangeToggle(): JSX.Element {
@@ -70,34 +60,31 @@ export function DateRangeToggle(): JSX.Element {
     )
 }
 
-type SettingsTab = 'opt-outs' | 'suppression' | 'settings'
-
 function SettingsSection(): JSX.Element {
-    const [tab, setTab] = useState<SettingsTab>('opt-outs')
     return (
-        <div className="flex flex-col gap-4" data-attr="prototype-settings">
-            <LemonSegmentedButton<SettingsTab>
-                size="small"
-                value={tab}
-                onChange={setTab}
-                options={[
-                    { value: 'opt-outs', label: 'Opt-outs' },
-                    { value: 'suppression', label: 'Suppression list' },
-                    { value: 'settings', label: 'Settings' },
-                ]}
+        <div className="flex flex-col gap-6" data-attr="prototype-settings">
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-surface-secondary px-4 py-2.5 text-sm">
+                <span className="text-secondary">Opt-out topics and the suppression list moved to Audience.</span>
+                <LemonButton
+                    size="xsmall"
+                    type="secondary"
+                    sideIcon={<IconArrowRight />}
+                    onClick={() => setPrototypeParams({ section: 'audience', sub: 'topics' }, { push: true })}
+                    data-attr="prototype-settings-audience-hint"
+                >
+                    Open Audience
+                </LemonButton>
+            </div>
+            <Settings
+                logicKey="workflowsMessagingSettings"
+                sectionId="environment-workflows"
+                handleLocally
+                hideSections
             />
-            {tab === 'opt-outs' ? (
-                <OptOutScene />
-            ) : tab === 'suppression' ? (
-                <SuppressionScene />
-            ) : (
-                <Settings
-                    logicKey="workflowsMessagingSettings"
-                    sectionId="environment-workflows"
-                    handleLocally
-                    hideSections
-                />
-            )}
+            <section className="flex flex-col gap-2" data-attr="prototype-settings-webhooks">
+                <h3 className="m-0 text-base font-semibold">Delivery webhooks</h3>
+                <TransactionalWebhooks />
+            </section>
         </div>
     )
 }
@@ -114,23 +101,18 @@ export function RealSection({
             return <MessagesTable overview={overview} />
         case 'activity':
             return <ActivityLog options={overview.filter_options} />
+        case 'audience':
+            return <AudienceSection />
         case 'calendar':
             return <SendCalendar />
         case 'templates':
             return <MessageTemplatesTable />
         case 'health':
-            return <WorkflowsReputation />
+            return <HealthSection />
         case 'channels':
-            return <MessageChannels />
+            return <ChannelsSection />
         case 'settings':
             return <SettingsSection />
-        case 'performance':
-            return (
-                <div className="flex flex-col gap-4">
-                    <HeroChart overview={overview} height="h-96" />
-                    <MessagesTable overview={overview} title="By message" />
-                </div>
-            )
         default:
             return null
     }

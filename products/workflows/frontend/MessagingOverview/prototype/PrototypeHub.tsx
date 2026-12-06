@@ -1,7 +1,6 @@
 // PROTOTYPE (throwaway, branch prototype/messaging-overview-v2 only).
-// Round v2: three structurally different layouts of the unified Messaging hub on the real /messaging route,
-// switchable with `?variant=A|B|C`, plus `?open=modal|tab|drawer` for how a message row opens its REAL scene.
-// Data, filters, tags, channels and every drill-in view are real; only the layout and the open behaviour vary.
+// Round 2 of the unified Messaging hub on the real /messaging route: Option A's tabs, with two Overview layouts on
+// `?variant=A1|A2` and `?open=drawer|modal|tab` for how a row opens its REAL scene (drawer by default).
 import clsx from 'clsx'
 import { useActions, useValues } from 'kea'
 
@@ -19,8 +18,6 @@ import { OpenMessageProvider } from './OpenMessage'
 import { usePrototypeParams } from './prototypeParams'
 import { PrototypeSwitcher } from './PrototypeSwitcher'
 import { VariantA } from './VariantA'
-import { VariantB, VariantBActions } from './VariantB'
-import { VariantC, VariantCActions } from './VariantC'
 
 function LoadError(): JSX.Element {
     const { loadOverview } = useActions(messagingOverviewLogic)
@@ -44,21 +41,13 @@ function Body({ overview }: { overview: MessagingOverviewApi }): JSX.Element {
             data-attr="messaging-overview"
             data-variant={variant}
         >
-            {variant === 'B' ? (
-                <VariantB overview={overview} />
-            ) : variant === 'C' ? (
-                <VariantC overview={overview} />
-            ) : (
-                <VariantA overview={overview} />
-            )}
+            <VariantA overview={overview} />
         </div>
     )
 }
 
 export function PrototypeHub(): JSX.Element {
     const { overview, overviewFailed, overviewEnabled, hasNoMessages } = useValues(messagingOverviewLogic)
-    const { variant } = usePrototypeParams()
-    const ready = overviewEnabled && overview !== null && !hasNoMessages
 
     return (
         <OpenMessageProvider>
@@ -67,13 +56,7 @@ export function PrototypeHub(): JSX.Element {
                     name="Messaging"
                     description="Everything you send to people, and how it lands"
                     resourceType={{ type: 'broadcasts' }}
-                    actions={
-                        <div className="flex items-center gap-2">
-                            {ready && variant === 'B' && <VariantBActions />}
-                            {ready && variant === 'C' && <VariantCActions />}
-                            <MessagingNewMenu />
-                        </div>
-                    }
+                    actions={<MessagingNewMenu />}
                 />
                 {!overviewEnabled ? null : overview === null ? (
                     overviewFailed ? (

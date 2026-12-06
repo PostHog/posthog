@@ -1,4 +1,5 @@
-// PROTOTYPE (throwaway): the floating bar that flips between the three layouts and the three row-open behaviours.
+// PROTOTYPE (throwaway): the floating bar that flips between the two Overview layouts and the three row-open
+// behaviours.
 // It renders only in builds made with VITE_PROTOTYPE=1, so a stray merge cannot ship it.
 import clsx from 'clsx'
 import { useEffect } from 'react'
@@ -29,7 +30,11 @@ export function PrototypeSwitcher(): JSX.Element | null {
     const index = VARIANTS.findIndex((v) => v.key === variant)
     const current = VARIANTS[index]
     const step = (by: number): void =>
-        setPrototypeParams({ variant: VARIANTS[(index + by + VARIANTS.length) % VARIANTS.length].key, section: '' })
+        setPrototypeParams({
+            variant: VARIANTS[(index + by + VARIANTS.length) % VARIANTS.length].key,
+            section: '',
+            sub: '',
+        })
 
     useEffect(() => {
         if (!PROTOTYPE_ENABLED) {
@@ -68,8 +73,8 @@ export function PrototypeSwitcher(): JSX.Element | null {
                 <button type="button" aria-label="Previous layout" className={iconButton} onClick={() => step(-1)}>
                     <IconChevronLeft />
                 </button>
-                <div className="flex min-w-44 flex-col items-center px-1 text-center leading-tight">
-                    <span className="text-[10px] uppercase tracking-wider text-white/55">Layout · ← →</span>
+                <div className="flex min-w-64 flex-col items-center px-1 text-center leading-tight">
+                    <span className="text-[10px] uppercase tracking-wider text-white/55">Overview layout · ← →</span>
                     <span className="whitespace-nowrap text-sm font-semibold" data-attr="prototype-variant-label">
                         {current.key} · {current.name}
                     </span>

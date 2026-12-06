@@ -111,12 +111,12 @@ function TierLimit({ overview }: { overview: MessagingOverviewApi }): JSX.Elemen
     )
 }
 
-function Delivery({ overview }: { overview: MessagingOverviewApi }): JSX.Element {
+function Delivery({ overview, wide }: { overview: MessagingOverviewApi; wide?: boolean }): JSX.Element {
     const { totals } = overview
     const delivered = ratio(totals.email_delivered, totals.email_sent)
     const pushOpened = ratio(totals.push_opened, totals.push_sent)
     return (
-        <div className="flex flex-col gap-2 border-t pt-3" data-attr="prototype-health-delivery">
+        <div className={clsx('flex flex-col gap-2', !wide && 'border-t pt-3')} data-attr="prototype-health-delivery">
             <div className="flex items-end gap-5">
                 <div>
                     <div className="text-[11px] text-secondary">Email delivery</div>
@@ -146,11 +146,13 @@ function HealthFront({
     onChannels,
     onInspect,
     withChannelModal,
+    wide,
 }: {
     overview: MessagingOverviewApi
     onChannels: () => void
     onInspect?: () => void
     withChannelModal: boolean
+    wide?: boolean
 }): JSX.Element {
     const { health } = overview
     const status = STATUS_TAGS[health.status]
@@ -207,28 +209,35 @@ function HealthFront({
                     <span>{reasons.map((reason) => PROJECT_REASON_LABELS[reason]).join(' ')}</span>
                 </p>
             )}
-            <TierLimit overview={overview} />
-            <div className="grid grid-cols-3 gap-2" data-attr="prototype-health-rates">
-                <RateTile
-                    label="Hard bounce rate"
-                    rate={health.hard_bounce_rate}
-                    limit={health.max_bounce_rate}
-                    help={`Emails the recipient's server refused for good. Sending is at risk from ${percentage(health.max_bounce_rate, 1)}.`}
-                />
-                <RateTile
-                    label="Spam complaint rate"
-                    rate={health.complaint_rate}
-                    limit={health.max_complaint_rate}
-                    help={`Emails people marked as spam. Sending is at risk from ${percentage(health.max_complaint_rate, 2)}.`}
-                />
-                <RateTile
-                    label="Failure rate"
-                    rate={health.failure_rate}
-                    limit={null}
-                    help="Emails that could not be sent, for example because of a bad address."
-                />
+            <div
+                className={clsx(
+                    'flex flex-col gap-3',
+                    wide && 'gap-5 @min-[64rem]/main-content:grid @min-[64rem]/main-content:grid-cols-3'
+                )}
+            >
+                <TierLimit overview={overview} />
+                <div className="grid grid-cols-3 gap-2" data-attr="prototype-health-rates">
+                    <RateTile
+                        label="Hard bounce rate"
+                        rate={health.hard_bounce_rate}
+                        limit={health.max_bounce_rate}
+                        help={`Emails the recipient's server refused for good. Sending is at risk from ${percentage(health.max_bounce_rate, 1)}.`}
+                    />
+                    <RateTile
+                        label="Spam complaint rate"
+                        rate={health.complaint_rate}
+                        limit={health.max_complaint_rate}
+                        help={`Emails people marked as spam. Sending is at risk from ${percentage(health.max_complaint_rate, 2)}.`}
+                    />
+                    <RateTile
+                        label="Failure rate"
+                        rate={health.failure_rate}
+                        limit={null}
+                        help="Emails that could not be sent, for example because of a bad address."
+                    />
+                </div>
+                <Delivery overview={overview} wide={wide} />
             </div>
-            <Delivery overview={overview} />
             {onInspect && (
                 <LemonButton
                     size="small"
@@ -250,8 +259,11 @@ export function HealthCard({
     onInspect,
     className,
     withChannelModal = true,
+    wide = false,
 }: {
     overview: MessagingOverviewApi
+    /** Lays the allowance, rates and delivery side by side for a full-width row. */
+    wide?: boolean
     /** Opens the full Reputation view. */
     onInspect?: () => void
     className?: string
@@ -279,6 +291,7 @@ export function HealthCard({
                         onChannels={() => setFlipped(true)}
                         onInspect={onInspect}
                         withChannelModal={withChannelModal}
+                        wide={wide}
                     />
                 </div>
                 <div

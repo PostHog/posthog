@@ -5,7 +5,7 @@ import { BindLogic } from 'kea'
 import { router } from 'kea-router'
 import { Suspense, createContext, lazy, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
-import { IconExpand45, IconX } from '@posthog/icons'
+import { IconExpand45, IconRewindPlay, IconX } from '@posthog/icons'
 import { LemonButton, Spinner } from '@posthog/lemon-ui'
 
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
@@ -22,6 +22,8 @@ import { codeEmailLogic } from '../../Transactional/code/codeEmailLogic'
 import { transactionalEmailLogEntryLogic } from '../../Transactional/log/transactionalEmailLogEntryLogic'
 import { MessagingKindIcon } from '../MessagingKindIcon'
 import { OpenMode, usePrototypeParams } from './prototypeParams'
+import { ReplayJourney } from './replay/ReplayJourney'
+import type { JourneyInput } from './replay/replayJourney'
 
 const BroadcastScene = lazy(() =>
     import('../../Broadcasts/BroadcastScene').then((m) => ({ default: m.BroadcastScene }))
@@ -45,6 +47,7 @@ export type OpenTarget =
     | { view: 'code'; id: string; name: string }
     | { view: 'template'; id: string; name: string }
     | { view: 'send'; id: string; name: string; kind: MessagingOverviewKindEnumApi }
+    | { view: 'journey'; id: string; name: string; journey: JourneyInput }
 
 export function targetForMessage(
     message: Pick<
@@ -74,12 +77,17 @@ export function targetUrl(target: OpenTarget): string {
             return urls.transactionalTemplate(target.id)
         case 'send':
             return urls.transactionalEmailLogEntry(target.id)
+        case 'journey':
+            return target.journey.sample ? urls.messaging() : urls.transactionalEmailLogEntry(target.id)
         default:
             return urls.workflow(target.id, 'workflow')
     }
 }
 
 function targetIcon(target: OpenTarget): JSX.Element {
+    if (target.view === 'journey') {
+        return <IconRewindPlay className="text-lg text-secondary" />
+    }
     const kind: MessagingOverviewKindEnumApi =
         target.view === 'broadcast'
             ? 'broadcast'
@@ -101,6 +109,8 @@ function RealScene({ target }: { target: OpenTarget }): JSX.Element {
             )
         case 'template':
             return <MessageTemplate id={target.id} />
+        case 'journey':
+            return <ReplayJourney input={target.journey} />
         case 'send':
             return (
                 <BindLogic logic={transactionalEmailLogEntryLogic} props={{ messageId: target.id }}>
@@ -117,7 +127,7 @@ interface OpenMessageContextValue {
     mode: OpenMode
 }
 
-const OpenMessageContext = createContext<OpenMessageContextValue>({ open: () => {}, mode: 'modal' })
+const OpenMessageContext = createContext<OpenMessageContextValue>({ open: () => {}, mode: 'drawer' })
 
 export function useOpenMessage(): OpenMessageContextValue {
     return useContext(OpenMessageContext)
@@ -238,6 +248,13 @@ function Overlay({ target, mode, onClose }: { target: OpenTarget; mode: OpenMode
     )
 }
 
+let globalOpen: ((target: OpenTarget) => void) | null = null
+
+/** Opens a target from outside React, such as a kea listener, the same way a row click does. */
+export function openPrototypeTarget(target: OpenTarget): void {
+    globalOpen?.(target)
+}
+
 export function OpenMessageProvider({ children }: { children: React.ReactNode }): JSX.Element {
     const { open: mode } = usePrototypeParams()
     const [target, setTarget] = useState<OpenTarget | null>(null)
@@ -245,7 +262,14 @@ export function OpenMessageProvider({ children }: { children: React.ReactNode })
     // the hub had when the message opened, so those params never leak into the hub's filters.
     const snapshot = useRef<{ pathname: string; search: Record<string, any> } | null>(null)
 
+    const modeRef = useRef(mode)
+    modeRef.current = mode
     const open = useCallback((next: OpenTarget) => {
+        // Callouts, alerts and action buttons have no link of their own, so tab mode opens their page directly.
+        if (modeRef.current === 'tab') {
+            window.open(addProjectIdIfMissing(targetUrl(next)), '_blank', 'noopener,noreferrer')
+            return
+        }
         if (!snapshot.current) {
             snapshot.current = {
                 pathname: router.values.location.pathname,
@@ -263,6 +287,12 @@ export function OpenMessageProvider({ children }: { children: React.ReactNode })
         }
     }, [])
     const value = useMemo(() => ({ open, mode }), [open, mode])
+    useEffect(() => {
+        globalOpen = open
+        return () => {
+            globalOpen = null
+        }
+    }, [open])
 
     return (
         <OpenMessageContext.Provider value={value}>
