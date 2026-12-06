@@ -1,0 +1,43 @@
+{
+    "id": "schema_scanner_change",
+    "tier": "simulated",
+    "description": "A change to the schema usage scanner that schema-impact.js runs: the old backend filter starts no job, and PostMono runs every product and full Django because the scanner produces evidence.",
+    "source": "Derived by reading the backend filter of .depot/workflows/ci-backend.yml on origin/master at 57951a028fc1; not recorded from a run.",
+    "units": [
+        "context_layer",
+        "llm_analytics",
+        "posthog_ai",
+        "replay_vision",
+        "review_hog",
+        "signals",
+        "skills",
+        "surveys",
+        "tasks"
+    ],
+    "diff": ["M\t.github/scripts/schema_usage_scan.py"],
+    "facts": {
+        "stage": "ready",
+        "full_pass": false,
+        "skips": {},
+        "stage_source": "pull_request",
+        "recorded": {
+            "event": "pull_request",
+            "draft": false,
+            "labels": [],
+            "kill_switch": false,
+            "history": "no full pass"
+        }
+    },
+    "graph_evidence": {
+        "snapshot": "4329a76f01e9132be8cd6dbaa45e4d3bd82ec76c173d45c2f617387cd678c954",
+        "watched": { "surveys": ["products/surveys/backend/facade/api.py"] }
+    },
+    "evidence": {
+        "links.json": { "format": 1, "links": [] }
+    },
+    "old": {
+        "ready": {
+            "units": []
+        }
+    }
+}
