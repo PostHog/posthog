@@ -1,13 +1,13 @@
 import math
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import Any, Literal, TypeVar, cast
 
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, Throttled, ValidationError
 from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -54,6 +54,7 @@ from products.aeo.backend.facade.api import (
     MAX_PROMPT_LENGTH,
     MAX_SEARCH_PROMPTS,
     MAX_STATS_WORDS,
+    admit_coverage_read,
     archive_prompt,
     create_brand,
     create_visibility_dashboard,
@@ -87,6 +88,7 @@ from products.aeo.backend.facade.api import (
     update_brand,
     update_engine_setting,
     update_prompt,
+    validate_date_range,
 )
 from products.aeo.backend.facade.contracts import (
     AI_VISIBILITY_ACCESS_FLAG,
@@ -133,6 +135,7 @@ from products.aeo.backend.facade.contracts import (
     BrandUpdate,
     CheckFrequency,
     CompetitorCandidate,
+    CoverageReadRefused,
     EngineNotFoundError,
     EngineSetting,
     EngineSettingUpdate,
@@ -145,9 +148,12 @@ from products.aeo.backend.facade.contracts import (
     PageMover,
     Prompt,
     PromptAuthor,
+    PromptBrandCoverage,
+    PromptBrandMention,
     PromptCheck,
     PromptCheckNotFoundError,
     PromptCitation,
+    PromptCoverage,
     PromptDailyEngineStats,
     PromptEngineCheck,
     PromptEngineDomainShare,
@@ -254,6 +260,27 @@ def date_to_field() -> serializers.CharField:
     )
 
 
+class CoverageUnavailable(APIException):
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_detail = "Brand coverage can't be read right now. Try again in a few seconds."
+    default_code = "coverage_unavailable"
+
+    def __init__(self, wait: int) -> None:
+        super().__init__()
+        self.wait = wait
+
+
+@contextmanager
+def coverage_refusals() -> Iterator[None]:
+    """Turns a coverage read the facade refuses into a 429, or a retryable 503 when its limits can't be checked."""
+    try:
+        yield
+    except CoverageReadRefused as refused:
+        if refused.unavailable:
+            raise CoverageUnavailable(wait=refused.retry_after)
+        raise Throttled(wait=refused.retry_after)
+
+
 @contextmanager
 def date_range_errors() -> Iterator[None]:
     """Turns a date range the facade rejects into a 400 on the field that carries it."""
@@ -329,10 +356,50 @@ class AEOPromptEngineCheckSerializer(DataclassSerializer):
         }
 
 
+class AEOPromptBrandMentionSerializer(DataclassSerializer):
+    class Meta:
+        dataclass = PromptBrandMention
+        ref_name = "AEOPromptBrandMention"
+        extra_kwargs = {
+            "domain": {"help_text": "Registrable domain of the brand, for example 'example.com'."},
+            "name": {"help_text": "Brand name. For the project's own brand, its names joined with commas."},
+            "is_own": {"help_text": "Whether this is the project's own brand. The others are tracked competitors."},
+            "share": {"help_text": "Share (0-1) of the prompt's answers in the window that named or cited the brand."},
+        }
+
+
+class AEOPromptBrandCoverageSerializer(DataclassSerializer):
+    brands = AEOPromptBrandMentionSerializer(
+        many=True,
+        help_text="The tracked brands the answers named or cited, most named first. Leaves out the own brand when exclude_own_brand is true.",
+    )
+
+    class Meta:
+        dataclass = PromptBrandCoverage
+        ref_name = "AEOPromptBrandCoverage"
+        extra_kwargs = {
+            "answers": {"help_text": "Answered checks of the prompt in the window."},
+            "own_mentioned": {"help_text": "Whether any answer in the window named or cited the project's own brand."},
+            "competitor_mentioned": {
+                "help_text": "Whether any answer in the window named or cited a tracked competitor."
+            },
+            "relevancy": {
+                "help_text": "Share (0-1) of the answers that named or cited any tracked brand, own or competitor. With "
+                "exclude_own_brand, the share that named a competitor. Null without answers."
+            },
+        }
+
+
 class AEOPromptSerializer(DataclassSerializer):
     latest_checks = AEOPromptEngineCheckSerializer(
         many=True,
         help_text="The most recent check for each answer engine that ran the prompt. Empty when the prompt never ran.",
+    )
+    brand_coverage = AEOPromptBrandCoverageSerializer(
+        allow_null=True,
+        help_text="Who the prompt's answers from date_from to date_to named: the own brand and the tracked competitors. "
+        "Only the list fills it, with include_brand_coverage. Null when the prompt has no answer in the window, "
+        "without include_brand_coverage, and on a single prompt.",
     )
 
     class Meta:
@@ -388,7 +455,42 @@ class AEOPromptListQuerySerializer(serializers.Serializer):
             "Prompts with no answered check in that window are left out."
         ),
     )
-    # The window needs_improvement reads. Both are ignored unless needs_improvement is true.
+    coverage = serializers.ChoiceField(
+        choices=PromptCoverage.choices,
+        required=False,
+        default=None,
+        allow_null=True,
+        help_text=(
+            "Only list prompts by who their answers from date_from to date_to named: 'competitors_only' (a tracked "
+            "competitor, never the own brand), 'own_named' (the own brand, with or without a competitor), 'shared' "
+            "(both), 'own_only' (the own brand, no competitor) or 'neither'. Prompts with no answered check in that "
+            "window are left out."
+        ),
+    )
+    brand = serializers.CharField(
+        required=False,
+        default=None,
+        allow_null=True,
+        max_length=253,
+        help_text=(
+            "Only list prompts whose answers from date_from to date_to named or cited the catalog brand on this "
+            "registrable domain, for example 'example.com'. One of the project's own domains stands for its own brand."
+        ),
+    )
+    include_brand_coverage = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text=(
+            "Fill each prompt's brand_coverage: the tracked brands its answers from date_from to date_to named, "
+            "and its relevancy. Left null by default, because it reads every answer of the page's prompts."
+        ),
+    )
+    exclude_own_brand = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text="Leave the project's own brand out of each prompt's brand_coverage, so its relevancy counts competitors only.",
+    )
+    # The window that needs_improvement, coverage, brand and brand_coverage read.
     date_from = date_from_field(DEFAULT_DATE_FROM)
     date_to = date_to_field()
     engine = serializers.CharField(
@@ -397,8 +499,8 @@ class AEOPromptListQuerySerializer(serializers.Serializer):
         allow_null=True,
         max_length=64,
         help_text=(
-            "With needs_improvement, only read the answers of this engine, for example 'claude-web-search'. "
-            "Ignored unless needs_improvement is true."
+            "Only read the answers of this engine, for example 'claude-web-search', for needs_improvement, "
+            "coverage, brand and brand_coverage."
         ),
     )
     branded = serializers.BooleanField(
@@ -2016,13 +2118,21 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         query_serializer=AEOPromptListQuerySerializer,
         operation_id="aeo_prompts_list",
         summary="List AEO prompts",
-        description="Lists the project's AEO prompt set, ordered by topic and then rank, one page at a time. Filter by topic, by on/off state, by whether the prompt names the brand, or to the prompts that need improvement, optionally from 'date_from' to 'date_to' and for one 'engine'. Archived prompts are left out unless include_archived is true. Each prompt carries its latest check per answer engine.",
+        description="Lists the project's AEO prompt set, ordered by topic and then rank, one page at a time. Filter by topic, by on/off state, by whether the prompt names the brand, to the prompts that need improvement, by coverage (who the answers named, such as 'competitors_only' for a competitor named and the own brand not) or by one named brand, over 'date_from' to 'date_to' and optionally one 'engine'. Archived prompts are left out unless include_archived is true. Each prompt carries its latest check per answer engine, and with include_brand_coverage the tracked brands its answers in the window named.",
         responses={200: AEOPromptSerializer(many=True)},
         tags=["web_analytics"],
     )
     def list(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        query = request.validated_query_data
+        # Only the coverage reads aggregate the whole window, so a plain page keeps the default throttles.
+        admission: AbstractContextManager[None] = nullcontext()
+        if query["coverage"] or query["brand"] or query["include_brand_coverage"]:
+            # A range the reads refuse costs nothing, so it is rejected before it spends the project's budget.
+            with date_range_errors():
+                validate_date_range(self.team.timezone, query["date_from"], query["date_to"])
+            admission = admit_coverage_read(self.team_id, cast(User, request.user).pk)
         paginator = cast(PrecountedLimitOffsetPagination, self.paginator)
-        with date_range_errors():
+        with coverage_refusals(), admission, date_range_errors():
             prompts, count = list_prompts(
                 self.team_id,
                 limit=paginator.get_limit(request) or DEFAULT_PAGE_SIZE,
@@ -2035,7 +2145,11 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
                 timezone_name=self.team.timezone,
                 date_from=request.validated_query_data["date_from"],
                 date_to=request.validated_query_data["date_to"],
-                needs_improvement_engine=request.validated_query_data["engine"],
+                engine=request.validated_query_data["engine"],
+                coverage=PromptCoverage(coverage) if (coverage := request.validated_query_data["coverage"]) else None,
+                brand=request.validated_query_data["brand"],
+                include_brand_coverage=request.validated_query_data["include_brand_coverage"],
+                exclude_own_brand=request.validated_query_data["exclude_own_brand"],
             )
         paginator.set_count(count)
         page = self.paginate_queryset(prompts)

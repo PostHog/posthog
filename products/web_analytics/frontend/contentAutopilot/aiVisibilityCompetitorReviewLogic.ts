@@ -12,6 +12,7 @@ import {
 } from 'products/web_analytics/frontend/generated/api'
 import type { AEOBrandApi, AEOCompetitorCandidateApi } from 'products/web_analytics/frontend/generated/api.schemas'
 
+import { contentAutopilotPromptsLogic } from './contentAutopilotPromptsLogic'
 import { contentAutopilotSetupLogic } from './contentAutopilotSetupLogic'
 
 export const COMPETITOR_CANDIDATE_LIMIT = 20
@@ -221,6 +222,10 @@ export const aiVisibilityCompetitorReviewLogic = kea<aiVisibilityCompetitorRevie
                 ...unticked.map((brandId) => aeoBrandsPartialUpdate(teamId, brandId, { kind: 'unknown' })),
             ])
             actions.setConfirming(false)
+            // Each save commits on its own, so the prompt list's brands are stale once any of them lands.
+            if (results.some((result) => result.status === 'fulfilled')) {
+                contentAutopilotPromptsLogic.findMounted()?.actions.brandCatalogChanged()
+            }
             const failed = results.filter((result) => result.status === 'rejected').length
             if (failed > 0) {
                 lemonToast.error(`Couldn't save ${failed} of your competitor choices. Try again.`)

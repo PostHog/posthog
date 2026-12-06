@@ -1,6 +1,7 @@
 import json
 import uuid
 import datetime as dt
+import contextlib
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,6 +18,7 @@ from django.utils import timezone
 
 import requests
 from parameterized import parameterized
+from redis.exceptions import RedisError
 from rest_framework import status
 
 from posthog.models.personal_api_key import PersonalAPIKey, hash_key_value
@@ -35,8 +37,17 @@ from posthog.rate_limit import (
     AEOTopicRelabelBurstRateThrottle,
     BurstRateThrottle,
 )
+from posthog.redis import TEST_clear_clients
+from posthog.token_bucket import BucketUnavailable, Budget, TEST_reset_scripts
 
-from products.aeo.backend import brand, catalog, run_stats
+from products.aeo.backend import (
+    brand,
+    catalog,
+    coverage_budget,
+    prompt_coverage,
+    rankings as aeo_rankings,
+    run_stats,
+)
 from products.aeo.backend.check_brands import enrich_check_brands
 from products.aeo.backend.engine_settings import engine_schedule
 from products.aeo.backend.engines import top_domains
@@ -45,11 +56,12 @@ from products.aeo.backend.facade.api import (
     RECOMPUTE_DEBOUNCE_SECONDS,
     _window,
     _window_key,
+    admit_coverage_read,
     create_keywords,
     get_prompt_set_overview,
     refresh_stored_results,
 )
-from products.aeo.backend.facade.contracts import BrandedSegment
+from products.aeo.backend.facade.contracts import BrandedSegment, CoverageReadRefused
 from products.aeo.backend.models import (
     AEOBrand,
     AEOCheckBrand,
@@ -609,6 +621,412 @@ class TestAEOPromptAPI(APIBaseTest):
 
         assert sorted(row["prompt"] for row in response["results"]) == expected
         assert response["count"] == len(expected)
+
+    def _record_coverage_set(self) -> dict[str, str]:
+        create_own_brand(self.team, "example.com")
+        with team_scope(self.team.pk):
+            for name, domain, status_ in [("Acme", "acme.co.uk", "confirmed"), ("Rival", "rival.io", "suggested")]:
+                AEOBrand.objects.create(
+                    team=self.team, name=name, domain=domain, kind="competitor", status=status_, source="manual"
+                )
+        # Another project tracks the same competitor and confirms Rival. Neither may change this project's list.
+        other_team = Team.objects.create(organization=self.organization, name="Other")
+        with team_scope(other_team.pk):
+            for domain in ["acme.co.uk", "rival.io"]:
+                AEOBrand.objects.create(
+                    team=other_team, name=domain, domain=domain, kind="competitor", status="confirmed", source="manual"
+                )
+        texts = [
+            "competitors only?",
+            "shared?",
+            "own?",
+            "neither?",
+            "rival only?",
+            "competitors only long ago?",
+            "never checked?",
+        ]
+        ids = self._import_prompts([{"prompt": text} for text in texts])
+        self._record_check(ids["competitors only?"], "exa-answer", minutes_ago=10, answer_text="Acme is popular.")
+        self._record_check(
+            ids["competitors only?"], "claude-web-search", minutes_ago=10, answer_text="Nobody stands out."
+        )
+        self._record_check(ids["shared?"], "exa-answer", minutes_ago=10, answer_text="Example beats Acme.")
+        self._record_check(ids["shared?"], "claude-web-search", minutes_ago=10, answer_text="Nobody stands out.")
+        self._record_check(ids["own?"], "exa-answer", minutes_ago=10, answer_text="Try example.")
+        self._record_check(ids["own?"], "claude-web-search", minutes_ago=10, answer_text="Nobody stands out.")
+        self._record_check(ids["own?"], "claude-web-search", minutes_ago=20, check_failed=True)
+        self._record_check(ids["neither?"], "exa-answer", minutes_ago=10, answer_text="Nobody stands out.")
+        # Rival is only suggested while Acme is confirmed, so it isn't a tracked competitor.
+        self._record_check(ids["rival only?"], "exa-answer", minutes_ago=10, answer_text="Rival is fine.")
+        self._record_check(
+            ids["competitors only long ago?"], "exa-answer", minutes_ago=60 * 24 * 40, answer_text="Acme wins."
+        )
+        return ids
+
+    @parameterized.expand(
+        [
+            ("competitors_only", {"coverage": "competitors_only"}, ["competitors only?"]),
+            ("shared", {"coverage": "shared"}, ["shared?"]),
+            ("own_only", {"coverage": "own_only"}, ["own?"]),
+            ("own_named", {"coverage": "own_named"}, ["own?", "shared?"]),
+            ("neither", {"coverage": "neither"}, ["neither?", "rival only?"]),
+            (
+                "competitors_only_longer_window",
+                {"coverage": "competitors_only", "date_from": "-60d"},
+                ["competitors only long ago?", "competitors only?"],
+            ),
+            ("competitors_only_one_engine", {"coverage": "competitors_only", "engine": "claude-web-search"}, []),
+            ("competitor_brand", {"brand": "acme.co.uk"}, ["competitors only?", "shared?"]),
+            ("own_brand", {"brand": "example.com"}, ["own?", "shared?"]),
+            ("untracked_brand", {"brand": "rival.io"}, ["rival only?"]),
+            ("brand_outside_the_catalog", {"brand": "unknown.org"}, []),
+            ("brand_and_coverage", {"brand": "acme.co.uk", "coverage": "shared"}, ["shared?"]),
+        ]
+    )
+    def test_list_filters_on_who_the_answers_named(
+        self, _name: str, query: dict[str, str], expected: list[str]
+    ) -> None:
+        self._record_coverage_set()
+
+        response = self.client.get(self.url, query).json()
+
+        assert sorted(row["prompt"] for row in response["results"]) == expected
+        assert response["count"] == len(expected)
+        # Only a caller that shows the brands asks for them, so the others skip the reads.
+        assert [row["brand_coverage"] for row in response["results"]] == [None] * len(expected)
+
+    def test_competitors_only_counts_the_competitors_the_rankings_derive_until_the_catalog_has_some(self) -> None:
+        create_own_brand(self.team, "example.com")
+        with team_scope(self.team.pk):
+            AEOBrand.objects.create(
+                team=self.team, name="Acme", domain="acme.co.uk", kind="unknown", status="suggested", source="citations"
+            )
+        ids = self._import_prompts([{"prompt": "competitors only?"}, {"prompt": "own?"}])
+        self._record_check(
+            ids["competitors only?"],
+            "exa-answer",
+            minutes_ago=10,
+            answer_text="Acme is popular.",
+            cited_urls=["https://acme.co.uk/"],
+        )
+        self._record_check(ids["own?"], "exa-answer", minutes_ago=10, answer_text="Try example.")
+
+        competitors_only = self.client.get(
+            self.url, {"coverage": "competitors_only", "include_brand_coverage": "true"}
+        ).json()["results"]
+
+        assert [
+            (row["prompt"], [mention["domain"] for mention in row["brand_coverage"]["brands"]])
+            for row in competitors_only
+        ] == [("competitors only?", ["acme.co.uk"])]
+        rankings = self.client.get(f"/api/projects/{self.team.id}/aeo_prompts/rankings/", {"branded": "all"}).json()
+        assert [brand["domain"] for brand in rankings["brands"] if not brand["is_target"]] == ["acme.co.uk"]
+
+    def test_brand_filter_finds_a_catalog_brand_on_a_publisher_subdomain(self) -> None:
+        create_own_brand(self.team, "example.com")
+        with team_scope(self.team.pk):
+            AEOBrand.objects.create(
+                team=self.team,
+                name="Hacker News",
+                domain="news.ycombinator.com",
+                kind="competitor",
+                status="confirmed",
+                source="manual",
+            )
+        ids = self._import_prompts([{"prompt": "forum?"}, {"prompt": "other?"}])
+        self._record_check(ids["forum?"], "exa-answer", minutes_ago=10, answer_text="Hacker News is popular.")
+        self._record_check(ids["other?"], "exa-answer", minutes_ago=10, answer_text="Nobody stands out.")
+
+        response = self.client.get(self.url, {"brand": "news.ycombinator.com"}).json()
+
+        assert [row["prompt"] for row in response["results"]] == ["forum?"]
+
+    @parameterized.expand(
+        [
+            ("competitors_only_with_brands", "competitors_only", True, 0, ["competitors only?"], 1),
+            ("own_named", "own_named", False, 0, ["own?", "shared?"], 0),
+            ("own_named_with_brands", "own_named", True, 0, ["own?", "shared?"], 1),
+            ("own_named_with_brands_past_the_last_page", "own_named", True, 50, [], 0),
+        ]
+    )
+    def test_a_coverage_page_resolves_the_tracked_competitors_at_most_once(
+        self, _name: str, coverage: str, with_brands: bool, offset: int, expected: list[str], resolves: int
+    ) -> None:
+        self._record_coverage_set()
+
+        with patch.object(
+            prompt_coverage, "ranked_competitors", wraps=prompt_coverage.ranked_competitors
+        ) as ranked_competitors:
+            response = self.client.get(
+                self.url,
+                {
+                    "coverage": coverage,
+                    "offset": str(offset),
+                    **({"include_brand_coverage": "true"} if with_brands else {}),
+                },
+            )
+
+        assert sorted(row["prompt"] for row in response.json()["results"]) == expected
+        # The own brand alone needs no competitors, so only a page that shows the brands resolves them.
+        assert ranked_competitors.call_count == resolves
+
+    def _fresh_coverage_buckets(self) -> None:
+        TEST_clear_clients()
+        TEST_reset_scripts()
+        self.addCleanup(TEST_clear_clients)
+        self.addCleanup(TEST_reset_scripts)
+
+    # The general API throttles stay off in these tests, so they show the coverage budget applies without them.
+    @parameterized.expand(
+        [
+            ("coverage", {"coverage": "competitors_only"}, True),
+            ("brand", {"brand": "acme.co.uk"}, True),
+            ("brand_coverage", {"include_brand_coverage": "true"}, True),
+            ("plain_page", {}, False),
+        ]
+    )
+    def test_coverage_reads_spend_the_project_budget(self, _name: str, query: dict[str, str], throttled: bool) -> None:
+        self._fresh_coverage_buckets()
+
+        with patch.object(coverage_budget, "PROJECT_BUDGET", Budget(burst=2, per_hour=1)):
+            statuses = [self.client.get(self.url, query).status_code for _ in range(3)]
+
+        assert statuses[-1] == (status.HTTP_429_TOO_MANY_REQUESTS if throttled else status.HTTP_200_OK)
+        assert statuses[:2] == [status.HTTP_200_OK, status.HTTP_200_OK]
+
+    def test_one_reader_over_their_coverage_limit_leaves_the_project_budget_to_others(self) -> None:
+        self._fresh_coverage_buckets()
+        query = {"include_brand_coverage": "true"}
+        colleague = self._create_user("colleague@example.com")
+
+        with (
+            patch.object(coverage_budget, "READER_BUDGET", Budget(burst=2, per_hour=1)),
+            patch.object(coverage_budget, "PROJECT_BUDGET", Budget(burst=3, per_hour=1)),
+        ):
+            own = [self.client.get(self.url, query).status_code for _ in range(4)]
+            self.client.force_login(colleague)
+            theirs = self.client.get(self.url, query).status_code
+
+        assert own == [
+            status.HTTP_200_OK,
+            status.HTTP_200_OK,
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            status.HTTP_429_TOO_MANY_REQUESTS,
+        ]
+        assert theirs == status.HTTP_200_OK
+
+    def test_a_coverage_read_with_a_refused_range_spends_no_budget(self) -> None:
+        self._fresh_coverage_buckets()
+        query = {"include_brand_coverage": "true"}
+
+        with patch.object(coverage_budget, "PROJECT_BUDGET", Budget(burst=1, per_hour=1)):
+            refused = [self.client.get(self.url, {**query, "date_from": "-200d"}).status_code for _ in range(2)]
+            allowed = self.client.get(self.url, query).status_code
+
+        assert refused == [status.HTTP_400_BAD_REQUEST, status.HTTP_400_BAD_REQUEST]
+        assert allowed == status.HTTP_200_OK
+
+    def test_coverage_reads_share_one_budget_across_a_project_and_its_child_environment(self) -> None:
+        self._fresh_coverage_buckets()
+        child = Team.objects.create(organization=self.organization, name="child env", parent_team=self.team)
+        query = {"include_brand_coverage": "true"}
+
+        with patch.object(coverage_budget, "PROJECT_BUDGET", Budget(burst=2, per_hour=1)):
+            statuses = [self.client.get(self.url, query).status_code for _ in range(2)]
+            statuses.append(self.client.get(f"/api/projects/{child.id}/aeo_prompts/", query).status_code)
+
+        assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
+
+    def test_concurrent_coverage_reads_cannot_both_take_the_last_token(self) -> None:
+        self._fresh_coverage_buckets()
+        with (
+            patch.object(coverage_budget, "PROJECT_BUDGET", Budget(burst=1, per_hour=1)),
+            admit_coverage_read(self.team.pk, self.user.pk),
+            pytest.raises(CoverageReadRefused) as refused,
+        ):
+            with admit_coverage_read(self.team.pk, self._create_user("other@example.com").pk):
+                pass
+
+        assert refused.value.retry_after > 0 and not refused.value.unavailable
+
+    def test_coverage_reads_past_the_in_flight_limit_wait_without_spending_the_budget(self) -> None:
+        self._fresh_coverage_buckets()
+        query = {"include_brand_coverage": "true"}
+
+        with (
+            patch.object(coverage_budget, "MAX_IN_FLIGHT", 1),
+            patch.object(coverage_budget, "PROJECT_BUDGET", Budget(burst=3, per_hour=1)),
+        ):
+            with admit_coverage_read(self.team.pk, self._create_user("other@example.com").pk):
+                refused = self.client.get(self.url, query)
+            after = [self.client.get(self.url, query).status_code for _ in range(2)]
+
+        assert (refused.status_code, refused.headers["Retry-After"]) == (status.HTTP_429_TOO_MANY_REQUESTS, "2")
+        # The held read spent one token and the refused read gave its token back, so two are left for these.
+        assert after == [status.HTTP_200_OK, status.HTTP_200_OK]
+
+    @parameterized.expand(
+        [
+            ("reader_bucket", "consume", 0),
+            ("project_bucket", "consume", 1),
+            ("in_flight_slots", "eval", None),
+        ]
+    )
+    def test_coverage_reads_are_refused_with_a_retry_when_redis_cannot_answer(
+        self, _name: str, target: str, failing_call: int | None
+    ) -> None:
+        self._fresh_coverage_buckets()
+        query = {"include_brand_coverage": "true"}
+        if target == "consume":
+            calls = iter(range(2))
+            real_consume = coverage_budget.consume
+            failure = patch.object(
+                coverage_budget,
+                "consume",
+                side_effect=lambda key, budget, **kwargs: (
+                    BucketUnavailable(error="down")
+                    if next(calls) == failing_call
+                    else real_consume(key, budget, **kwargs)
+                ),
+            )
+        else:
+            client = coverage_budget.get_client(
+                socket_timeout=coverage_budget.ADMISSION_REDIS_TIMEOUT_SECONDS,
+                socket_connect_timeout=coverage_budget.ADMISSION_REDIS_TIMEOUT_SECONDS,
+            )
+            failure = patch.object(client, "eval", side_effect=RedisError)
+
+        with failure, patch.object(coverage_budget, "refund", wraps=coverage_budget.refund) as refund:
+            refused = self.client.get(self.url, query)
+            plain = self.client.get(self.url).status_code
+
+        assert (refused.status_code, refused.headers["Retry-After"]) == (status.HTTP_503_SERVICE_UNAVAILABLE, "5")
+        assert plain == status.HTTP_200_OK
+        assert refund.call_count == 0
+
+    def test_one_reader_cannot_hold_every_coverage_slot(self) -> None:
+        self._fresh_coverage_buckets()
+        query = {"include_brand_coverage": "true"}
+        colleague = self._create_user("colleague@example.com")
+
+        with contextlib.ExitStack() as held:
+            for _ in range(coverage_budget.READER_MAX_IN_FLIGHT):
+                held.enter_context(admit_coverage_read(self.team.pk, self.user.pk))
+            own = self.client.get(self.url, query).status_code
+            self.client.force_login(colleague)
+            theirs = self.client.get(self.url, query).status_code
+
+        assert (own, theirs) == (status.HTTP_429_TOO_MANY_REQUESTS, status.HTTP_200_OK)
+
+    def test_every_statement_of_a_coverage_read_runs_capped(self) -> None:
+        self._fresh_coverage_buckets()
+        self._record_coverage_set()
+        query = {"coverage": "competitors_only", "include_brand_coverage": "true"}
+
+        with CaptureQueriesContext(connection) as captured:
+            response = self.client.get(self.url, query)
+
+        assert response.status_code == status.HTTP_200_OK
+        statements = [query["sql"] for query in captured.captured_queries]
+        cap = next(i for i, sql in enumerate(statements) if sql.startswith("SET LOCAL statement_timeout"))
+        assert not [sql for sql in statements[:cap] if "posthog_aeo" in sql]
+
+    def test_a_coverage_read_past_its_deadline_stops_before_its_slot_can_expire(self) -> None:
+        self._fresh_coverage_buckets()
+        self._record_coverage_set()
+        query = {"coverage": "competitors_only", "include_brand_coverage": "true"}
+
+        with patch.object(coverage_budget, "READ_DEADLINE_SECONDS", 0):
+            late = self.client.get(self.url, query)
+            plain = self.client.get(self.url).status_code
+
+        assert (late.status_code, late.headers["Retry-After"]) == (status.HTTP_503_SERVICE_UNAVAILABLE, "5")
+        assert plain == status.HTTP_200_OK
+        statement_seconds = prompt_coverage.COVERAGE_STATEMENT_TIMEOUT_MS / 1000
+        assert coverage_budget.READ_DEADLINE_SECONDS + statement_seconds < coverage_budget.IN_FLIGHT_TTL_SECONDS
+
+    @parameterized.expand([("matching", "_MATCHING_PROMPTS_SQL"), ("totals", "_PROMPT_TOTALS_SQL")])
+    def test_coverage_reads_each_brand_row_once(self, _name: str, statement: str) -> None:
+        sql = getattr(prompt_coverage, statement).format(having="bool_or(competitor_named)")
+        params: dict[str, Any] = {
+            "team_id": self.team.pk,
+            "since": timezone.now() - dt.timedelta(days=30),
+            "until": timezone.now(),
+            "engine": None,
+            "brand_ids": [uuid.uuid4()],
+            "prompt_ids": None,
+        }
+        with connection.cursor() as cursor:
+            cursor.execute(f"EXPLAIN {sql}", params)
+            plan = "\n".join(row[0] for row in cursor.fetchall())
+
+        # A correlated subquery over the brand rows runs once per answered check, so the read grows with the
+        # answered checks times the brand rows in the window.
+        assert "SubPlan" not in plan
+
+    @parameterized.expand(
+        [
+            (
+                "with_own_brand",
+                {},
+                {
+                    "competitors only?": (0.5, [("acme.co.uk", 0.5)]),
+                    "shared?": (0.5, [("example.com", 0.5), ("acme.co.uk", 0.5)]),
+                    "own?": (0.5, [("example.com", 0.5)]),
+                    "neither?": (0.0, []),
+                },
+            ),
+            (
+                "exclude_own_brand",
+                {"exclude_own_brand": "true"},
+                {
+                    "competitors only?": (0.5, [("acme.co.uk", 0.5)]),
+                    "shared?": (0.5, [("acme.co.uk", 0.5)]),
+                    "own?": (0.0, []),
+                    "neither?": (0.0, []),
+                },
+            ),
+        ]
+    )
+    def test_list_carries_the_tracked_brands_each_prompt_named(
+        self, _name: str, query: dict[str, str], expected: dict[str, tuple[float, list[tuple[str, float]]]]
+    ) -> None:
+        self._record_coverage_set()
+
+        listed = {
+            row["prompt"]: row
+            for row in self.client.get(self.url, {"limit": "100", "include_brand_coverage": "true", **query}).json()[
+                "results"
+            ]
+        }
+
+        assert {
+            prompt: (
+                listed[prompt]["brand_coverage"]["relevancy"],
+                [(mention["domain"], mention["share"]) for mention in listed[prompt]["brand_coverage"]["brands"]],
+            )
+            for prompt in expected
+        } == expected
+        assert listed["shared?"]["brand_coverage"]["own_mentioned"] is True
+        assert listed["shared?"]["brand_coverage"]["competitor_mentioned"] is True
+        assert listed["own?"]["brand_coverage"]["answers"] == 2
+        assert listed["competitors only long ago?"]["brand_coverage"] is None
+        assert listed["never checked?"]["brand_coverage"] is None
+
+    def test_the_own_brand_mention_names_one_brand_however_many_own_domains(self) -> None:
+        self._record_coverage_set()
+        for index in range(3):
+            create_own_brand(self.team, f"sister{index}.dev")
+
+        shared = next(
+            row
+            for row in self.client.get(self.url, {"limit": "100", "include_brand_coverage": "true"}).json()["results"]
+            if row["prompt"] == "shared?"
+        )
+
+        own = [mention for mention in shared["brand_coverage"]["brands"] if mention["is_own"]]
+        assert len(own) == 1
+        assert own[0]["name"] in {"example", "sister0", "sister1", "sister2"}
 
     @parameterized.expand(
         [
@@ -1533,6 +1951,50 @@ class TestAEOPromptAPI(APIBaseTest):
 
         assert rankings["competitors_confirmed"] is False
         assert [row["domain"] for row in rankings["brands"]] == ["third.io", "example.com"]
+
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_coverage_fallback_reads_only_the_catalog_brands_the_window_cites(self) -> None:
+        ids = self._import_prompts([{"prompt": "funnels?"}])
+        with team_scope(self.team.pk):
+            for index, status_ in enumerate(["ignored", "suggested", "confirmed"]):
+                AEOBrand.objects.create(
+                    team=self.team,
+                    name=f"Old {index}",
+                    domain=f"old{index}.io",
+                    kind="publisher",
+                    status=status_,
+                    source="citations",
+                )
+        self._record_check(
+            ids["funnels?"],
+            "claude-web-search",
+            minutes_ago=10,
+            answer_text="Third.",
+            cited_urls=["https://third.io/y"],
+        )
+        create_own_brand(self.team, "example.com")
+        self._catalog_cited_domains()
+        loaded: set[str] = set()
+
+        def spy(lookup: Any) -> Any:
+            def read(*args: Any, **kwargs: Any) -> Any:
+                result = lookup(*args, **kwargs)
+                loaded.update(result)
+                return result
+
+            return read
+
+        with (
+            patch.object(aeo_rankings, "_catalog_brand_ids", spy(aeo_rankings._catalog_brand_ids)),
+            patch.object(aeo_rankings, "_catalog_exclusions", spy(aeo_rankings._catalog_exclusions)),
+        ):
+            response = self.client.get(self.url, {"include_brand_coverage": "true"})
+
+        assert response.status_code == status.HTTP_200_OK
+        assert [mention["domain"] for mention in response.json()["results"][0]["brand_coverage"]["brands"]] == [
+            "third.io"
+        ]
+        assert loaded == {"third.io"}
 
     def _record_topic_matrix_checks(self) -> dict[str, str]:
         ids = self._import_prompts(

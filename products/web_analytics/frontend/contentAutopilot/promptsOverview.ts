@@ -2,9 +2,9 @@ import { humanFriendlyNumber } from 'lib/utils/numbers'
 
 import type { AEOPromptSetOverviewApi } from 'products/web_analytics/frontend/generated/api.schemas'
 
-import type { ContentAutopilotPromptsError } from './contentAutopilotPromptsLogic'
 import type { SetupWizardStep } from './contentAutopilotSetupLogic'
 import { positionLabel } from './promptReport'
+import type { ContentAutopilotPromptsError } from './promptsError'
 import { formatShare } from './shares'
 import { sortEngines } from './utils'
 
