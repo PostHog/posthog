@@ -28,6 +28,7 @@ from products.dashboards.backend.facade.contracts import (
 )
 from products.dashboards.backend.facade.enums import BoardManagedBy
 from products.dashboards.backend.models.dashboard_v2_board import DashboardV2Board, DashboardV2BoardVersion
+from products.dashboards.backend.v2.panel_access import CanAccess, check_panel_access
 
 # Each version holds a whole document of up to `MAX_BOARD_SPEC_BYTES`, so history is capped per board to keep its
 # storage bounded however often the board is saved or restored.
@@ -124,8 +125,9 @@ def _record_version(board: DashboardV2Board, user_id: int | None, message: str) 
     ).delete()
 
 
-def create_board(team_id: int, user_id: int, spec: dict[str, Any]) -> BoardDetail:
+def create_board(team_id: int, user_id: int, spec: dict[str, Any], *, can_access: CanAccess) -> BoardDetail:
     spec = prepare(spec)
+    check_panel_access(None, spec, can_access)
     with transaction.atomic():
         board = DashboardV2Board.objects.for_team(team_id).create(
             team_id=team_id,
@@ -141,22 +143,34 @@ def create_board(team_id: int, user_id: int, spec: dict[str, Any]) -> BoardDetai
 
 
 def update_board(
-    team_id: int, uid: str, user_id: int, spec: dict[str, Any], base_version: int | None, message: str = ""
+    team_id: int,
+    uid: str,
+    user_id: int,
+    spec: dict[str, Any],
+    base_version: int | None,
+    message: str = "",
+    *,
+    can_access: CanAccess,
 ) -> BoardDetail:
     spec = prepare(spec)
     with transaction.atomic():
         board = _locked_native(team_id, uid)
+        check_panel_access(board.spec, spec, can_access)
         _save(board, user_id, spec, base_version, message)
     return _detail(board)
 
 
-def restore_board(team_id: int, uid: str, user_id: int, version: int, base_version: int | None) -> BoardDetail:
+def restore_board(
+    team_id: int, uid: str, user_id: int, version: int, base_version: int | None, *, can_access: CanAccess
+) -> BoardDetail:
     with transaction.atomic():
         board = _locked_native(team_id, uid)
         old = DashboardV2BoardVersion.objects.for_team(team_id).filter(board=board, version=version).first()
         if old is None:
             raise BoardVersionNotFound(version)
-        _save(board, user_id, prepare(old.spec), base_version, f"Restored version {version}")
+        restored = prepare(old.spec)
+        check_panel_access(board.spec, restored, can_access)
+        _save(board, user_id, restored, base_version, f"Restored version {version}")
     return _detail(board)
 
 

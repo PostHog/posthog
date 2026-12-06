@@ -20,6 +20,7 @@ from products.board_specs.backend.facade.contracts import CURRENT_SCHEMA_VERSION
 from products.dashboards.backend.facade import api
 from products.dashboards.backend.facade.enums import BoardManagedBy
 from products.dashboards.backend.models.dashboard_v2_board import DashboardV2Board, DashboardV2BoardVersion
+from products.dashboards.backend.v2.panel_access import PanelAccessRule
 
 
 def _nested(value: Any, depth: int) -> Any:
@@ -142,7 +143,7 @@ class TestDashboardV2Boards(APIBaseTest):
     def test_a_save_outside_a_request_is_logged(self) -> None:
         uid = self._create(_board("First")).json()["uid"]
 
-        api.update_board(self.team.pk, uid, self.user.pk, _board("Second"), base_version=1)
+        api.update_board(self.team.pk, uid, self.user.pk, _board("Second"), base_version=1, can_access=lambda _: True)
 
         rows = ActivityLog.objects.filter(team_id=self.team.pk, scope="Dashboard", activity="updated")
         assert [row.user for row in rows] == [self.user]
@@ -300,6 +301,61 @@ class TestDashboardV2Boards(APIBaseTest):
 
         assert [row["title"] for row in self.client.get(self._url()).json()["results"]] == ["Granted"]
         assert self.client.get(self._url(granted["uid"])).status_code == status.HTTP_200_OK
+
+    @patch(
+        "products.dashboards.backend.v2.panel_access.PANEL_ACCESS_RULES",
+        (PanelAccessRule(resource="logs", panel_types=frozenset({"gated"}), query_kinds=frozenset({"GatedQuery"})),),
+    )
+    def test_saving_a_gated_panel_needs_product_access(self) -> None:
+        gated = {"type": "gated", "config": {"query": {"kind": "GatedQuery"}}}
+        tile = {"id": "rec", "place": {"x": 0, "y": 0, "w": 6, "h": 10}, "panel": gated}
+        board = self._create(_board(tabs=[{"id": "main", "title": "Main", "tiles": [tile]}])).json()
+        member = self._member()
+        AccessControl.objects.create(team=self.team, resource="logs", access_level="none")
+        self.client.force_login(member)
+
+        added = self._create(_board(tabs=[{"id": "main", "title": "Main", "tiles": [tile]}]))
+        changed_tile = {**tile, "panel": {**gated, "config": {"query": {"kind": "GatedQuery", "limit": 50}}}}
+        changed = self.client.put(
+            self._url(board["uid"]),
+            {"spec": {**board["spec"], "tabs": [{"id": "main", "title": "Main", "tiles": [changed_tile]}]}},
+            format="json",
+        )
+        renamed = self.client.put(
+            self._url(board["uid"]), {"spec": {**board["spec"], "title": "Renamed"}}, format="json"
+        )
+        shared = self._create(
+            {
+                **_board(tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": {"ref": "p1"}}]}]),
+                "panels": {"p1": gated},
+            }
+        )
+        masked_ref = self._create(
+            {
+                **_board(
+                    tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": {"type": "text", "ref": "p1"}}]}]
+                ),
+                "panels": {"p1": {"ref": "p2"}, "p2": gated},
+            }
+        )
+        odd_ref = self._create(
+            _board(tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": {"ref": []}}]}])
+        )
+        renamed_type = self._create(
+            _board(tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": {**gated, "type": "query"}}]}])
+        )
+        odd_type = self._create(
+            _board(tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": {"type": []}}]}])
+        )
+
+        assert added.status_code == status.HTTP_403_FORBIDDEN
+        assert changed.status_code == status.HTTP_403_FORBIDDEN
+        assert renamed.status_code == status.HTTP_200_OK
+        assert shared.status_code == status.HTTP_403_FORBIDDEN
+        assert masked_ref.status_code == status.HTTP_403_FORBIDDEN
+        assert odd_ref.status_code == status.HTTP_201_CREATED
+        assert renamed_type.status_code == status.HTTP_403_FORBIDDEN
+        assert odd_type.status_code == status.HTTP_201_CREATED
 
     def test_endpoints_are_not_found_without_the_flag(self) -> None:
         uid = self._create(_board()).json()["uid"]
