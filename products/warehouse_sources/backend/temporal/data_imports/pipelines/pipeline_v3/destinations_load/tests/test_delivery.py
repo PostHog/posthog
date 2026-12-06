@@ -45,7 +45,10 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion import (
     IncompleteRunError,
 )
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ExportSignalMessage
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
+    SCD2_PROJECTION,
+    ExportSignalMessage,
+)
 from products.warehouse_sources_queue.backend.core.jobs_db import UnfinishedEarlierBatches
 
 _PROCESSOR = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor"
@@ -195,6 +198,17 @@ class TestDelivery(DeliveryTestCase):
         assert written == 2
         assert sorted(self._writes()) == ["warehouse a", "warehouse b"]
         assert self._recorded_egress() == {"warehouse a": 2048, "warehouse b": 512}
+
+    def test_a_history_only_batch_leaves_external_destinations_alone(self) -> None:
+        # The destination's table holds the identity rows; history rows merged there by key would replace them.
+        a = self._destination("warehouse a")
+
+        written = delivery.deliver_batch_to_destinations(
+            dataclasses.replace(self._signal([str(a.id)]), projections=[SCD2_PROJECTION])
+        )
+
+        assert written == 0
+        assert self._writes() == []
 
     def test_a_batch_delivered_again_bills_its_egress_once(self) -> None:
         a = self._destination("warehouse a")

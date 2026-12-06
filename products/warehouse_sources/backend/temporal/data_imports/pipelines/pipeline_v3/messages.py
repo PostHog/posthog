@@ -11,6 +11,11 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.typ
 
 SyncTypeLiteral = Literal["full_refresh", "incremental", "append", "cdc"]
 
+Projection = Literal["identity", "scd2"]
+
+IDENTITY_PROJECTION: Projection = "identity"
+SCD2_PROJECTION: Projection = "scd2"
+
 
 @frozen
 class ReplaceScopeRef:
@@ -85,6 +90,8 @@ class ExportSignalMessage:
     # Jobs that worker restarts stopped and whose cursor this run continues. Their queued batches
     # hold the rows before that cursor, so this run must not complete while one of them is unloaded.
     continued_job_ids: list[str] = field(default_factory=list)
+    # A message queued before projections existed writes the table only.
+    projections: list[Projection] = field(default_factory=lambda: [IDENTITY_PROJECTION])
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -124,4 +131,5 @@ class ExportSignalMessage:
             external_destination_ids=data.get("external_destination_ids"),
             replace_scope=ReplaceScopeRef.from_dict(data.get("replace_scope")),
             continued_job_ids=list(data.get("continued_job_ids") or []),
+            projections=list(data.get("projections") or [IDENTITY_PROJECTION]),
         )
