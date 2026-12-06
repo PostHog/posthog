@@ -149,11 +149,13 @@ def _delete_marks_older_than(client: Redis, key: str, removed_before: dict[str, 
         client.transaction(delete, key)
 
 
-def record_static_cohort_member_removal(*, cohort_id: int, person_id: int, person_uuid: str) -> None:
+def record_static_cohort_member_removal(*, cohort_id: int, person_id: int, person_uuid: str) -> bool:
     """Keep a removed member out of repairs while ClickHouse deletes it asynchronously.
 
     Call it before the Postgres delete, so a repair that copies the member back afterwards removes it again.
+    Returns False when Redis did not store the mark.
     """
+    recorded = False
     with _logging_redis_errors(cohort_id):
         key = _removed_members_key(cohort_id)
         pipeline = _user_path_redis().pipeline(transaction=False)
@@ -161,6 +163,19 @@ def record_static_cohort_member_removal(*, cohort_id: int, person_id: int, perso
         pipeline.hset(key, person_uuid, f"{int(time.time())}:{person_id}")
         pipeline.expire(key, int(RECONCILE_REMOVAL_TTL.total_seconds()))
         pipeline.execute()
+        recorded = True
+    return recorded
+
+
+def static_cohort_member_removal_pending(*, cohort_id: int, person_uuid: str) -> bool | None:
+    """Whether the member's removal mark is still in place, so no addition has cleared it since.
+
+    Returns None when Redis cannot answer.
+    """
+    pending = None
+    with _logging_redis_errors(cohort_id):
+        pending = bool(_user_path_redis().hexists(_removed_members_key(cohort_id), person_uuid))
+    return pending
 
 
 def clear_static_cohort_member_removals(*, cohort_id: int, person_uuids: list[str]) -> None:

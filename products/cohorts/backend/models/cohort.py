@@ -17,6 +17,8 @@ from django.utils import timezone
 
 import structlog
 from celery.exceptions import SoftTimeLimitExceeded
+from rest_framework import status
+from rest_framework.exceptions import APIException
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.query_tagging import Feature, tag_queries
@@ -194,6 +196,14 @@ def is_cohort_recalculation_only_save(kwargs: dict) -> bool:
     """Return True when a post_save signal was triggered only by recalculation bookkeeping fields."""
     update_fields = kwargs.get("update_fields")
     return update_fields is not None and COHORT_RECALCULATION_FIELDS.issuperset(update_fields)
+
+
+class StaticCohortRemovalBusy(APIException):
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_code = "static_cohort_removal_busy"
+    default_detail = "This cohort is busy. Try again in a few seconds."
+    # DRF's exception handler sends this as the Retry-After header.
+    wait = 5
 
 
 class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
@@ -1277,15 +1287,20 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         Returns:
             True if the person exists (removal attempted), False if the person doesn't exist.
         Raises:
+            StaticCohortRemovalBusy: If ClickHouse keeps rejecting the delete because other mutations on the table are unfinished.
             Exception: If removal fails due to database errors.
         """
         from products.cohorts.backend.models.util import (
+            StaticCohortDeleteRejected,
             delete_cohort_member,
             get_static_cohort_size,
             is_person_in_cohort,
             remove_person_from_static_cohort,
         )
-        from products.cohorts.backend.static_reconciliation import record_static_cohort_member_removal
+        from products.cohorts.backend.static_reconciliation import (
+            record_static_cohort_member_removal,
+            static_cohort_member_removal_pending,
+        )
 
         try:
             # Only person.id/uuid are used (to resolve and remove the row), so skip the distinct-id fetch.
@@ -1298,7 +1313,9 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             is_member = is_person_in_cohort(team_id=team_id, person_id=person.id, cohort_id=self.id)
 
             # The ClickHouse delete is asynchronous, so the reconciliation must not copy the member back meanwhile.
-            record_static_cohort_member_removal(cohort_id=self.id, person_id=person.id, person_uuid=str(person.uuid))
+            removal_recorded = record_static_cohort_member_removal(
+                cohort_id=self.id, person_id=person.id, person_uuid=str(person.uuid)
+            )
 
             # Delete from PostgreSQL first (source of truth), then ClickHouse.
             # This order ensures if PG delete fails, we don't create inverse inconsistency.
@@ -1315,7 +1332,19 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
 
             # Always attempt CH delete - it's idempotent and handles cases where
             # data exists in CH but not PG due to past sync issues
-            remove_person_from_static_cohort(person.uuid, self.pk, team_id=team_id)
+            def still_removed() -> bool:
+                # An addition clears the removal mark before it checks ClickHouse, so a cleared mark means the person
+                # was added back. Without a readable mark, a retry could delete the re-added member's only row.
+                pending = (
+                    static_cohort_member_removal_pending(cohort_id=self.id, person_uuid=str(person.uuid))
+                    if removal_recorded
+                    else None
+                )
+                if pending is None:
+                    raise StaticCohortDeleteRejected()
+                return pending
+
+            remove_person_from_static_cohort(person.uuid, self.pk, team_id=team_id, still_removed=still_removed)
 
             try:
                 count = get_static_cohort_size(
@@ -1340,6 +1369,9 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
 
         except Person.DoesNotExist:
             return False
+        except StaticCohortDeleteRejected as err:
+            # A busy table is expected, not a defect, so error tracking does not receive it.
+            raise StaticCohortRemovalBusy() from err
         except Exception as err:
             logger.exception(
                 "Failed to remove user from cohort",
