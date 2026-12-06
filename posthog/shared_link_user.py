@@ -5,9 +5,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from django.contrib.auth.models import AnonymousUser
+from django.core.exceptions import ObjectDoesNotExist
 
 if TYPE_CHECKING:
     from posthog.models.sharing_configuration import SharingConfiguration
+    from posthog.models.user import User
 
 
 class SharedLinkUser(AnonymousUser):
@@ -23,6 +25,20 @@ class SharedLinkUser(AnonymousUser):
         self.sharing_configuration = sharing_configuration
         # Read by query analytics tagging (QueryRunner.run) and modifier resolution.
         self.distinct_id = f"shared-viewer-{sharing_configuration.team_id}"
+
+    def creator(self) -> User | None:
+        """The person who shared the link: `shared_by`, otherwise the dashboard or insight creator."""
+        try:
+            # shared_by has no database constraint, so it can point at a deleted user.
+            shared_by = self.sharing_configuration.shared_by
+        except ObjectDoesNotExist:
+            shared_by = None
+        if shared_by is not None:
+            return shared_by
+        for resource in (self.sharing_configuration.dashboard, self.sharing_configuration.insight):
+            if resource is not None and resource.created_by is not None:
+                return resource.created_by
+        return None
 
     def readable_system_table_access_scopes(self) -> set[str]:
         """No RBAC identity - no access-controlled system tables (read by Database.create_for)."""
