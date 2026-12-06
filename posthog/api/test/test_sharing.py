@@ -32,6 +32,7 @@ from posthog.jwt import PosthogJwtAudience, decode_jwt
 from posthog.models import ActivityLog, OrganizationMembership, Team
 from posthog.models.data_color_theme import DataColorTheme
 from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
+from posthog.models.scoping import team_scope
 from posthog.models.share_password import SharePassword
 from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.user import User
@@ -3187,3 +3188,47 @@ class TestSaveTimeAccessBlock(APIBaseTest):
             assert not tile.filters_overrides
         else:
             assert dashboard.filters == sent_filters
+
+    @parameterized.expand([("shared", "widget"), ("subscription", "widget"), ("shared", "text")])
+    @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
+    def test_rejected_tile_duplicate_rolls_back_dashboard_update(
+        self, exposure: str, denied_kind: str, _flag: Mock
+    ) -> None:
+        with team_scope(self.team.id):
+            denied_filter = deny_warehouse_table_to_member(self.organization, self.team, self.user)
+            dashboard = Dashboard.objects.create(team=self.team, created_by=self.user, name="Original")
+            widgets = [
+                DashboardWidget.objects.create(team=self.team, widget_type="error_tracking_list", config={})
+                for _ in range(2)
+            ]
+            first_tile = DashboardTile.objects.create(dashboard=dashboard, widget=widgets[0])
+            denied_content = (
+                {"widget": widgets[1]}
+                if denied_kind == "widget"
+                else {"text": Text.objects.create(team=self.team, body="note")}
+            )
+            denied_tile = DashboardTile.objects.create(
+                dashboard=dashboard, filters_overrides={"properties": [denied_filter]}, **denied_content
+            )
+            if exposure == "shared":
+                SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+            else:
+                create_subscription(team_id=self.team.id, dashboard_id=dashboard.id)
+
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/dashboards/{dashboard.id}",
+                {
+                    "name": "Renamed",
+                    "tiles": [{"id": first_tile.id, "color": "blue"}],
+                    "duplicate_tiles": [{"id": first_tile.id}, {"id": denied_tile.id}],
+                },
+            )
+
+            assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+            assert "denied_warehouse_table" in str(response.json())
+            dashboard.refresh_from_db()
+            first_tile.refresh_from_db()
+            assert dashboard.name == "Original"
+            assert first_tile.color is None
+            assert DashboardTile.objects.filter(dashboard=dashboard).count() == 2
+            assert DashboardWidget.objects.filter(team=self.team).count() == 2
