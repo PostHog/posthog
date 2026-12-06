@@ -15,6 +15,10 @@ import structlog
 
 from posthog.models import User
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action
+
 from .agents import eligible_credential_owners
 from .models import (
     MCPGatewayServer,
@@ -23,6 +27,7 @@ from .models import (
     MCPServiceAccountServerAccess,
     TeamMCPGatewayConfig,
 )
+from .url_policy import mcp_url_origin
 
 logger = structlog.get_logger(__name__)
 
@@ -32,6 +37,41 @@ _GATEWAY_SERVER_NAME_MAX_LENGTH = 200
 # can team-share the same server with the same agent, so the gateway server id
 # alone does not identify one grant.
 AGENT_GRANT_CREDENTIAL_OWNER_PARAM = "credential_owner"
+
+
+def is_project_admin(user_id: int, team_id: int) -> bool:
+    """True for organization admins/owners, or users explicitly granted
+    admin on this project via access controls.
+
+    Managing the project's access, not the effective membership level: on a
+    project with no access controls configured, that defaults to admin for
+    every org member, which would let any member share, unshare, or delete
+    team-wide MCP credentials."""
+    return authorization.check(
+        resource=Resource.project(team_id), action=Action.MANAGE_ACCESS, subject=Subject(user_id=user_id)
+    )
+
+
+def mcp_url_for_viewer(url: str, *, may_see_full_url: bool) -> str:
+    """An MCP server URL as one viewer may see it.
+
+    A custom server URL can carry a credential in its userinfo, path or query,
+    so a viewer who did not supply it and is not a project admin gets only the
+    origin, which is enough to derive a brand icon."""
+    return url if may_see_full_url else mcp_url_origin(url)
+
+
+def gateway_server_url_for_viewer(server: MCPGatewayServer, *, viewer_id: int | None, viewer_is_admin: bool) -> str:
+    """Catalog URLs are public; a custom server's full URL goes only to project
+    admins and the member who registered it. Sharing a connection with an agent
+    does not widen that, since a member can connect to a teammate's server by
+    its ID alone."""
+    return mcp_url_for_viewer(
+        server.url,
+        may_see_full_url=server.template_id is not None
+        or viewer_is_admin
+        or (viewer_id is not None and viewer_id == server.created_by_id),
+    )
 
 
 def members_can_manage_agent_access(team_id: int) -> bool:
@@ -62,14 +102,15 @@ def link_installation_to_gateway(installation: MCPServerInstallation, created_by
         url=installation.url,
         defaults={
             "team_id": installation.team_id,
-            "name": (installation.display_name or (template.name if template else installation.url))[
+            "name": (installation.display_name or (template.name if template else mcp_url_origin(installation.url)))[
                 :_GATEWAY_SERVER_NAME_MAX_LENGTH
             ],
             "description": installation.description,
             "template": template,
             "category": template.category if template else "dev",
             "auth_type": installation.auth_type,
-            "created_by": created_by,
+            # The registrant sees the full URL, so a member who was never shown it cannot become one.
+            "created_by": None if installation.url_hidden_from_owner else created_by,
         },
     )
 

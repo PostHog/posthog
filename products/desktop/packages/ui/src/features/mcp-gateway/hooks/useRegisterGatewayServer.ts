@@ -1,4 +1,5 @@
 import type { McpGatewayServer } from "@posthog/api-client/posthog-client";
+import type { McpServerInstallation } from "@posthog/api-client/types";
 import type { GatewayInstallRequest } from "@posthog/core/mcp-gateway/gatewayAddServer";
 import { registerGatewayServerWithOAuth } from "@posthog/core/mcp-gateway/gatewayInstallFlow";
 import { discoverGatewayTools } from "@posthog/core/mcp-gateway/gatewayToolDiscovery";
@@ -15,6 +16,22 @@ import { useMemo } from "react";
 
 function normalizeUrl(url: string): string {
   return url.trim().replace(/\/+$/, "");
+}
+
+/** A registration someone else made lists only its origin, so several can
+ * share one URL here. The caller's own installation keeps the URL they typed
+ * and names the server it joined. */
+function findRegisteredServer(
+  servers: McpGatewayServer[],
+  installations: McpServerInstallation[],
+  url: string,
+): McpGatewayServer | null {
+  const target = normalizeUrl(url);
+  const serverId = installations.find(
+    (installation) =>
+      installation.is_owner && normalizeUrl(installation.url) === target,
+  )?.gateway_server_id;
+  return servers.find((server) => server.id === serverId) ?? null;
 }
 
 interface RegisterGatewayServerResult {
@@ -52,11 +69,16 @@ export function useRegisterGatewayServer() {
       }
       // Re-read the registry to find the registration for the new server —
       // the gateway keys servers by (team, url).
-      const servers = await client.getMcpGatewayServers();
+      const [servers, installations] = await Promise.all([
+        client.getMcpGatewayServers(),
+        client.getMcpServerInstallations(),
+      ]);
       queryClient.setQueryData(gatewayKeys.servers, servers);
-      const target = normalizeUrl(vars.request.url);
-      const created =
-        servers.find((server) => normalizeUrl(server.url) === target) ?? null;
+      const created = findRegisteredServer(
+        servers,
+        installations,
+        vars.request.url,
+      );
       // Registering stores the credential but discovers no tools, and this
       // flow lands the user straight on the server's detail page — list them
       // now so that page isn't empty. A failure here is not a failed install;

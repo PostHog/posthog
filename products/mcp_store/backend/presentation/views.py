@@ -46,12 +46,19 @@ from posthog.rate_limit import (
     MCPProxyBurstThrottle,
     MCPProxySustainedThrottle,
 )
+from posthog.security.url_validation import has_ambiguous_authority
 
 from products.cdp.backend.presentation.icons import CDPIconsService
 
 from ..agents import credential_owner_eligible, eligible_credential_owners, sync_built_in_agents
-from ..facade.api import check_mcp_url_policy, resolve_member_tool_states
-from ..gateway import link_installation_to_gateway, members_can_manage_agent_access, server_disabled_reason
+from ..facade.api import check_mcp_url_policy, mcp_url_origin, resolve_member_tool_states
+from ..gateway import (
+    is_project_admin,
+    link_installation_to_gateway,
+    mcp_url_for_viewer,
+    members_can_manage_agent_access,
+    server_disabled_reason,
+)
 from ..models import (
     AGENT_GRANT_SCOPE_CHOICES,
     APPROVAL_STATES,
@@ -310,6 +317,11 @@ class MCPServerInstallationSerializer(serializers.ModelSerializer):
         help_text="Deprecated: use icon_domain instead. Lowercase key from the linked template for "
         "clients that still render bundled icon assets. Empty if custom install (no template).",
     )
+    url = serializers.SerializerMethodField(
+        help_text="URL of the MCP server. Only the installation owner and project admins get the full URL, "
+        "which can carry a credential. Everyone else gets its origin (scheme and host). "
+        "Match an installation to its server by gateway_server_id or template_id, not by URL."
+    )
     proxy_url = serializers.SerializerMethodField()
     tool_count = serializers.SerializerMethodField(
         help_text="Number of live (non-removed) tools exposed by this installation."
@@ -360,6 +372,15 @@ class MCPServerInstallationSerializer(serializers.ModelSerializer):
             return annotated
         return obj.tools.filter(removed_at__isnull=True).count()
 
+    @extend_schema_field(serializers.CharField())
+    def get_url(self, obj: MCPServerInstallation) -> str:
+        return mcp_url_for_viewer(
+            obj.url,
+            may_see_full_url=obj.template_id is not None
+            or bool(self.context.get("is_admin"))
+            or (self.get_is_owner(obj) and not obj.url_hidden_from_owner),
+        )
+
     def get_name(self, obj: MCPServerInstallation) -> str:
         if obj.display_name:
             return obj.display_name
@@ -407,7 +428,19 @@ class MCPInstallationScope(models.TextChoices):
 
 class InstallCustomSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=200)
-    url = serializers.URLField(max_length=2048)
+    url = serializers.URLField(
+        max_length=2048,
+        required=False,
+        help_text="URL of the MCP server to add or connect to. Send either url or gateway_server_id.",
+    )
+    gateway_server_id = serializers.UUIDField(
+        required=False,
+        write_only=True,
+        help_text=(
+            "ID of a server already registered in this project's gateway, to connect to it without its URL. "
+            "Send either url or gateway_server_id."
+        ),
+    )
     auth_type = serializers.ChoiceField(choices=["api_key", "oauth"])
     api_key = serializers.CharField(required=False, allow_blank=True, default="")
     description = serializers.CharField(required=False, allow_blank=True, default="")
@@ -461,6 +494,27 @@ class InstallCustomSerializer(serializers.Serializer):
         if value and not _is_valid_posthog_code_callback_url(value):
             raise serializers.ValidationError("Invalid callback URL")
         return value
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        gateway_server_id = attrs.pop("gateway_server_id", None)
+        if ("url" in attrs) == (gateway_server_id is not None):
+            raise serializers.ValidationError("Send either url or gateway_server_id.")
+        if gateway_server_id is not None:
+            team = self.context["team"]
+            server = (
+                MCPGatewayServer.objects.for_team(team.id)
+                .filter(id=gateway_server_id)
+                .only("url", "created_by_id")
+                .first()
+            )
+            if server is None:
+                raise serializers.ValidationError({"gateway_server_id": "No server with this ID in this project."})
+            try:
+                attrs["url"] = self.validate_url(server.url)
+            except serializers.ValidationError as error:
+                raise serializers.ValidationError({"gateway_server_id": error.detail})
+            attrs["gateway_server"] = server
+        return attrs
 
 
 class InstallTemplateSerializer(serializers.Serializer):
@@ -613,7 +667,7 @@ def _installation_display_name(installation: MCPServerInstallation) -> str:
         return installation.display_name
     if installation.template and installation.template.name:
         return installation.template.name
-    return installation.url
+    return mcp_url_origin(installation.url)
 
 
 def _server_slug_base(name: str, url: str) -> str:
@@ -856,17 +910,13 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             installation.save(update_fields=[*update_fields, "updated_at"])
 
     def _is_project_admin(self) -> bool:
-        """True for organization admins/owners, or users explicitly granted
-        admin on this project via access controls.
+        return is_project_admin(cast(User, self.request.user).id, self.team_id)
 
-        Deliberately NOT `effective_membership_level`: on a project with no
-        access controls configured, that defaults to admin for every org
-        member (open-project semantics), which would let any member share,
-        unshare, or delete team-wide MCP credentials. `explicit=True` skips
-        that default, so regular members fail closed."""
-        if self.user_access_control.is_organization_admin:
-            return True
-        return bool(self.user_access_control.check_access_level_for_object(self.team, "admin", explicit=True))
+    def get_serializer_context(self) -> dict[str, Any]:
+        context = super().get_serializer_context()
+        if not getattr(self, "swagger_fake_view", False):
+            context["is_admin"] = self._is_project_admin()
+        return context
 
     def _require_admin_for_shared_scope(self, scope: str) -> None:
         """Creating a team-wide shared MCP server is admin-only.
@@ -901,7 +951,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
         report_user_action(
             cast(User, self.request.user),
             "mcp_store install blocked",
-            properties={"server_url": url, "reason": reason},
+            properties={"server_url": mcp_url_origin(url), "reason": reason},
             team=self.team,
             request=self.request,
         )
@@ -1006,7 +1056,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             "mcp_store server uninstalled",
             properties={
                 "server_name": _installation_name(installation),
-                "server_url": installation.url,
+                "server_url": mcp_url_origin(installation.url),
                 "auth_type": installation.auth_type,
             },
             team=self.team,
@@ -1024,7 +1074,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
     def _validate_mcp_url_or_error_response(self, mcp_url: str) -> Response | None:
         allowed, reason = check_mcp_url_policy(mcp_url, self.team_id)
         if not allowed:
-            logger.warning("SSRF blocked MCP server URL", url=mcp_url, reason=reason)
+            logger.warning("SSRF blocked MCP server URL", url=mcp_url_origin(mcp_url), reason=reason)
             return Response({"detail": "Server URL blocked by security policy"}, status=status.HTTP_400_BAD_REQUEST)
         return None
 
@@ -1036,7 +1086,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
         server_url: str = "",
         scope_allowlist: list[str] | tuple[str, ...] | None = None,
     ) -> DcrClientRegistration:
-        log_context = {"error": ""} if not server_url else {"server_url": server_url, "error": ""}
+        log_context = {"error": ""} if not server_url else {"server_url": mcp_url_origin(server_url), "error": ""}
         try:
             return register_dcr_client(metadata, redirect_uri, scope_allowlist)
         except ValueError as e:
@@ -1085,6 +1135,8 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             raise OAuthAuthorizeURLError("Authorization endpoint missing from metadata")
         if not _is_https(auth_endpoint):
             raise OAuthAuthorizeURLError("Authorization endpoint must use HTTPS")
+        if has_ambiguous_authority(auth_endpoint) or urlsplit(auth_endpoint).username is not None:
+            raise OAuthAuthorizeURLError("Authorization endpoint has an invalid host")
 
         # Some authorization servers (e.g. Railway) advertise authorization_endpoint
         # with an existing query string. Appending another "?" would bury params like
@@ -1154,7 +1206,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
                 "mcp_store server toggled",
                 properties={
                     "server_name": _installation_name(installation),
-                    "server_url": installation.url,
+                    "server_url": mcp_url_origin(installation.url),
                     "auth_type": installation.auth_type,
                     "is_enabled": data["is_enabled"],
                 },
@@ -1221,7 +1273,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             "mcp_store server shared",
             properties={
                 "server_name": _installation_name(installation),
-                "server_url": installation.url,
+                "server_url": mcp_url_origin(installation.url),
                 "auth_type": installation.auth_type,
             },
             team=self.team,
@@ -1270,7 +1322,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             "mcp_store server unshared",
             properties={
                 "server_name": _installation_name(installation),
-                "server_url": installation.url,
+                "server_url": mcp_url_origin(installation.url),
                 "auth_type": installation.auth_type,
             },
             team=self.team,
@@ -1710,6 +1762,13 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
 
         install_source = data.get("install_source", "posthog")
         posthog_code_callback_url = data.get("posthog_code_callback_url", "")
+        # Linked from creation, so the row is never visible unlinked while OAuth discovery runs.
+        server = data.get("gateway_server")
+        connection_defaults = (
+            {"gateway_server": server, "url_hidden_from_owner": server.created_by_id != request.user.id}
+            if server is not None
+            else {}
+        )
 
         if auth_type == "oauth":
             return self._authorize_for_custom(
@@ -1723,6 +1782,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
                 posthog_code_callback_url=posthog_code_callback_url,
                 scope=scope,
                 gateway_options=data,
+                connection_defaults=connection_defaults,
             )
         if auth_type == "api_key":
             self._require_server_enabled_for_team(url, allow_admin_posture_override=True)
@@ -1741,6 +1801,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
                     "description": description,
                     "auth_type": "api_key",
                     "sensitive_configuration": sensitive_config,
+                    **connection_defaults,
                 },
             )
 
@@ -1754,7 +1815,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             logger.info(
                 "MCP server installed via API key",
                 server_name=name,
-                server_url=url,
+                server_url=mcp_url_origin(url),
                 install_source=install_source,
                 team_id=self.team_id,
             )
@@ -1763,7 +1824,11 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
                 "mcp_store server installed",
                 properties={
                     "server_name": name,
-                    "server_url": url,
+                    "installation_id": str(installation.id),
+                    "gateway_server_id": str(installation.gateway_server_id)
+                    if installation.gateway_server_id
+                    else None,
+                    "server_url": mcp_url_origin(url),
                     "auth_type": "api_key",
                     "install_source": install_source,
                     "source": "custom",
@@ -1790,6 +1855,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
         posthog_code_callback_url: str = "",
         scope: str = "personal",
         gateway_options: dict | None = None,
+        connection_defaults: dict[str, Any] | None = None,
     ) -> HttpResponse:
         """Kick off an OAuth flow for a user-added MCP server.
 
@@ -1814,6 +1880,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
                 "display_name": name,
                 "description": description,
                 "auth_type": "oauth",
+                **(connection_defaults or {}),
             },
         )
         # A pre-existing shared row may belong to another member; block a non-owner
@@ -1825,7 +1892,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
         try:
             metadata = discover_oauth_metadata(mcp_url)
         except Exception as e:
-            logger.exception("OAuth discovery failed", server_url=mcp_url, error=str(e))
+            logger.exception("OAuth discovery failed", server_url=mcp_url_origin(mcp_url), error=str(e))
             if created:
                 installation.delete()
             return Response({"detail": _oauth_discovery_failed_detail(e)}, status=status.HTTP_400_BAD_REQUEST)
@@ -1847,7 +1914,9 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
                     metadata, has_client_secret=bool(user_client_secret)
                 )
             except ValueError as e:
-                logger.warning("OAuth token endpoint auth method unsupported", server_url=mcp_url, error=str(e))
+                logger.warning(
+                    "OAuth token endpoint auth method unsupported", server_url=mcp_url_origin(mcp_url), error=str(e)
+                )
                 if created:
                     installation.delete()
                 return Response(
@@ -2290,7 +2359,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
                 "mcp_store tool approval changed",
                 properties={
                     "server_name": _installation_name(installation),
-                    "server_url": installation.url,
+                    "server_url": mcp_url_origin(installation.url),
                     "tool_name": tool.tool_name,
                     "approval_state": new_state,
                 },
@@ -2361,7 +2430,7 @@ def _installation_name(installation: MCPServerInstallation) -> str:
         return installation.display_name
     if installation.template:
         return installation.template.name
-    return installation.url
+    return mcp_url_origin(installation.url)
 
 
 class MCPOAuthRedirectViewSet(viewsets.ViewSet):
@@ -2447,7 +2516,7 @@ class MCPOAuthRedirectViewSet(viewsets.ViewSet):
         if not code:
             logger.warning(
                 "OAuth redirect: missing authorization code",
-                server_url=installation.url,
+                server_url=mcp_url_origin(installation.url),
                 install_source=install_source,
             )
             return self._build_oauth_redirect(
@@ -2468,7 +2537,7 @@ class MCPOAuthRedirectViewSet(viewsets.ViewSet):
         except OAuthTokenExchangeError:
             logger.exception(
                 "OAuth redirect: token exchange failed",
-                server_url=installation.url,
+                server_url=mcp_url_origin(installation.url),
                 installation_id=str(installation.id),
             )
             report_user_action(
@@ -2498,7 +2567,7 @@ class MCPOAuthRedirectViewSet(viewsets.ViewSet):
         logger.info(
             "MCP server installed via OAuth",
             server_name=server_name,
-            server_url=installation.url,
+            server_url=mcp_url_origin(installation.url),
             install_source=install_source,
             team_id=installation.team_id,
         )
@@ -2509,7 +2578,8 @@ class MCPOAuthRedirectViewSet(viewsets.ViewSet):
                 "server_name": server_name,
                 "template_id": str(template.id) if template else "",
                 "installation_id": str(installation.id),
-                "server_url": installation.url,
+                "gateway_server_id": str(installation.gateway_server_id) if installation.gateway_server_id else None,
+                "server_url": mcp_url_origin(installation.url),
                 "auth_type": "oauth",
                 "install_source": install_source,
                 "source": "template" if template else "custom",

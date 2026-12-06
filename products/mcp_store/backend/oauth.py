@@ -25,7 +25,7 @@ from .oauth_credentials import (
     resolve_oauth_credentials_source,
     validate_oauth_credentials_source_metadata,
 )
-from .url_policy import resolve_mcp_url_policy
+from .url_policy import mcp_url_origin, resolve_mcp_url_policy
 
 logger = structlog.get_logger(__name__)
 
@@ -114,7 +114,7 @@ def _validate_resource_bound_to_server(resource: object, server_url: str) -> str
     if not resource_origin or not server_origin or resource_origin != server_origin:
         logger.warning(
             "OAuth protected resource metadata resource is not bound to MCP server",
-            server_url=server_url,
+            server_url=mcp_url_origin(server_url),
             resource=resource,
         )
         raise ValueError("OAuth protected resource metadata resource is not bound to MCP server")
@@ -230,8 +230,8 @@ def _fetch_auth_server_metadata(auth_server_url: str) -> dict:
         if metadata_url != candidates[0]:
             logger.info(
                 "OAuth auth-server metadata discovered via fallback URL",
-                auth_server_url=auth_server_url,
-                tried_url=metadata_url,
+                auth_server_url=mcp_url_origin(auth_server_url),
+                tried_url=mcp_url_origin(metadata_url),
             )
         return metadata
 
@@ -391,7 +391,8 @@ def discover_oauth_metadata(server_url: str) -> dict:
     # Many MCP servers (e.g. Linear) serve /.well-known/oauth-authorization-server
     # without implementing the protected resource metadata endpoint.
     logger.info(
-        "RFC 9728 protected resource metadata not available, falling back to direct discovery", server_url=server_url
+        "RFC 9728 protected resource metadata not available, falling back to direct discovery",
+        server_url=mcp_url_origin(server_url),
     )
     metadata = _resolve_issuer(_fetch_auth_server_metadata(origin), origin)
     _validate_endpoints_bound_to_issuer(metadata)

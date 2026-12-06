@@ -7,6 +7,8 @@ this is not a domain, suffix, origin, or CIDR allowlist and cannot authorize
 sibling paths or grant another team access.
 """
 
+from urllib.parse import urlsplit
+
 from django.conf import settings
 
 from posthog.security.url_validation import PinnedUrlVerdict, validate_url_and_pin_ips
@@ -53,3 +55,9 @@ def trust_environment_proxy(url: str, team_id: int | None) -> bool:
     """
 
     return not is_internal_mcp_url(url, team_id)
+
+
+def mcp_url_origin(url: str) -> str:
+    """Scheme, host and port of an MCP server URL, safe to show anyone, log, and use as a fallback name."""
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"

@@ -140,16 +140,16 @@ def _refresh_token_sync(installation: dict) -> dict:
 def _build_server_headers(installations: list[dict]) -> dict[str, dict[str, str]]:
     headers: dict[str, dict[str, str]] = {}
     for inst in installations:
-        url = inst["url"]
-        headers[url] = {"x-posthog-mcp-mode": "tools", "x-posthog-mcp-store": "true"}
+        server_id = str(inst["id"])
+        headers[server_id] = {"x-posthog-mcp-mode": "tools", "x-posthog-mcp-store": "true"}
         auth_type = inst.get("auth_type", "api_key")
         sensitive = inst.get("sensitive_configuration") or {}
 
         if auth_type == "api_key":
             if api_key := sensitive.get("api_key"):
-                headers[url]["Authorization"] = f"Bearer {api_key}"
+                headers[server_id]["Authorization"] = f"Bearer {api_key}"
         elif auth_type == "oauth":
             if access_token := sensitive.get("access_token"):
-                headers[url]["Authorization"] = f"Bearer {access_token}"
+                headers[server_id]["Authorization"] = f"Bearer {access_token}"
 
     return headers

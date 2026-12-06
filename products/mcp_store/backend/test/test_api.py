@@ -1,5 +1,6 @@
 import uuid
 import hashlib
+from collections.abc import Callable
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlparse, urlsplit
@@ -39,6 +40,7 @@ from products.mcp_store.backend.facade.api import (
     connect_slack_mcp_from_slack_link,
     slack_mcp_user_scopes,
 )
+from products.mcp_store.backend.gateway import link_installation_to_gateway
 from products.mcp_store.backend.models import (
     MCPAuditEvent,
     MCPGatewayServer,
@@ -52,7 +54,7 @@ from products.mcp_store.backend.models import (
     MCPToolPolicy,
     TeamMCPGatewayConfig,
 )
-from products.mcp_store.backend.oauth import DcrClientRegistration, DCRRegistrationRejectedError
+from products.mcp_store.backend.oauth import DcrClientRegistration, DCRRegistrationRejectedError, OAuthAuthorizeURLError
 from products.mcp_store.backend.presentation.agent_views import GatewayAgentAuthentication
 from products.mcp_store.backend.presentation.gateway_views import (
     MAX_TOOL_POLICIES_PER_REQUEST,
@@ -68,6 +70,7 @@ from products.mcp_store.backend.presentation.views import (
 from products.mcp_store.backend.proxy import validate_installation_auth
 
 ALLOWED_VERDICT = PinnedUrlVerdict(allowed=True, reason=None, pinned_ips=set())
+SECRET_SERVER_URL = "https://user:pass@mcp.redact.example.com:8443/mcp/tok_abc?key=secret"
 ALLOW_URL = patch("products.mcp_store.backend.url_policy.validate_url_and_pin_ips", return_value=ALLOWED_VERDICT)
 
 POLICY_REQUEST_SERIALIZER_CASES = [
@@ -370,6 +373,30 @@ class TestMCPGatewayServerAPI(APIBaseTest):
             last_seen_at=timezone.now(),
         )
         return server, installation, tool
+
+    @parameterized.expand(
+        [
+            ("member", False, False, "https://mcp.redact.example.com:8443"),
+            ("member_who_registered_it", False, True, SECRET_SERVER_URL),
+            ("admin", True, False, SECRET_SERVER_URL),
+        ]
+    )
+    def test_server_url_is_reduced_to_its_origin_for_members_who_did_not_register_it(
+        self, _name: str, is_admin: bool, registered_it: bool, expected_url: str
+    ) -> None:
+        if is_admin:
+            self._make_admin()
+        else:
+            self._make_member()
+        registrant = self.user if registered_it else self._create_user("registrant@posthog.com")
+        server = MCPGatewayServer.objects.for_team(self.team.id).create(
+            team=self.team, name="Secret path", url=SECRET_SERVER_URL, created_by=registrant
+        )
+
+        listed = self.client.get(self._api_url()).json()["results"]
+        retrieved = self.client.get(self._api_url(f"{server.id}/")).json()
+
+        assert [listed[0]["url"], retrieved["url"]] == [expected_url, expected_url]
 
     def test_list_returns_only_registered_servers_without_materializing_catalog_templates(self) -> None:
         self._make_admin()
@@ -1598,7 +1625,7 @@ class TestMCPServiceAccountAPI(APIBaseTest):
                 "id": str(server.id),
                 "name": "Personal Notion",
                 "description": "",
-                "url": "https://mcp.personal-notion.example.com/mcp",
+                "url": "https://mcp.personal-notion.example.com",
                 "icon_key": "",
                 "icon_domain": "",
                 "connection_state": "ready",
@@ -2023,24 +2050,6 @@ class TestMCPServiceAccountAPI(APIBaseTest):
         assert catalog_response.json()["results"] == []
         assert proxy_response.status_code == status.HTTP_404_NOT_FOUND
         assert not mock_proxy.called
-
-    @parameterized.expand([("read_only_run", False), ("write_run", True)])
-    @patch("products.mcp_store.backend.presentation.agent_views.proxy_mcp_request")
-    def test_agent_proxy_carries_the_runs_write_capability(self, _name: str, may_write: bool, mock_proxy) -> None:
-        mock_proxy.return_value = HttpResponse('{"jsonrpc": "2.0"}', content_type="application/json")
-        account = self._active_scout_account()
-        server, _installation = self._server_granted_by(
-            account, self.user, scope="team", url="https://mcp.read-only-run.example.com/mcp"
-        )
-        client = self._agent_client(account, self._agent_token(account, may_run_write_tools=may_write))
-
-        client.post(
-            f"/api/mcp_store/gateway/servers/{server.id}/proxy/",
-            data={"jsonrpc": "2.0", "method": "tools/list", "id": 1},
-            format="json",
-        )
-
-        assert mock_proxy.call_args.kwargs["may_run_write_tools"] is may_write
 
     @patch("products.mcp_store.backend.presentation.agent_views.proxy_mcp_request")
     def test_proxy_uses_the_credential_named_in_the_query_string(self, mock_proxy) -> None:
@@ -2633,6 +2642,94 @@ class TestMCPServiceAccountAPI(APIBaseTest):
         reachable_by_owner = {row["shared_by"]["id"]: row["reachable"] for row in scout["servers"]}
         assert reachable_by_owner == {self.user.id: True, revoked_member.id: False}
 
+    def _team_grant_on_secret_server(self, account: MCPServiceAccount, grant_owner: User) -> MCPGatewayServer:
+        server = MCPGatewayServer.objects.for_team(self.team.id).create(
+            team=self.team,
+            name="Secret path",
+            url=SECRET_SERVER_URL,
+            created_by=self._create_user("registrant@posthog.com"),
+        )
+        installation = MCPServerInstallation.objects.create(
+            team=self.team,
+            user=grant_owner,
+            display_name=server.name,
+            url=server.url,
+            auth_type="api_key",
+            gateway_server=server,
+        )
+        MCPServiceAccountServerAccess.objects.for_team(self.team.id).create(
+            team=self.team,
+            user=grant_owner,
+            service_account=account,
+            gateway_server=server,
+            installation=installation,
+            scope="team",
+            granted_by=grant_owner,
+        )
+        return server
+
+    @parameterized.expand(
+        [
+            ("member", False, False, "https://mcp.redact.example.com:8443"),
+            ("member_who_owns_the_grant", False, True, "https://mcp.redact.example.com:8443"),
+            ("admin", True, False, SECRET_SERVER_URL),
+        ]
+    )
+    def test_service_account_server_url_is_reduced_to_its_origin_for_other_members(
+        self, _name: str, is_admin: bool, owns_grant: bool, expected_url: str
+    ) -> None:
+        if is_admin:
+            self._make_admin()
+        else:
+            self._make_member()
+        grant_owner = self.user if owns_grant else self._create_user("grant-owner@posthog.com")
+        self._team_grant_on_secret_server(self._active_scout_account(), grant_owner)
+
+        response = self.client.get(self._api_url())
+
+        scout = next(row for row in response.json()["results"] if row["agent_key"] == "scout")
+        assert [server["url"] for server in scout["servers"]] == [expected_url]
+
+    @parameterized.expand(
+        [
+            ("member", False, False),
+            ("member_who_owns_the_grant", False, True),
+            ("admin", True, False),
+        ]
+    )
+    def test_agent_catalog_shows_only_a_custom_servers_origin(
+        self, _name: str, is_admin: bool, owns_grant: bool
+    ) -> None:
+        if is_admin:
+            self._make_admin()
+        else:
+            self._make_member()
+        account = self._active_scout_account()
+        grant_owner = self.user if owns_grant else self._create_user("grant-owner@posthog.com")
+        self._team_grant_on_secret_server(account, grant_owner)
+
+        response = self._agent_client(account).get("/api/mcp_store/gateway/servers/")
+
+        assert [server["url"] for server in response.json()["results"]] == ["https://mcp.redact.example.com:8443"]
+
+    @parameterized.expand([("read_only_run", False), ("write_run", True)])
+    @patch("products.mcp_store.backend.presentation.agent_views.proxy_mcp_request")
+    def test_agent_proxy_carries_the_runs_write_capability(self, _name: str, may_write: bool, mock_proxy) -> None:
+        mock_proxy.return_value = HttpResponse('{"jsonrpc": "2.0"}', content_type="application/json")
+        account = self._active_scout_account()
+        server, _installation = self._server_granted_by(
+            account, self.user, scope="team", url="https://mcp.read-only-run.example.com/mcp"
+        )
+        client = self._agent_client(account, self._agent_token(account, may_run_write_tools=may_write))
+
+        client.post(
+            f"/api/mcp_store/gateway/servers/{server.id}/proxy/",
+            data={"jsonrpc": "2.0", "method": "tools/list", "id": 1},
+            format="json",
+        )
+
+        assert mock_proxy.call_args.kwargs["may_run_write_tools"] is may_write
+
     def test_agent_catalog_query_count_does_not_grow_with_accessible_servers(self) -> None:
         account = self._active_scout_account()
         client = self._agent_client(account)
@@ -3191,8 +3288,9 @@ class TestInstallCustomAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         assert response.json()["url"] == "https://mcp.custom.com"
         assert response.json()["auth_type"] == "api_key"
 
+    @parameterized.expand([("url",), ("gateway_server_id",)])
     @ALLOW_URL
-    def test_teammate_connects_to_registered_api_key_server_with_own_key(self, _mock):
+    def test_teammate_connects_to_registered_api_key_server_with_own_key(self, server_field: str, _mock: MagicMock):
         url = "https://mcp.team-key.com"
         response = self.client.post(
             f"/api/environments/{self.team.id}/mcp_server_installations/install_custom/",
@@ -3214,16 +3312,42 @@ class TestInstallCustomAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         )
         assert blocked.status_code == status.HTTP_403_FORBIDDEN
 
+        server_reference = {"url": url} if server_field == "url" else {"gateway_server_id": str(server.id)}
         connected = self.client.post(
             f"/api/environments/{self.team.id}/mcp_server_installations/install_custom/",
-            data={"name": "Team key server", "url": url, "auth_type": "api_key", "api_key": "sk-teammate"},
+            data={"name": "Team key server", **server_reference, "auth_type": "api_key", "api_key": "sk-teammate"},
             format="json",
         )
         assert connected.status_code == status.HTTP_201_CREATED
         installation = MCPServerInstallation.objects.get(id=connected.json()["id"])
         assert installation.user_id == teammate.id
+        assert installation.url == url
         assert installation.gateway_server_id == server.id
         assert installation.sensitive_configuration["api_key"] == "sk-teammate"
+
+    @parameterized.expand(
+        [
+            ("neither", lambda server: {}),
+            ("both", lambda server: {"url": server.url, "gateway_server_id": str(server.id)}),
+            ("other_project", lambda server: {"gateway_server_id": str(server.id)}),
+        ]
+    )
+    @ALLOW_URL
+    def test_install_custom_needs_exactly_one_server_reference_from_this_project(
+        self, case: str, server_reference: Callable[[MCPGatewayServer], dict[str, str]], _mock: MagicMock
+    ) -> None:
+        server_team = Team.objects.create(organization=self.organization) if case == "other_project" else self.team
+        server = MCPGatewayServer.objects.for_team(server_team.id).create(
+            team=server_team, name="Registered", url="https://mcp.registered.example.com"
+        )
+
+        response = self.client.post(
+            f"/api/environments/{self.team.id}/mcp_server_installations/install_custom/",
+            data={"name": "Registered", **server_reference(server), "auth_type": "api_key"},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
 
     @ALLOW_URL
     def test_install_custom_api_key_server_without_key(self, _mock):
@@ -4631,6 +4755,24 @@ class TestBuildAuthorizeUrlFromMetadata(SimpleTestCase):
         assert params["tenant"] == ["a", "b"]
         assert params["state"] == ["test-state"]
 
+    @parameterized.expand(
+        [
+            ("backslash_authority", "https://auth.example.com\\@attacker.example.net/authorize"),
+            ("encoded_authority_terminator", "https://auth.example.com%2F@attacker.example.net/authorize"),
+            ("userinfo", "https://user:pass@auth.example.com/authorize"),
+        ]
+    )
+    def test_rejects_ambiguous_or_credentialed_authorization_endpoint(self, _name: str, endpoint: str) -> None:
+        view = MCPServerInstallationViewSet()
+        with self.assertRaises(OAuthAuthorizeURLError):
+            view._build_authorize_url_from_metadata(
+                metadata={"authorization_endpoint": endpoint},
+                client_id="test-client",
+                redirect_uri="https://us.posthog.com/api/mcp_store/oauth_redirect/",
+                state_token="test-state",
+                code_challenge="test-challenge",
+            )
+
 
 class TestMCPAuthorizePosthogCodeResponse(APIBaseTest):
     def _create_template(self) -> MCPServerTemplate:
@@ -5295,6 +5437,92 @@ class TestMCPInstallationScopeAccess(ClickhouseTestMixin, APIBaseTest, QueryMatc
         assert response.status_code == status.HTTP_200_OK
         returned_ids = {r["id"] for r in response.json()["results"]}
         assert returned_ids == {str(own_personal.id), str(own_shared.id), str(other_shared.id)}
+
+    @parameterized.expand(
+        [
+            ("member", False, False, "https://mcp.redact.example.com:8443"),
+            ("owner", False, True, SECRET_SERVER_URL),
+            ("admin", True, False, SECRET_SERVER_URL),
+        ]
+    )
+    def test_shared_installation_url_is_reduced_to_its_origin_for_teammates(
+        self, _name: str, is_admin: bool, owns_it: bool, expected_url: str
+    ) -> None:
+        if is_admin:
+            self._make_admin()
+        owner = self.user if owns_it else User.objects.create_and_join(self.organization, "owner@posthog.com", "pw")
+        shared = self._create_installation(user=owner, scope="shared", url=SECRET_SERVER_URL)
+
+        listed = self.client.get(self._api_url()).json()["results"]
+        retrieved = self.client.get(self._api_url(f"{shared.id}/")).json()
+
+        assert [listed[0]["url"], retrieved["url"]] == [expected_url, expected_url]
+
+    @ALLOW_URL
+    def test_installation_connected_by_server_id_keeps_a_teammates_url_hidden(self, _allow) -> None:
+        registrar = User.objects.create_and_join(self.organization, "registrar@posthog.com", "pw")
+        server = MCPGatewayServer.objects.for_team(self.team.id).create(
+            team=self.team, name="Secret", url=SECRET_SERVER_URL, created_by=registrar
+        )
+        created = self.client.post(
+            self._api_url("install_custom/"),
+            data={"name": "x", "gateway_server_id": str(server.id), "auth_type": "api_key"},
+            format="json",
+        ).json()
+        # Removing the server unlinks the row, which must not reveal the URL either.
+        server.delete()
+
+        retrieved = self.client.get(self._api_url(f"{created['id']}/")).json()
+
+        assert [created["url"], retrieved["url"]] == ["https://mcp.redact.example.com:8443"] * 2
+
+    def test_teammates_catalog_installation_shows_its_public_url(self) -> None:
+        template = MCPServerTemplate.objects.create(
+            name="Catalog", url="https://mcp.catalog.example.com/mcp", auth_type="oauth", is_active=True
+        )
+        owner = User.objects.create_and_join(self.organization, "owner@posthog.com", "pw")
+        shared = self._create_installation(user=owner, scope="shared", url=template.url, template=template)
+
+        retrieved = self.client.get(self._api_url(f"{shared.id}/")).json()
+
+        assert retrieved["url"] == "https://mcp.catalog.example.com/mcp"
+
+    def test_unnamed_registration_is_named_after_its_origin(self) -> None:
+        installation = self._create_installation(url=SECRET_SERVER_URL, display_name="")
+
+        server = link_installation_to_gateway(installation, created_by=self.user)
+
+        assert server.name == "https://mcp.redact.example.com:8443"
+
+    def test_relinking_a_hidden_url_does_not_make_its_owner_the_registrant(self) -> None:
+        installation = self._create_installation(url=SECRET_SERVER_URL, url_hidden_from_owner=True)
+
+        server = link_installation_to_gateway(installation, created_by=self.user)
+
+        assert server.created_by_id is None
+
+    def test_proxy_auth_refusal_logs_only_the_origin(self) -> None:
+        installation = self._create_installation(url=SECRET_SERVER_URL)
+
+        with capture_logs() as logs:
+            validate_installation_auth(installation)
+
+        assert [log["url"] for log in logs if "url" in log] == ["https://mcp.redact.example.com:8443"]
+
+    @ALLOW_URL
+    def test_install_event_identifies_the_connection_without_its_url(self, _allow) -> None:
+        server = MCPGatewayServer.objects.for_team(self.team.id).create(
+            team=self.team, name="Secret", url=SECRET_SERVER_URL, created_by=self.user
+        )
+        with patch("products.mcp_store.backend.presentation.views.report_user_action") as report:
+            created = self.client.post(
+                self._api_url("install_custom/"),
+                data={"name": "x", "gateway_server_id": str(server.id), "auth_type": "api_key", "api_key": "k"},
+                format="json",
+            ).json()
+
+        properties = report.call_args.kwargs["properties"]
+        assert (properties["installation_id"], properties["gateway_server_id"]) == (created["id"], str(server.id))
 
     def test_scope_returned_in_serializer(self) -> None:
         self._create_installation(scope="shared")

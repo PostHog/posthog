@@ -90,7 +90,10 @@ from products.mcp_store.backend.tools import (
 # Re-exported for the presentation layer (Hoglint's `presentation-uses-facade`
 # rule): the single MCP URL policy entry point — shared SSRF
 # validation, overridden only by the exact team-scoped internal allowlist.
-from products.mcp_store.backend.url_policy import check_mcp_url_policy as check_mcp_url_policy
+from products.mcp_store.backend.url_policy import (
+    check_mcp_url_policy as check_mcp_url_policy,
+    mcp_url_origin as mcp_url_origin,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -229,7 +232,7 @@ def _resolve_name(installation: MCPServerInstallation) -> str:
         return installation.display_name
     if installation.template and installation.template.name:
         return installation.template.name
-    return installation.url
+    return mcp_url_origin(installation.url)
 
 
 def _resolve_description(installation: MCPServerInstallation) -> str:

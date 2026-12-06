@@ -1,3 +1,4 @@
+import type { McpCustomServerReference } from "@posthog/api-client/mcp-gateway";
 import type {
   McpAuthType,
   McpServerInstallation,
@@ -16,17 +17,18 @@ export interface InstallFlowClient {
     install_source?: "posthog" | "posthog-code";
     posthog_code_callback_url?: string;
   }): Promise<InstallResult>;
-  installCustomMcpServer(options: {
-    name: string;
-    url: string;
-    description?: string;
-    auth_type: McpAuthType;
-    api_key?: string;
-    client_id?: string;
-    client_secret?: string;
-    install_source?: "posthog" | "posthog-code";
-    posthog_code_callback_url?: string;
-  }): Promise<InstallResult>;
+  installCustomMcpServer(
+    options: {
+      name: string;
+      description?: string;
+      auth_type: McpAuthType;
+      api_key?: string;
+      client_id?: string;
+      client_secret?: string;
+      install_source?: "posthog" | "posthog-code";
+      posthog_code_callback_url?: string;
+    } & McpCustomServerReference,
+  ): Promise<InstallResult>;
   authorizeMcpInstallation(options: {
     installation_id: string;
     install_source?: "posthog" | "posthog-code";
@@ -74,13 +76,12 @@ export async function installCustomWithOAuth(
   oauth: IOAuthCallback,
   vars: {
     name: string;
-    url: string;
     description: string;
     auth_type: McpAuthType;
     api_key?: string;
     client_id?: string;
     client_secret?: string;
-  },
+  } & McpCustomServerReference,
 ): Promise<OAuthCallbackResult> {
   const { callbackUrl } = await oauth.getCallbackUrl();
   const data = await client.installCustomMcpServer({

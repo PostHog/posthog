@@ -22,7 +22,7 @@ from .borrowed_credential import BORROWED_POSTHOG_CREDENTIAL_DETAIL, BorrowedCre
 from .models import MCPAuditEvent, MCPGatewayServer, MCPServerInstallation, MCPServerInstallationTool
 from .oauth import TokenRefreshError, TokenRefreshRejectedError, is_token_expiring, refresh_installation_token
 from .policy import GatewayCaller, PolicyContext, is_read_only_connector_tool, legacy_state_for_caller
-from .url_policy import resolve_mcp_url_policy, trust_environment_proxy
+from .url_policy import mcp_url_origin, resolve_mcp_url_policy, trust_environment_proxy
 
 logger = structlog.get_logger(__name__)
 
@@ -77,8 +77,8 @@ def validated_same_origin_redirect_url(original_url: str, response: httpx.Respon
     if not original_origin or not redirect_origin or original_origin != redirect_origin:
         logger.warning(
             "Upstream MCP redirect rejected: target is cross-origin",
-            original_url=original_url,
-            redirect_url=redirect_url,
+            original_url=mcp_url_origin(original_url),
+            redirect_url=mcp_url_origin(redirect_url),
         )
         return None
 
@@ -86,8 +86,8 @@ def validated_same_origin_redirect_url(original_url: str, response: httpx.Respon
     if not allowed:
         logger.warning(
             "Upstream MCP redirect rejected by SSRF protection",
-            original_url=original_url,
-            redirect_url=redirect_url,
+            original_url=mcp_url_origin(original_url),
+            redirect_url=mcp_url_origin(redirect_url),
             reason=reason,
         )
         return None
@@ -183,7 +183,7 @@ def validate_installation_auth(
         logger.warning(
             "Proxy auth failed: server is disabled",
             installation_id=str(installation.id),
-            url=installation.url,
+            url=mcp_url_origin(installation.url),
         )
         return False, HttpResponse(
             '{"error": "Server is disabled"}',
@@ -195,7 +195,9 @@ def validate_installation_auth(
 
     if sensitive.get("needs_reauth"):
         logger.warning(
-            "Proxy auth failed: needs re-authentication", installation_id=str(installation.id), url=installation.url
+            "Proxy auth failed: needs re-authentication",
+            installation_id=str(installation.id),
+            url=mcp_url_origin(installation.url),
         )
         return False, HttpResponse(
             '{"error": "Installation needs re-authentication"}',
@@ -206,7 +208,9 @@ def validate_installation_auth(
     if installation.auth_type == "oauth":
         if not installation.upstream_access_token():
             logger.warning(
-                "Proxy auth failed: no OAuth credentials", installation_id=str(installation.id), url=installation.url
+                "Proxy auth failed: no OAuth credentials",
+                installation_id=str(installation.id),
+                url=mcp_url_origin(installation.url),
             )
             return False, HttpResponse(
                 '{"error": "No credentials configured"}',
@@ -236,7 +240,9 @@ def validate_installation_auth(
 
     if installation.auth_type == "api_key" and not sensitive.get("api_key"):
         logger.warning(
-            "Proxy auth failed: no API key configured", installation_id=str(installation.id), url=installation.url
+            "Proxy auth failed: no API key configured",
+            installation_id=str(installation.id),
+            url=mcp_url_origin(installation.url),
         )
         return False, HttpResponse(
             '{"error": "No credentials configured"}',
@@ -532,7 +538,7 @@ def _tools_by_name(installation: MCPServerInstallation, requested: set[str]) -> 
         logger.warning(
             "MCP tool call refers to an unregistered tool",
             installation_id=str(installation.id),
-            url=installation.url,
+            url=mcp_url_origin(installation.url),
             # A batch carries as many names as the body allows, and the size limit
             # is checked further down, so log a sample rather than all of them.
             missing_tools=sorted(missing)[:MAX_LOGGED_MISSING_TOOLS],
@@ -684,7 +690,12 @@ def proxy_mcp_request(
     """
     verdict = resolve_mcp_url_policy(installation.url, installation.team_id)
     if not verdict.allowed:
-        logger.warning("SSRF: blocked proxy request", url=installation.url, reason=verdict.reason)
+        logger.warning(
+            "SSRF: blocked proxy request",
+            installation_id=str(installation.id),
+            url=mcp_url_origin(installation.url),
+            reason=verdict.reason,
+        )
         return HttpResponse(
             json.dumps({"error": f"URL not allowed: {verdict.reason}"}),
             content_type="application/json",
@@ -693,7 +704,11 @@ def proxy_mcp_request(
 
     data = request.data
     if not data or not isinstance(data, (dict, list)):
-        logger.warning("Proxy request rejected: invalid request body", url=installation.url)
+        logger.warning(
+            "Proxy request rejected: invalid request body",
+            installation_id=str(installation.id),
+            url=mcp_url_origin(installation.url),
+        )
         return HttpResponse(
             '{"error": "Request body must be valid JSON"}',
             content_type="application/json",
@@ -710,7 +725,12 @@ def proxy_mcp_request(
     body = json.dumps(data).encode()
 
     if len(body) > MAX_PROXY_BODY_SIZE:
-        logger.warning("Proxy request rejected: body too large", url=installation.url, body_size=len(body))
+        logger.warning(
+            "Proxy request rejected: body too large",
+            installation_id=str(installation.id),
+            url=mcp_url_origin(installation.url),
+            body_size=len(body),
+        )
         return HttpResponse(
             '{"error": "Request body too large"}',
             content_type="application/json",
@@ -832,7 +852,11 @@ def proxy_mcp_request(
         )
     except httpx.ConnectError:
         client.close()
-        logger.warning("Upstream MCP server unreachable", url=installation.url)
+        logger.warning(
+            "Upstream MCP server unreachable",
+            installation_id=str(installation.id),
+            url=mcp_url_origin(installation.url),
+        )
         return HttpResponse(
             '{"error": "Upstream MCP server unreachable"}',
             content_type="application/json",
@@ -840,7 +864,9 @@ def proxy_mcp_request(
         )
     except httpx.TimeoutException:
         client.close()
-        logger.warning("Upstream MCP server timed out", url=installation.url)
+        logger.warning(
+            "Upstream MCP server timed out", installation_id=str(installation.id), url=mcp_url_origin(installation.url)
+        )
         return HttpResponse(
             '{"error": "Upstream MCP server timed out"}',
             content_type="application/json",
@@ -861,7 +887,9 @@ def proxy_mcp_request(
     try:
         upstream_response.read()
     except httpx.TimeoutException:
-        logger.warning("Upstream MCP server timed out", url=upstream_url)
+        logger.warning(
+            "Upstream MCP server timed out", installation_id=str(installation.id), url=mcp_url_origin(upstream_url)
+        )
         return HttpResponse(
             '{"error": "Upstream MCP server timed out"}',
             content_type="application/json",
@@ -875,7 +903,8 @@ def proxy_mcp_request(
     if upstream_response.status_code >= 400:
         logger.warning(
             "Upstream MCP server returned error",
-            url=upstream_url,
+            installation_id=str(installation.id),
+            url=mcp_url_origin(upstream_url),
             status_code=upstream_response.status_code,
             response_body=upstream_response.text[:500] if upstream_response.text else "",
         )
@@ -895,7 +924,7 @@ def proxy_mcp_request(
 
 def _rejected_upstream_response(url: str) -> HttpResponse:
     # The bounded transport raises DecodingError for bodies over the size limit and for compressed bodies.
-    logger.warning("Upstream MCP response rejected", url=url)
+    logger.warning("Upstream MCP response rejected", url=mcp_url_origin(url))
     return HttpResponse(
         '{"error": "Upstream MCP response rejected"}',
         content_type="application/json",
@@ -907,7 +936,9 @@ def _stream_upstream(upstream_response: httpx.Response, client: httpx.Client) ->
     try:
         yield from upstream_response.iter_bytes(4096)
     except (httpx.TimeoutException, httpx.DecodingError):
-        logger.warning("Upstream MCP stream ended at the response limit", url=str(upstream_response.url))
+        logger.warning(
+            "Upstream MCP stream ended at the response limit", url=mcp_url_origin(str(upstream_response.url))
+        )
     finally:
         upstream_response.close()
         client.close()
