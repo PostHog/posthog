@@ -1185,15 +1185,16 @@ def test_cleanup_skips_a_closed_connection_without_reporting(monkeypatch):
 
 _CATALOG_SECRET = "fake-catalog-secret"
 _CATALOG_CONNINFO = f"host=catalog.example.com port=5432 user=tenant_user password={_CATALOG_SECRET} dbname=tenant_db"
+_CATALOG_UNREACHABLE = psycopg.errors.InternalError_(
+    f'IO Error: Unable to connect to Postgres at "{_CATALOG_CONNINFO}": connection refused'
+)
 
 
 @pytest.mark.parametrize(
     "error",
     [
         psycopg.OperationalError("SSL connection has been closed unexpectedly"),
-        psycopg.errors.InternalError_(
-            f'IO Error: Unable to connect to Postgres at "{_CATALOG_CONNINFO}": connection refused'
-        ),
+        _CATALOG_UNREACHABLE,
         psycopg.errors.InternalError_(
             "IO Error: Failed to query most recent snapshot for DuckLake: "
             "FATAL:  server login has been failing, cached error: connect failed (server_login_retry)"
@@ -1225,7 +1226,11 @@ def test_duckgres_errors_leave_the_connection_without_the_catalog_password(monke
     conn.execute.side_effect = psycopg.errors.InternalError_(
         f'IO Error: Failed to attach catalog "{_CATALOG_CONNINFO}"'
     )
-    monkeypatch.setattr(registration_module, "_open_duckgres_connection", lambda team_id: contextlib.nullcontext(conn))
+    monkeypatch.setattr(registration_module, "is_dev_mode", lambda: True)
+    monkeypatch.setattr(
+        registration_module, "make_duckgres_conninfo", lambda team_id, **kwargs: "postgresql://duckgres"
+    )
+    monkeypatch.setattr(registration_module.psycopg, "connect", MagicMock(return_value=contextlib.nullcontext(conn)))
 
     with pytest.raises(psycopg.errors.InternalError_) as raised:
         with registration_module._connect_to_duckgres_for_team(1) as connection:
@@ -1449,12 +1454,7 @@ def test_cleanup_activity_drops_requested_tables_and_sweeps_stale_ones(monkeypat
     "error,reported",
     [
         (RuntimeError("metadata catalog unavailable"), True),
-        (
-            psycopg.errors.InternalError_(
-                f'IO Error: Unable to connect to Postgres at "{_CATALOG_CONNINFO}": connection refused'
-            ),
-            False,
-        ),
+        (_CATALOG_UNREACHABLE, False),
     ],
 )
 def test_cleanup_activity_survives_sweep_failure(monkeypatch, error, reported):

@@ -1211,18 +1211,27 @@ def _should_publish_prepared_generation(inputs: DuckLakeRegisterDataImportsActiv
 @contextlib.contextmanager
 def _connect_to_duckgres_for_team(team_id: int) -> Iterator[psycopg.Connection]:
     try:
-        with _open_duckgres_connection(team_id) as conn:
+        if is_dev_mode():
+            conninfo = make_duckgres_conninfo(team_id, application_name="ducklake-register")
+            with psycopg.connect(conninfo, autocommit=True, options=_DUCKGRES_REGISTER_WORKER_OPTIONS) as conn:
+                yield conn
+            return
+
+        organization_id = _get_org_id_for_team(team_id)
+        server = get_duckgres_server_for_organization(organization_id)
+        if server is None:
+            raise ApplicationError(f"No DuckgresServer configured for team {team_id}", non_retryable=True)
+        with connect_to_duckgres(
+            server,
+            application_name="ducklake-register",
+            options=_DUCKGRES_REGISTER_WORKER_OPTIONS,
+        ) as conn:
             yield conn
     except psycopg.Error as error:
         redacted = _without_connection_secrets(error)
         if redacted is error:
             raise
         raise redacted from None
-
-
-# When Duckgres cannot reach its Postgres catalog, the error holds the catalog's libpq connection string with the
-# password in it.
-_CATALOG_UNREACHABLE_MARKER = "Unable to connect to Postgres at"
 
 
 def _without_connection_secrets(error: BaseException) -> BaseException:
@@ -1241,32 +1250,16 @@ def _without_connection_secrets(error: BaseException) -> BaseException:
     return redacted.with_traceback(error.__traceback__)
 
 
+_CATALOG_UNREACHABLE_MARKER = "Unable to connect to Postgres at"
+
+
 def _is_duckgres_connection_failure(error: BaseException) -> bool:
+    """Duckgres reports a lost catalog connection as InternalError, so the error type alone does not tell."""
     return (
         isinstance(error, psycopg.OperationalError | psycopg.InterfaceError)
         or is_transient_db_error(error)
         or _CATALOG_UNREACHABLE_MARKER in str(error)
     )
-
-
-@contextlib.contextmanager
-def _open_duckgres_connection(team_id: int) -> Iterator[psycopg.Connection]:
-    if is_dev_mode():
-        conninfo = make_duckgres_conninfo(team_id, application_name="ducklake-register")
-        with psycopg.connect(conninfo, autocommit=True, options=_DUCKGRES_REGISTER_WORKER_OPTIONS) as conn:
-            yield conn
-        return
-
-    organization_id = _get_org_id_for_team(team_id)
-    server = get_duckgres_server_for_organization(organization_id)
-    if server is None:
-        raise ApplicationError(f"No DuckgresServer configured for team {team_id}", non_retryable=True)
-    with connect_to_duckgres(
-        server,
-        application_name="ducklake-register",
-        options=_DUCKGRES_REGISTER_WORKER_OPTIONS,
-    ) as conn:
-        yield conn
 
 
 def _duckgres_cancel_delay(activity_started_monotonic: float) -> float | None:
@@ -1569,7 +1562,6 @@ def _cleanup_registration_tables(conn: psycopg.Connection, schema_name: str, tab
                 _drop_registration_table(conn, schema_name, table_name)
                 break
             except Exception as error:
-                # Duckgres reports a lost catalog connection as InternalError, so the type alone does not tell.
                 if _is_duckgres_connection_failure(error):
                     LOGGER.warning(
                         "Aborted DuckLake registration cleanup on a broken connection; the workflow cleanup finalizer will retry",
