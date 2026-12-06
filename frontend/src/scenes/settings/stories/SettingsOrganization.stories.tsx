@@ -210,6 +210,14 @@ export const SettingsOrganizationServiceAccounts: Story = {
                         {
                             id: '11111111-1111-4111-8111-111111111111',
                             name: 'Build runner',
+                            user: {
+                                id: 2,
+                                uuid: '22222222-2222-4222-8222-222222222222',
+                                type: 'service_account',
+                                first_name: 'Build runner',
+                                email: 'user-22222222-2222-4222-8222-222222222222@service.posthog.com',
+                                hedgehog_config: null,
+                            },
                             is_active: true,
                             created_at: '2023-05-20T00:00:00Z',
                         },

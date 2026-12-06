@@ -427,6 +427,7 @@ export interface inboxReportDetailLogicValues {
     reportDiffLoading: boolean
     reportReviewers: EnrichedReviewer[] | null
     reportSignals: SignalNode[] | null
+    reportSignalsError: string | null
     reportSignalsLoading: boolean
     reportStateSaving: boolean
     reportSummary: string | null
@@ -1429,6 +1430,13 @@ export const inboxReportDetailLogic = kea<inboxReportDetailLogicType>([
                 loadReportChecksFailure: () => "Couldn't load the measurements.",
             },
         ],
+        reportSignalsError: [
+            null as string | null,
+            {
+                loadReportSignalsSuccess: () => null,
+                loadReportSignalsFailure: () => "Couldn't load the evidence.",
+            },
+        ],
         // The one in-progress draft thread on a diff line. Reset when the report changes.
         draftThread: [
             null as DraftThread | null,
@@ -2158,6 +2166,7 @@ export const inboxReportDetailLogic = kea<inboxReportDetailLogicType>([
             // the request is in flight. Kea throws on `values` read through an unmounted logic, so take
             // the saved reviewers from the response and touch local state only while still mounted.
             let savedReviewerUuids: string[] | null = null
+            let savedReviewerCount = 0
             try {
                 const artefact = await signalsReportsReviewersUpdate(
                     String(ApiConfig.getCurrentProjectId()),
@@ -2173,6 +2182,7 @@ export const inboxReportDetailLogic = kea<inboxReportDetailLogicType>([
                         ...(removal?.note?.trim() ? { removal_note: removal.note.trim() } : {}),
                     }
                 )
+                savedReviewerCount = (artefact.content ?? []).length
                 savedReviewerUuids = ((artefact.content ?? []) as unknown as EnrichedReviewer[])
                     .map((reviewer) => reviewer.user?.uuid ?? reviewer.user_uuid)
                     .filter((uuid): uuid is string => !!uuid)
@@ -2197,7 +2207,9 @@ export const inboxReportDetailLogic = kea<inboxReportDetailLogicType>([
             // Broadcast last: the list can drop the row that hosts this logic (the context menu picker),
             // which unmounts it, and kea throws on an action dispatched through an unmounted logic.
             if (savedReviewerUuids) {
-                inboxBulkActionsLogic.findMounted()?.actions.reportReviewersChanged(props.reportId, savedReviewerUuids)
+                inboxBulkActionsLogic
+                    .findMounted()
+                    ?.actions.reportReviewersChanged(props.reportId, savedReviewerUuids, savedReviewerCount)
             }
         },
         // Post an inline review comment as the user. The comment is inserted optimistically (marked

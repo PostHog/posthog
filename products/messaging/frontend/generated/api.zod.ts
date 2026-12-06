@@ -729,6 +729,8 @@ export const MessagingProviderImportsCreateBody = /* @__PURE__ */ zod.object({
  */
 export const messagingProviderImportsDomainSetupCheckCreateBodyApiKeyMax = 512
 
+export const messagingProviderImportsDomainSetupCheckCreateBodySettingsMaxOne = 64
+
 export const MessagingProviderImportsDomainSetupCheckCreateBody = /* @__PURE__ */ zod.object({
     provider: zod
         .enum(['customerio', 'resend', 'postmark', 'sendgrid', 'mailgun', 'mailchimp'])
@@ -742,6 +744,10 @@ export const MessagingProviderImportsDomainSetupCheckCreateBody = /* @__PURE__ *
         .string()
         .max(messagingProviderImportsDomainSetupCheckCreateBodyApiKeyMax)
         .describe("The provider's API key, the same one you'd start the import with. It isn't stored."),
+    settings: zod
+        .record(zod.string(), zod.string().max(messagingProviderImportsDomainSetupCheckCreateBodySettingsMaxOne))
+        .optional()
+        .describe("The same `settings` you'd start the import with, such as Mailgun's `region`."),
 })
 
 /**
