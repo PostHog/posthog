@@ -281,6 +281,7 @@ def _server_version(server_url: str, connect_token: str | None) -> str | None:
             f"{server_url.rstrip('/')}/health",
             headers=_sandbox_auth_headers(connect_token),
             timeout=2,
+            allow_redirects=False,
         )
         if response.status_code != 200:
             return None
@@ -461,6 +462,7 @@ def dispatch_sql_v2_run(
         json=payload,
         headers=_sandbox_auth_headers(runtime.server_connect_token, command_token),
         timeout=_RUN_POST_TIMEOUT_SECONDS,
+        allow_redirects=False,
     )
     response.raise_for_status()
 
@@ -497,6 +499,7 @@ def fetch_sql_v2_page(notebook: Notebook, user: User | None, run: NotebookNodeRu
             json=payload,
             headers=_sandbox_auth_headers(runtime.server_connect_token, command_token),
             timeout=_PAGE_POST_TIMEOUT_SECONDS,
+            allow_redirects=False,
         )
     except requests.RequestException as exc:
         raise SQLV2KernelNotRunning() from exc
@@ -533,7 +536,6 @@ def interrupt_sql_v2_run(notebook: Notebook, user: User | None, run: NotebookNod
             json={"run_id": str(run.id)},
             headers=_sandbox_auth_headers(runtime.server_connect_token, command_token),
             timeout=_INTERRUPT_POST_TIMEOUT_SECONDS,
-            # The sandbox answers this, so a redirect would let it aim the backend at another host.
             allow_redirects=False,
         )
     except requests.RequestException as exc:
@@ -569,6 +571,7 @@ def introspect_in_kernel(
             json={**payload, "run_id": request_id},
             headers=_sandbox_auth_headers(runtime.server_connect_token, command_token),
             timeout=_INTROSPECTION_POST_TIMEOUT_SECONDS,
+            allow_redirects=False,
         )
     except requests.RequestException:
         return None

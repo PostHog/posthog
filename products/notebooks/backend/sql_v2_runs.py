@@ -170,7 +170,7 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None, *, client_ip:
     )
     row = (
         NotebookNodeRun.objects.for_team(team_id)
-        .filter(id=run_id)
+        .filter(id=run_id, notebook__deleted=False)
         # A whole-notebook run's cells are created as it reaches them, after the request that holds the key.
         .annotate(run_started_at=Coalesce("notebook_run__created_at", "created_at"))
         .annotate(

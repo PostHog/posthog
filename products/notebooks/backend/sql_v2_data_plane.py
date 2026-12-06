@@ -22,6 +22,7 @@ from typing import Any
 
 from django.conf import settings
 from django.core import signing
+from django.core.cache import cache
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect, JsonResponse
 
 import structlog
@@ -126,8 +127,24 @@ def record_sandbox_heartbeat(token: str, client_ip: str | None = None) -> bool:
     return True
 
 
+_REFUSED_RUN_INTERRUPT_TTL_SECONDS = 60
+
+
 def _interrupt_refused_run(team_id: int, run_id: str) -> bool:
-    """Ask the kernel to stop a refused run; return whether the kernel took the interrupt."""
+    """Ask the kernel to stop a refused run, at most once a minute; return whether the kernel took the interrupt.
+
+    The outcome is cached per run, so replayed heartbeats can't each hold a web worker on a call to the sandbox.
+    """
+    cache_key = f"notebook_refused_run_interrupt:{team_id}:{run_id}"
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return bool(cached)
+    delivered = _send_refused_run_interrupt(team_id, run_id)
+    cache.set(cache_key, delivered, timeout=_REFUSED_RUN_INTERRUPT_TTL_SECONDS)
+    return delivered
+
+
+def _send_refused_run_interrupt(team_id: int, run_id: str) -> bool:
     run = (
         NotebookNodeRun.objects.for_team(team_id)
         .filter(id=run_id, status=NotebookNodeRun.Status.RUNNING)
@@ -137,7 +154,7 @@ def _interrupt_refused_run(team_id: int, run_id: str) -> bool:
     if run is None or run.node_type == NotebookNodeRun.NodeType.HOGQL:
         return False
     try:
-        return interrupt_sql_v2_run(run.notebook, run.user, run)
+        return bool(interrupt_sql_v2_run(run.notebook, run.user, run))
     except SQLV2KernelNotRunning:
         logger.warning("notebook_refused_run_interrupt_unreachable", run_id=run_id, team_id=team_id)
         return False
