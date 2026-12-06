@@ -1,6 +1,7 @@
 import { Theme } from "@radix-ui/themes";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { StrictMode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { QuestionPermission } from "./QuestionPermission";
 import { useQuestionDraftStore } from "./questionDraftStore";
@@ -15,6 +16,7 @@ const toolCall = {
       {
         question: "Which framework?",
         header: "Framework",
+        completed: false,
         options: [{ label: "React" }, { label: "Vue" }],
       },
       {
@@ -45,6 +47,58 @@ function renderQuestion() {
 describe("QuestionPermission", () => {
   beforeEach(() => {
     useQuestionDraftStore.setState({ drafts: new Map() });
+  });
+
+  it("keeps custom answers on the question where they were entered", async () => {
+    const user = userEvent.setup();
+    renderQuestion();
+
+    // The custom row is the third option on both questions.
+    await user.keyboard("3Svelte{Enter}");
+    expect(screen.getByText("Which color?")).toBeInTheDocument();
+    expect(screen.getByRole("textbox")).toHaveValue("");
+    expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+
+    await user.click(screen.getByText("Blue"));
+    await user.click(screen.getByText("✓ Framework"));
+    expect(screen.getByRole("textbox")).toHaveValue("Svelte");
+    expect(screen.getByRole("radio", { checked: true })).toHaveAttribute(
+      "value",
+      "_other",
+    );
+
+    await user.click(screen.getByText("Next"));
+    expect(screen.getByRole("textbox")).toHaveValue("");
+    expect(screen.getByRole("radio", { checked: true })).toHaveAttribute(
+      "value",
+      "option_1",
+    );
+  });
+
+  it("preserves the custom draft when the current question is refreshed", async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    const onCancel = vi.fn();
+    const card = (call: PermissionToolCall) => (
+      <StrictMode>
+        <Theme>
+          <QuestionPermission
+            toolCall={call}
+            options={[]}
+            onSelect={onSelect}
+            onCancel={onCancel}
+          />
+        </Theme>
+      </StrictMode>
+    );
+    const view = render(card(toolCall));
+    await user.keyboard("3Svelte");
+    view.rerender(card(structuredClone(toolCall)));
+    expect(screen.getByRole("textbox")).toHaveValue("Svelte");
+    expect(screen.getByRole("textbox")).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByText("Which color?")).toBeInTheDocument();
+    expect(screen.queryByRole("radio", { checked: true })).toBeNull();
   });
 
   it("restores in-progress answers when the card remounts", async () => {
