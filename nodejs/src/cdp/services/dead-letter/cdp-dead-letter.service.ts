@@ -148,7 +148,7 @@ export class CdpDeadLetterService implements InvocationFailureSink {
     /** Kept grouped by event, which is the shape the records are written in. */
     private failures: { globals: HogFunctionInvocationGlobals; failures: PendingFailure[] }[] = []
     private messageFailures: { message: Message; failure: PendingFailure }[] = []
-    private recentOutcomes: boolean[] = []
+    private recentOutcomesByTopic = new Map<string, boolean[]>()
 
     constructor(
         private config: CdpDeadLetterServiceConfig,
@@ -239,7 +239,7 @@ export class CdpDeadLetterService implements InvocationFailureSink {
         this.messageFailures = []
 
         if (!failures.length && !messageFailures.length) {
-            this.recentOutcomes = this.recentOutcomesWith(messages.length, 0)
+            this.remember(this.recentOutcomesWith(messages, new Set()))
             return
         }
 
@@ -259,10 +259,17 @@ export class CdpDeadLetterService implements InvocationFailureSink {
             ? messagesFailingAt((step) => step === 'parse')
             : new Set<Message>()
         const unexpected = unexpectedEvents.size + unexpectedMessages.size + parseMessages.size
-        const recentOutcomes = this.recentOutcomesWith(messages.length, unexpected)
-        const recent = { unexpected: recentOutcomes.filter(Boolean).length, messages: recentOutcomes.length }
-        const batchBreaks = this.breaks({ unexpected, messages: messages.length })
-        if (batchBreaks || this.breaks(recent)) {
+        const unexpectedSources = new Set([
+            ...unexpectedMessages,
+            ...parseMessages,
+            ...[...unexpectedEvents].flatMap((globals) => this.options.resolveMessage?.(globals) ?? []),
+        ])
+        const recentOutcomes = this.recentOutcomesWith(messages, unexpectedSources)
+        const recent = [...(unexpected && messages.length < BREAKER_WINDOW_MESSAGES ? recentOutcomes.values() : [])]
+            .map((outcomes) => ({ unexpected: outcomes.filter(Boolean).length, messages: outcomes.length }))
+            .find((count) => this.windowBreaks(count))
+        const batchBreaks = this.batchBreaks({ unexpected, messages: messages.length })
+        if (batchBreaks || recent) {
             counterDeadLetterBatchFailures.labels({ output: this.options.output }).inc()
             throw new DeadLetterCircuitBreakerError(
                 unexpectedEvents.size,
@@ -272,6 +279,7 @@ export class CdpDeadLetterService implements InvocationFailureSink {
                 batchBreaks ? undefined : recent
             )
         }
+        this.remember(recentOutcomes)
 
         // Grouped on the globals object itself, so one record covers one event and one step. Both
         // pipelines record against the same event, so an event can arrive here more than once.
@@ -311,10 +319,9 @@ export class CdpDeadLetterService implements InvocationFailureSink {
             logger.error('🔴', '[CdpDeadLetterService] Failed to produce dead-letter records', { error })
             throw error
         }
-        this.recentOutcomes = recentOutcomes
     }
 
-    private breaks({ unexpected, messages }: FailureCount): boolean {
+    private batchBreaks({ unexpected, messages }: FailureCount): boolean {
         return (
             unexpected >= MIN_UNEXPECTED_TO_BREAK &&
             messages > 0 &&
@@ -322,13 +329,28 @@ export class CdpDeadLetterService implements InvocationFailureSink {
         )
     }
 
-    private recentOutcomesWith(batchSize: number, unexpected: number): boolean[] {
-        const failing = Math.min(unexpected, batchSize)
-        return [
-            ...this.recentOutcomes,
-            ...Array<boolean>(Math.min(failing, BREAKER_WINDOW_MESSAGES)).fill(true),
-            ...Array<boolean>(Math.min(batchSize - failing, BREAKER_WINDOW_MESSAGES)).fill(false),
-        ].slice(-BREAKER_WINDOW_MESSAGES)
+    private windowBreaks({ unexpected, messages }: FailureCount): boolean {
+        return unexpected >= MIN_UNEXPECTED_TO_BREAK && unexpected >= messages * this.config.CDP_DLQ_BATCH_FAIL_RATIO
+    }
+
+    private recentOutcomesWith(messages: Message[], unexpected: Set<Message>): Map<string, boolean[]> {
+        const outcomesByTopic = new Map<string, boolean[]>()
+        for (const message of messages) {
+            const outcomes = outcomesByTopic.get(message.topic) ?? [
+                ...(this.recentOutcomesByTopic.get(message.topic) ?? []),
+            ]
+            outcomes.push(unexpected.has(message))
+            outcomesByTopic.set(message.topic, outcomes)
+        }
+        return new Map(
+            [...outcomesByTopic].map(([topic, outcomes]) => [topic, outcomes.slice(-BREAKER_WINDOW_MESSAGES)])
+        )
+    }
+
+    private remember(recentOutcomes: Map<string, boolean[]>): void {
+        for (const [topic, outcomes] of recentOutcomes) {
+            this.recentOutcomesByTopic.set(topic, outcomes)
+        }
     }
 
     private async produceRecord(message: Message, teamId: number | null, group: PendingFailure[]): Promise<void> {
