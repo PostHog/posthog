@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 from urllib.parse import parse_qs, urlparse
 
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.core.cache import cache
 from django.db import IntegrityError
@@ -67,8 +67,16 @@ class TestAccountRequests(ProvisioningTestBase):
         assert res.json()["error"]["code"] == "access_blocked"
         assert not User.objects.filter(email="newuser@example.com").exists()
 
-    def test_new_user_creates_org_and_team_attributed_to_partner(self):
-        self._post_account_request(self._account_request_payload())
+    @parameterized.expand(
+        [
+            ("customer_organization", {}, False),
+            ("test_organization", {"test_organization": True}, True),
+        ]
+    )
+    def test_new_user_creates_org_and_team_attributed_to_partner(
+        self, _name: str, configuration: dict[str, bool], is_test: bool
+    ) -> None:
+        self._post_account_request(self._account_request_payload(configuration=configuration))
         user = User.objects.get(email="newuser@example.com")
         assert user.organization is not None
         assert user.team is not None
@@ -78,7 +86,7 @@ class TestAccountRequests(ProvisioningTestBase):
         assert user.onboarding_skipped_organization_id == user.organization.id
         assert user.team.completed_snippet_onboarding is True
         record = OrganizationProvisioning.objects.get(organization=user.organization)
-        assert (record.partner, record.application_id) == ("provisioning_api", self.partner.id)
+        assert (record.partner, record.application_id, record.is_test) == ("provisioning_api", self.partner.id, is_test)
 
     def test_new_user_starts_unverified(self):
         # Partner-asserted email ownership is not trusted: the user must prove they own
@@ -107,6 +115,16 @@ class TestAccountRequests(ProvisioningTestBase):
 
         assert res.status_code == 200
         assert res.json()["type"] == "requires_auth"
+
+    def test_test_organization_is_refused_for_an_existing_account(self) -> None:
+        payload = self._account_request_payload(
+            email=self.user.email, code_challenge=VALID_CODE_CHALLENGE, configuration={"test_organization": True}
+        )
+
+        res = self._post_account_request(payload)
+
+        assert res.status_code == 400
+        assert res.json()["error"]["code"] == "invalid_request"
 
     def test_expired_request_returns_400(self):
         payload = self._account_request_payload(expires_at=(timezone.now() - timedelta(minutes=1)).isoformat())
@@ -223,18 +241,38 @@ class TestAccountRequests(ProvisioningTestBase):
         assert kwargs["team_id"] == team.id
         assert kwargs["partner"] == self.partner
 
+    @parameterized.expand(
+        [
+            ("account_creation", {"can_create_accounts": False}, {}, "forbidden", "account_creation_disabled"),
+            (
+                "test_organizations",
+                {"can_create_test_organizations": False},
+                {"configuration": {"test_organization": True}},
+                "test_organizations_not_enabled",
+                "test_organizations_not_enabled",
+            ),
+        ]
+    )
     @patch("ee.api.agentic_provisioning.views.account_requests.capture_provisioning_event")
-    def test_account_creation_disabled_refusal_is_attributed_to_partner(self, mock_capture_event):
-        self.partner.update_provisioning(can_create_accounts=False)
+    def test_capability_refusal_is_attributed_to_partner(
+        self,
+        _name: str,
+        capability: dict[str, bool],
+        payload_overrides: dict[str, dict[str, bool]],
+        wire_code: str,
+        analytics_code: str,
+        mock_capture_event: MagicMock,
+    ) -> None:
+        self.partner.update_provisioning(**capability)
 
-        res = self._post_account_request(self._account_request_payload())
+        res = self._post_account_request(self._account_request_payload(**payload_overrides))
 
         assert res.status_code == 403
-        assert res.json()["error"]["code"] == "forbidden"
+        assert res.json()["error"]["code"] == wire_code
         assert not User.objects.filter(email="newuser@example.com").exists()
         refusals = [call for call in mock_capture_event.call_args_list if call.args[:2] == ("account_request", "error")]
         assert len(refusals) == 1
-        assert refusals[0].kwargs["error_code"] == "account_creation_disabled"
+        assert refusals[0].kwargs["error_code"] == analytics_code
         assert refusals[0].kwargs["partner"] == self.partner
 
     @parameterized.expand(
@@ -480,3 +518,13 @@ class TestAccountRequestEmail(SimpleTestCase):
         serializer = AccountRequestSerializer(data={"email": raw})
         assert not serializer.is_valid()
         assert "email" in serializer.errors
+
+
+class TestAccountRequestConfiguration(SimpleTestCase):
+    @parameterized.expand([("string", "true"), ("number", 1)])
+    def test_test_organization_must_be_a_boolean(self, _name: str, value: object) -> None:
+        serializer = AccountRequestSerializer(
+            data={"email": "jane@example.org", "configuration": {"test_organization": value}}
+        )
+        assert not serializer.is_valid()
+        assert serializer.errors["configuration"] == ["test_organization must be true or false"]

@@ -80,7 +80,12 @@ class AccountRequestSerializer(serializers.Serializer):
         required=False,
         allow_null=True,
         default=dict,
-        help_text="Partner configuration: region (US/EU), organization_name.",
+        help_text=(
+            "Partner configuration: region (US/EU), organization_name, and test_organization (true or false). "
+            "test_organization marks a new user's organization as a test organization, which PostHog never bills "
+            "to the partner. It needs a capability that PostHog staff grant. A request that sets it for an email "
+            "address with an existing account gets a 400."
+        ),
     )
     code_challenge = serializers.CharField(
         required=False,
@@ -134,6 +139,10 @@ class AccountRequestSerializer(serializers.Serializer):
 
         if not isinstance(attrs.get("configuration"), dict):
             attrs["configuration"] = {}
+
+        test_organization = attrs["configuration"].get("test_organization")
+        if test_organization is not None and not isinstance(test_organization, bool):
+            raise serializers.ValidationError({"configuration": "test_organization must be true or false"})
 
         return attrs
 
