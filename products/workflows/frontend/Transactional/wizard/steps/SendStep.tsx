@@ -68,28 +68,24 @@ export function SendStep(): JSX.Element {
                     ) : null}
                 </div>
             ) : null}
-            {sendsFromTestSender ? (
-                <div className="flex flex-col gap-1">
-                    <h3 className="m-0">Before you can send it from your code</h3>
-                    <ol className="list-decimal pl-6 m-0 flex flex-col gap-1">
-                        <li>Save the email. It opens on its own page.</li>
-                        <li>Set up a sending domain and verify it.</li>
-                        <li>On the email's API tab, select Make transactional. You then get the API call.</li>
-                    </ol>
-                </div>
-            ) : (
-                <>
-                    <TransactionalEmailApiExample templateId="TEMPLATE_ID" variables={variables} />
-                    <ul className="list-disc pl-6 m-0 flex flex-col gap-1 text-secondary">
-                        <li>
-                            <code>TEMPLATE_ID</code> is filled in on the email's page once you create it.
-                        </li>
-                        <li>Transactional emails ignore marketing opt-outs, so don't use them for marketing.</li>
-                        <li>Later edits save as a draft until you publish them.</li>
-                        <li>An email created here stays transactional.</li>
-                    </ul>
-                </>
-            )}
+            <>
+                {sendsFromTestSender ? (
+                    <LemonBanner type="warning" className="w-full max-w-200">
+                        This email sends from the PostHog test sender. It only reaches members of your organization
+                        until you verify a sending domain. Then it moves to that domain, and your code keeps the same
+                        API call.
+                    </LemonBanner>
+                ) : null}
+                <TransactionalEmailApiExample templateId="TEMPLATE_ID" variables={variables} />
+                <ul className="list-disc pl-6 m-0 flex flex-col gap-1 text-secondary">
+                    <li>
+                        <code>TEMPLATE_ID</code> is filled in on the email's page once you create it.
+                    </li>
+                    <li>Transactional emails ignore marketing opt-outs, so don't use them for marketing.</li>
+                    <li>Later edits save as a draft until you publish them.</li>
+                    <li>An email created here stays transactional.</li>
+                </ul>
+            </>
         </div>
     )
 }

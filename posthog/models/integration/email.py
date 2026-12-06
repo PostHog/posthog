@@ -557,11 +557,24 @@ class EmailIntegration:
         )
 
         set_default_email_sender_if_unset(self.integration.team_id, self.integration.id)
+        self._move_test_sender_emails()
 
         # A sender added to a domain that is already verified joins it, so only the first verification counts.
         if on_domain_verified and len(senders.changed_ids) == len(senders.records):
             on_domain_verified()
         self._reload_senders_on_workers(senders.records)
+
+    # A failed move leaves those emails on the PostHog test sender, and their next save moves them. Failing the
+    # request instead would hide a verification that is already saved.
+    def _move_test_sender_emails(self) -> None:
+        from products.messaging.backend.facade.transactional_email import (
+            move_test_sender_emails,  # noqa: PLC0415 — keeps the messaging facade off the model import path
+        )
+
+        try:
+            move_test_sender_emails(self.integration.team_id)
+        except Exception as error:
+            capture_exception(error, {"team_id": self.integration.team_id})
 
     # Workers also refresh integrations on their own schedule, so a failed reload only delays sending.
     # Failing the request instead would hide a verification that is already saved.

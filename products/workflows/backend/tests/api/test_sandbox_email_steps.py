@@ -487,6 +487,22 @@ class TestSandboxEmailSteps(APIBaseTest):
         assert "Only workflows can use the PostHog test sender" in response.json()["detail"]
         assert not HogFlow.objects.filter(actions__contains=[{"type": "email_sandbox"}]).exists()
 
+    @parameterized.expand([("disable", "draft"), ("archive", "archived")])
+    def test_a_transactional_email_on_the_test_sender_can_still_be_turned_off(self, _name: str, status: str) -> None:
+        flow = HogFlow.objects.create(
+            team=self.team,
+            name="Welcome",
+            status="active",
+            origin_product="transactional_emails",
+            actions=[_trigger(), _sandbox_step()],
+        )
+
+        with _flag(True):
+            response = self.client.patch(self._url(str(flow.id)), {"status": status}, format="json")
+
+        assert response.status_code == 200, response.json()
+        assert HogFlow.objects.get(id=flow.id).status == status
+
     @parameterized.expand(
         [
             ("new_value_on_publish", None, "active", "This sender can't send email from a workflow"),

@@ -2899,6 +2899,164 @@ class TestTransactionalEmail(APIBaseTest):
         template.refresh_from_db()
         assert template.transactional_hog_flow_id is None
 
+    def _test_sender_template(self, sender: dict[str, str] | None = None, sensitive: bool = False) -> MessageTemplate:
+        email: dict[str, Any] = {"subject": "Welcome", "html": "<p>Hi</p>"}
+        if sender is not None:
+            email["from"] = sender
+        template = self._template({"email": email})
+        template.sensitive = sensitive
+        template.save()
+        return template
+
+    def _email_step(self, hog_flow_id: Any) -> dict:
+        return next(a for a in HogFlow.objects.get(id=hog_flow_id).actions if a["id"] == "transactional_email")
+
+    @parameterized.expand(
+        [
+            ("test_sender", None, True),
+            ("sandbox_flag_off", "flag_off", False),
+            ("organization_blocked", "blocked", False),
+            ("sensitive_template", "sensitive", False),
+            ("named_unverified_sender", "named", False),
+        ]
+    )
+    @override_settings(WORKFLOWS_SANDBOX_EMAIL_RUNTIME_ENABLED=True)
+    def test_makes_a_template_transactional_on_the_test_sender_only_when_it_may_use_it(
+        self, mock_post, flag, _capture, _name, case, on_test_sender
+    ):
+        unverified = self._without_a_verified_sender(unverified_sender=True)
+        assert unverified is not None
+        if case == "flag_off":
+            flag.side_effect = lambda key, *args, **kwargs: key != SANDBOX_SENDER_FLAG
+        elif case == "blocked":
+            block_sandbox_sender_for_test(organization_id=self.organization.id)
+        template = self._test_sender_template(
+            {"email": "hello@example.org", "name": "Example"}, sensitive=case == "sensitive"
+        )
+        body = {"from_integration_id": unverified.id} if case == "named" else {}
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/messaging_templates/{template.id}/make_transactional/", body, format="json"
+        )
+
+        if not on_test_sender:
+            assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+            assert response.json()["code"] == "sender_unavailable"
+            template.refresh_from_db()
+            assert template.transactional_hog_flow_id is None
+            return
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json()["sends_from_test_sender"] is True
+        assert response.json()["content"]["email"]["from"] == {"email": "hello@example.org", "name": "Example"}
+        step = self._email_step(response.json()["transactional_hog_flow_id"])
+        assert step["type"] == "email_sandbox"
+        assert len(self._sandbox_senders()) == 1
+        assert step["config"]["inputs"]["email"]["value"]["subject"] == "Welcome"
+        listed = self.client.get(f"/api/projects/{self.team.id}/messaging_templates/?transactional=true").json()
+        assert {row["id"]: row["sends_from_test_sender"] for row in listed["results"]} == {
+            str(self.template.id): False,
+            str(template.id): True,
+        }
+        with self.captureOnCommitCallbacks(execute=True):
+            saved = self.client.patch(
+                f"/api/projects/{self.team.id}/messaging_templates/{template.id}/",
+                {"content": {"email": {**response.json()["content"]["email"], "subject": "Welcome aboard"}}},
+                format="json",
+            )
+        assert saved.status_code == status.HTTP_200_OK, saved.json()
+        assert saved.json()["content"]["email"]["from"] == {"email": "hello@example.org", "name": "Example"}
+        step = self._email_step(response.json()["transactional_hog_flow_id"])
+        assert (step["type"], step["config"]["inputs"]["email"]["value"]["subject"]) == (
+            "email_sandbox",
+            "Welcome aboard",
+        )
+
+    @override_settings(WORKFLOWS_SANDBOX_EMAIL_RUNTIME_ENABLED=True)
+    @patch("posthog.models.integration.email.reload_integrations_on_workers")
+    def test_verifying_a_domain_moves_test_sender_emails_onto_it(self, _reload, mock_post, _flag, _capture):
+        self._without_a_verified_sender(unverified_sender=False)
+        templates = {
+            "welcome": self._test_sender_template({"email": "hello@example.org", "name": "Example"}),
+            "billing": self._test_sender_template({"email": "billing@example.org"}),
+            "no_address": self._test_sender_template(),
+            "other_domain": self._test_sender_template({"email": "hello@example.net"}),
+        }
+        for template in templates.values():
+            made = self.client.post(
+                f"/api/projects/{self.team.id}/messaging_templates/{template.id}/make_transactional/", {}, format="json"
+            )
+            assert made.json()["sends_from_test_sender"] is True, made.json()
+        assert [sender.created_by_id for sender in self._sandbox_senders()] == [self.user.id]
+        other_domain_flow = MessageTemplate.objects.get(id=templates["other_domain"].id).transactional_hog_flow_id
+        assert other_domain_flow is not None
+        other_domain_version = HogFlow.objects.get(id=other_domain_flow).version
+        MessageTemplate.objects.filter(id=templates["welcome"].id).update(
+            draft_content={"email": {"subject": "Draft", "from": {"email": "hello@example.org"}}}
+        )
+        MessageTemplate.objects.filter(id=templates["billing"].id).update(
+            draft_content={"email": {"subject": "Draft", "from": {"email": "billing@example.net"}}}
+        )
+        sender = Integration.objects.create(
+            team=self.team,
+            kind="email",
+            integration_id="hello@example.org",
+            config={"email": "hello@example.org", "domain": "example.org", "provider": "maildev", "verified": False},
+        )
+
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+
+        with (
+            patch("products.messaging.backend.services.transactional_email.publish_resource_edited") as published,
+            patch("products.workflows.backend.models.hog_flow.hog_flow.reload_hog_flows_on_workers") as reloaded,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            verified = self.client.post(f"/api/projects/{self.team.id}/integrations/{sender.id}/email/verify/")
+
+        assert verified.status_code == status.HTTP_200_OK, verified.json()
+        moved_flows = sorted(
+            str(MessageTemplate.objects.get(id=templates[name].id).transactional_hog_flow_id)
+            for name in ("welcome", "billing", "no_address")
+        )
+        reloaded.assert_called_once_with(team_id=self.team.id, hog_flow_ids=moved_flows)
+        # An editor open on a moved template is told to refresh, so it doesn't save the old sender over the move.
+        assert {call.kwargs["resource_id"] for call in published.call_args_list} == {
+            str(templates[name].id) for name in ("welcome", "billing", "no_address")
+        }
+        moved = {}
+        for name, template in templates.items():
+            shown = self.client.get(f"/api/projects/{self.team.id}/messaging_templates/{template.id}/").json()
+            moved[name] = (
+                shown["sends_from_test_sender"],
+                shown["content"]["email"].get("from", {}).get("integrationId"),
+            )
+        assert moved == {
+            "welcome": (False, sender.id),
+            "billing": (False, sender.id),
+            "no_address": (False, sender.id),
+            "other_domain": (True, None),
+        }
+        assert HogFlow.objects.get(id=other_domain_flow).version == other_domain_version
+        # A draft saved before the move still publishes, because it moves too.
+        draft = MessageTemplate.objects.get(id=templates["welcome"].id).draft_content
+        assert draft is not None
+        assert draft["email"]["from"] == {"email": "hello@example.org", "integrationId": sender.id}
+        # A draft on a domain with no verified sender keeps its address rather than borrowing another domain's sender.
+        other_draft = MessageTemplate.objects.get(id=templates["billing"].id).draft_content
+        assert other_draft is not None
+        assert other_draft["email"]["from"] == {"email": "billing@example.net"}
+
+    @override_settings(WORKFLOWS_SANDBOX_EMAIL_RUNTIME_ENABLED=True)
+    def test_only_a_test_sender_template_keeps_an_address_without_a_sender(self, mock_post, _flag, _capture):
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/messaging_templates/{self.template.id}/",
+            {"content": {"email": {"subject": "Reset", "html": "<p>Hi</p>", "from": {"email": "hi@example.org"}}}},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"] == "content__email__from__integrationId"
+
     @patch("products.workflows.backend.models.hog_flow.hog_flow.reload_hog_flows_on_workers")
     def test_saving_a_transactional_template_writes_a_new_workflow_version(self, reload, mock_post, _flag, _capture):
         MessageTemplate.objects.filter(id=self.template.id).update(draft_content={"email": {"subject": "Draft"}})

@@ -46048,8 +46048,8 @@ export namespace Schemas {
       email?: string;
       /** Sender name shown in the inbox instead of the sender's own. Supports Liquid templating. Leave out or empty to use the sender's name. */
       name?: string;
-      /** ID of the project's email sender integration that sends this email. Transactional sends need a verified sender. */
-      integrationId: number;
+      /** ID of the project's email sender integration that sends this email. Transactional sends need a verified sender. Leave out on a transactional template that sends from the PostHog test sender: it keeps `email` and `name`, and moves to a verified sender for that address once one exists. */
+      integrationId?: number;
     }
 
     export interface EmailTemplate {
@@ -79935,6 +79935,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly transactional_hog_flow_id: string | null;
+      /** Whether the transactional email sends from the PostHog test sender, which only delivers to members of the organization. A template goes on it when it's made transactional before the project has a verified sender, and moves to a verified sender for its address once one exists. */
+      readonly sends_from_test_sender: boolean;
       /** Unpublished edits to a transactional template's content. Sends keep using `content`. Saving `content` publishes it and clears the draft. Set null to discard the draft. */
       draft_content?: MessageTemplateContent | null;
       /** Whether the template has unpublished edits in `draft_content`. */
@@ -100763,6 +100765,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly transactional_hog_flow_id?: string | null;
+      /** Whether the transactional email sends from the PostHog test sender, which only delivers to members of the organization. A template goes on it when it's made transactional before the project has a verified sender, and moves to a verified sender for its address once one exists. */
+      readonly sends_from_test_sender?: boolean;
       /** Unpublished edits to a transactional template's content. Sends keep using `content`. Saving `content` publishes it and clears the draft. Set null to discard the draft. */
       draft_content?: MessageTemplateContent | null;
       /** Whether the template has unpublished edits in `draft_content`. */

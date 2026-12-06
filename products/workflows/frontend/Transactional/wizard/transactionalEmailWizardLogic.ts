@@ -65,7 +65,9 @@ export function wizardStepErrors(
     return {
         name: draft.name.trim() ? [] : ['Give the email a name'],
         sender: sendsFromTestSender
-            ? []
+            ? draft.sensitive
+                ? [TEST_SENDER_SENSITIVE_REASON]
+                : []
             : !sender
               ? ['Choose who the email comes from']
               : addressError
@@ -79,7 +81,7 @@ export function wizardStepErrors(
     }
 }
 
-// Without a sender, make_transactional later picks the project's verified default, not a sender set up here.
+// Without a sender, make_transactional puts the email on the test sender, and it moves to the default sender once one is verified.
 function withoutSender(email: EmailTemplate): EmailTemplate {
     return { ...email, from: {} }
 }
@@ -427,7 +429,7 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
     }),
     listeners(({ actions, values }) => ({
         createTransactionalEmail: async () => {
-            // A sender that verifies during the editor flush must not turn a test-sender save into a live workflow.
+            // A sender that verifies during the editor flush must not change what this save checks and sends.
             const { sendsFromTestSender } = values
             if (!(await latestEmailEditSaved())) {
                 actions.setStep('content')
@@ -466,12 +468,7 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
                 sensitive,
                 ...(sensitive ? { click_tracking_enabled: clickTrackingEnabled } : {}),
             }
-            if (sendsFromTestSender) {
-                posthog.capture('transactional email saved', createdProperties)
-                lemonToast.success('Email saved. Verify a sending domain, then make it transactional on its API tab.')
-            } else {
-                await makeTransactional(teamId, templateId, createdProperties)
-            }
+            await makeTransactional(teamId, templateId, { ...createdProperties, test_sender: sendsFromTestSender })
             actions.createTransactionalEmailFinished(true)
             router.actions.replace(urls.transactionalTemplate(templateId))
         },

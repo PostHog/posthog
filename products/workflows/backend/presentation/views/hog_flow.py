@@ -4674,7 +4674,8 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
         origin_product = stored.origin_product if stored else data.get("origin_product")
         if origin_product and any(
             isinstance(action, dict) and action.get("type") == SANDBOX_EMAIL_ACTION_TYPE
-            for action in data.get("actions", stored.actions if stored else None) or []
+            # Only submitted steps: a transactional email the server put on the test sender can still be turned off.
+            for action in data.get("actions") or []
         ):
             raise serializers.ValidationError(
                 {
