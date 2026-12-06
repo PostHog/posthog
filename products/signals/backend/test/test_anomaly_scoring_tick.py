@@ -55,6 +55,7 @@ from products.signals.backend.anomaly_scores.config import (
     AIJudgeConfig,
     AnomalyScoringConfig,
     IntervalScoring,
+    ProjectDailyChecks,
     ScoringRun,
     covers_team,
     in_rollout,
@@ -273,6 +274,7 @@ class TestTickConfig(SimpleTestCase):
             ("empty_override", 50, {}, (50, 50)),
             ("override_not_an_object", 50, [["2", 3000]], (50, 50)),
             ("invalid_entries_ignored", 50, {"2": 0, "3": "3000", "x": 3000, "-3": 3000, "4": True}, (50, 50)),
+            ("key_too_long_for_int", 50, {"9" * 5000: 3000, "2": 3000}, (3000, 50)),
             ("one_invalid_entry_keeps_the_valid_ones", 50, {"2": 3000, "3": -1}, (3000, 50)),
         ]
     )
@@ -2762,7 +2764,9 @@ class TestAIJudgeProfile(BaseTest):
             max_checks_per_insight_per_run=10,
             max_checks_per_project_per_day=daily_cap,
             max_checks_per_project_per_day_by_team=(
-                ((self.team.id, project_daily_cap),) if project_daily_cap is not None else ()
+                (ProjectDailyChecks(team_id=self.team.id, max_checks=project_daily_cap),)
+                if project_daily_cap is not None
+                else ()
             ),
         )
         first, second = (Insight.objects.create(team=self.team, saved=True, query=_trends()) for _ in range(2))

@@ -117,6 +117,14 @@ MAX_LIMITS = ScoringLimits(max_breakdown_values=25, max_series=50, max_backfill_
 
 
 @frozen
+class ProjectDailyChecks:
+    """A project's own daily cap on AI checks, in place of the shared `max_checks_per_project_per_day`."""
+
+    team_id: int
+    max_checks: int
+
+
+@frozen
 class AIJudgeConfig:
     """Which projects score with `default-v2`, and the caps on its model calls. The `ai_judge` object of the payload."""
 
@@ -131,12 +139,15 @@ class AIJudgeConfig:
     # A train step that backfills many buckets asks about its newest flagged buckets first.
     max_checks_per_insight_per_run: int = 3
     max_checks_per_project_per_day: int = 50
-    # (team id, daily cap) pairs. A listed project uses its own cap instead of `max_checks_per_project_per_day`.
-    # Pairs and not a dict, because the config crosses Temporal as JSON, and JSON object keys are strings.
-    max_checks_per_project_per_day_by_team: tuple[tuple[int, int], ...] = ()
+    # A tuple and not a dict keyed by team id, because the config crosses Temporal as JSON, and JSON object keys
+    # are strings.
+    max_checks_per_project_per_day_by_team: tuple[ProjectDailyChecks, ...] = ()
 
     def max_checks_per_day(self, team_id: int) -> int:
-        return dict(self.max_checks_per_project_per_day_by_team).get(team_id, self.max_checks_per_project_per_day)
+        return next(
+            (cap.max_checks for cap in self.max_checks_per_project_per_day_by_team if cap.team_id == team_id),
+            self.max_checks_per_project_per_day,
+        )
 
 
 NO_AI_JUDGE = AIJudgeConfig()
@@ -364,14 +375,21 @@ def parse_limits(payload: Any) -> ScoringLimits:
     )
 
 
-def _checks_by_team(value: Any) -> tuple[tuple[int, int], ...]:
+# More digits than any team id. `int()` raises past 4300 digits, so a longer key must not reach it.
+_MAX_TEAM_ID_DIGITS = 19
+
+
+def _checks_by_team(value: Any) -> tuple[ProjectDailyChecks, ...]:
     """An object of team id to daily cap. An invalid entry is left out, so its project keeps the shared cap."""
     if not isinstance(value, dict):
         return ()
     return tuple(
-        (int(team_id), min(cap, MAX_AI_CHECKS_PER_PROJECT_PER_DAY))
+        ProjectDailyChecks(team_id=int(team_id), max_checks=min(cap, MAX_AI_CHECKS_PER_PROJECT_PER_DAY))
         for team_id, cap in value.items()
-        if isinstance(team_id, str) and team_id.isdecimal() and _positive_int(cap, 0) > 0
+        if isinstance(team_id, str)
+        and team_id.isdecimal()
+        and len(team_id) <= _MAX_TEAM_ID_DIGITS
+        and _positive_int(cap, 0) > 0
     )
 
 
