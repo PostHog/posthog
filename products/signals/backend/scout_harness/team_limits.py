@@ -125,6 +125,15 @@ TEAM_CONFIG_WITHHELD_SKILLS = "withheld_skills"
 # withholds it again.
 TEAM_CONFIG_WITHHELD_RELEASE_ROLLOUT = "withheld_release_rollout"
 
+# Key inside `default_team_config` only: a `{skill_name: flag_key}` map that marks the percentage
+# release of a fleet-withheld scout as an experiment. The coordinator then sends one
+# `$experiment_exposure` per project and arm (`withheld_release_arm`), so the Experiments product can
+# attribute outcomes to the bucket split. A skill absent from the map, or a value that is not a
+# non-empty string, sends nothing.
+TEAM_CONFIG_WITHHELD_RELEASE_EXPERIMENTS = "withheld_release_experiments"
+WITHHELD_RELEASE_TEST_VARIANT = "test"
+WITHHELD_RELEASE_CONTROL_VARIANT = "control"
+
 # Canonical scouts Inbox quick setup enables, as an ordered list of skill names. Resolves like
 # `withheld_skills` (`_resolve_setup_default_skills`): the team's `team_configs` entry, then
 # `default_team_config`, then general only. It shapes the setup draft and nothing else, so it never
@@ -840,6 +849,59 @@ def withheld_release_bucket(team_id: int, skill_name: str) -> int:
     """
     digest = hashlib.sha256(f"signals-scout-withheld-release:{skill_name}:{team_id}".encode()).digest()
     return int.from_bytes(digest[:8], "big") % 100
+
+
+def _parse_withheld_release_experiments(default_team_config: dict) -> dict[str, str]:
+    raw = default_team_config.get(TEAM_CONFIG_WITHHELD_RELEASE_EXPERIMENTS)
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        name: flag_key
+        for name, flag_key in raw.items()
+        if isinstance(name, str) and isinstance(flag_key, str) and flag_key.strip()
+    }
+
+
+@frozen
+class WithheldReleaseArm:
+    skill_name: str
+    flag_key: str
+    variant: str
+    bucket: int
+    percent: int
+
+
+def withheld_release_arms(
+    team_id: int, team_configs: dict[int, dict], default_team_config: dict
+) -> list[WithheldReleaseArm]:
+    """The experiment arm of a project for each fleet-withheld scout whose release is an experiment.
+
+    A project with its own `withheld_skills` list is in no experiment, because that list is a choice
+    and not a random assignment. A release at 0 or 100 percent has one arm only, so it gives no arm:
+    otherwise every project would be exposed to one variant before the release starts, and a later
+    percent would move the released projects to the other variant. `team_id` must be the canonical
+    id, because the bucket hashes it.
+    """
+    if _parse_skill_names((team_configs.get(team_id) or {}).get(TEAM_CONFIG_WITHHELD_SKILLS)) is not None:
+        return []
+    fleet_withheld = _parse_skill_names(default_team_config.get(TEAM_CONFIG_WITHHELD_SKILLS))
+    if not fleet_withheld:
+        return []
+    experiments = _parse_withheld_release_experiments(default_team_config)
+    rollout = _parse_withheld_release_rollout(default_team_config)
+    arms = []
+    for name in sorted(fleet_withheld & experiments.keys()):
+        percent = rollout.get(name, 0)
+        if not 0 < percent < 100:
+            continue
+        bucket = withheld_release_bucket(team_id, name)
+        variant = WITHHELD_RELEASE_TEST_VARIANT if bucket < percent else WITHHELD_RELEASE_CONTROL_VARIANT
+        arms.append(
+            WithheldReleaseArm(
+                skill_name=name, flag_key=experiments[name], variant=variant, bucket=bucket, percent=percent
+            )
+        )
+    return arms
 
 
 def withheld_skills_for_team(canonical_team_id: int) -> set[str]:
