@@ -1,16 +1,10 @@
-import { useActions, useValues } from 'kea'
-import { Suspense } from 'react'
-
 import { LemonBanner, LemonButton, LemonModal, Spinner } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
-import { lazyWithRetry } from 'lib/utils/retryImport'
-import { teamLogic } from 'scenes/teamLogic'
-import { userLogic } from 'scenes/userLogic'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
-import { notebookChangesLogic } from './notebookChangesLogic'
-
-const MonacoDiffEditor = lazyWithRetry(() => import('lib/components/MonacoDiffEditor'))
+import { NotebookChangesDiffEditor } from './NotebookChangesDiffEditor'
+import { useNotebookChangesNotice } from './useNotebookChangesNotice'
 
 export function NotebookChangesNotice({
     notebookId,
@@ -19,15 +13,12 @@ export function NotebookChangesNotice({
     notebookId: string
     markdown: string
 }): JSX.Element | null {
-    const { user } = useValues(userLogic)
-    const { currentTeamId } = useValues(teamLogic)
-    const logic = notebookChangesLogic({
-        scope: user && currentTeamId ? JSON.stringify([user.id, currentTeamId, notebookId]) : null,
-        markdown,
-    })
-    const { hasChanges, showChanges, previousVisit } = useValues(logic)
-    const { setShowChanges, dismissChanges } = useActions(logic)
-    if (!hasChanges || !previousVisit) {
+    const { hasChanges, showChanges, previousVisit, setShowChanges, dismissChanges } = useNotebookChangesNotice(
+        notebookId,
+        markdown
+    )
+    const quillSurface = useQuillSurface()
+    if (quillSurface || !hasChanges || !previousVisit) {
         return null
     }
     return (
@@ -63,35 +54,15 @@ export function NotebookChangesNotice({
                     className="max-h-[60vh] overflow-y-auto overflow-x-hidden break-words font-mono text-sm"
                     data-attr="notebook-visit-diff"
                 >
-                    <Suspense
+                    <NotebookChangesDiffEditor
+                        original={previousVisit.markdown}
+                        modified={markdown}
                         fallback={
                             <div className="flex justify-center my-4">
                                 <Spinner className="text-2xl" />
                             </div>
                         }
-                    >
-                        <MonacoDiffEditor
-                            original={previousVisit.markdown}
-                            modified={markdown}
-                            language="markdown"
-                            options={{
-                                renderSideBySide: false,
-                                renderOverviewRuler: false,
-                                renderGutterMenu: false,
-                                scrollBeyondLastLine: false,
-                                automaticLayout: true,
-                                wordWrap: 'on',
-                                diffWordWrap: 'on',
-                                minimap: { enabled: false },
-                                hideUnchangedRegions: {
-                                    enabled: true,
-                                    contextLineCount: 3,
-                                    minimumLineCount: 3,
-                                    revealLineCount: 20,
-                                },
-                            }}
-                        />
-                    </Suspense>
+                    />
                 </div>
             </LemonModal>
         </>

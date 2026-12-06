@@ -47,8 +47,10 @@ export function withTooltip(
 ): React.ReactElement {
     const hasContent = hasTooltipContent(content)
     const tabIndex = focusable && hasContent ? 0 : undefined
+    // Rich content can carry a docs link, which the pointer has to reach. Text stays out of the way of clicks.
+    const plainText = typeof content === 'string' || typeof content === 'number'
     return (
-        <Tooltip disabled={!hasContent}>
+        <Tooltip disabled={!hasContent} disableHoverablePopup={plainText}>
             {target === 'self' ? (
                 <TooltipTrigger render={element} delay={delay} {...(tabIndex !== undefined && { tabIndex })} />
             ) : (

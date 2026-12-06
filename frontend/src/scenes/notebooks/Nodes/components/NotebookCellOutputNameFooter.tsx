@@ -1,10 +1,14 @@
 import clsx from 'clsx'
-import { ReactNode } from 'react'
+import { ReactNode, SyntheticEvent } from 'react'
 
 import { IconCornerDownRight } from '@posthog/icons'
+import { Input } from '@posthog/quill'
 
 import { useComponentPanelState } from 'lib/components/MarkdownNotebook/componentPanelContext'
 import { useNotebookJupyterCommands } from 'lib/components/MarkdownNotebook/jupyterMode'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
+
+const stopPropagation = (event: SyntheticEvent): void => event.stopPropagation()
 
 /** The bar under a code cell's output that names the dataframe the cell binds. Shared by the SQL
  * and Python cells, which differ only in what they put after the input. */
@@ -23,9 +27,35 @@ export function NotebookCellOutputNameFooter({
 }): JSX.Element | null {
     const componentPanelState = useComponentPanelState()
     const isJupyterMode = !!useNotebookJupyterCommands()
+    const quillSurface = useQuillSurface()
 
     if (componentPanelState && !componentPanelState.showEditPanel) {
         return null
+    }
+
+    if (quillSurface) {
+        return (
+            <div
+                data-quill
+                className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border bg-muted p-2 text-xs text-muted-foreground"
+                onClick={stopPropagation}
+                onMouseDown={stopPropagation}
+            >
+                <IconCornerDownRight aria-hidden />
+                <Input
+                    type="text"
+                    size="sm"
+                    className={clsx('max-w-full font-mono', isJupyterMode ? 'w-44' : 'w-56')}
+                    value={returnVariable}
+                    onChange={(event) => onChange(event.target.value)}
+                    placeholder="Output dataframe name"
+                    aria-label="Output dataframe name"
+                    spellCheck={false}
+                    ref={inputRef}
+                />
+                {children}
+            </div>
+        )
     }
 
     return (
@@ -36,8 +66,8 @@ export function NotebookCellOutputNameFooter({
                 'flex shrink-0 flex-wrap items-center gap-2 text-muted border-t border-primary bg-fill-highlight-50',
                 isJupyterMode ? 'px-2 py-1 text-xxs' : 'p-2 text-xs'
             )}
-            onClick={(event) => event.stopPropagation()}
-            onMouseDown={(event) => event.stopPropagation()}
+            onClick={stopPropagation}
+            onMouseDown={stopPropagation}
         >
             <span className="font-mono mt-0.5">
                 <IconCornerDownRight />

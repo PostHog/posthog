@@ -1,13 +1,9 @@
 import { useActions, useMountedLogic, useValues } from 'kea'
 import { useCallback } from 'react'
 
-import { IconPlayFilled } from '@posthog/icons'
-
 import { usePublishNotebookComponentRunHandler } from 'lib/components/MarkdownNotebook/componentRunHandlers'
 import type { NotebookComponentToolbarProps } from 'lib/components/MarkdownNotebook/types'
 import { getSerializableProps } from 'lib/components/MarkdownNotebook/utils'
-import { IconCancel } from 'lib/lemon-ui/icons'
-import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { sqlEditorLogic } from 'scenes/data-warehouse/editor/sqlEditorLogic'
 
 import { notebookCodeCellLogic } from 'products/notebooks/frontend/notebookCodeCellLogic'
@@ -16,6 +12,7 @@ import { notebookJupyterLogic } from '../../Notebook/notebookJupyterLogic'
 import { notebookLogic } from '../../Notebook/notebookLogic'
 import type { NotebookNodeSQLV2Result } from '../NotebookNodeSQLV2'
 import { type NotebookNodeSQLV2LogicProps, type RunNodeOverrides } from '../notebookNodeSQLV2Logic'
+import { NotebookCodeCellRunControl } from './NotebookCodeCellRunControl'
 import { getNotebookSqlEditorTabId } from './NotebookSQLEditor'
 
 /**
@@ -120,26 +117,23 @@ export function NotebookCodeCellRunButton({ node, updateProps }: NotebookCompone
         return null
     }
 
+    const onClick = (): void => {
+        if (!isRunning) {
+            run()
+        } else {
+            interrupt()
+        }
+    }
+    const disabledReason = isJupyterModeActive ? undefined : (operationBlockReason ?? undefined)
+    const tooltip = isQueued ? 'Remove the cell from the queue' : isRunning ? 'Stop the running cell' : 'Run cell (⌘⏎)'
+
     return (
-        <LemonButton
-            data-attr="notebook-code-cell-run-button"
-            size="xsmall"
-            type="primary"
-            icon={isRunning ? <IconCancel /> : <IconPlayFilled color="var(--success)" />}
-            onClick={() => {
-                if (!isRunning) {
-                    run()
-                } else {
-                    interrupt()
-                }
-            }}
-            loading={isInterrupting}
-            disabledReason={isJupyterModeActive ? undefined : (operationBlockReason ?? undefined)}
-            tooltip={
-                isQueued ? 'Remove the cell from the queue' : isRunning ? 'Stop the running cell' : 'Run cell (⌘⏎)'
-            }
-        >
-            {isRunning ? 'Cancel' : 'Run'}
-        </LemonButton>
+        <NotebookCodeCellRunControl
+            isRunning={isRunning}
+            isInterrupting={isInterrupting}
+            disabledReason={disabledReason}
+            tooltip={tooltip}
+            onClick={onClick}
+        />
     )
 }

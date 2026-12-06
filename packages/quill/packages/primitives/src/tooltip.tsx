@@ -35,7 +35,7 @@ function Tooltip<Payload>({
                         setGlide(open && props.handle !== undefined)
                         onOpenChangeComplete?.(open)
                     }}
-                    disableHoverablePopup={disableHoverablePopup ?? tracksCursor}
+                    disableHoverablePopup={disableHoverablePopup ?? true}
                     {...props}
                 />
             </TooltipTracksCursorContext.Provider>

@@ -1,13 +1,11 @@
 import { BuiltLogic, useActions, useValues } from 'kea'
 import { type ComponentProps, useEffect, useMemo } from 'react'
 
-import { LemonTag } from '@posthog/lemon-ui'
 import { PostHogErrorBoundary } from '@posthog/react'
 
 import { NotFound } from 'lib/components/NotFound'
 import { JSONContent } from 'lib/components/RichContentEditor/types'
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
-import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
 import { createPostHogWidgetNode } from 'scenes/notebooks/Nodes/NodeWrapper'
 import { defineNotebookWidgetViews, getNotebookWidgetDefaultView } from 'scenes/notebooks/notebookWidgetCatalog'
 import { RecordingsUniversalFiltersEmbed } from 'scenes/session-recordings/filters/RecordingsUniversalFiltersEmbed'
@@ -36,6 +34,9 @@ import { NotebookFiltersAppliedTag } from 'products/notebooks/frontend/NotebookF
 
 import { notebookLogic } from '../Notebook/notebookLogic'
 import { NotebookNodeAttributeProperties, NotebookNodeProps, NotebookNodeType } from '../types'
+import { NotebookCellMessage } from './components/NotebookCellMessage'
+import { NotebookNodeBadge } from './components/NotebookNodeBadge'
+import { NotebookNodeSkeleton } from './components/NotebookNodeSkeleton'
 import { notebookNodeLogic } from './notebookNodeLogic'
 
 const Component = ({
@@ -56,14 +57,22 @@ interface NotebookCollectionStatus extends NotebookPlaylistCollection {
 
 function collectionPreviewNotice({ loading, count, ids }: NotebookCollectionStatus): JSX.Element | null {
     if (loading) {
-        return <LemonSkeleton className="m-3 h-6" />
+        return <NotebookNodeSkeleton className="m-3 h-6" />
     }
     const complete = ids && (count == null ? ids.length < PINNED_RECORDINGS_LIMIT : ids.length >= count)
     if (!complete) {
-        return <div className="p-3 text-secondary">Clear notebook filters to view the full recording collection.</div>
+        return (
+            <NotebookCellMessage variant="note" className="p-3">
+                Clear notebook filters to view the full recording collection.
+            </NotebookCellMessage>
+        )
     }
     if (!ids.length) {
-        return <div className="p-3 text-secondary">This collection has no recordings.</div>
+        return (
+            <NotebookCellMessage variant="note" className="p-3">
+                This collection has no recordings.
+            </NotebookCellMessage>
+        )
     }
     return null
 }
@@ -87,13 +96,19 @@ function NotebookPlaylistView({
     if (!filters) {
         return (
             <div className="flex h-full flex-col">
-                <LemonTag className="self-start">Notebook filters don’t apply to this “match any” list</LemonTag>
+                <NotebookNodeBadge className="self-start">
+                    Notebook filters don’t apply to this “match any” list
+                </NotebookNodeBadge>
                 <PlaylistContent {...props} />
             </div>
         )
     }
     if (collection && filters.session_ids?.length === 0) {
-        return <div className="p-3 text-secondary">No recordings match the notebook and collection filters.</div>
+        return (
+            <NotebookCellMessage variant="note" className="p-3">
+                No recordings match the notebook and collection filters.
+            </NotebookCellMessage>
+        )
     }
     const key = notebookFilteredBlockKey(shortId, props.attributes.nodeId, notebookFilters)
     return (
@@ -234,7 +249,7 @@ function SavedPlaylistDetail(props: NotebookNodeProps<NotebookNodePlaylistAttrib
     if (!playlist || !filters) {
         return (
             <div className="p-3">
-                <LemonSkeleton className="h-6 w-full" />
+                <NotebookNodeSkeleton className="h-6 w-full" />
             </div>
         )
     }
@@ -292,7 +307,7 @@ function PlaylistSummary({ attributes }: NotebookNodeProps<NotebookNodePlaylistA
         return (
             <div className="flex items-center gap-2 p-3">
                 <span className="flex-1">Ad hoc recording playlist</span>
-                <LemonTag type="muted">Unsaved</LemonTag>
+                <NotebookNodeBadge type="muted">Unsaved</NotebookNodeBadge>
             </div>
         )
     }
@@ -311,7 +326,7 @@ function SavedPlaylistSummary({ id }: { id: string }): JSX.Element {
     if (!playlist) {
         return (
             <div className="p-3">
-                <LemonSkeleton className="h-6 w-full" />
+                <NotebookNodeSkeleton className="h-6 w-full" />
             </div>
         )
     }
@@ -350,7 +365,7 @@ function SavedPlaylistConditions({ id }: { id: string }): JSX.Element {
     if (!playlist || playlistLoading) {
         return (
             <div className="p-3">
-                <LemonSkeleton className="h-6 w-full" />
+                <NotebookNodeSkeleton className="h-6 w-full" />
             </div>
         )
     }

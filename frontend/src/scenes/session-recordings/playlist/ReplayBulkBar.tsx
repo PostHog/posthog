@@ -5,11 +5,11 @@ import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '
 
 import { LemonMenuItem, LemonMenuItemLeafCallback } from 'lib/lemon-ui/LemonMenu/LemonMenu'
 import { preflightLogic } from 'lib/logic/preflightLogic'
+import { QuillMenuItems } from 'lib/ui/Menus/QuillMenuItems'
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
-import { QuillMenuItems } from './QuillMenuItems'
 import { sessionRecordingsPlaylistLogic } from './sessionRecordingsPlaylistLogic'
 import { AddToCollectionModal, ConfirmDeleteRecordings } from './SessionRecordingsPlaylistSettings'
 import { useBulkScanMenuItems } from './useBulkScanMenuItems'

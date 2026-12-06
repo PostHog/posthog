@@ -3,10 +3,9 @@ import { useActions, useValues } from 'kea'
 import { useEffect, useMemo } from 'react'
 
 import { IconPerson, IconTrends } from '@posthog/icons'
-import { LemonDivider } from '@posthog/lemon-ui'
 
 import { NotFound } from 'lib/components/NotFound'
-import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { cohortEditLogic } from 'scenes/cohorts/cohortEditLogic'
 import { COHORT_NOTEBOOK_WIDGET_VIEWS, CohortNotebookWidgetAttributes } from 'scenes/cohorts/cohortNotebookWidgetViews'
 import { createPostHogWidgetNode } from 'scenes/notebooks/Nodes/NodeWrapper'
@@ -18,6 +17,8 @@ import { DataTableNode, NodeKind } from '~/queries/schema/schema-general'
 import { PropertyFilterType } from '~/types'
 
 import { NotebookNodeProps, NotebookNodeType } from '../types'
+import { NotebookNodeSeparator } from './components/NotebookNodeSeparator'
+import { NotebookNodeSkeleton } from './components/NotebookNodeSkeleton'
 import { notebookNodeLogic } from './notebookNodeLogic'
 
 function CohortNotebookToolbar({ attributes }: NotebookNodeProps<CohortNotebookWidgetAttributes>): null {
@@ -122,6 +123,7 @@ const Component = ({ attributes }: NotebookNodeProps<CohortNotebookWidgetAttribu
     const { id } = attributes
 
     const { expanded } = useValues(notebookNodeLogic)
+    const quillSurface = useQuillSurface()
     const { cohort, cohortLoading, cohortMissing, query } = useValues(cohortEditLogic({ id }))
     const { setQuery } = useActions(cohortEditLogic({ id }))
 
@@ -144,9 +146,12 @@ const Component = ({ attributes }: NotebookNodeProps<CohortNotebookWidgetAttribu
         <div className="flex flex-col overflow-hidden">
             <div className={clsx('p-4 gap-2', !expanded && 'cursor-pointer')}>
                 {cohortLoading ? (
-                    <LemonSkeleton className="h-6" />
+                    <NotebookNodeSkeleton className="h-6" />
                 ) : (
-                    <span className="text-secondary">
+                    <span
+                        data-quill={quillSurface ? '' : undefined}
+                        className={quillSurface ? 'text-xs text-muted-foreground' : 'text-secondary'}
+                    >
                         {cohort.count} {cohort.count === 1 ? 'person' : 'persons'}
                     </span>
                 )}
@@ -154,7 +159,7 @@ const Component = ({ attributes }: NotebookNodeProps<CohortNotebookWidgetAttribu
 
             {expanded ? (
                 <>
-                    <LemonDivider className="my-0" />
+                    <NotebookNodeSeparator />
                     <Query query={modifiedQuery} setQuery={setQuery} />
                 </>
             ) : null}

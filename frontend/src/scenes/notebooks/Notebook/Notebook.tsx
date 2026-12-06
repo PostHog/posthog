@@ -6,13 +6,13 @@ import { useEffect, useLayoutEffect, useState } from 'react'
 
 import { NotFound } from 'lib/components/NotFound'
 import { JSONContent } from 'lib/components/RichContentEditor/types'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { useResizeBreakpoints } from 'lib/hooks/useResizeObserver'
-import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
+import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { NotebookLogicProps, notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
 
 import { ErrorBoundary } from '~/layout/ErrorBoundary'
-import { SCRATCHPAD_NOTEBOOK } from '~/models/notebooksModel'
 
 import { NotebookChangesNotice } from 'products/notebooks/frontend/NotebookChangesNotice'
 import { NotebookPrintControls } from 'products/notebooks/frontend/NotebookPrintControls'
@@ -25,6 +25,7 @@ import { NotebookColumnRight } from './NotebookColumnRight'
 import { NotebookHistoryWarning } from './NotebookHistory'
 import { NotebookLoadingState } from './NotebookLoadingState'
 import { NotebookMergeConflictDetails } from './NotebookMergeConflictDetails'
+import { NotebookNotices } from './NotebookNotices'
 import { notebookSettingsLogic } from './notebookSettingsLogic'
 
 // Counts mounted notebooks so the <body> marker class survives overlapping mounts
@@ -38,6 +39,8 @@ export type NotebookProps = NotebookLogicProps & {
     className?: string
     markdownSourceOpen?: boolean
     onMarkdownSourceOpenChange?: (isOpen: boolean) => void
+    /** Lays the notebook out as a document even when Jupyter mode is on, for surfaces too narrow for cells. */
+    documentLayout?: boolean
 }
 
 export function Notebook({
@@ -52,6 +55,7 @@ export function Notebook({
     collapsedToolbarContainer,
     markdownSourceOpen,
     onMarkdownSourceOpenChange,
+    documentLayout,
 }: NotebookProps): JSX.Element {
     const logicProps: NotebookLogicProps = {
         shortId,
@@ -72,7 +76,6 @@ export function Notebook({
         shouldBeEditable,
     } = useValues(logic)
     const {
-        duplicateNotebook,
         loadNotebook,
         notebookEditorMounted,
         notebookEditorUnmounted,
@@ -81,6 +84,7 @@ export function Notebook({
         setContainerSize,
     } = useActions(logic)
     const { isMarkdownExpanded } = useValues(notebookSettingsLogic)
+    const todayRailNav = !!useFeatureFlag('TODAY_RAIL_NAV')
     useAttachedContext(
         notebook && !isShared
             ? [
@@ -144,73 +148,52 @@ export function Notebook({
 
     return (
         <BindLogic logic={notebookLogic} props={logicProps}>
-            {(!notebook && notebookLoading) || !editableApplied ? (
-                <NotebookLoadingState />
-            ) : notebookMissing ? (
-                <NotFound object="notebook" />
-            ) : (
-                <div
-                    className={clsx(
-                        'Notebook',
-                        !isMarkdownExpanded && 'Notebook--compact',
-                        isMarkdownExpanded && 'Notebook--expanded',
-                        mode && `Notebook--${mode}`,
-                        size === 'small' && `Notebook--single-column`,
-                        isEditable && 'Notebook--editable',
-                        'Notebook--markdown-v2',
-                        className
-                    )}
-                    ref={ref}
-                    data-notebook-short-id={shortId}
-                >
-                    <NotebookPrintControls shortId={shortId} />
-                    {isTemplate && (
-                        <LemonBanner
-                            type="info"
-                            action={{
-                                onClick: duplicateNotebook,
-                                children: 'Create copy',
-                            }}
-                            className="mb-6"
-                        >
-                            <b>This is a template.</b> You can create a copy of it to edit and use as your own.
-                        </LemonBanner>
-                    )}
-                    <NotebookHistoryWarning />
-                    {notebook && !isShared && !isTemplate && !isLocalOnly && mode !== 'canvas' && (
-                        <NotebookChangesNotice
-                            notebookId={shortId}
-                            markdown={getMarkdownNotebookMarkdown(notebook.content)}
-                        />
-                    )}
-                    <NotebookMergeConflictDetails />
-                    {shortId === SCRATCHPAD_NOTEBOOK.short_id ? (
-                        <LemonBanner
-                            type="info"
-                            action={{
-                                children: 'Convert to notebook',
-                                onClick: duplicateNotebook,
-                            }}
-                            className="mb-6"
-                        >
-                            This is your scratchpad. It is only visible to you and is persisted only in this browser.
-                            It's a great place to gather ideas before turning into a saved Notebook!
-                        </LemonBanner>
-                    ) : null}
-
-                    <div className="Notebook_content">
-                        <NotebookColumnLeft />
-                        <ErrorBoundary>
-                            <MarkdownNotebookV2
-                                collapsedToolbarContainer={collapsedToolbarContainer}
-                                debugOpen={markdownSourceOpen}
-                                onDebugOpenChange={onMarkdownSourceOpenChange}
+            <QuillSurfaceContext.Provider value={todayRailNav}>
+                {(!notebook && notebookLoading) || !editableApplied ? (
+                    <NotebookLoadingState />
+                ) : notebookMissing ? (
+                    <NotFound object="notebook" />
+                ) : (
+                    <div
+                        className={clsx(
+                            'Notebook',
+                            !isMarkdownExpanded && 'Notebook--compact',
+                            isMarkdownExpanded && 'Notebook--expanded',
+                            mode && `Notebook--${mode}`,
+                            size === 'small' && `Notebook--single-column`,
+                            isEditable && 'Notebook--editable',
+                            'Notebook--markdown-v2',
+                            className
+                        )}
+                        ref={ref}
+                        data-notebook-short-id={shortId}
+                    >
+                        <NotebookPrintControls shortId={shortId} />
+                        <NotebookNotices shortId={shortId} />
+                        <NotebookHistoryWarning />
+                        {notebook && !isShared && !isTemplate && !isLocalOnly && mode !== 'canvas' && (
+                            <NotebookChangesNotice
+                                notebookId={shortId}
+                                markdown={getMarkdownNotebookMarkdown(notebook.content)}
                             />
-                        </ErrorBoundary>
-                        <NotebookColumnRight />
+                        )}
+                        <NotebookMergeConflictDetails />
+
+                        <div className="Notebook_content">
+                            <NotebookColumnLeft />
+                            <ErrorBoundary>
+                                <MarkdownNotebookV2
+                                    collapsedToolbarContainer={collapsedToolbarContainer}
+                                    debugOpen={markdownSourceOpen}
+                                    onDebugOpenChange={onMarkdownSourceOpenChange}
+                                    documentLayout={documentLayout}
+                                />
+                            </ErrorBoundary>
+                            <NotebookColumnRight />
+                        </div>
                     </div>
-                </div>
-            )}
+                )}
+            </QuillSurfaceContext.Provider>
         </BindLogic>
     )
 }

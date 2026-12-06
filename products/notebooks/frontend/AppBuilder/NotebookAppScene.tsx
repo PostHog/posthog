@@ -3,10 +3,13 @@ import { router } from 'kea-router'
 import { ReactNode, Suspense, useEffect } from 'react'
 
 import { Spinner } from '@posthog/lemon-ui'
+import { Spinner as QuillSpinner } from '@posthog/quill'
 
 import { parseMarkdownNotebook } from 'lib/components/MarkdownNotebook/markdown'
 import { FEATURE_FLAGS } from 'lib/constants'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { lazyWithRetry } from 'lib/utils/retryImport'
 import { notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
 
@@ -34,6 +37,7 @@ export function NotebookAppScene({ shortId, children }: { shortId: string; child
 function NotebookAppSceneEnabled({ shortId, children }: { shortId: string; children: ReactNode }): JSX.Element {
     const { searchParams, hashParams } = useValues(router)
     const { canEditNotebook, isTemplate, markdownEditorValue } = useValues(notebookLogic({ shortId }))
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const view =
         searchParams.view === 'builder' && canEditNotebook && !isTemplate
             ? 'builder'
@@ -76,18 +80,20 @@ function NotebookAppSceneEnabled({ shortId, children }: { shortId: string; child
             {view === 'notebook' ? (
                 children
             ) : (
-                <Suspense fallback={<Spinner />}>
-                    {view === 'app' ? (
-                        <PublishedNotebookApp
-                            key={JSON.stringify([shortId, hashParams.appView?.tab, hashParams.appView?.inputs])}
-                            shortId={shortId}
-                            initialInputs={hashParams.appView?.inputs}
-                            initialTab={hashParams.appView?.tab}
-                        />
-                    ) : (
-                        <NotebookAppBuilder shortId={shortId} />
-                    )}
-                </Suspense>
+                <QuillSurfaceContext.Provider value={todayRailNav}>
+                    <Suspense fallback={todayRailNav ? <QuillSpinner data-quill /> : <Spinner />}>
+                        {view === 'app' ? (
+                            <PublishedNotebookApp
+                                key={JSON.stringify([shortId, hashParams.appView?.tab, hashParams.appView?.inputs])}
+                                shortId={shortId}
+                                initialInputs={hashParams.appView?.inputs}
+                                initialTab={hashParams.appView?.tab}
+                            />
+                        ) : (
+                            <NotebookAppBuilder shortId={shortId} />
+                        )}
+                    </Suspense>
+                </QuillSurfaceContext.Provider>
             )}
         </>
     )

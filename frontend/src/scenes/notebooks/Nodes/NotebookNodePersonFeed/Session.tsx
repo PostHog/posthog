@@ -3,8 +3,10 @@ import { useState } from 'react'
 
 import { IconCollapse, IconExpand, IconRewindPlay } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
+import { Button } from '@posthog/quill'
 
 import { dayjs } from 'lib/dayjs'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { humanFriendlyDetailedTime } from 'lib/utils/datetime'
 import { humanFriendlyDuration } from 'lib/utils/durations'
 import { NotebookNodeType } from 'scenes/notebooks/types'
@@ -25,6 +27,8 @@ export const Session = ({ session }: SessionProps): JSX.Element => {
     const durationSeconds = endTime.diff(startTime, 'second')
 
     const [isFolded, setIsFolded] = useState(true)
+    const quillSurface = useQuillSurface()
+    const foldLabel = isFolded ? 'Expand session' : 'Collapse session'
 
     const onOpenReplay = (): void => {
         const newChildren = [...(children || [])]
@@ -56,19 +60,44 @@ export const Session = ({ session }: SessionProps): JSX.Element => {
         <div className="flex flex-col rounded bg-primary border overflow-hidden mb-3" title={session.sessionId}>
             <div className="flex items-center justify-between bg-surface-primary p-0.5 pr-2 text-xs">
                 <div className="flex items-center">
-                    <LemonButton
-                        size="small"
-                        icon={isFolded ? <IconExpand /> : <IconCollapse />}
-                        onClick={() => setIsFolded((state) => !state)}
-                    />
+                    {quillSurface ? (
+                        <Button
+                            data-quill
+                            size="icon"
+                            aria-label={foldLabel}
+                            tooltip={foldLabel}
+                            onClick={() => setIsFolded((state) => !state)}
+                        >
+                            {isFolded ? <IconExpand /> : <IconCollapse />}
+                        </Button>
+                    ) : (
+                        <LemonButton
+                            size="small"
+                            icon={isFolded ? <IconExpand /> : <IconCollapse />}
+                            aria-label={foldLabel}
+                            onClick={() => setIsFolded((state) => !state)}
+                        />
+                    )}
                     <span className="font-bold ml-2">{humanFriendlyDetailedTime(startTime)}</span>
                 </div>
                 <div className="flex items-center">
                     <span>
                         <b>{session.events.length} events</b> in <b>{humanFriendlyDuration(durationSeconds)}</b>
                     </span>
-                    {session.recording_duration_s ? (
+                    {session.recording_duration_s && quillSurface ? (
+                        <Button
+                            data-quill
+                            size="icon"
+                            className="ml-1"
+                            aria-label="Open replay"
+                            tooltip="Open replay"
+                            onClick={() => onOpenReplay()}
+                        >
+                            <IconRewindPlay />
+                        </Button>
+                    ) : session.recording_duration_s ? (
                         <LemonButton
+                            aria-label="Open replay"
                             className="ml-1"
                             size="small"
                             icon={<IconRewindPlay />}

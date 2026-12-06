@@ -8,7 +8,6 @@ import { NotFound } from 'lib/components/NotFound'
 import { PropertyIcon } from 'lib/components/PropertyIcon/PropertyIcon'
 import { TZLabel } from 'lib/components/TZLabel'
 import { dayjs } from 'lib/dayjs'
-import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
 import { useAttachedLogic } from 'lib/logic/scenes/useAttachedLogic'
 import { formatCurrency } from 'lib/utils/currency'
 import { compactNumber } from 'lib/utils/numbers'
@@ -28,6 +27,7 @@ import { asDisplay } from 'products/persons/frontend/person-utils'
 
 import { NotebookNodeProps, NotebookNodeType } from '../types'
 import { DataSourceIcon } from './components/DataSourceIcon'
+import { NotebookNodeSkeleton } from './components/NotebookNodeSkeleton'
 import { notebookNodeLogic } from './notebookNodeLogic'
 
 const Component = (props: NotebookNodeProps<NotebookNodePersonAttributes>): JSX.Element => {
@@ -114,7 +114,7 @@ function PersonCard({
                     )
                 })
             ) : (
-                <LemonSkeleton className="h-4 w-18 my-1" />
+                <NotebookNodeSkeleton className="h-4 w-18 my-1" />
             )}
         </div>
     )
@@ -128,7 +128,7 @@ function PersonCard({
             <div className="flex flex-1 flex-col overflow-auto">
                 <div className={clsx('p-4 flex-0 flex flex-col gap-2 justify-between min-h-20 items-start')}>
                     {personLoading ? (
-                        <LemonSkeleton className="h-6" />
+                        <NotebookNodeSkeleton className="h-6" />
                     ) : (
                         <>
                             <div className="flex gap-2">
@@ -195,7 +195,7 @@ function LastSeen(): JSX.Element {
         <div className="flex items-center gap-1">
             <span className="text-secondary">Last seen:</span>{' '}
             {personLoading ? (
-                <LemonSkeleton className="h-4 w-24" />
+                <NotebookNodeSkeleton className="h-4 w-24" />
             ) : person?.last_seen_at ? (
                 <TZLabel time={clampLastSeenToFirstSeen(person.last_seen_at, person.created_at)} />
             ) : (
@@ -211,7 +211,7 @@ function SessionCount(): JSX.Element {
         <div className="flex items-center gap-1">
             <span className="text-secondary">Session count (30d):</span>{' '}
             {infoLoading ? (
-                <LemonSkeleton className="h-4 w-24" />
+                <NotebookNodeSkeleton className="h-4 w-24" />
             ) : info?.sessionCount ? (
                 compactNumber(info.sessionCount)
             ) : (
@@ -227,7 +227,7 @@ function EventCount(): JSX.Element {
         <div className="flex items-center gap-1">
             <span className="text-secondary">Event count (30d):</span>{' '}
             {infoLoading ? (
-                <LemonSkeleton className="h-4 w-24" />
+                <NotebookNodeSkeleton className="h-4 w-24" />
             ) : info?.eventCount ? (
                 compactNumber(info.eventCount)
             ) : (
@@ -245,7 +245,7 @@ function MRR(): JSX.Element | null {
         <div className="flex items-center gap-1">
             <span className="text-secondary">MRR:</span>{' '}
             {revenueDataLoading ? (
-                <LemonSkeleton className="h-4 w-24" />
+                <NotebookNodeSkeleton className="h-4 w-24" />
             ) : revenueData?.mrr != null ? (
                 <div className="flex gap-2 items-center">
                     {formatCurrency(revenueData.mrr, baseCurrency)}
@@ -266,7 +266,7 @@ function LifetimeValue(): JSX.Element | null {
         <div className="flex items-center gap-1">
             <span className="text-secondary">Lifetime value:</span>{' '}
             {revenueDataLoading ? (
-                <LemonSkeleton className="h-4 w-24" />
+                <NotebookNodeSkeleton className="h-4 w-24" />
             ) : revenueData?.lifetimeValue != null ? (
                 <div className="flex gap-2 items-center">
                     {formatCurrency(revenueData.lifetimeValue, baseCurrency)}
@@ -305,7 +305,7 @@ function PersonActivity({ attributes }: NotebookNodeProps<NotebookNodePersonAttr
     if (!person) {
         return (
             <div className="p-3">
-                <LemonSkeleton className="h-6 w-full" />
+                <NotebookNodeSkeleton className="h-6 w-full" />
             </div>
         )
     }
