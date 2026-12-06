@@ -235,7 +235,11 @@ describe('a transactional email sent from code on the sandbox sender', () => {
         },
     }
 
-    const insertFlow = (email: FlowEmail = codeSendEmail, emailActionId = 'email'): Promise<HogFlow> =>
+    const insertFlow = (
+        email: FlowEmail = codeSendEmail,
+        emailActionId = 'email',
+        trigger: HogFlow['trigger'] = { type: 'api' }
+    ): Promise<HogFlow> =>
         insertHogFlow(
             world.postgres,
             new FixtureHogFlowBuilder()
@@ -244,7 +248,7 @@ describe('a transactional email sent from code on the sandbox sender', () => {
                 .withExitCondition('exit_only_at_end')
                 .withWorkflow({
                     actions: {
-                        trigger: { type: 'trigger', config: { type: 'api' } },
+                        trigger: { type: 'trigger', config: trigger },
                         [emailActionId]: email,
                         exit: { type: 'exit', config: {} },
                     },
@@ -892,6 +896,41 @@ describe('a transactional email sent from code on the sandbox sender', () => {
 
             expect(world.ses.delivered).toEqual([])
             expect(metricNames(results).filter((name) => name.startsWith('email_sandbox'))).toEqual([])
+        })
+
+        it('records no transactional status for an event-triggered run whose captured event has the transactional name', async () => {
+            hogFlow = await insertFlow(
+                {
+                    type: 'email_sandbox',
+                    config: {
+                        inputs: {
+                            email: { templating: 'liquid', value: { to: { email: member }, ...content } },
+                        },
+                    },
+                },
+                'transactional_email',
+                { type: 'event', filters: {} }
+            )
+            const job: CyclotronJobInvocation = {
+                id: new UUIDT().toString(),
+                teamId: world.team.id,
+                functionId: hogFlow.id,
+                queue: 'hogflow',
+                queuePriority: 1,
+                state: createHogFlowInvocationContext({
+                    event: {
+                        event: '$transactional_email',
+                        distinct_id: member,
+                        properties: {},
+                    } as HogFlowInvocationContext['event'],
+                }),
+            }
+            await cyclotron.queue.queueInvocations([job])
+
+            await deliver()
+
+            expect(world.ses.delivered).toHaveLength(1)
+            expect(deliveryStatuses(job.id)).toEqual([])
         })
 
         it('refuses a recipient outside the organization and records why', async () => {

@@ -146,7 +146,12 @@ export class SandboxEmailActionHandler implements ActionHandler {
         { invocation, hogExecutorOptions }: ActionHandlerOptions<SandboxSenderAction>,
         { outcome, reason }: SandboxEmailOutcome
     ): void {
-        if (hogExecutorOptions?.isTest || !isTransactionalEmailRun(invocation)) {
+        // A captured event can carry the transactional event name, but only the transactional API starts an API-triggered run.
+        if (
+            hogExecutorOptions?.isTest ||
+            !isTransactionalEmailRun(invocation) ||
+            invocation.hogFlow.trigger?.type !== 'api'
+        ) {
             return
         }
         this.emailStatus?.queue({
