@@ -120,7 +120,7 @@ pub enum DebugEventKind {
         spans: Vec<PartitionOffsets>,
     },
     /// A worker acked a request. `unfinished` above zero is a partial ack:
-    /// those messages go out again at once.
+    /// those messages go out again.
     RequestResolved {
         request_id: u64,
         worker: String,
