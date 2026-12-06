@@ -1,6 +1,7 @@
 from typing import TYPE_CHECKING, Optional, overload
 
 from posthog.cloud_utils import is_cloud
+from posthog.run_mode import RunMode, run_mode
 from posthog.schema_enums import (
     BounceRatePageViewMode,
     InCohortVia,
@@ -19,6 +20,20 @@ if TYPE_CHECKING:
     from posthog.schema import HogQLQueryModifiers
 
     from posthog.models import Team, User
+
+# The teams that can still read the v1 sessions table, per production region. The v1 table holds rows only for the
+# teams in ALLOWED_TEAM_IDS (posthog/models/sessions/sql.py), so for any other team v1 would return no sessions.
+# For a team not listed here, a v1 modifier resolves to AUTO, and the team API refuses to save v1.
+# Other run modes (self-hosted, local, CI) keep v1 for every team.
+SESSIONS_V1_TEAM_IDS_BY_REGION: dict[RunMode, frozenset[int]] = {
+    RunMode.CLOUD_US: frozenset({13610, 19279, 21173, 29929, 32050}),
+    RunMode.CLOUD_EU: frozenset({9910, 11775}),
+}
+
+
+def can_use_sessions_v1(team_id: int | None) -> bool:
+    team_ids = SESSIONS_V1_TEAM_IDS_BY_REGION.get(run_mode())
+    return team_ids is None or team_id in team_ids
 
 
 @overload
@@ -170,7 +185,9 @@ def set_default_modifier_values(modifiers: "HogQLQueryModifiers", team: "Team"):
     if modifiers.bounceRatePageViewMode is None:
         modifiers.bounceRatePageViewMode = BounceRatePageViewMode.COUNT_PAGEVIEWS
 
-    if modifiers.sessionTableVersion is None:
+    if modifiers.sessionTableVersion is None or (
+        modifiers.sessionTableVersion == SessionTableVersion.V1 and not can_use_sessions_v1(team.pk)
+    ):
         modifiers.sessionTableVersion = SessionTableVersion.AUTO
 
     if modifiers.sessionsV2JoinMode is None:
