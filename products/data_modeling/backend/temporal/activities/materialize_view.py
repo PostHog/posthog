@@ -14,6 +14,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+import s3fs
 import aiohttp
 import pyarrow as pa
 import deltalake
@@ -1404,6 +1405,10 @@ S3_SLOW_DOWN_ERROR = "SlowDown"
 # smaller batches itself and waits between them.
 VACUUM_DELETE_BATCH_SIZE = 200
 VACUUM_DELETE_BATCH_PAUSE_SECONDS = 2.0
+# Cleanup is optional, so it must not use up the activity's time. Whatever is left when the budget
+# ends is listed and deleted again by the next run's vacuum.
+VACUUM_BATCH_TIME_BUDGET_SECONDS = 300.0
+S3_THROTTLE_ERROR_CODES = frozenset({S3_SLOW_DOWN_ERROR, "ServiceUnavailable", "503"})
 DELTA_VACUUM_BATCH_FALLBACK_TOTAL = Counter(
     "data_modeling_delta_vacuum_batch_fallback_total",
     "Delta table vacuums that used batched S3 deletion after throttling, by terminal outcome",
@@ -1443,18 +1448,55 @@ async def _vacuum(delta_table: deltalake.DeltaTable, logger: FilteringBoundLogge
     except OSError as e:
         if INVALID_DELETE_OBJECTS_RESPONSE_ERROR in str(e):
             await logger.awarning(f"Skipped the delta table vacuum because S3 sent an unreadable delete response: {e}")
-        elif S3_SLOW_DOWN_ERROR in str(e):
+        elif _is_s3_throttle(e):
             await logger.awarning(f"The delta table vacuum was throttled by S3, so it deletes in smaller batches: {e}")
             await _vacuum_in_batches(delta_table, logger)
         else:
             raise
 
 
+def _is_s3_throttle(error: BaseException) -> bool:
+    """s3fs turns a throttled request into an OSError(EBUSY) whose text has no error code, so the
+    code is read from the botocore error it keeps as the cause."""
+    if S3_SLOW_DOWN_ERROR in str(error):
+        return True
+    cause = error if isinstance(error, botocore.exceptions.ClientError) else error.__cause__
+    if isinstance(cause, botocore.exceptions.ClientError):
+        return cause.response.get("Error", {}).get("Code") in S3_THROTTLE_ERROR_CODES
+    return False
+
+
+def _delete_vacuum_batch(s3: s3fs.S3FileSystem, bucket: str, keys: list[str]) -> bool:
+    """Deletes exactly these keys with one DeleteObjects call. Returns False when S3 throttled it.
+
+    s3fs's rm() expands glob characters in its paths and ignores the per-key errors of a 200 response,
+    so the call is made directly with literal keys and the errors are read here.
+    """
+    try:
+        response = s3.call_s3(
+            "delete_objects",
+            Bucket=bucket,
+            Delete={"Objects": [{"Key": key} for key in keys], "Quiet": True},
+        )
+    except (OSError, botocore.exceptions.ClientError) as e:
+        if _is_s3_throttle(e):
+            return False
+        raise
+    errors = response.get("Errors") or []
+    if not errors:
+        return True
+    if all(error.get("Code") in S3_THROTTLE_ERROR_CODES for error in errors):
+        return False
+    first = errors[0]
+    raise OSError(f"S3 did not delete {len(errors)} vacuum files: {first.get('Code')}: {first.get('Message')}")
+
+
 async def _vacuum_in_batches(delta_table: deltalake.DeltaTable, logger: FilteringBoundLogger) -> None:
     """Deletes the files a full vacuum would delete, in small batches with a pause between them.
 
-    A batch that S3 still throttles ends the vacuum with a warning. The files that are left stay
-    out of the delta log, so the next run's vacuum lists and deletes them again.
+    A batch that S3 still throttles, or the end of the time budget, ends the vacuum with a warning.
+    The files that are left stay out of the delta log, so the next run's vacuum lists and deletes
+    them again.
     """
     files = await asyncio.to_thread(
         delta_table.vacuum,
@@ -1465,15 +1507,21 @@ async def _vacuum_in_batches(delta_table: deltalake.DeltaTable, logger: Filterin
     )
     DELTA_VACUUM_BATCH_FILES_TOTAL.labels(action="candidate").inc(len(files))
     s3 = get_s3_client()
-    table_uri = delta_table.table_uri.rstrip("/")
+    bucket, prefix, _ = s3.split_path(delta_table.table_uri.rstrip("/"))
+    deadline = time.monotonic() + VACUUM_BATCH_TIME_BUDGET_SECONDS
     deleted = 0
     for start in range(0, len(files), VACUUM_DELETE_BATCH_SIZE):
-        batch = [f"{table_uri}/{file}" for file in files[start : start + VACUUM_DELETE_BATCH_SIZE]]
-        try:
-            await asyncio.to_thread(s3.rm, batch)
-        except (OSError, botocore.exceptions.ClientError) as e:
-            if S3_SLOW_DOWN_ERROR not in str(e):
-                raise
+        if time.monotonic() >= deadline:
+            DELTA_VACUUM_BATCH_FALLBACK_TOTAL.labels(outcome="budget_exhausted").inc()
+            await logger.awarning(
+                "Stopped the batched vacuum because its time budget ended",
+                candidate_files=len(files),
+                deleted_files=deleted,
+                batch_size=VACUUM_DELETE_BATCH_SIZE,
+            )
+            return
+        batch = [f"{prefix}/{file}" for file in files[start : start + VACUUM_DELETE_BATCH_SIZE]]
+        if not await asyncio.to_thread(_delete_vacuum_batch, s3, bucket, batch):
             DELTA_VACUUM_BATCH_FALLBACK_TOTAL.labels(outcome="still_throttled").inc()
             await logger.awarning(
                 "Stopped the batched vacuum because S3 is still throttling",

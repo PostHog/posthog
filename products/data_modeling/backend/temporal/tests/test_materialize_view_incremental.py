@@ -5,6 +5,7 @@ Rust crate — key matching, duplicate rejection, schema handling, column-name c
 would assert our idea of deltalite rather than deltalite.
 """
 
+import errno
 import asyncio
 import functools
 import threading
@@ -23,6 +24,7 @@ from django.test import override_settings
 import pyarrow as pa
 import deltalake
 import structlog
+import botocore.exceptions
 from structlog.testing import capture_logs
 
 from posthog.sync import database_sync_to_async
@@ -798,7 +800,14 @@ class TestIncrementalMaterialization:
         delta_table = unittest.mock.Mock(table_uri="s3://bucket/table")
         delta_table.vacuum.return_value = ["first.parquet", "second.parquet"]
         s3 = unittest.mock.Mock()
-        s3.rm.side_effect = OSError("503 Service Unavailable -> <Code>SlowDown</Code>")
+        s3.split_path.return_value = ("bucket", "table", None)
+        # s3fs translates a throttled request into an OSError whose text has no error code and keeps
+        # the botocore error as its cause.
+        throttled = OSError(errno.EBUSY, "Please reduce your request rate.")
+        throttled.__cause__ = botocore.exceptions.ClientError(
+            {"Error": {"Code": "SlowDown", "Message": "Please reduce your request rate."}}, "DeleteObjects"
+        )
+        s3.call_s3.side_effect = throttled
         logger = unittest.mock.AsyncMock()
         throttled_before = materialize_view_module.DELTA_VACUUM_BATCH_FALLBACK_TOTAL.labels(
             outcome="still_throttled"
@@ -817,6 +826,47 @@ class TestIncrementalMaterialization:
         )
         logger.awarning.assert_awaited_once_with(
             "Stopped the batched vacuum because S3 is still throttling",
+            candidate_files=2,
+            deleted_files=0,
+            batch_size=1,
+        )
+
+    async def test_a_batched_vacuum_fails_when_s3_refuses_to_delete_a_file(self):
+        delta_table = unittest.mock.Mock(table_uri="s3://bucket/table")
+        delta_table.vacuum.return_value = ["part-*.parquet"]
+        s3 = unittest.mock.Mock()
+        s3.split_path.return_value = ("bucket", "table", None)
+        s3.call_s3.return_value = {"Errors": [{"Key": "table/part-*.parquet", "Code": "AccessDenied", "Message": "no"}]}
+
+        with unittest.mock.patch.object(materialize_view_module, "get_s3_client", return_value=s3):
+            with pytest.raises(OSError, match="AccessDenied"):
+                await materialize_view_module._vacuum_in_batches(delta_table, unittest.mock.AsyncMock())
+
+        s3.call_s3.assert_called_once_with(
+            "delete_objects",
+            Bucket="bucket",
+            Delete={"Objects": [{"Key": "table/part-*.parquet"}], "Quiet": True},
+        )
+
+    async def test_a_batched_vacuum_stops_when_its_time_budget_ends(self):
+        delta_table = unittest.mock.Mock(table_uri="s3://bucket/table")
+        delta_table.vacuum.return_value = ["first.parquet", "second.parquet"]
+        s3 = unittest.mock.Mock()
+        s3.split_path.return_value = ("bucket", "table", None)
+        s3.call_s3.return_value = {}
+        logger = unittest.mock.AsyncMock()
+
+        with (
+            unittest.mock.patch.object(materialize_view_module, "VACUUM_DELETE_BATCH_SIZE", 1),
+            unittest.mock.patch.object(materialize_view_module, "VACUUM_DELETE_BATCH_PAUSE_SECONDS", 0),
+            unittest.mock.patch.object(materialize_view_module, "VACUUM_BATCH_TIME_BUDGET_SECONDS", -1),
+            unittest.mock.patch.object(materialize_view_module, "get_s3_client", return_value=s3),
+        ):
+            await materialize_view_module._vacuum_in_batches(delta_table, logger)
+
+        s3.call_s3.assert_not_called()
+        logger.awarning.assert_awaited_once_with(
+            "Stopped the batched vacuum because its time budget ended",
             candidate_files=2,
             deleted_files=0,
             batch_size=1,
