@@ -100,6 +100,9 @@ const WORKFLOW_USAGE_KEYS = {
 
 type Action = Extract<HogFlowAction, { type: FunctionActionType }>
 
+export type TestSenderMembership = 'member' | 'not_member' | 'unavailable'
+export type TestSenderMembershipCheck = (teamId: number, recipient: string) => Promise<TestSenderMembership>
+
 type AwaitingResume = NonNullable<NonNullable<HogFlowInvocationContext['currentAction']>['awaitingResume']>
 
 // A template parks the step by returning `{ ..., 'await': { 'max_wait': '190m', 'label': 'task' } }`. When the
@@ -222,7 +225,7 @@ export class HogFunctionHandler implements ActionHandler {
         // handlers for other channels pass null.
         private emailStatusService: EmailStatusService | null,
         private usageReporter?: Pick<CdpUsageReporterService, 'reportBillableInvocation'>,
-        private options: { awaitedStepsEnabled?: boolean } = {}
+        private options: { awaitedStepsEnabled?: boolean; testSenderMembership?: TestSenderMembershipCheck } = {}
     ) {}
 
     async execute({
@@ -552,11 +555,49 @@ export class HogFunctionHandler implements ActionHandler {
     private recordSkippedEmail(
         invocation: CyclotronJobInvocationHogFunction,
         action: Action,
-        reason: EmailSkipReason,
+        reason: EmailSkipReason | 'sandbox_recipient_not_member',
         hogExecutorOptions?: HogExecutorExecuteAsyncOptions
     ): void {
         if (action.type === 'function_email') {
             this.emailStatusService?.queueSkippedSend(invocation, reason, hogExecutorOptions?.isTest ?? false)
+        }
+    }
+
+    // A send accepted on the test sender only goes to members of the organization, even when its step moved to a
+    // verified sender while the run waited. A failed lookup stops the send.
+    private async refusedOutsideTestSenderMembers(
+        invocation: CyclotronJobInvocationHogFunction,
+        action: Action,
+        hogExecutorOptions?: HogExecutorExecuteAsyncOptions
+    ): Promise<(CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction> & { skipped: true }) | null> {
+        const recipient = invocation.state.globals.inputs?.email?.to?.email
+        const check = this.options.testSenderMembership
+        const membership: TestSenderMembership =
+            typeof recipient === 'string' && recipient.trim() && check
+                ? await check(invocation.teamId, recipient)
+                : 'not_member'
+        if (membership === 'member') {
+            return null
+        }
+        if (membership === 'unavailable') {
+            throw new Error(
+                'Could not check that the recipient is a member of the organization, so the email was not sent'
+            )
+        }
+        const message =
+            'Skipping send: the PostHog test sender accepted this email, and the recipient is not a member of the organization.'
+        this.recordSkippedEmail(invocation, action, 'sandbox_recipient_not_member', hogExecutorOptions)
+        return {
+            finished: true,
+            skipped: true,
+            emailSendResult: { status: 'skipped', reason: message },
+            invocation,
+            logs: [{ level: 'info', timestamp: DateTime.now(), message }],
+            metrics: [],
+            capturedPostHogEvents: [],
+            warehouseWebhookPayloads: [],
+            messageAssets: [],
+            conversionWatchers: [],
         }
     }
 
@@ -585,6 +626,17 @@ export class HogFunctionHandler implements ActionHandler {
                     variables: invocation.state.variables,
                 })
         )
+
+        if (action.type === 'function_email' && invocation.state.testSenderMembersOnly && !hogExecutorOptions?.isTest) {
+            const refused = await this.refusedOutsideTestSenderMembers(
+                hogFunctionInvocation,
+                action,
+                hogExecutorOptions
+            )
+            if (refused) {
+                return refused
+            }
+        }
 
         const skipReason = await instrumentFn(
             { key: 'hogFlow.action.hogFunction.recipientPreferences', sendException: false },

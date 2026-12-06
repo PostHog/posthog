@@ -159,7 +159,7 @@ export class SandboxEmailActionHandler implements ActionHandler {
             messageId: invocation.id,
             status: outcome === 'accepted' ? 'sent' : 'failed',
             // The PostHog test sender adds no open or click tracking, so every email it sends is untracked.
-            reason: outcome === 'accepted' ? 'untracked' : reason,
+            reason: outcome === 'accepted' ? 'untracked' : statusReasonOf(reason),
             messageCreatedAt: messageCreatedAtOf(invocation.state.event),
         })
     }
@@ -179,6 +179,11 @@ const FAILURE_MESSAGES: Record<string, string> = {
 
 function failureMessage(reason: string | undefined): string {
     return (reason && FAILURE_MESSAGES[reason]) ?? `The PostHog test sender didn't send the email: ${reason}`
+}
+
+// The send API refuses a non-member under this reason, and the email log explains it, so the worker uses it too.
+function statusReasonOf(reason: string | undefined): string | undefined {
+    return reason === 'not_member' || reason === 'ambiguous_member' ? 'sandbox_recipient_not_member' : reason
 }
 
 function toStepResult({ outcome, reason, messageId }: SandboxEmailOutcome): SandboxEmailStepResult {

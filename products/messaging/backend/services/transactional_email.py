@@ -820,6 +820,7 @@ def send_transactional_email(
     idempotency_key: str | None = None,
     scheduled_at: datetime | None = None,
     timeout: float = 10,
+    member_check_at_send: bool = True,
 ) -> QueuedEmail:
     _check_send_request(to, idempotency_key)
     with transactional_email_stage("workflow_lookup"):
@@ -831,7 +832,14 @@ def send_transactional_email(
             else:
                 hog_flow_id = _transactional_workflow_id(team.id, template)
     payload = _send_payload(to, distinct_id, message_data, idempotency_key, scheduled_at=scheduled_at)
-    return _queue(team.id, hog_flow_id, payload, run_transactional_workflow, timeout=timeout)
+    return _queue(
+        team.id,
+        hog_flow_id,
+        payload,
+        run_transactional_workflow,
+        timeout=timeout,
+        member_check_at_send=member_check_at_send,
+    )
 
 
 def send_code_email(
@@ -842,6 +850,7 @@ def send_code_email(
     distinct_id: str | None,
     idempotency_key: str | None = None,
     scheduled_at: datetime | None = None,
+    member_check_at_send: bool = True,
 ) -> QueuedEmail:
     _check_send_request(to, idempotency_key, (*email.cc, *email.bcc))
     with transactional_email_stage("workflow_lookup"):
@@ -849,7 +858,14 @@ def send_code_email(
         with _logged_when_inactive(team.id, to):
             hog_flow_id = _code_email_workflow_id(team.id, email.key, email.sensitive)
     payload = {**_send_payload(to, distinct_id, {}, idempotency_key, scheduled_at=scheduled_at), "send": accepted_send}
-    return _queue(team.id, hog_flow_id, payload, send_accepted_transactional_email, sandbox_warning=sandbox_warning)
+    return _queue(
+        team.id,
+        hog_flow_id,
+        payload,
+        send_accepted_transactional_email,
+        sandbox_warning=sandbox_warning,
+        member_check_at_send=member_check_at_send,
+    )
 
 
 def check_email_batch(
@@ -869,13 +885,23 @@ def send_email_batch(
     recipients: Sequence[BatchRecipient],
     *,
     message_data: dict[str, Any],
+    member_check_at_send: bool = True,
 ) -> EmailBatchSent:
     with transactional_email_stage("workflow_lookup"):
         hog_flow_id = _sendable_workflow_id(team.id, template)
-    return _queue_batch(team.id, hog_flow_id, {"variables": message_data}, recipients, run_transactional_workflow_batch)
+    return _queue_batch(
+        team.id,
+        hog_flow_id,
+        {"variables": message_data},
+        recipients,
+        run_transactional_workflow_batch,
+        member_check_at_send=member_check_at_send,
+    )
 
 
-def send_code_email_batch(team: Team, email: CodeEmail, recipients: Sequence[BatchRecipient]) -> EmailBatchSent:
+def send_code_email_batch(
+    team: Team, email: CodeEmail, recipients: Sequence[BatchRecipient], *, member_check_at_send: bool = True
+) -> EmailBatchSent:
     with transactional_email_stage("workflow_lookup"):
         accepted_send, fallback_warning = _refused_unless_sendable(
             team, email, [recipient.to for recipient in recipients if recipient.refusal is None]
@@ -888,6 +914,7 @@ def send_code_email_batch(team: Team, email: CodeEmail, recipients: Sequence[Bat
         recipients,
         send_accepted_transactional_email_batch,
         sandbox_ignored=_fields_the_sandbox_ignores(email) if fallback_warning is not None else (),
+        member_check_at_send=member_check_at_send,
     )
 
 
@@ -1072,7 +1099,9 @@ def _without_empty(fields: dict[str, Any]) -> dict[str, Any]:
 
 
 class _PipelinePost(Protocol):
-    def __call__(self, team_id: int, hog_flow_id: str, payload: dict, *, timeout: float = ...) -> requests.Response: ...
+    def __call__(
+        self, team_id: int, hog_flow_id: str, payload: dict, *, timeout: float = ..., member_check_at_send: bool = ...
+    ) -> requests.Response: ...
 
 
 def _queue(
@@ -1083,10 +1112,11 @@ def _queue(
     *,
     timeout: float = 10,
     sandbox_warning: SendWarning | None = None,
+    member_check_at_send: bool = True,
 ) -> QueuedEmail:
     started_at = time.monotonic()
     try:
-        response = post(team_id, str(hog_flow_id), payload, timeout=timeout)
+        response = post(team_id, str(hog_flow_id), payload, timeout=timeout, member_check_at_send=member_check_at_send)
     except Exception as e:
         _observe_cdp_call(time.monotonic() - started_at)
         CDP_SEND_RESULTS.labels(result=_cdp_error_result(e)).inc()
@@ -1160,10 +1190,11 @@ def _queue_batch(
     post: _PipelinePost,
     *,
     sandbox_ignored: tuple[str, ...] = (),
+    member_check_at_send: bool = True,
 ) -> EmailBatchSent:
     sent = [recipient for recipient in recipients if recipient.refusal is None]
     payload = {**shared, "recipients": [_batch_recipient_payload(recipient) for recipient in sent]}
-    answers = iter(_batch_answers(team_id, hog_flow_id, payload, sent, post) if sent else ())
+    answers = iter(_batch_answers(team_id, hog_flow_id, payload, sent, post, member_check_at_send) if sent else ())
     results = tuple(
         _refused_recipient(team_id, recipient, recipient.refusal) if recipient.refusal is not None else next(answers)
         for recipient in recipients
@@ -1191,11 +1222,18 @@ def _batch_recipient_payload(recipient: BatchRecipient) -> dict[str, Any]:
 
 
 def _batch_answers(
-    team_id: int, hog_flow_id: UUID, payload: dict[str, Any], recipients: Sequence[BatchRecipient], post: _PipelinePost
+    team_id: int,
+    hog_flow_id: UUID,
+    payload: dict[str, Any],
+    recipients: Sequence[BatchRecipient],
+    post: _PipelinePost,
+    member_check_at_send: bool,
 ) -> tuple[QueuedEmail | EmailNotQueued, ...]:
     started_at = time.monotonic()
     try:
-        response = post(team_id, str(hog_flow_id), payload, timeout=BATCH_TIMEOUT_SECONDS)
+        response = post(
+            team_id, str(hog_flow_id), payload, timeout=BATCH_TIMEOUT_SECONDS, member_check_at_send=member_check_at_send
+        )
     except Exception as e:
         _observe_cdp_batch_call(time.monotonic() - started_at)
         CDP_BATCH_RESULTS.labels(result=_cdp_error_result(e)).inc()

@@ -2,6 +2,7 @@ import { HogFlow } from '~/cdp/schema/hogflow'
 import { PostgresRouter } from '~/common/utils/db/postgres'
 
 import { IntegrationType } from '../../../types'
+import type { TestSenderMembershipCheck } from '../../hogflows/actions/hog_function'
 import { AcceptedSend } from '../../hogflows/transactional-email'
 import { SandboxAuthorization, readSandboxAuthorizations } from './sandbox-authorization'
 import { admitTenant } from './sandbox-tenant-admission'
@@ -19,7 +20,7 @@ export const SANDBOX_CODE_SEND_REFUSAL_STATUS: Record<SandboxCodeSendRefusal, nu
 
 export type CodeSendSender =
     | { kind: 'own' }
-    | { kind: 'email_sandbox' }
+    | { kind: 'email_sandbox'; membersCheckedAtSend?: boolean }
     | { kind: 'refused'; refusal: SandboxCodeSendRefusal }
 
 export function senderOfCodeSend(
@@ -62,6 +63,15 @@ export function senderOfTemplateSend(hogFlow: Pick<HogFlow, 'actions'>): CodeSen
     return onTestSender ? { kind: 'email_sandbox' } : { kind: 'own' }
 }
 
+// Django sends this for callers that can't read the organization's members, such as an API key that can only send.
+export const MEMBER_CHECK_HEADER = 'x-posthog-member-check'
+
+export function withMemberCheckAtSend(sender: CodeSendSender, memberCheckHeader: string | undefined): CodeSendSender {
+    return sender.kind === 'email_sandbox' && memberCheckHeader === 'at-send'
+        ? { ...sender, membersCheckedAtSend: true }
+        : sender
+}
+
 export async function refuseSandboxCodeSends(
     db: PostgresRouter,
     {
@@ -97,4 +107,18 @@ function refusalOf(authorization: SandboxAuthorization): SandboxCodeSendRefusal 
     }
     const tenant = admitTenant(authorization.tenant, new Date())
     return !tenant.ok && tenant.reason === 'tenant_paused' ? 'sandbox_sender_unavailable' : null
+}
+
+export function testSenderMembershipCheck(db: PostgresRouter, tenantName: string): TestSenderMembershipCheck {
+    return async (teamId, recipient) => {
+        const [authorization] = await readSandboxAuthorizations(db, {
+            teamId,
+            recipients: [recipient.trim()],
+            tenantName,
+        })
+        if (authorization.ok) {
+            return 'member'
+        }
+        return authorization.reason === 'authorization_unavailable' ? 'unavailable' : 'not_member'
+    }
 }

@@ -936,6 +936,7 @@ export class RerunPaginatorService {
                 messageOptOuts: persistedState.messageOptOuts,
                 send: persistedState.send,
                 senderKind: persistedState.senderKind,
+                testSenderMembersOnly: persistedState.testSenderMembersOnly,
                 // Sticky rerun counter — mirror the hog function path so the
                 // lifecycle row producer can derive `attempts` / `is_retry`
                 // for flows too, and the `max_attempts` guard actually trips.
