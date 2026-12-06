@@ -674,7 +674,7 @@ class CHQueries:
     def __init__(self, get_response):
         self.get_response = get_response
 
-    def __call__(self, request: HttpRequest):
+    def __call__(self, request: HttpRequest) -> HttpResponse:
         """Install monkey-patch on demand.
         If monkey-patch has not been run in for this process (assuming multiple preforked processes),
         then do it now.
@@ -699,6 +699,9 @@ class CHQueries:
             http_referer=request.headers.get("referer"),
             http_user_agent=request.headers.get("user-agent"),
             source=get_event_source(request),
+            # Caller-asserted headers. See QueryTags.mcp_session_id for what a reader can trust.
+            mcp_session_id=sanitize_header_value(request.headers.get("X-Posthog-Mcp-Session-Id")),
+            mcp_conversation_id=sanitize_header_value(request.headers.get("X-Posthog-Mcp-Conversation-Id")),
             **get_mcp_properties(request),
         )
 

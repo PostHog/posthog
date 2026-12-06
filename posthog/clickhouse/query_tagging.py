@@ -657,6 +657,12 @@ class QueryTags(BaseModel):
     mcp_client_version: Optional[str] = None
     mcp_protocol_version: Optional[str] = None
     mcp_oauth_client_name: Optional[str] = None
+    # The query log archive keeps these keys in its log_comment column, so an agent session can be counted there.
+    # Any API caller can set the two request headers to any value, and nothing verifies them. So a reader must
+    # treat them as correlation hints, not as proof of an MCP session, and group by them only together with
+    # the team_id and user_id tags that the authenticator sets.
+    mcp_session_id: Optional[str] = None
+    mcp_conversation_id: Optional[str] = None
 
     # caller source location (set automatically in sync_execute via stack inspection)
     source_file: Optional[str] = None
@@ -779,6 +785,7 @@ def tag_authentication(
     user_id: int | None = None,
     api_key_mask: str | None = None,
     api_key_label: str | None = None,
+    is_impersonated: bool | None = None,
 ) -> None:
     """Single funnel for authenticator query tagging — add new auth tags here, not in each authenticator."""
     tag_queries(
@@ -788,6 +795,10 @@ def tag_authentication(
         api_key_mask=api_key_mask,
         api_key_label=api_key_label,
     )
+    # CHQueries sets this tag from the session before DRF authenticates. A credential type without
+    # an impersonation marker passes None, so the tag from the session stays.
+    if is_impersonated is not None:
+        tag_queries(is_impersonated=is_impersonated)
 
 
 def tag_contains_user_hogql() -> None:
