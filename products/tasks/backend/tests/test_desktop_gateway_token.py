@@ -352,6 +352,28 @@ class TestDesktopGatewayTokenMint(_GatewayTestBase):
         assert response.json()["plan"] == "paid"
         assert response.json()["allowed_models"] == paid_pin
 
+    @parameterized.expand([("user_in_the_rollout", True), ("user_outside_the_rollout", False)])
+    def test_a_gated_model_is_on_the_token_only_for_a_user_in_its_rollout(self, _name: str, in_rollout: bool) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.POSTHOG_CODE_USAGE, "name": "PostHog Desktop usage billing"}
+        ]
+        self.organization.save()
+        with (
+            patch.dict(
+                "products.tasks.backend.model_catalog.MODEL_FAMILY_ACCESS_FLAGS", {"gpt-sol": "tasks-test-model-gate"}
+            ),
+            patch(
+                "products.tasks.backend.feature_flags.posthoganalytics.feature_enabled", return_value=in_rollout
+            ) as feature_enabled,
+        ):
+            response, post = self._mint()
+        assert response.status_code == status.HTTP_201_CREATED
+        minted = post.call_args.kwargs["json"]["allowed_models"]
+        assert ("gpt-6.2-sol" in minted) is in_rollout
+        assert "claude-opus-5-5" in minted
+        assert ("gpt-6.2-sol" in response.json()["product_models"]) is in_rollout
+        assert feature_enabled.call_args.kwargs["distinct_id"] == self.user.distinct_id
+
     def test_no_token_is_minted_while_the_model_listing_is_unavailable(self) -> None:
         with serve_gateway_listing(()):
             response, post = self._mint()

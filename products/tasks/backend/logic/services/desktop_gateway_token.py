@@ -21,11 +21,12 @@ from prometheus_client import Counter
 from posthog.constants import AvailableFeature
 from posthog.exceptions_capture import capture_exception
 
+from products.tasks.backend.feature_flags import entitled_family_models
 from products.tasks.backend.logic.services.gateway_model_pin import (
     FREE_TIER_MODELS,
+    PRODUCT_ALLOWED_MODELS,
     family_listing_unavailable,
     gateway_pin,
-    product_pin,
 )
 
 if TYPE_CHECKING:
@@ -190,8 +191,13 @@ def model_listing_unavailable() -> bool:
     return family_listing_unavailable(POSTHOG_CODE_PRODUCT)
 
 
-def plan_allowed_models(plan: PosthogCodePlan) -> list[str]:
-    return (product_pin(POSTHOG_CODE_PRODUCT) or []) if plan == "paid" else list(FREE_TIER_MODELS)
+def plan_allowed_models(plan: PosthogCodePlan, distinct_id: str | None) -> list[str]:
+    if plan != "paid":
+        return list(FREE_TIER_MODELS)
+    return [
+        *PRODUCT_ALLOWED_MODELS[POSTHOG_CODE_PRODUCT],
+        *entitled_family_models(POSTHOG_CODE_PRODUCT, distinct_id=distinct_id),
+    ]
 
 
 def posthog_code_billing_synced(organization: "Organization") -> bool:

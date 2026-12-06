@@ -63,7 +63,7 @@ from products.tasks.backend.exceptions import (
 from products.tasks.backend.facade.agent_run_starts import AGENT_PARENT_TASK_ID_STATE_KEY
 from products.tasks.backend.facade.gateway import mint_private_gateway_token, revoke_private_gateway_token
 from products.tasks.backend.facade.profiles import MAX_MCP_EXCLUDE_TOOLS, GithubAccess, TaskProfile
-from products.tasks.backend.feature_flags import is_mcp_exec_skills_enabled
+from products.tasks.backend.feature_flags import entitled_family_models, is_mcp_exec_skills_enabled
 from products.tasks.backend.logic.model_access import ModelAccess, resolve_model_access
 from products.tasks.backend.logic.services.desktop_gateway_token import (
     POSTHOG_CODE_CREDITS_EXHAUSTED_DETAIL,
@@ -76,7 +76,6 @@ from products.tasks.backend.logic.services.gateway_model_pin import (
     GATEWAY_PRODUCT_STATE_KEY,
     PRODUCT_ALLOWED_MODELS,
     PRODUCT_MODEL_FAMILIES,
-    minted_family_models,
 )
 from products.tasks.backend.logic.services.gateway_usage import record_gateway_routing
 from products.tasks.backend.logic.services.local_skills import ENV_DISABLE_BUNDLED_SKILLS, bundled_skills_disabled
@@ -1964,6 +1963,7 @@ def ai_gateway_env_vars(
         internal=internal,
         prior_slack_run=prior_slack_run,
         origin_product=origin_product,
+        distinct_id=distinct_id,
     )
     if refusal:
         AI_GATEWAY_TOKEN_MINTS.labels(result="skipped").inc()
@@ -1990,7 +1990,9 @@ def ai_gateway_env_vars(
         if free_pin is not None:
             mint_kwargs["allowed_models"] = free_pin
         mint_kwargs["limit_tier"] = posthog_code_limit_tier(team_id, distinct_id)
-    family_models = () if "allowed_models" in mint_kwargs else minted_family_models(ai_product)
+    family_models = (
+        () if "allowed_models" in mint_kwargs else entitled_family_models(ai_product, distinct_id=distinct_id)
+    )
     if family_models:
         mint_kwargs["family_models"] = family_models
     elif "allowed_models" not in mint_kwargs and ai_product in PRODUCT_MODEL_FAMILIES:

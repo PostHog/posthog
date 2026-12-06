@@ -20901,6 +20901,34 @@ class TestModelCatalogueAPI(BaseTaskAPITest):
 
     @parameterized.expand(
         [
+            ("viewer_in_the_rollout", True, ["claude-opus-5-5", "moonshotai/kimi-k3.1-pro"]),
+            ("viewer_outside_the_rollout", False, ["claude-opus-5-5"]),
+        ]
+    )
+    @override_settings(DEBUG=False)
+    def test_lists_a_gated_model_only_for_a_viewer_in_its_rollout(self, _name, in_rollout, expected):
+        with (
+            patch(
+                "products.tasks.backend.logic.services.model_catalogue.list_gateway_models",
+                return_value=self.GATEWAY_MODELS,
+            ),
+            patch(
+                "products.tasks.backend.feature_flags.get_required_model_flag",
+                side_effect=lambda model: GATED_MODEL_FLAG if model == "moonshotai/kimi-k3.1-pro" else None,
+            ),
+            patch(
+                "products.tasks.backend.feature_flags.posthoganalytics.feature_enabled", return_value=in_rollout
+            ) as feature_enabled,
+        ):
+            response = self.client.get("/api/projects/@current/tasks/models/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual([m["model"] for m in response.json()["models"]], expected)
+        self.assertEqual(feature_enabled.call_args.args[0], GATED_MODEL_FLAG)
+        self.assertEqual(feature_enabled.call_args.kwargs["distinct_id"], self.user.distinct_id)
+
+    @parameterized.expand(
+        [
             ("offered_only", "", [("gpt-6.4-sol", True), ("gpt-6.5-sol", True)]),
             (
                 "with_unoffered",

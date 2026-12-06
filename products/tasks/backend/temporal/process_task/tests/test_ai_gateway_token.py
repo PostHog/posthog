@@ -209,6 +209,11 @@ def _mint_call(product: str, **kwargs: Any) -> dict[str, Any]:
 
 
 _NEW_SOL_LISTING = (GatewayModel(id="gpt-6.3-sol", owned_by="openai", context_window=1050000, family="gpt-sol"),)
+_GATED_LUNA_LISTING = (
+    *_NEW_SOL_LISTING,
+    GatewayModel(id="gpt-6.4-luna", owned_by="openai", context_window=1050000, family="gpt-luna"),
+)
+_GATED_LUNA_FLAGS = {"gpt-luna": "tasks-test-model-gate"}
 
 
 @pytest.fixture
@@ -1235,6 +1240,44 @@ class TestSlackAppMint:
             env, _ = self._env(mint_settings, model="gpt-6.3-sol")
         assert env["_AI_GATEWAY_FAMILY_MODELS"] == '["gpt-6.3-sol"]'
 
+    @pytest.mark.parametrize(
+        "run_model,starter,expected",
+        [
+            pytest.param("gpt-6.3-sol", "in-rollout", ["gpt-6.3-sol", "gpt-6.4-luna"], id="starter_in_the_rollout"),
+            pytest.param("gpt-6.3-sol", "outside-rollout", ["gpt-6.3-sol"], id="starter_outside_the_rollout"),
+            pytest.param("gpt-6.3-sol", None, ["gpt-6.3-sol"], id="run_with_no_starter"),
+            pytest.param("gpt-6.4-luna", "in-rollout", ["gpt-6.3-sol", "gpt-6.4-luna"], id="run_on_the_gated_model"),
+        ],
+    )
+    def test_a_gated_family_is_minted_only_for_a_starter_in_its_rollout(
+        self, mint_settings, run_model, starter, expected
+    ):
+        mint_settings.DEBUG = False
+        with (
+            serve_gateway_listing(_GATED_LUNA_LISTING),
+            patch.dict("products.tasks.backend.model_catalog.MODEL_FAMILY_ACCESS_FLAGS", _GATED_LUNA_FLAGS),
+            patch(
+                "products.tasks.backend.feature_flags.posthoganalytics.feature_enabled",
+                side_effect=lambda flag, *, distinct_id, **_: distinct_id == "in-rollout",
+            ),
+        ):
+            env, _ = self._env(mint_settings, model=run_model, distinct_id=starter)
+        assert sorted(json.loads(env["_AI_GATEWAY_FAMILY_MODELS"])) == expected
+
+    def test_a_gated_family_stays_off_the_token_when_a_later_catalog_read_misses_it(self, mint_settings):
+        mint_settings.DEBUG = False
+        with (
+            serve_gateway_listing(_GATED_LUNA_LISTING),
+            patch.dict("products.tasks.backend.model_catalog.MODEL_FAMILY_ACCESS_FLAGS", _GATED_LUNA_FLAGS),
+            patch(
+                "products.tasks.backend.logic.services.gateway_model_pin.known_gateway_models",
+                return_value=_NEW_SOL_LISTING,
+            ),
+            patch("products.tasks.backend.feature_flags.posthoganalytics.feature_enabled", return_value=False),
+        ):
+            env, _ = self._env(mint_settings, model="gpt-6.3-sol", distinct_id="outside-rollout")
+        assert json.loads(env["_AI_GATEWAY_FAMILY_MODELS"]) == ["gpt-6.3-sol"]
+
     @pytest.mark.parametrize("model", [None, "gpt-6.2-sol"], ids=["no_model_pinned", "a_pinned_model"])
     def test_an_unavailable_model_listing_fails_the_attempt_for_a_retry(self, mint_settings, model):
         with (
@@ -1562,6 +1605,44 @@ class TestMintRefusalScope:
             origin_product="support_reply",
         )
         assert refusal == "model_outside_pin"
+
+    @pytest.mark.parametrize(
+        "model,starter,expected",
+        [
+            pytest.param("gpt-6.4-sol", "in-rollout", None, id="gated_model_for_a_starter_in_the_rollout"),
+            pytest.param(
+                "gpt-6.4-sol",
+                "outside-rollout",
+                "model_outside_pin",
+                id="gated_model_for_a_starter_outside_the_rollout",
+            ),
+            pytest.param("gpt-6.4-sol", None, "model_outside_pin", id="gated_model_with_no_starter"),
+            pytest.param("gpt-6.3-sol", "outside-rollout", None, id="open_model_for_a_starter_outside_the_rollout"),
+        ],
+    )
+    def test_a_run_on_a_gated_model_needs_a_starter_in_its_rollout(self, settings, model, starter, expected):
+        settings.DEBUG = False
+        listing = tuple(
+            GatewayModel(id=listed, owned_by="openai", context_window=1050000, family="gpt-sol")
+            for listed in ("gpt-6.3-sol", "gpt-6.4-sol")
+        )
+        with (
+            serve_gateway_listing(listing),
+            patch(
+                "products.tasks.backend.feature_flags.get_required_model_flag",
+                side_effect=lambda model: "tasks-test-model-gate" if model == "gpt-6.4-sol" else None,
+            ),
+            patch(
+                "products.tasks.backend.feature_flags.posthoganalytics.feature_enabled",
+                side_effect=lambda flag, *, distinct_id, **_: distinct_id == "in-rollout",
+            ),
+            patch(
+                "products.tasks.backend.temporal.process_task.ai_gateway_token._team_credit_refusal",
+                return_value=None,
+            ),
+        ):
+            refusal = mint_refusal("workflows", team_id=2, state=None, model=model, runtime="acp", distinct_id=starter)
+        assert refusal == expected
 
     @pytest.mark.parametrize("product", ["posthog_ai", "workflows", "review_hog"])
     def test_family_products_ask_for_a_retry_while_the_listing_is_unavailable(self, product):
