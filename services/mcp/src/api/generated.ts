@@ -126033,7 +126033,7 @@ export namespace Schemas {
     /**
      * Values for the template's {{ variables.* }} placeholders, keyed by variable name.
      */
-    export type SendPushMessageData = { [key: string]: unknown };
+    export type SendPushMessageData = {[key: string]: unknown};
 
     export interface SendPush {
       /** ID of a push template made transactional, which holds the notification's title, body and push channels. */
