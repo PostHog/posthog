@@ -24,7 +24,6 @@ import { CopyToClipboardInline } from 'lib/components/CopyToClipboard'
 import { PropertiesTable } from 'lib/components/PropertiesTable'
 import { PropertiesTimeline } from 'lib/components/PropertiesTimeline'
 import { QuillPersonAvatar } from 'lib/components/QuillPersonAvatar/QuillPersonAvatar'
-import ViewRecordingButton, { RecordingPlayerType } from 'lib/components/ViewRecordingButton/ViewRecordingButton'
 import { isGroupType, isSessionType } from 'lib/utils/guards'
 import { midEllipsis, pluralize } from 'lib/utils/strings'
 import type { SessionPlayerModalRecordingList } from 'scenes/session-recordings/player/modal/sessionPlayerModalLogic'
@@ -36,6 +35,7 @@ import { GroupActorDisplay } from 'products/persons/frontend/components/GroupAct
 import { PersonDisplay } from 'products/persons/frontend/components/PersonDisplay'
 
 import { actorIdentity, recordingListAt } from './persons-modal-utils'
+import { QuillViewRecordingButton } from './QuillViewRecordingButton'
 import { SessionActorDisplay } from './SessionActorDisplay'
 
 interface QuillActorRowProps {
@@ -99,12 +99,9 @@ export function QuillActorRow({ actor, recordingList, propertiesTimelineQuery }:
 
                         <div className="shrink-0">
                             {isSession ? (
-                                <ViewRecordingButton
+                                <QuillViewRecordingButton
                                     sessionId={actor.id}
                                     checkIfViewed={true}
-                                    type="secondary"
-                                    size="small"
-                                    openPlayerIn={RecordingPlayerType.Modal}
                                     hasRecording={true}
                                     recordingList={recordingList}
                                 />
@@ -119,7 +116,7 @@ export function QuillActorRow({ actor, recordingList, propertiesTimelineQuery }:
                                     {`${matchedRecordings.length} recordings`}
                                 </Button>
                             ) : (
-                                <ViewRecordingButton
+                                <QuillViewRecordingButton
                                     sessionId={matchedRecordings[0]?.session_id}
                                     checkIfViewed={matchedRecordings.length > 0}
                                     matchingEvents={
@@ -132,9 +129,6 @@ export function QuillActorRow({ actor, recordingList, propertiesTimelineQuery }:
                                               ]
                                             : undefined
                                     }
-                                    type="secondary"
-                                    size="small"
-                                    openPlayerIn={RecordingPlayerType.Modal}
                                     hasRecording={matchedRecordings.length > 0}
                                     recordingList={recordingList}
                                 />
@@ -178,15 +172,15 @@ export function QuillActorRow({ actor, recordingList, propertiesTimelineQuery }:
                                         {matchedRecordings.map((recording, i) => (
                                             <li key={i} className="flex flex-col">
                                                 <Separator />
-                                                <ViewRecordingButton
+                                                <QuillViewRecordingButton
                                                     sessionId={recording.session_id}
                                                     matchingEvents={[
                                                         { events: recording.events, session_id: recording.session_id },
                                                     ]}
                                                     label={`View recording ${i + 1}`}
                                                     checkIfViewed={true}
-                                                    openPlayerIn={RecordingPlayerType.Modal}
                                                     recordingList={recordingListAt(recordingList, matchedRecordings, i)}
+                                                    variant="default"
                                                     fullWidth={true}
                                                 />
                                             </li>

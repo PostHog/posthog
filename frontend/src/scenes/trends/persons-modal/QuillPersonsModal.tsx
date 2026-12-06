@@ -28,7 +28,6 @@ import {
 } from '@posthog/quill'
 
 import { exportsLogic } from 'lib/components/ExportButton/exportsLogic'
-import ViewRecordingsPlaylistButton from 'lib/components/ViewRecordingButton/ViewRecordingsPlaylistButton'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { pluralize } from 'lib/utils/strings'
@@ -55,6 +54,7 @@ import { PersonModalLogicProps, personsModalLogic } from './personsModalLogic'
 import { QuillActorRow } from './QuillActorRow'
 import { QuillMissingPersonsAlert } from './QuillMissingPersonsAlert'
 import { QuillSaveCohortModal } from './QuillSaveCohortModal'
+import { QuillViewRecordingsPlaylistButton } from './QuillViewRecordingsPlaylistButton'
 
 interface QuillPersonsModalProps {
     logicProps: PersonModalLogicProps
@@ -247,16 +247,13 @@ export function QuillPersonsModal({
                                     </Text>
                                 </Text>
                             )}
-                            <ViewRecordingsPlaylistButton
+                            <QuillViewRecordingsPlaylistButton
                                 filters={recordingFilters}
-                                size="small"
-                                type="secondary"
                                 tooltip={
                                     <>
                                         View all recordings for <strong>{title}</strong>
                                     </>
                                 }
-                                onClick={() => {}}
                             />
                         </div>
 
