@@ -32,6 +32,8 @@ interface CredenzaProps {
     open?: boolean
     defaultOpen?: boolean
     onOpenChange?: (open: boolean) => void
+    /** Runs when the open or close animation ends, as on `Dialog`. A popup that renders into a root of its own can remove that root here once it has closed. */
+    onOpenChangeComplete?: (open: boolean) => void
     /** Keeps a click outside the dialog from closing it, as for a form with unsaved input. Escape and the close button still close it. The drawer ignores it. */
     disablePointerDismissal?: boolean
     children?: React.ReactNode
@@ -68,6 +70,7 @@ function useCredenzaState({
     open,
     defaultOpen = false,
     onOpenChange,
+    onOpenChangeComplete,
     disablePointerDismissal = false,
 }: Omit<CredenzaProps, 'children'>): CredenzaContextValue {
     const [handle] = React.useState(createDrawerHandle)
@@ -87,11 +90,15 @@ function useCredenzaState({
         },
         [onOpenChange]
     )
-    const handleOpenChangeComplete = React.useCallback((next: boolean) => {
-        if (!next) {
-            setPopupMode(null)
-        }
-    }, [])
+    const handleOpenChangeComplete = React.useCallback(
+        (next: boolean) => {
+            if (!next) {
+                setPopupMode(null)
+            }
+            onOpenChangeComplete?.(next)
+        },
+        [onOpenChangeComplete]
+    )
 
     return React.useMemo(
         () => ({
