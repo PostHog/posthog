@@ -674,9 +674,14 @@ def _keep_template_sender(template: MessageTemplate, sender_id: int | None) -> N
         return
     content = {**template.content, "email": {**email, "from": {**_template_sender(email), "integrationId": sender_id}}}
     updated_at = timezone.now()
-    MessageTemplate.objects.filter(team_id=template.team_id, id=template.id).update(
-        content=content, updated_at=updated_at
-    )
+    fields: dict[str, Any] = {"content": content, "updated_at": updated_at}
+    draft_email = (template.draft_content or {}).get("email")
+    draft_sender = _template_sender(draft_email) if isinstance(draft_email, dict) else {}
+    # A draft saved on the test sender would otherwise fail to publish once the email has its own sender.
+    if draft_sender.get("email") and not draft_sender.get("integrationId"):
+        draft = {**draft_email, "from": {**draft_sender, "integrationId": sender_id}}
+        fields["draft_content"] = {**template.draft_content, "email": draft}
+    MessageTemplate.objects.filter(team_id=template.team_id, id=template.id).update(**fields)
     # An open editor still holds the test sender, and a save from it would fail, so it is told to refresh.
     transaction.on_commit(lambda: _announce_template_edited(template, updated_at))
 
