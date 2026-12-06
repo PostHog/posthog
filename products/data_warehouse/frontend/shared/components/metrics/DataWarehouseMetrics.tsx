@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 
 import { getColorVar } from 'lib/colors'
 import { AppMetricsFilters } from 'lib/components/AppMetrics/AppMetricsFilters'
-import { appMetricsLogic } from 'lib/components/AppMetrics/appMetricsLogic'
+import { AppMetricsCommonParams, appMetricsLogic } from 'lib/components/AppMetrics/appMetricsLogic'
 import { AppMetricsTrends } from 'lib/components/AppMetrics/AppMetricsTrends'
 import { AppMetricSummary } from 'lib/components/AppMetrics/AppMetricSummary'
 import { FEATURE_FLAGS } from 'lib/constants'
@@ -16,6 +16,14 @@ import { externalDataSourcesDestinationsRetrieve } from 'products/warehouse_sour
 import { DestinationMetricSummary } from './DestinationMetricSummary'
 
 export const DATA_WAREHOUSE_APP_SOURCE = 'warehouse_source_sync'
+
+export function sourceSchemasInstanceFilter(
+    schemaIds: readonly string[]
+): Pick<AppMetricsCommonParams, 'instanceId' | 'instanceIds'> {
+    return schemaIds.length > 0
+        ? { instanceId: undefined, instanceIds: [...schemaIds] }
+        : { instanceId: '', instanceIds: undefined }
+}
 
 const DATA_WAREHOUSE_METRIC_KEYS = ['succeeded', 'failed', 'billing_limited', 'rows_synced'] as const
 
@@ -49,9 +57,15 @@ export interface DataWarehouseMetricsProps {
     sourceId: string
     /** Optional schema id — when set, scopes metrics to a single schema via `instance_id`. */
     schemaId?: string
+    schemaIds?: readonly string[]
 }
 
-export function DataWarehouseMetrics({ logicKey, sourceId, schemaId }: DataWarehouseMetricsProps): JSX.Element {
+export function DataWarehouseMetrics({
+    logicKey,
+    sourceId,
+    schemaId,
+    schemaIds = [],
+}: DataWarehouseMetricsProps): JSX.Element {
     const logic = appMetricsLogic({
         logicKey,
         loadOnMount: true,
@@ -59,7 +73,7 @@ export function DataWarehouseMetrics({ logicKey, sourceId, schemaId }: DataWareh
         forceParams: {
             appSource: DATA_WAREHOUSE_APP_SOURCE,
             appSourceId: sourceId,
-            instanceId: schemaId,
+            ...(schemaId ? { instanceId: schemaId, instanceIds: undefined } : sourceSchemasInstanceFilter(schemaIds)),
             metricName: [...DATA_WAREHOUSE_METRIC_KEYS],
             breakdownBy: 'metric_name',
         },
