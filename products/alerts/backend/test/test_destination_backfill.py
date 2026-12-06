@@ -10,6 +10,8 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
+from posthog.hogql.compiler.bytecode_signing import verify_bytecode
+
 from posthog.models.team.team import Team
 
 from products.alerts.backend.destination_backfill import (
@@ -233,7 +235,7 @@ class TestReadableMessageBackfill(SimpleTestCase):
             **overrides,
         }
         original = deepcopy(inputs)
-        destination = SimpleNamespace(
+        destination = HogFunction(
             inputs=inputs, hog=template.code, type="internal_destination", team_id=1, id=uuid4(), inputs_schema=[]
         )
         with (
@@ -251,3 +253,7 @@ class TestReadableMessageBackfill(SimpleTestCase):
         assert result.repaired == int(repaired)
         if not repaired:
             assert destination.inputs == original
+        else:
+            attachments = destination.inputs["attachments"]
+            assert verify_bytecode(1, destination.bytecode, destination.bytecode_sig)
+            assert verify_bytecode(1, attachments["bytecode"], attachments["bytecode_sig"])
