@@ -1,14 +1,16 @@
+import random
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import field, replace
-from functools import partial
+from functools import cache, partial
 from math import inf
-from time import monotonic, sleep, time
+from time import monotonic, perf_counter, sleep, time
 
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.utils import timezone
 
 import structlog
-from prometheus_client import Counter, Gauge
+from prometheus_client import Counter, Gauge, Histogram
 from redis.exceptions import (
     ConnectionError as RedisConnectionError,
     RedisClusterException,
@@ -20,6 +22,7 @@ from posthog.quota_redis import (
     ROWS_SYNCED_LIMIT_KEY,
     QuotaRedisClient,
     get_secondary_quota_redis_client,
+    parse_quota_redis_url,
     reconcile_quota_set,
     rows_synced_snapshot_cutoff,
 )
@@ -30,7 +33,19 @@ logger = structlog.get_logger(__name__)
 QUOTA_SECONDARY_OPERATIONS = Counter(
     "billing_quota_secondary_operations_total", "Optional quota Redis operations", ["operation", "result"]
 )
+QUOTA_SHADOW_READ_COMPARISONS = Counter(
+    "billing_quota_shadow_read_comparisons_total",
+    "Sampled quota reads compared between shared Redis and the optional store",
+    ["function", "resource", "result", "error"],
+)
+QUOTA_SHADOW_READ_DURATION = Histogram(
+    "billing_quota_shadow_read_duration_seconds",
+    "Client-side duration of sampled quota reads that the optional store answered",
+    ["function"],
+    buckets=(0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0),
+)
 SECONDARY_RETRY_DELAY_SECONDS = 30
+SECONDARY_READ_RETRY_DELAY_SECONDS = 5
 # Covers the optional store's snapshot and reconcile in one quota run, not the time between them.
 QUOTA_SECONDARY_RUN_BUDGET_SECONDS = 300.0
 QUOTA_READ_PAGE_SIZE = 5_000
@@ -38,6 +53,8 @@ QUOTA_READ_RETRY_DELAYS_SECONDS = (1.0, 2.0)
 # A cluster client that times out drops its only seed node, so redis-py raises RedisClusterException, not the timeout.
 _QUOTA_READ_RETRY_ERRORS = (RedisClusterException, RedisConnectionError, RedisTimeoutError)
 _retry_after: dict[str, float] = {}
+# Reads keep their own cooldown so a slow read never stops the dual writes that keep the copy correct.
+_read_retry_after: dict[str, float] = {}
 
 QUOTA_MIGRATION_ENABLED = Gauge(
     "billing_quota_migration_enabled",
@@ -64,32 +81,159 @@ QUOTA_COMPARE_LAST_SUCCESS = Gauge(
 QUOTA_COMPARE_FAILURES = Counter("billing_quota_compare_failures_total", "Failed quota Redis comparisons")
 
 
-def run_secondary_quota_operation[T](
-    operation: str, callback: Callable[[QuotaRedisClient], T], *, resource: str, maintenance: bool = False
-) -> T | None:
-    """Best-effort migration work must never fail a successful shared Redis write."""
+class SecondaryQuotaStoreUnavailable(Exception):
+    pass
+
+
+class SecondaryQuotaStoreInCooldown(SecondaryQuotaStoreUnavailable):
+    pass
+
+
+def _run_with_cooldown[T](
+    operation: str,
+    callback: Callable[[QuotaRedisClient], T],
+    *,
+    resource: str,
+    maintenance: bool,
+    retry_after: dict[str, float],
+    retry_delay: float,
+) -> T:
     url = settings.QUOTA_LIMITING_REDIS_URL
     if not url:
-        return None
-    if monotonic() < _retry_after.get(url, 0):
+        raise SecondaryQuotaStoreUnavailable
+    if monotonic() < retry_after.get(url, 0):
         QUOTA_SECONDARY_OPERATIONS.labels(operation=operation, result="cooldown").inc()
-        return None
+        raise SecondaryQuotaStoreInCooldown
     try:
         client = get_secondary_quota_redis_client(maintenance=maintenance)
         if client is None:
-            return None
+            raise SecondaryQuotaStoreUnavailable
         result = callback(client)
+    except SecondaryQuotaStoreUnavailable:
+        raise
     except Exception as error:
         # Include configuration/discovery failures: even an invalid optional URL must
         # leave shared Redis authoritative. A dead store costs one timeout per cooldown.
-        _retry_after[url] = monotonic() + SECONDARY_RETRY_DELAY_SECONDS
+        retry_after[url] = monotonic() + retry_delay
         QUOTA_SECONDARY_OPERATIONS.labels(operation=operation, result="failure").inc()
         logger.warning(
             "quota_secondary_operation_failed", operation=operation, resource=resource, error_type=type(error).__name__
         )
-        return None
+        raise SecondaryQuotaStoreUnavailable from error
     QUOTA_SECONDARY_OPERATIONS.labels(operation=operation, result="success").inc()
     return result
+
+
+def run_secondary_quota_operation[T](
+    operation: str, callback: Callable[[QuotaRedisClient], T], *, resource: str, maintenance: bool = False
+) -> T | None:
+    """Best-effort migration work must never fail a successful shared Redis write."""
+    try:
+        return _run_with_cooldown(
+            operation,
+            callback,
+            resource=resource,
+            maintenance=maintenance,
+            retry_after=_retry_after,
+            retry_delay=SECONDARY_RETRY_DELAY_SECONDS,
+        )
+    except SecondaryQuotaStoreUnavailable:
+        return None
+
+
+def _usable_copy_url(url: str, *, cluster: bool) -> bool:
+    try:
+        parse_quota_redis_url(url, cluster=cluster)
+    except (ValueError, ImproperlyConfigured):
+        return False
+    return True
+
+
+@cache
+def _effective_read_mode(mode: str, url: str | None, cluster: bool) -> str:
+    """Cached per configuration, so a bad setting logs one error per process."""
+    if mode == "disabled":
+        return mode
+    if mode not in ("shadow", "live"):
+        reason = "unknown_mode"
+    elif not url:
+        reason = "missing_url"
+    elif not _usable_copy_url(url, cluster=cluster):
+        reason = "invalid_url"
+    else:
+        return mode
+    # A URL parse error can repeat the URL and its password, so the log carries neither.
+    logger.error("quota_read_mode_disabled", mode=mode, reason=reason)
+    return "disabled"
+
+
+def quota_read_mode() -> str:
+    """`disabled`, `shadow` or `live`. A bad mode, or a copy URL the client cannot use, reads as `disabled`."""
+    return _effective_read_mode(
+        settings.QUOTA_LIMITING_REDIS_READ_MODE,
+        settings.QUOTA_LIMITING_REDIS_URL,
+        settings.QUOTA_LIMITING_REDIS_CLUSTER_ENABLED,
+    )
+
+
+def quota_reads_use_secondary() -> bool:
+    return quota_read_mode() == "live"
+
+
+def quota_shadow_read_sampled() -> bool:
+    return quota_read_mode() == "shadow" and random.random() < settings.QUOTA_LIMITING_REDIS_SHADOW_READ_RATE
+
+
+def read_secondary_quota_store[T](operation: str, callback: Callable[[QuotaRedisClient], T], *, resource: str) -> T:
+    """Raises SecondaryQuotaStoreUnavailable and never reads shared Redis instead, so the caller decides the answer."""
+    return _run_with_cooldown(
+        operation,
+        callback,
+        resource=resource,
+        maintenance=False,
+        retry_after=_read_retry_after,
+        retry_delay=SECONDARY_READ_RETRY_DELAY_SECONDS,
+    )
+
+
+def _shadow_read_error_label(error: SecondaryQuotaStoreUnavailable) -> str:
+    if isinstance(error, SecondaryQuotaStoreInCooldown):
+        return "cooldown"
+    cause = error.__cause__
+    if cause is None:
+        return "not_connected"
+    if isinstance(cause, RedisClusterException):
+        cause = cause.__cause__ or cause.__context__
+    if isinstance(cause, RedisTimeoutError):
+        # redis-py raises this exact text when the TCP connect, not a command, runs past socket_connect_timeout.
+        return "not_connected" if str(cause) == "Timeout connecting to server" else "timeout"
+    if isinstance(cause, RedisConnectionError):
+        return "not_connected"
+    return "other"
+
+
+def shadow_read_secondary_quota_store[T](
+    operation: str,
+    callback: Callable[[QuotaRedisClient], T],
+    differs: Callable[[T], bool],
+    *,
+    function: str,
+    resource: str,
+    key: str,
+) -> None:
+    """Counts how the copy compares with the shared answer the caller returns. A copy failure counts as an error
+    and never raises into the caller."""
+    started = perf_counter()
+    try:
+        copy_answer = read_secondary_quota_store(operation, callback, resource=key)
+    except SecondaryQuotaStoreUnavailable as error:
+        QUOTA_SHADOW_READ_COMPARISONS.labels(
+            function=function, resource=resource, result="error", error=_shadow_read_error_label(error)
+        ).inc()
+        return
+    QUOTA_SHADOW_READ_DURATION.labels(function=function).observe(perf_counter() - started)
+    result = "mismatch" if differs(copy_answer) else "match"
+    QUOTA_SHADOW_READ_COMPARISONS.labels(function=function, resource=resource, result=result, error="none").inc()
 
 
 def _read_retries() -> Iterator[tuple[int, float]]:
