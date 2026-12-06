@@ -93,15 +93,14 @@ function getConfig(): SignatureConfig {
 
 export function setHogBytecodeSignatureConfig(next: { mode: HogBytecodeSignatureMode; keys: string | string[] }): void {
     const keys = (Array.isArray(next.keys) ? next.keys : next.keys.split(',')).map((key) => key.trim()).filter(Boolean)
-    // Without a key every check fails, so metric mode would only log noise. Enforce still refuses everything.
-    const mode = next.mode === 'metric' && keys.length === 0 ? 'off' : next.mode
-    config = { mode, keys }
+    config = { mode: next.mode, keys }
     verified = new WeakMap()
     programsIn = new WeakMap()
     if (next.mode !== 'off' && keys.length === 0) {
+        // Checks still count as `no_key`, so a deployment missing its key shows up before anyone turns on enforce.
         logger.error(
             '🔏',
-            `HOG_BYTECODE_SIGNING_KEYS is empty, so no Hog bytecode signature can be checked (mode ${mode})`
+            `HOG_BYTECODE_SIGNING_KEYS is empty, so no Hog bytecode signature can be checked (mode ${next.mode})`
         )
     }
 }
@@ -153,9 +152,6 @@ function verifySignature(
 ): BytecodeCheckResult {
     if (signature === undefined || signature === null || signature === '') {
         return 'missing'
-    }
-    if (keys.length === 0) {
-        return 'no_key'
     }
     if (typeof signature !== 'string' || !signature.startsWith(`${SIGNATURE_VERSION}.`)) {
         return 'malformed'
@@ -217,7 +213,10 @@ function contains(container: unknown, target: unknown): boolean {
             const node = pending.pop()
             if (typeof node === 'object' && node !== null && !nodes.has(node)) {
                 nodes.add(node)
-                pending.push(...(Array.isArray(node) ? node : Object.values(node)))
+                // One at a time: spreading a list input with a few hundred thousand items overflows the call stack.
+                for (const child of Array.isArray(node) ? node : Object.values(node)) {
+                    pending.push(child)
+                }
             }
         }
         programsIn.set(container, nodes)
@@ -225,6 +224,7 @@ function contains(container: unknown, target: unknown): boolean {
     return nodes.has(target)
 }
 
+// Oldest first: a key is deleted before it is set again, so expired entries sit at the front.
 const lastLogged = new Map<string, number>()
 
 function logFailure(input: SignedBytecode, result: BytecodeCheckResult, mode: HogBytecodeSignatureMode): void {
@@ -233,17 +233,17 @@ function logFailure(input: SignedBytecode, result: BytecodeCheckResult, mode: Ho
     if ((lastLogged.get(key) ?? 0) > now - LOG_INTERVAL_MS) {
         return
     }
-    if (lastLogged.size >= MAX_LOG_KEYS) {
-        for (const [loggedKey, loggedAt] of lastLogged) {
-            if (loggedAt <= now - LOG_INTERVAL_MS) {
-                lastLogged.delete(loggedKey)
-            }
+    for (const [loggedKey, loggedAt] of lastLogged) {
+        if (loggedAt > now - LOG_INTERVAL_MS) {
+            break
         }
-        // Still full: the counter has every failure, and the log would only repeat it.
-        if (lastLogged.size >= MAX_LOG_KEYS) {
-            return
-        }
+        lastLogged.delete(loggedKey)
     }
+    // Still full: the counter has every failure, and the log would only repeat it.
+    if (lastLogged.size >= MAX_LOG_KEYS) {
+        return
+    }
+    lastLogged.delete(key)
     lastLogged.set(key, now)
     logger.warn('🔏', 'Hog bytecode without a valid signature', {
         team_id: input.scope === 'template' ? null : input.scope,
@@ -265,7 +265,9 @@ export function verifyBytecode(input: SignedBytecode): HogBytecodeSignatureError
         return undefined
     }
     let result: BytecodeCheckResult
-    if (input.signed !== undefined && !contains(input.signed, input.bytecode)) {
+    if (keys.length === 0) {
+        result = 'no_key'
+    } else if (input.signed !== undefined && !contains(input.signed, input.bytecode)) {
         result = 'invalid'
     } else {
         result = cachedVerify(input.scope, input.signed ?? input.bytecode, input.signature, keys)
@@ -274,6 +276,9 @@ export function verifyBytecode(input: SignedBytecode): HogBytecodeSignatureError
     if (result === 'valid') {
         return undefined
     }
-    logFailure(input, result, mode)
+    // The missing key was logged once when the config loaded, and every check would repeat it.
+    if (result !== 'no_key') {
+        logFailure(input, result, mode)
+    }
     return mode === 'enforce' ? new HogBytecodeSignatureError(result) : undefined
 }

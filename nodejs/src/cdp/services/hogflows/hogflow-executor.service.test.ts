@@ -9,6 +9,7 @@ import { register } from 'prom-client'
 
 import { FixtureHogFlowBuilder, SimpleHogFlowRepresentation } from '~/cdp/_tests/builders/hogflow.builder'
 import { createHogExecutionGlobals, insertHogFunctionTemplate, insertIntegration } from '~/cdp/_tests/fixtures'
+import { TEST_SIGNING_KEY } from '~/cdp/_tests/signed-bytecode'
 import { postgresThatDropsConnections } from '~/cdp/_tests/postgres-that-drops-connections'
 import { EmailAttachmentMetadata } from '~/cdp/schema/cyclotron'
 import { HogFlow } from '~/cdp/schema/hogflow'
@@ -16,9 +17,8 @@ import { template as posthogCaptureTemplate } from '~/cdp/templates/_destination
 import { template as customerTaskTemplate } from '~/cdp/templates/_destinations/posthog_customer_analytics/posthog-create-customer-task.template'
 import { template as setVariableTemplate } from '~/cdp/templates/_destinations/posthog_workflows/posthog-set-variable.template'
 import { compileHog } from '~/cdp/templates/compiler'
+import { setHogBytecodeSignatureConfig, signBytecode } from '~/cdp/utils/hog-bytecode-signature'
 import { convertToHogFunctionFilterGlobal } from '~/cdp/utils/hog-function-filtering'
-import { hogBytecodeSignatureChecks, signBytecode } from '~/cdp/utils/hog-bytecode-signature'
-import { TEST_SIGNING_KEY } from '~/cdp/_tests/signed-bytecode'
 import { createRedisV2PoolFromConfig } from '~/common/redis/redis-v2'
 import { FakeUsageIngestion } from '~/common/usage-ingestion/_tests/fake-usage-ingestion'
 import { createHub } from '~/common/utils/db/hub'
@@ -1758,7 +1758,6 @@ describe('Hogflow Executor', () => {
                     bytecode: conversionBytecode,
                     bytecode_sig: signBytecode(hogFlow.team_id, conversionBytecode, TEST_SIGNING_KEY),
                 }
-                hogBytecodeSignatureChecks.reset()
 
                 // Person does not match conversion filters yet
                 const invocation = createExampleHogFlowInvocation(
@@ -1803,7 +1802,14 @@ describe('Hogflow Executor', () => {
                     }
                 )
                 invocation2.queueCreatedAt = DateTime.fromISO('2026-11-01T09:59:58Z')
-                const result2 = await executor.execute(invocation2)
+                // Enforce refuses a conversion check that lost the goal's signature, and the workflow would not exit.
+                setHogBytecodeSignatureConfig({ mode: 'enforce', keys: [TEST_SIGNING_KEY] })
+                let result2: Awaited<ReturnType<typeof executor.execute>>
+                try {
+                    result2 = await executor.execute(invocation2)
+                } finally {
+                    setHogBytecodeSignatureConfig({ mode: 'metric', keys: [TEST_SIGNING_KEY] })
+                }
                 expect(result2.finished).toBe(true)
                 // The property-based conversion is also counted on the exit path
                 expect(result2.metrics.map((m) => m.metric_name)).toEqual([
@@ -1822,12 +1828,6 @@ describe('Hogflow Executor', () => {
                       "Workflow exited early due to exit condition: exit_on_conversion ([Person:person_id|John Doe] matches conversion filters)",
                     ]
                 `)
-                // Enforce refuses a conversion check that loses the goal's signature, so it would never exit.
-                const filterChecks = (await hogBytecodeSignatureChecks.get()).values.filter(
-                    (v) => v.labels.source === 'hog_flow_filters'
-                )
-                // The fixture's other filters are unsigned; the conversion goal is the only signed one.
-                expect(filterChecks.map((v) => v.labels.result)).toContain('valid')
             })
 
             it('should exit early if exit condition is exit_on_trigger_not_matched', async () => {

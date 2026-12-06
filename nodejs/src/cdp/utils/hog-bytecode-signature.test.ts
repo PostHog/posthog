@@ -90,6 +90,20 @@ describe('hog bytecode signatures', () => {
         expect(verifyBytecode({ ...input, bytecode: [...bytecode] })?.result).toBe('invalid')
     })
 
+    it('checks a program inside a list input too long to spread onto the stack', () => {
+        const signed = { rows: [...new Array(300_000).fill(0), bytecode] }
+
+        expect(
+            verifyBytecode({
+                scope: 1,
+                signed,
+                bytecode,
+                signature: signBytecode(1, signed, KEY),
+                source: 'hog_function_inputs',
+            })
+        ).toBeUndefined()
+    })
+
     it('metric mode counts a failure and still runs the code', async () => {
         setHogBytecodeSignatureConfig({ mode: 'metric', keys: [KEY] })
 
@@ -115,15 +129,11 @@ describe('hog bytecode signatures', () => {
         expect(await checkCount('invalid', 'enforce')).toBe(1)
     })
 
-    it('metric mode without a key checks nothing, since every check would fail', async () => {
-        setHogBytecodeSignatureConfig({ mode: 'metric', keys: '' })
-
-        expect(verifyBytecode({ scope: 1, bytecode, signature: undefined, source: 'hog_function' })).toBeUndefined()
-        expect(await checkCount('missing', 'metric')).toBe(0)
-    })
-
-    it('enforce mode without a key refuses everything', () => {
-        setHogBytecodeSignatureConfig({ mode: 'enforce', keys: '' })
+    it.each<[HogBytecodeSignatureMode, string | undefined]>([
+        ['metric', undefined],
+        ['enforce', 'no_key'],
+    ])('%s mode without a key counts every check as no_key', async (mode, refused) => {
+        setHogBytecodeSignatureConfig({ mode, keys: '' })
 
         const error = verifyBytecode({
             scope: 1,
@@ -132,6 +142,7 @@ describe('hog bytecode signatures', () => {
             source: 'hog_function',
         })
 
-        expect(error?.result).toBe('no_key')
+        expect(error?.result).toBe(refused)
+        expect(await checkCount('no_key', mode)).toBe(1)
     })
 })
