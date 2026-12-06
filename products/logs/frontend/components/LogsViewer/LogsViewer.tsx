@@ -441,10 +441,14 @@ function LogsViewerContent({
                 scope={scope}
             />
             {sparklineSection}
+            {/* Stacked under the rail, a short scene squeezes the log list to zero height, so the row keeps a
+                fixed minimum and the scene scrolls. Not min-h-fit: the list sizes itself to its container. */}
             <div
                 className={cn(
                     'flex gap-2 flex-1 min-h-0',
-                    mobileLayout ? 'flex-col' : 'flex-row @max-[48rem]/facet-rail-host:flex-col'
+                    mobileLayout
+                        ? 'flex-col'
+                        : 'flex-row @max-[48rem]/facet-rail-host:flex-col @max-[48rem]/facet-rail-host:min-h-[36rem]'
                 )}
             >
                 {mobileLayout ? (
