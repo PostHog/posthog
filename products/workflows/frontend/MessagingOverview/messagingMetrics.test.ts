@@ -1,4 +1,10 @@
-import { messageEditorHref, messageStatusLabels, noDeviceRate, perSendSeries } from './messagingMetrics'
+import {
+    messageEditorHref,
+    messageStatusLabels,
+    noDeviceRate,
+    perSendSeries,
+    workflowTrigger,
+} from './messagingMetrics'
 
 describe('messagingMetrics', () => {
     it.each([
@@ -21,6 +27,26 @@ describe('messagingMetrics', () => {
         })
 
         expect([href.includes(linkPart), href.includes('settings')]).toEqual([true, false])
+    })
+
+    it.each([
+        [
+            'an event trigger',
+            { type: 'event', filters: { events: [{ name: 'signed up' }, { id: '$pageview' }] } },
+            'When an event happens',
+            ['signed up', '$pageview'],
+        ],
+        [
+            'a draft whose event filter is not a list',
+            { type: 'event', filters: { events: { name: 'signed up' } } },
+            'When an event happens',
+            [],
+        ],
+        ['a draft with no filters yet', { type: 'event', filters: null }, 'When an event happens', []],
+        ['a trigger type it has no label for', { type: 'sms_reply' }, 'sms_reply', []],
+        ['a trigger type named like an object property', { type: '__proto__' }, '__proto__', []],
+    ])('workflowTrigger reads %s', (_, trigger, label, eventNames) => {
+        expect(workflowTrigger(trigger)).toEqual({ type: trigger.type, label, eventNames })
     })
 
     it.each([

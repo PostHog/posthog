@@ -20,6 +20,7 @@ import { messagingOverviewLogic } from './messagingOverviewLogic'
 import { MessagingOverviewToolbar } from './MessagingOverviewToolbar'
 import { MessagingPeek } from './MessagingPeek'
 import { MessagingSentChart } from './MessagingSentChart'
+import { MessagingSpotlight } from './MessagingSpotlight'
 
 export const scene: SceneExport = {
     component: MessagingOverviewScene,
@@ -61,6 +62,7 @@ function OverviewBody({ overview }: { overview: MessagingOverviewApi }): JSX.Ele
                         </div>
                         <MessagingHealthCard overview={overview} />
                     </div>
+                    <MessagingSpotlight overview={overview} />
                     <MessagingMessagesTable overview={overview} />
                 </div>
             )}

@@ -126,10 +126,11 @@ export function workflowTrigger(trigger: unknown): MessagingTrigger | null {
     if (!trigger || typeof trigger !== 'object' || !('type' in trigger) || typeof trigger.type !== 'string') {
         return null
     }
-    const filters = 'filters' in trigger ? (trigger.filters as { events?: { name?: string; id?: string }[] }) : null
+    const filters = 'filters' in trigger ? (trigger.filters as { events?: unknown } | null) : null
+    const events = Array.isArray(filters?.events) ? (filters.events as { name?: string; id?: string }[]) : []
     return {
         type: trigger.type,
-        label: TRIGGER_LABELS[trigger.type] ?? trigger.type,
-        eventNames: (filters?.events ?? []).map((event) => event.name ?? event.id ?? '').filter(Boolean),
+        label: Object.hasOwn(TRIGGER_LABELS, trigger.type) ? TRIGGER_LABELS[trigger.type] : trigger.type,
+        eventNames: events.map((event) => event?.name ?? event?.id ?? '').filter(Boolean),
     }
 }

@@ -19,7 +19,7 @@ import type {
 export const PEEK_LOGS_PAGE_SIZE = 20
 export const PEEK_LOG_RETENTION_DAYS = 30
 
-export type MessagingPeekTab = 'overview' | 'logs' | 'workflow' | 'audience'
+export type MessagingPeekTab = 'overview' | 'logs' | 'workflow' | 'audience' | 'code'
 
 export interface PeekLogRow {
     id: string
