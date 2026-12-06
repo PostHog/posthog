@@ -1347,10 +1347,10 @@ tools:
             output destinations, write scopes, failure streak, pre-check queries and their last outcome, structured
             output schema, and owners. Pair with `scout-config-update` to tune them. `run_billing` says whether a
             scout's runs are charged: pausing an `included` scout saves the project nothing. `spend_limit_usd` and
-            `spend_limit_window` are the scout's spend limit, null when it has none. A scout with
-            `spend_limit_reached: true` is not running, even when it reads `enabled: true` and `status: active`: no
-            run starts until earlier spend leaves the window. Raise or remove the limit with `scout-config-update`,
-            and read `spend_in_window_usd` and `spend_limit_resumes_at` with `scout-config-retrieve`.
+            `spend_limit_window` are the scout's spend limit, null when it has none. A scout with `spend_limit_reached:
+            true` is not running, even when it reads `enabled: true` and `status: active`: no run starts until earlier
+            spend leaves the window. Raise or remove the limit with `scout-config-update`, and read
+            `spend_in_window_usd` and `spend_limit_resumes_at` with `scout-config-retrieve`.
         response:
             include:
                 - id
