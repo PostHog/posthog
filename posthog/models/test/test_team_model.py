@@ -2,13 +2,11 @@ from posthog.test.base import BaseTest
 from unittest.mock import patch
 
 from django.core.cache import cache
-from django.core.exceptions import ValidationError
 from django.db import models
 
 from parameterized import parameterized
 
 from posthog.models.activity_logging.activity_log import ActivityLog
-from posthog.models.core_event import CoreEvent
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.team.team import Team
 from posthog.models.team.team_caching import get_team_in_cache, set_team_in_cache
@@ -18,104 +16,6 @@ from products.access_control.backend.models.access_control import AccessControl
 from products.access_control.backend.models.role import Role, RoleMembership
 
 from ee.models.explicit_team_membership import ExplicitTeamMembership
-
-
-class TestCoreEvent(BaseTest):
-    @parameterized.expand(
-        [
-            (
-                "event goal",
-                "Purchase",
-                "monetization",
-                {"kind": "EventsNode", "event": "$purchase"},
-            ),
-            (
-                "action goal",
-                "Signup Action",
-                "activation",
-                {"kind": "ActionsNode", "id": 123},
-            ),
-            (
-                "data warehouse goal",
-                "Stripe Charges",
-                "monetization",
-                {
-                    "kind": "DataWarehouseNode",
-                    "id": "stripe_charges",
-                    "table_name": "stripe_charges",
-                    "timestamp_field": "created_at",
-                    "distinct_id_field": "customer_email",
-                    "id_field": "id",
-                },
-            ),
-            (
-                "event goal with math sum",
-                "Revenue",
-                "monetization",
-                {
-                    "kind": "EventsNode",
-                    "event": "purchase",
-                    "math": "sum",
-                    "math_property": "revenue",
-                },
-            ),
-        ]
-    )
-    def test_core_events_valid(self, _name: str, name: str, category: str, filter: dict):
-        core_event = CoreEvent.objects.create(
-            team=self.team,
-            name=name,
-            category=category,
-            filter=filter,
-        )
-        core_event.refresh_from_db()
-
-        assert core_event.name == name
-        assert core_event.category == category
-        assert core_event.filter == filter
-
-    def test_core_events_empty_by_default(self):
-        assert self.team.core_events.count() == 0
-
-    def test_core_events_missing_filter_raises(self):
-        with self.assertRaises(ValidationError):
-            CoreEvent.objects.create(
-                team=self.team,
-                name="Bad Goal",
-                category="monetization",
-                filter=None,
-            )
-
-    def test_core_events_invalid_filter_kind_raises(self):
-        with self.assertRaises(ValidationError):
-            CoreEvent.objects.create(
-                team=self.team,
-                name="Bad Goal",
-                category="monetization",
-                filter={"kind": "InvalidNode"},
-            )
-
-    def test_core_events_all_events_not_allowed(self):
-        """All events (empty event name) should not be allowed as a core event."""
-        with self.assertRaises(ValidationError) as context:
-            CoreEvent.objects.create(
-                team=self.team,
-                name="All Events Goal",
-                category="monetization",
-                filter={"kind": "EventsNode", "event": None},
-            )
-        assert "All events" in str(context.exception)
-
-    def test_core_events_empty_event_name_not_allowed(self):
-        """Empty event name should not be allowed as a core event."""
-        with self.assertRaises(ValidationError) as context:
-            CoreEvent.objects.create(
-                team=self.team,
-                name="Empty Event Goal",
-                category="monetization",
-                filter={"kind": "EventsNode", "event": ""},
-            )
-        assert "All events" in str(context.exception)
 
 
 class TestTeam(BaseTest):

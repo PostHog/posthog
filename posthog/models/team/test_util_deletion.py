@@ -8,6 +8,7 @@ from parameterized import parameterized
 
 from posthog.models.team import Team
 from posthog.models.team.util import (
+    RETIRED_CORE_EVENT_TABLES,
     RETIRED_LOOP_TABLES,
     RETIRED_WAREHOUSE_SOURCE_INPUTS_BACKUP_TABLES,
     TeamPurgeStopped,
@@ -283,3 +284,33 @@ class TestDeleteEventDefinitionsForTeams(BaseTest):
         _delete_misc_small_tables_for_teams([self.team.id])
 
         assert not EventDefinition.objects.filter(team_id=self.team.id).exists()
+
+
+@patch("posthog.models.team.util.time.sleep")
+class TestDeleteRetiredCoreEventsForTeams(BaseTest):
+    def _count_rows(self, cursor, table: str, team_id: int) -> int:
+        cursor.execute(f'SELECT count(*) FROM "{table}" WHERE team_id = %s', [team_id])
+        return cursor.fetchone()[0]
+
+    def test_misc_small_tables_step_deletes_the_teams_core_events_and_goal_mappings(self, _sleep: MagicMock) -> None:
+        other_team = Team.objects.create(organization=self.organization)
+        with connection.cursor() as cursor:
+            for team in (self.team, other_team):
+                cursor.execute(
+                    "INSERT INTO posthog_coreevent (id, team_id, name, description, category, filter, created_at, updated_at) "
+                    "VALUES (gen_random_uuid(), %s, 'Signed up', '', 'acquisition', '{}', now(), now()) RETURNING id",
+                    [team.id],
+                )
+                core_event_id = cursor.fetchone()[0]
+                cursor.execute(
+                    "INSERT INTO posthog_marketinganalyticsgoalmapping "
+                    "(id, team_id, core_event_id, schema_map, created_at, updated_at) "
+                    "VALUES (gen_random_uuid(), %s, %s, '{}', now(), now())",
+                    [team.id, core_event_id],
+                )
+
+            _delete_misc_small_tables_for_teams([self.team.id])
+
+            for table in RETIRED_CORE_EVENT_TABLES:
+                assert self._count_rows(cursor, table, self.team.id) == 0
+                assert self._count_rows(cursor, table, other_team.id) == 1

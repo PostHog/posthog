@@ -900,17 +900,6 @@ class ColorMode(StrEnum):
     DARK = "dark"
 
 
-class CoreEventCategory(StrEnum):
-    ACQUISITION = "acquisition"
-    ACTIVATION = "activation"
-    MONETIZATION = "monetization"
-    EXPANSION = "expansion"
-    REFERRAL = "referral"
-    RETENTION = "retention"
-    CHURN = "churn"
-    REACTIVATION = "reactivation"
-
-
 class CountPerActorMathType(StrEnum):
     AVG_COUNT_PER_ACTOR = "avg_count_per_actor"
     MIN_COUNT_PER_ACTOR = "min_count_per_actor"
@@ -1740,7 +1729,6 @@ class FileSystemIconType(StrEnum):
     EVENT_FILTER = "event_filter"
     MANAGED_MIGRATION = "managed_migration"
     WEB_SCRIPT = "web_script"
-    CORE_EVENT = "core_event"
     PROPERTY_GROUP = "property_group"
     MCP_SERVER = "mcp_server"
     STREAMLIT_APP = "streamlit_app"

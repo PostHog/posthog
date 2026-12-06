@@ -9,14 +9,7 @@ import { urls } from 'scenes/urls'
 import { iconForType } from '~/layout/panel-layout/ProjectTree/defaultTree'
 import { FileSystemIconType } from '~/queries/schema/schema-general'
 
-export type DefinitionsSceneTabKey =
-    | 'core-events'
-    | 'events'
-    | 'properties'
-    | 'schema'
-    | 'revenue'
-    | 'warehouse-properties'
-    | 'tags'
+export type DefinitionsSceneTabKey = 'events' | 'properties' | 'schema' | 'revenue' | 'warehouse-properties' | 'tags'
 
 interface DefinitionsSceneTab {
     key: DefinitionsSceneTabKey
@@ -34,13 +27,6 @@ export const DEFINITIONS_TABS: DefinitionsSceneTab[] = [
         url: urls.tagDefinitions(),
         iconType: 'tag',
         flag: FEATURE_FLAGS.TAG_MANAGEMENT,
-    },
-    {
-        key: 'core-events',
-        label: 'Core events',
-        url: urls.coreEvents(),
-        iconType: 'core_event',
-        flag: FEATURE_FLAGS.NEW_TEAM_CORE_EVENTS,
     },
     {
         key: 'events',
