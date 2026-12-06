@@ -9,7 +9,7 @@ import { uuid } from 'lib/utils/dom'
 import { isSharedView } from '~/exporter/exporterViewLogic'
 import { dashboardsModel } from '~/models/dashboardsModel'
 import type { DashboardFilter, HogQLVariable } from '~/queries/schema/schema-general'
-import { MetricsQuery, NodeKind } from '~/queries/schema/schema-general'
+import { MetricsHistogramQuery, MetricsQuery, NodeKind } from '~/queries/schema/schema-general'
 import { DashboardPlacement } from '~/types'
 import type { DashboardTile, InsightModel } from '~/types'
 
@@ -56,6 +56,18 @@ export function isTelemetryInsight(insight: InsightModel): boolean {
         return false
     }
     return !(query as MetricsQuery).clauses?.some((clause) => clause.metricName?.startsWith(DERIVED_METRIC_PREFIX))
+}
+
+/** Exempt from the bulk refresh limit. A derived metric scans the events cluster, so it is not. */
+export function isMetricsInsight(insight: InsightModel | undefined): boolean {
+    const query = insight?.query
+    const metricNames =
+        query?.kind === NodeKind.MetricsQuery
+            ? ((query as MetricsQuery).clauses ?? []).map((clause) => clause.metricName)
+            : query?.kind === NodeKind.MetricsHistogramQuery
+              ? [(query as MetricsHistogramQuery).metricName]
+              : null
+    return !!metricNames && !metricNames.some((name) => name?.startsWith(DERIVED_METRIC_PREFIX))
 }
 
 interface OffscreenTileSplit<T extends DashboardTile> {
@@ -119,6 +131,21 @@ export function deferOffscreenTiles<T extends DashboardTile>(
     })
     logic.actions.setDeferredTileIds(deferredTileIds, refresh.forceRefresh, refresh.settings)
     return tilesToRefresh
+}
+
+export function tilesInViewForAutoRefresh<T extends DashboardTile>(
+    logic: BuiltLogic<dashboardV2LogicType>,
+    tiles: T[],
+    onDashboardPage: boolean
+): T[] {
+    return splitOffscreenTiles(tiles, {
+        isInitialLoad: false,
+        forceRefresh: true,
+        isAutomatic: true,
+        onDashboardPage,
+        tilesInView: new Set(logic.values.tilesInView),
+        visibilityReported: logic.values.tileVisibilityReported,
+    }).tilesToRefresh
 }
 
 type InsightTile = DashboardTile & { insight: InsightModel }
@@ -458,9 +485,11 @@ export interface dashboardV2LogicActions {
     refreshDeferredTiles: (
         tileIds: number[],
         forceRefresh: boolean,
-        settings: DashboardSettings | null
+        settings: DashboardSettings | null,
+        isAutomatic: boolean
     ) => {
         forceRefresh: boolean
+        isAutomatic: boolean
         settings: DashboardSettings | null
         tileIds: number[]
     }
@@ -521,10 +550,16 @@ export const dashboardV2Logic = kea<dashboardV2LogicType>([
         ) => ({ tileIds, forceRefresh, settings }),
         setTileInView: (tileId: number, inView: boolean) => ({ tileId, inView }),
         loadDeferredTiles: (tileIds: number[]) => ({ tileIds }),
-        refreshDeferredTiles: (tileIds: number[], forceRefresh: boolean, settings: DashboardSettings | null) => ({
+        refreshDeferredTiles: (
+            tileIds: number[],
+            forceRefresh: boolean,
+            settings: DashboardSettings | null,
+            isAutomatic: boolean
+        ) => ({
             tileIds,
             forceRefresh,
             settings,
+            isAutomatic,
         }),
     })),
 
@@ -595,7 +630,7 @@ export const dashboardV2Logic = kea<dashboardV2LogicType>([
                 forceRefresh,
                 settings
             )
-            actions.refreshDeferredTiles(deferred, forceRefresh, settings)
+            actions.refreshDeferredTiles(deferred, forceRefresh, settings, false)
         },
     })),
 ])
