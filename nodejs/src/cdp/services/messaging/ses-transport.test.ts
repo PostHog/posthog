@@ -426,16 +426,6 @@ describe('SesTransport', () => {
         }
     )
 
-    it('reschedules an email whose deadline passes before its TLS handshake with SES completes', async () => {
-        const deadline = new AbortController()
-        const port = await listen(createTcpServer(() => deadline.abort()))
-        transport = sesTransportFor({ endpoint: `https://127.0.0.1:${port}` })
-
-        const outcome = await transport.send({ email, mode: 'one_attempt', deadline: deadline.signal })
-
-        expect(outcome).toEqual({ kind: 'not_sent', reason: 'before_deadline', cause: expect.anything() })
-    })
-
     it.each(['http', 'https'] as const)(
         'over %s, never resends an email SES read before its deadline passed',
         async (protocol) => {

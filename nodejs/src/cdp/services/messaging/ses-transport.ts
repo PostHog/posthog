@@ -1,6 +1,5 @@
 import { SESv2Client, SESv2ClientConfig, SendEmailCommand, SendEmailCommandInput } from '@aws-sdk/client-sesv2'
 import { NodeHttpHandler } from '@smithy/node-http-handler'
-import { AsyncLocalStorage } from 'node:async_hooks'
 import { AgentOptions, Agent as HttpAgent } from 'node:http'
 import { Agent as HttpsAgent } from 'node:https'
 import { Socket } from 'node:net'
@@ -54,10 +53,6 @@ const WITH_FILES_LABEL = { plain: 'false', files: 'true' } satisfies Record<Send
 
 const failuresBeforeTheRequestLeft = new WeakSet<object>()
 
-type ConnectionOfASend = { state: 'none' | 'opening' | 'ready' }
-
-const connectionOfTheSend = new AsyncLocalStorage<ConnectionOfASend>()
-
 const isObject = (value: unknown): value is object => typeof value === 'object' && value !== null
 
 const TCP_KEEPALIVE_INITIAL_DELAY_MS = 1000
@@ -72,15 +67,8 @@ const markFailuresUntil =
             socket.setKeepAlive(true, TCP_KEEPALIVE_INITIAL_DELAY_MS)
         }
         let ready = false
-        const connection = connectionOfTheSend.getStore()
-        if (socket && connection) {
-            connection.state = 'opening'
-        }
         socket?.once(readyEvent, () => {
             ready = true
-            if (connection) {
-                connection.state = 'ready'
-            }
         })
         socket?.prependListener('error', (error: unknown) => {
             if (!ready && isObject(error)) {
@@ -226,12 +214,7 @@ function failedSend(failure: FailedSend, anEarlierMayHaveReachedSes: boolean): F
         : failure
 }
 
-function failedAttempt(
-    attempt: Attempt,
-    error: unknown,
-    deadline: AbortSignal | undefined,
-    stillConnecting: boolean
-): FailedSend {
+function failedAttempt(attempt: Attempt, error: unknown, deadline: AbortSignal | undefined): FailedSend {
     switch (attempt.reached) {
         case 'never_left_the_worker':
             return { kind: 'not_sent', reason: 'never_reached_ses', message: attempt.why }
@@ -257,9 +240,6 @@ function failedAttempt(
                 : { kind: 'refused', errorName: name, message: messageOf(error) }
         }
         case 'may_have_reached_ses':
-            if (deadline?.aborted && stillConnecting) {
-                return { kind: 'not_sent', reason: 'before_deadline', cause: error }
-            }
             return {
                 kind: 'unknown',
                 message: deadline?.aborted ? SES_DID_NOT_CONFIRM_BEFORE_THE_DEADLINE : messageOf(error),
@@ -313,21 +293,18 @@ export class SesTransport {
         const client = mode === 'one_attempt' ? this.oneAttempt : this.pooled
         const command = new SendEmailCommand('files' in send ? withAttachments(send.email, send.files) : send.email)
         const attempts = watchTheAttempts(command)
-        const connection: ConnectionOfASend = { state: 'none' }
         const startedAt = performance.now()
         const observeDuration = (result: 'success' | 'error'): void =>
             sesSendDurationMs
                 .labels({ result, with_files: WITH_FILES_LABEL[kind], mode })
                 .observe(performance.now() - startedAt)
         try {
-            const response = await connectionOfTheSend.run(connection, () =>
-                deadline
-                    ? settleBeforeAbortEvenWhileCredentialsStall(
-                          deadline,
-                          client.send(command, { abortSignal: deadline })
-                      )
-                    : client.send(command)
-            )
+            const response = deadline
+                ? await settleBeforeAbortEvenWhileCredentialsStall(
+                      deadline,
+                      client.send(command, { abortSignal: deadline })
+                  )
+                : await client.send(command)
             if (!response.MessageId) {
                 throw Object.assign(new Error('No messageId returned from SES'), { $metadata: response.$metadata })
             }
@@ -337,9 +314,7 @@ export class SesTransport {
         } catch (error: unknown) {
             observeDuration('error')
             const { last, anEarlierMayHaveReachedSes } = attempts()
-            const plainOneAttemptStillConnecting =
-                kind === 'plain' && mode === 'one_attempt' && connection.state === 'opening'
-            const lastAttempt = failedAttempt(last, error, deadline, plainOneAttemptStillConnecting)
+            const lastAttempt = failedAttempt(last, error, deadline)
             if (lastAttempt.kind === 'not_sent' && lastAttempt.reason === 'throttled') {
                 sesThrottleResponsesTotal.inc({ error_code: lastAttempt.errorName })
             }
