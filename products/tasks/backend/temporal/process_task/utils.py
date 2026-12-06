@@ -1892,12 +1892,11 @@ def _record_pinned_gateway_product(
     return True
 
 
-def _entitled_family_models(ai_product: str, run_model: str | None, distinct_id: str | None) -> tuple[str, ...]:
-    selected = model_catalog.gateway_model_id(run_model) if run_model else None
+def _entitled_family_models(ai_product: str, distinct_id: str | None) -> tuple[str, ...]:
     return tuple(
         model
         for model in minted_family_models(ai_product)
-        if model == selected or get_model_access_error(model, distinct_id=distinct_id) is None
+        if get_model_access_error(model, distinct_id=distinct_id) is None
     )
 
 
@@ -1973,6 +1972,7 @@ def ai_gateway_env_vars(
         internal=internal,
         prior_slack_run=prior_slack_run,
         origin_product=origin_product,
+        distinct_id=distinct_id,
     )
     if refusal:
         AI_GATEWAY_TOKEN_MINTS.labels(result="skipped").inc()
@@ -1999,7 +1999,7 @@ def ai_gateway_env_vars(
         if free_pin is not None:
             mint_kwargs["allowed_models"] = free_pin
         mint_kwargs["limit_tier"] = posthog_code_limit_tier(team_id, distinct_id)
-    family_models = () if "allowed_models" in mint_kwargs else _entitled_family_models(ai_product, model, distinct_id)
+    family_models = () if "allowed_models" in mint_kwargs else _entitled_family_models(ai_product, distinct_id)
     if family_models:
         mint_kwargs["family_models"] = family_models
     elif "allowed_models" not in mint_kwargs and ai_product in PRODUCT_MODEL_FAMILIES:

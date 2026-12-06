@@ -23,6 +23,7 @@ from posthog.llm.gateway_client import GatewayNotConfiguredError, resolve_https_
 from posthog.security.outbound_proxy import internal_requests
 
 from products.tasks.backend.exceptions import GatewayTokenUnavailableError, ProcessTaskTransientError
+from products.tasks.backend.feature_flags import get_model_access_error
 from products.tasks.backend.logic.services.desktop_gateway_token import (
     POSTHOG_CODE_PRODUCT,
     PRODUCT_CREDIT_BUCKET,
@@ -264,6 +265,7 @@ def mint_refusal(
     internal: bool = False,
     prior_slack_run: bool = False,
     origin_product: str | None = None,
+    distinct_id: str | None = None,
 ) -> str | None:
     """Why a routed run must not mint."""
     if ai_product == "account_audit" and (origin_product != "account_audit" or not internal):
@@ -289,6 +291,8 @@ def mint_refusal(
     # The gateway denies an off-pin model with no fallback.
     if not model_allowed_by_product_pin(ai_product, model):
         return "model_listing_unavailable" if family_listing_unavailable(ai_product) else "model_outside_pin"
+    if get_model_access_error(model, distinct_id=distinct_id) is not None:
+        return "model_outside_pin"
     bucket = PRODUCT_CREDIT_BUCKET.get(ai_product)
     if bucket is None:
         return None
