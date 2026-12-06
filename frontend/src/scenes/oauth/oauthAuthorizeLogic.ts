@@ -42,6 +42,7 @@ import { getAppContext } from 'lib/utils/getAppContext'
 import { userLogic } from 'scenes/userLogic'
 
 import type {
+    OAuthAccountSelection,
     OAuthApplicationPublicMetadata,
     OAuthEmaIssuerConsent,
     OAuthGrantAccess,
@@ -68,6 +69,9 @@ export const SETUP_STEP_TIMEOUT_MS = 5 * 60 * 1000
 
 // pinned: the same client properties the auth screens put on their events
 export type OAuthClientEventProperties = { oauth_client_name: string | null; oauth_client_id: string | null }
+
+// pinned: values of the `choice` property on `oauth_account_selection_chosen`. Renaming one breaks insights.
+export type OAuthAccountChoice = 'current_account' | 'different_account'
 
 const grantReachesSelection = (access: OAuthGrantAccess | null, selection: OAuthAuthorizationFormValues): boolean => {
     if (!access) {
@@ -208,6 +212,8 @@ const oauthAuthorize = async (
 export interface oauthAuthorizeLogicValues {
     user: UserType | null // userLogic
     accessControlsApply: boolean
+    accountChoice: OAuthAccountChoice | null
+    accountSelection: OAuthAccountSelection | null
     allOrganizations: OrganizationBasicType[]
     allTeams: TeamBasicType[] | null
     allTeamsLoading: boolean
@@ -270,6 +276,9 @@ export interface oauthAuthorizeLogicActions {
         prompt: ReauthenticationPrompt | null
     } // timeSensitiveAuthenticationLogic
     cancel: () => {}
+    chooseAccount: (choice: OAuthAccountChoice) => {
+        choice: OAuthAccountChoice
+    }
     continueAfterReauthentication: () => {
         value: true
     }
@@ -496,6 +505,7 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
         setScopesWereDefaulted: (scopesWereDefaulted: boolean) => ({ scopesWereDefaulted }),
         setIsMcpResource: (isMcpResource: boolean) => ({ isMcpResource }),
         cancel: () => ({}),
+        chooseAccount: (choice: OAuthAccountChoice) => ({ choice }),
         setCanceling: (canceling: boolean) => ({ canceling }),
         setAuthorizationComplete: (complete: boolean) => ({ complete }),
         setRedirecting: (redirectUrl: string) => ({ redirectUrl }),
@@ -608,6 +618,23 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
                 }
             } finally {
                 actions.setCanceling(false)
+            }
+        },
+        chooseAccount: ({ choice }) => {
+            const continuePath = values.accountSelection?.continue_path
+            if (!continuePath) {
+                return
+            }
+            // pinned: analytics event name. Sent at once, because both choices leave the page right after.
+            posthog.capture(
+                'oauth_account_selection_chosen',
+                { choice, client_name: values.oauthApplication?.name },
+                { send_instantly: true }
+            )
+            if (choice === 'current_account') {
+                window.location.replace(continuePath)
+            } else {
+                userLogic.actions.logout(false, continuePath)
             }
         },
         createNewOrganization: async ({ name }) => {
@@ -733,6 +760,12 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
             false,
             {
                 setCanceling: (_, { canceling }) => canceling,
+            },
+        ],
+        accountChoice: [
+            null as OAuthAccountChoice | null,
+            {
+                chooseAccount: (_, { choice }) => choice,
             },
         ],
         authorizationComplete: [
@@ -954,6 +987,10 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
                 oauth_client_id: oauthApplication?.client_id ?? null,
             }),
         ],
+        accountSelection: [
+            () => [],
+            (): OAuthAccountSelection | null => getAppContext()?.oauth_account_selection ?? null,
+        ],
         appName: [
             (s) => [s.oauthApplication],
             // The name is HTML-escaped at ingestion (see posthog/api/oauth/client_name.py). Decode
@@ -1136,6 +1173,11 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
     })),
     urlToAction(({ actions, values }) => {
         const handleAuthorize = (_: Record<string, any>, searchParams: Record<string, any>): void => {
+            // The chooser only names the application. The consent screen loads with the next request.
+            if (values.accountSelection) {
+                actions.loadOAuthApplication()
+                return
+            }
             const requestedScopes = searchParams['scope']?.split(' ')?.filter((scope: string) => scope.length) ?? []
             const oauthMcpConsent = getAppContext()?.oauth_mcp_consent
             const scopeResolution = getAppContext()?.oauth_scope_resolution

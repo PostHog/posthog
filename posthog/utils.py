@@ -788,6 +788,7 @@ def _build_template_context(
         "oauth_reauthentication_required",
         "oauth_connect_setup_step",
         "toolbar_oauth_error",
+        "oauth_account_selection",
     ):
         if caller_key in context:
             posthog_app_context[caller_key] = context.pop(caller_key)
