@@ -121,6 +121,7 @@ from products.workflows.backend.facade.transactional_push import (
     create_transactional_push_workflow,
     update_transactional_push_workflow,
 )
+from products.workflows.backend.facade.writes import defer_hog_flow_reloads
 
 logger = structlog.get_logger(__name__)
 
@@ -675,12 +676,17 @@ def _keep_template_sender(template: MessageTemplate, sender_id: int | None) -> N
     content = {**template.content, "email": {**email, "from": {**_template_sender(email), "integrationId": sender_id}}}
     updated_at = timezone.now()
     fields: dict[str, Any] = {"content": content, "updated_at": updated_at}
-    draft_email = (template.draft_content or {}).get("email")
-    draft_sender = _template_sender(draft_email) if isinstance(draft_email, dict) else {}
+    draft_content = template.draft_content or {}
+    draft_email = draft_content.get("email")
+    if not isinstance(draft_email, dict):
+        draft_email = {}
+    draft_sender = _template_sender(draft_email)
     # A draft saved on the test sender would otherwise fail to publish once the email has its own sender.
     if draft_sender.get("email") and not draft_sender.get("integrationId"):
-        draft = {**draft_email, "from": {**draft_sender, "integrationId": sender_id}}
-        fields["draft_content"] = {**template.draft_content, "email": draft}
+        draft_sender_id = _sender_id_for(template.team_id, draft_sender["email"])
+        if draft_sender_id is not None:
+            draft = {**draft_email, "from": {**draft_sender, "integrationId": draft_sender_id}}
+            fields["draft_content"] = {**draft_content, "email": draft}
     MessageTemplate.objects.filter(team_id=template.team_id, id=template.id).update(**fields)
     # An open editor still holds the test sender, and a save from it would fail, so it is told to refresh.
     transaction.on_commit(lambda: _announce_template_edited(template, updated_at))
@@ -699,12 +705,11 @@ def _announce_template_edited(template: MessageTemplate, updated_at: datetime) -
         logger.warning("transactional_email_test_sender_move_not_announced", template_id=str(template.id), error=str(e))
 
 
-def _has_sender_for(team_id: int, address: str) -> bool:
+def _sender_id_for(team_id: int, address: str) -> int | None:
     try:
-        code_send_sender_id(team_id=team_id, email=address or None)
+        return code_send_sender_id(team_id=team_id, email=address or None)
     except (TransactionalEmailSenderUnavailable, TransactionalEmailSenderRequired):
-        return False
-    return True
+        return None
 
 
 def move_test_sender_emails(team_id: int) -> int:
@@ -717,24 +722,25 @@ def move_test_sender_emails(team_id: int) -> int:
         team_id=team_id, deleted=False, transactional_hog_flow_id__in=flow_ids
     ).values_list("id", "content")
     moved = 0
-    for template_id, content in templates:
-        address = _template_sender((content or {}).get("email") or {}).get("email") or ""
-        # Only an email that can move is saved, so a verification doesn't write a version for every other one.
-        if not _has_sender_for(team_id, address):
-            continue
-        try:
-            with transaction.atomic():
-                # The lock orders the move with a save of the same template, so neither writes over the other.
-                lock_transactional_workflow_id(team_id, template_id)
-                if sync_transactional_workflow(team_id, template_id, user_id=None) is not None:
-                    moved += 1
-        except Exception as e:
-            logger.warning(
-                "transactional_email_test_sender_move_failed",
-                team_id=team_id,
-                template_id=str(template_id),
-                error=type(e).__name__,
-            )
+    with defer_hog_flow_reloads():
+        for template_id, content in templates:
+            address = _template_sender((content or {}).get("email") or {}).get("email") or ""
+            # Only an email that can move is saved, so a verification doesn't write a version for every other one.
+            if _sender_id_for(team_id, address) is None:
+                continue
+            try:
+                with transaction.atomic():
+                    # The lock orders the move with a save of the same template, so neither writes over the other.
+                    lock_transactional_workflow_id(team_id, template_id)
+                    if sync_transactional_workflow(team_id, template_id, user_id=None) is not None:
+                        moved += 1
+            except Exception as e:
+                logger.warning(
+                    "transactional_email_test_sender_move_failed",
+                    team_id=team_id,
+                    template_id=str(template_id),
+                    error=type(e).__name__,
+                )
     if moved:
         logger.info("transactional_emails_moved_off_test_sender", team_id=team_id, moved=moved)
     return moved
@@ -1261,8 +1267,9 @@ def _queue(
     replayed = bool(answer.get("replayed", False))
     if sandbox_warning is not None and not replayed:
         SANDBOX_FALLBACKS.labels(outcome="sandbox").inc()
-    elif sent_from_sandbox and sandbox_warning is None:
-        # A template on the PostHog test sender. The caller sees the same warning as a code send that fell back.
+    elif sent_from_sandbox and sandbox_warning is None and not payload.get("send"):
+        # A template on the PostHog test sender. The caller sees the same warning as a code send that fell back. A
+        # code send replayed after its team verified a sender carries the first send's sender kind, and gets none.
         if not replayed:
             TEMPLATE_TEST_SENDER_SENDS.labels(outcome="sandbox").inc()
         sandbox_warning = _sandbox_sender_warning(team_id, ())

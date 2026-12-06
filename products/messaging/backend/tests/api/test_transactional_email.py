@@ -2992,6 +2992,9 @@ class TestTransactionalEmail(APIBaseTest):
         MessageTemplate.objects.filter(id=templates["welcome"].id).update(
             draft_content={"email": {"subject": "Draft", "from": {"email": "hello@example.org"}}}
         )
+        MessageTemplate.objects.filter(id=templates["billing"].id).update(
+            draft_content={"email": {"subject": "Draft", "from": {"email": "billing@example.net"}}}
+        )
         sender = Integration.objects.create(
             team=self.team,
             kind="email",
@@ -3004,11 +3007,17 @@ class TestTransactionalEmail(APIBaseTest):
 
         with (
             patch("products.messaging.backend.services.transactional_email.publish_resource_edited") as published,
+            patch("products.workflows.backend.models.hog_flow.hog_flow.reload_hog_flows_on_workers") as reloaded,
             self.captureOnCommitCallbacks(execute=True),
         ):
             verified = self.client.post(f"/api/projects/{self.team.id}/integrations/{sender.id}/email/verify/")
 
         assert verified.status_code == status.HTTP_200_OK, verified.json()
+        moved_flows = sorted(
+            str(MessageTemplate.objects.get(id=templates[name].id).transactional_hog_flow_id)
+            for name in ("welcome", "billing", "no_address")
+        )
+        reloaded.assert_called_once_with(team_id=self.team.id, hog_flow_ids=moved_flows)
         # An editor open on a moved template is told to refresh, so it doesn't save the old sender over the move.
         assert {call.kwargs["resource_id"] for call in published.call_args_list} == {
             str(templates[name].id) for name in ("welcome", "billing", "no_address")
@@ -3029,7 +3038,12 @@ class TestTransactionalEmail(APIBaseTest):
         assert HogFlow.objects.get(id=other_domain_flow).version == other_domain_version
         # A draft saved before the move still publishes, because it moves too.
         draft = MessageTemplate.objects.get(id=templates["welcome"].id).draft_content
+        assert draft is not None
         assert draft["email"]["from"] == {"email": "hello@example.org", "integrationId": sender.id}
+        # A draft on a domain with no verified sender keeps its address rather than borrowing another domain's sender.
+        other_draft = MessageTemplate.objects.get(id=templates["billing"].id).draft_content
+        assert other_draft is not None
+        assert other_draft["email"]["from"] == {"email": "billing@example.net"}
 
     @override_settings(WORKFLOWS_SANDBOX_EMAIL_RUNTIME_ENABLED=True)
     def test_only_a_test_sender_template_keeps_an_address_without_a_sender(self, mock_post, _flag, _capture):
