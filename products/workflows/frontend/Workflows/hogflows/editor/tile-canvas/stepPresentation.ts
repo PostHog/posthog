@@ -111,7 +111,7 @@ function publishedShareRule(share: number | undefined): string {
 }
 
 function abTestSplit(action: ActionOf<'ab_test'>, split?: ABTestSplit): StepPresentation {
-    if (!('arms' in action.config)) {
+    if ('experiment_id' in action.config) {
         return {
             kind: 'branch',
             split: 'ab',
