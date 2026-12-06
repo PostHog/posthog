@@ -250,21 +250,50 @@ set +f
 # shell are removed. AWS_* is stripped because the dev stack reaches local object
 # storage via OBJECT_STORAGE_*, not the AWS chain; DOCKER_HOST is stripped so the
 # docker CLI can't be pointed at an endpoint the socket deny doesn't cover.
-exec env \
-    -u GITHUB_TOKEN \
-    -u GH_TOKEN \
-    -u NPM_TOKEN \
-    -u NPM_AUTH_TOKEN \
-    -u OP_SERVICE_ACCOUNT_TOKEN \
-    -u SSH_AUTH_SOCK \
-    -u DOCKER_HOST \
-    -u AWS_ACCESS_KEY_ID \
-    -u AWS_SECRET_ACCESS_KEY \
-    -u AWS_SESSION_TOKEN \
-    -u VAULT_TOKEN \
-    -u GITLAB_TOKEN \
-    -u CARGO_REGISTRY_TOKEN \
-    -u HUGGING_FACE_HUB_TOKEN \
-    -u HF_TOKEN \
+# Every sandboxed command below gets this list, because each one searches the
+# child's PATH, which keeps repo bins that sandboxed code can write.
+strip_env=(
+    -u GITHUB_TOKEN
+    -u GH_TOKEN
+    -u NPM_TOKEN
+    -u NPM_AUTH_TOKEN
+    -u OP_SERVICE_ACCOUNT_TOKEN
+    -u SSH_AUTH_SOCK
+    -u DOCKER_HOST
+    -u AWS_ACCESS_KEY_ID
+    -u AWS_SECRET_ACCESS_KEY
+    -u AWS_SESSION_TOKEN
+    -u VAULT_TOKEN
+    -u GITLAB_TOKEN
+    -u CARGO_REGISTRY_TOKEN
+    -u HUGGING_FACE_HUB_TOKEN
+    -u HF_TOKEN
+)
+
+# The probes run from /, so an includeIf for one repo does not trigger this.
+sandboxed_git_works() { # $@ = extra environment for the probe
+    env "${strip_env[@]}" -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR PATH="$sandboxed_path" "$@" \
+        "${sandbox[@]}" /bin/bash -c 'cd / && exec git config --list' >/dev/null 2>&1
+}
+# When the pinned git cannot read the config outside the sandbox either, the config
+# is broken, not the sandbox, so it is left as it is.
+host_git_works() {
+    (cd / && exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR /usr/bin/git config --list) >/dev/null 2>&1
+}
+sandbox_gitcfg=""
+if [[ -n "${GIT_CONFIG_GLOBAL:-}" ]]; then
+    _gitcfg_files=("$GIT_CONFIG_GLOBAL")
+else
+    _gitcfg_files=("$HOME/.gitconfig" "${XDG_CONFIG_HOME:-$HOME/.config}/git/config")
+fi
+# One include the sandbox cannot read makes every sandboxed git command fail, because
+# git reads all config first. Only then does sandboxed git get an empty global config.
+if /usr/bin/grep -qis 'include' "${_gitcfg_files[@]}" && ! sandboxed_git_works &&
+    sandboxed_git_works GIT_CONFIG_GLOBAL=/dev/null && host_git_works; then
+    sandbox_gitcfg=/dev/null
+fi
+
+exec env "${strip_env[@]}" \
     PATH="$sandboxed_path" \
+    ${sandbox_gitcfg:+"GIT_CONFIG_GLOBAL=$sandbox_gitcfg"} \
     "${sandbox[@]}" /bin/bash -c "$cmd"

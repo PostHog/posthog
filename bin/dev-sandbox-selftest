@@ -406,6 +406,82 @@ else
     pass "shebang ignores a PATH-planted bash"
 fi
 
+# Global git config with includes, in a throwaway HOME. When an include the sandbox
+# cannot read makes every git command fail, sandboxed git gets an empty global config.
+# Every other config stays as it is, including ones where git still fails in this repo.
+gc_home="$(cd "$(mktemp -d)" && pwd -P)"
+_tmpdirs+=("$gc_home")
+mkdir -p "$gc_home/dotfiles"
+printf '[gc]\n\tsecret = included\n' >"$gc_home/dotfiles/x.gitconfig"
+printf '[gc]\n\tlocal = yes\n' >"$gc_home/.gitconfig.local"
+
+gc_check() { # $1 = label, $2 = rest of ~/.gitconfig, $3 = sandboxed command, $4 = expected output, $5... = extra env
+    local got
+    printf '[gc]\n\ttop = yes\n%b' "$2" >"$gc_home/.gitconfig"
+    got="$(env -u XDG_CONFIG_HOME -u GIT_CONFIG_GLOBAL HOME="$gc_home" "${@:5}" $SANDBOX "$3" 2>/dev/null | tr '\n' ' ')"
+    if [[ "$got" == "$4" ]]; then
+        pass "global git config: $1"
+    else
+        die "global git config: $1: got '$got', want '$4'"
+    fi
+}
+gc_from_root='echo "${GIT_CONFIG_GLOBAL:-unset}"; cd / && git config --get gc.top'
+gc_check "an include that an empty global config does not fix is kept" \
+    '[include]\n\tpath = ~/dotfiles/x.gitconfig\n' \
+    'echo "${GIT_CONFIG_GLOBAL:-unset}"' 'unset ' GIT_CONFIG_SYSTEM="$gc_home/dotfiles/x.gitconfig"
+gc_check "an unreadable include gives sandboxed git an empty global config" \
+    '[include]\n\tpath = ~/dotfiles/x.gitconfig\n' \
+    'echo "${GIT_CONFIG_GLOBAL:-unset}"; cd / && git --version >/dev/null && git config --list | grep -c "^gc\."; echo "${PIPESTATUS[0]}"' \
+    '/dev/null 0 0 '
+gc_check "a readable include is kept" \
+    '[include]\n\tpath = ~/.gitconfig.local\n' \
+    'echo "${GIT_CONFIG_GLOBAL:-unset}"; cd / && git config --get gc.local' \
+    'unset yes '
+gc_check "a missing include is kept" '[include]\n\tpath = ~/dotfiles/missing.gitconfig\n' "$gc_from_root" 'unset yes '
+gc_check "an unreadable include for this repo only is kept" \
+    "[includeIf \"gitdir:$(git rev-parse --absolute-git-dir)\"]\\n\\tpath = ~/dotfiles/x.gitconfig\\n" \
+    "$gc_from_root; cd '$repo' && git config --list >/dev/null 2>&1; echo \$?" \
+    'unset yes 128 '
+gc_check "an unreadable include for this repo only is kept when GIT_DIR names the repo" \
+    "[includeIf \"gitdir:$(git rev-parse --absolute-git-dir)\"]\\n\\tpath = ~/dotfiles/x.gitconfig\\n" \
+    'echo "${GIT_CONFIG_GLOBAL:-unset}"' 'unset ' GIT_DIR="$(git rev-parse --absolute-git-dir)"
+# Global config outside the throwaway HOME, so the sandbox reads it but not its include.
+gc_alt="$(cd "$(mktemp -d)" && pwd -P)"
+_tmpdirs+=("$gc_alt")
+mkdir -p "$gc_alt/git"
+printf '[include]\n\tpath = %s/dotfiles/x.gitconfig\n' "$gc_home" >"$gc_alt/git/config"
+cp "$gc_alt/git/config" "$gc_alt/global.gitconfig"
+gc_check "an unreadable include in the XDG config gives an empty global config" '' \
+    'echo "${GIT_CONFIG_GLOBAL:-unset}"' '/dev/null ' XDG_CONFIG_HOME="$gc_alt"
+gc_check "an unreadable include in the GIT_CONFIG_GLOBAL file gives an empty global config" '' \
+    'echo "${GIT_CONFIG_GLOBAL:-unset}"' '/dev/null ' GIT_CONFIG_GLOBAL="$gc_alt/global.gitconfig"
+printf '[gc]\n\tlocked = yes\n' >"$gc_home/dotfiles/locked.gitconfig"
+chmod 000 "$gc_home/dotfiles/locked.gitconfig"
+gc_check "an include git cannot read outside the sandbox either is kept" \
+    '[include]\n\tpath = ~/dotfiles/locked.gitconfig\n' \
+    'echo "${GIT_CONFIG_GLOBAL:-unset}"' \
+    'unset '
+
+# The probes run the git found on the child's PATH, which sandboxed code can plant,
+# so they must not see the tokens the child never sees.
+spy_bin="$(cd "$(mktemp -d)" && pwd -P)"
+_tmpdirs+=("$spy_bin")
+cat >"$spy_bin/git" <<SCRIPT
+#!/bin/sh
+printf '%s\n' "\${GITHUB_TOKEN:-stripped}" >>"$spy_bin/seen"
+exec /usr/bin/git "\$@"
+SCRIPT
+chmod +x "$spy_bin/git"
+printf '[include]\n\tpath = ~/dotfiles/x.gitconfig\n' >"$gc_home/.gitconfig"
+env -u XDG_CONFIG_HOME -u GIT_CONFIG_GLOBAL HOME="$gc_home" PATH="$spy_bin:$PATH" GITHUB_TOKEN=should-vanish \
+    $SANDBOX 'true' >/dev/null 2>&1
+spy_seen="$(sort -u "$spy_bin/seen" 2>/dev/null | tr '\n' ' ')"
+if [[ "$spy_seen" == "stripped " ]]; then
+    pass "global git config probes strip tokens from a PATH-planted git"
+else
+    die "global git config probes: planted git saw '$spy_seen', want 'stripped '"
+fi
+
 echo
 if [[ $fail -eq 0 ]]; then
     echo "PASS — all dev-sandbox self-tests passed"
