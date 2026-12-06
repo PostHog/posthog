@@ -96,8 +96,8 @@ import { BATCH_PUBLISH_DEADLINE_MS } from './services/hogflows/transactional-ema
 import {
     TRANSACTIONAL_PUSH_TEAM_REQUESTS_PER_MINUTE,
     TransactionalPushRequest,
-    transactionalPushBodyMacs,
     transactionalPushFingerprints,
+    transactionalPushMacs,
 } from './services/hogflows/transactional-push'
 import { FINGERPRINT_PURPOSE } from './services/hogflows/transactional-sends'
 import { CyclotronJobQueuePostgresV2 } from './services/job-queue/job-queue-postgres-v2'
@@ -7219,8 +7219,10 @@ describe('CDP API', () => {
         const body = { distinct_id: 'distinct_A_1', variables: { order_id: '42' } }
 
         const sha256 = (value: string): string => createHash('sha256').update(value).digest('hex')
+        const pushKey = 'local-dev-workflows-transactional-push-jwt'
         const bodyMac = (payload: Record<string, unknown>): string =>
-            transactionalPushBodyMacs('local-dev-workflows-transactional-push-jwt', JSON.stringify(payload))[0]
+            transactionalPushMacs(pushKey, 'body', JSON.stringify(payload))[0]
+        const personMac = (distinctId: string): string => transactionalPushMacs(pushKey, 'person', distinctId)[0]
         const mintToken = (
             hogFlowId: string,
             claims: Record<string, string | undefined> = {},
@@ -7234,7 +7236,7 @@ describe('CDP API', () => {
                 {
                     team_id: team.id,
                     hog_flow_id: hogFlowId,
-                    distinct_id_sha256: sha256(body.distinct_id),
+                    person_mac: personMac(body.distinct_id),
                     body_mac: bodyMac(body),
                     jti: randomUUID(),
                     ...claims,
@@ -7284,7 +7286,7 @@ describe('CDP API', () => {
             flowId: string,
             payload: Record<string, unknown> = body,
             token = mintToken(flowId, {
-                distinct_id_sha256: sha256(payload.distinct_id as string),
+                person_mac: personMac(payload.distinct_id as string),
                 body_mac: bodyMac(payload),
             })
         ) =>
@@ -7365,13 +7367,9 @@ describe('CDP API', () => {
             [
                 'a token minted for another person',
                 'transactional_push',
-                (id) => mintToken(id, { distinct_id_sha256: sha256('B') }),
+                (id) => mintToken(id, { person_mac: personMac('B') }),
             ],
-            [
-                'a token without a person',
-                'transactional_push',
-                (id) => mintToken(id, { distinct_id_sha256: undefined }),
-            ],
+            ['a token without a person', 'transactional_push', (id) => mintToken(id, { person_mac: undefined })],
             ['a token without an id', 'transactional_push', (id) => mintToken(id, { jti: undefined })],
             [
                 'a token signed for another message',
@@ -7383,6 +7381,11 @@ describe('CDP API', () => {
                 'a token carrying a plain hash of the message',
                 'transactional_push',
                 (id) => mintToken(id, { body_mac: sha256(JSON.stringify(body)) }),
+            ],
+            [
+                'a token carrying a plain hash of the person',
+                'transactional_push',
+                (id) => mintToken(id, { person_mac: sha256(body.distinct_id) }),
             ],
             [
                 'a token that outlives the record of its use',

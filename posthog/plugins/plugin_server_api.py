@@ -6,7 +6,7 @@ import hashlib
 import http.client
 from datetime import timedelta
 from time import monotonic
-from typing import Any, Optional, Union
+from typing import Any, Literal, Optional, Union
 
 from django.conf import settings
 
@@ -467,15 +467,17 @@ WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE = ScopedServiceJwtPurpose(
 )
 
 
-# Mirrors BODY_MAC_PURPOSE in nodejs/src/cdp/services/hogflows/transactional-push.ts.
-TRANSACTIONAL_PUSH_BODY_MAC_PURPOSE = b"posthog:workflows:send_transactional_push:body"
+# Mirrors TokenMacPurpose in nodejs/src/cdp/services/hogflows/transactional-push.ts.
+TransactionalPushMacPurpose = Literal["body", "person"]
 
 
-def transactional_push_body_mac(signing_key: str, body: bytes) -> str:
-    """Keyed, because anyone holding a token reads its claims and could guess a short login code in the body from a
-    plain hash. The key is derived from the push signing key, so it signs nothing else and rotates with it."""
-    body_key = hmac.new(signing_key.encode(), TRANSACTIONAL_PUSH_BODY_MAC_PURPOSE, hashlib.sha256).digest()
-    return hmac.new(body_key, body, hashlib.sha256).hexdigest()
+def transactional_push_mac(signing_key: str, purpose: TransactionalPushMacPurpose, value: bytes) -> str:
+    """Keyed, because anyone holding a token reads its claims and could guess a short login code or a distinct ID
+    from a plain hash. The key is derived from the push signing key, so it signs nothing else and rotates with it."""
+    purpose_key = hmac.new(
+        signing_key.encode(), f"posthog:workflows:send_transactional_push:{purpose}".encode(), hashlib.sha256
+    ).digest()
+    return hmac.new(purpose_key, value, hashlib.sha256).hexdigest()
 
 
 def _mint_transactional_push_jwt(team_id: int, hog_flow_id: str, distinct_id: str, body: bytes) -> str:
@@ -483,14 +485,15 @@ def _mint_transactional_push_jwt(team_id: int, hog_flow_id: str, distinct_id: st
     token."""
     if not WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE.enabled():
         raise RuntimeError("WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET is not configured, cannot send push")
+    signing_key = WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE.signing_keys()[0]
     return WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE.mint(
         {
             "team_id": team_id,
             "hog_flow_id": hog_flow_id,
             # A hash, because a long non-ASCII distinct ID makes the token too large for the CDP service's headers.
-            "distinct_id_sha256": hashlib.sha256(distinct_id.encode()).hexdigest(),
+            "person_mac": transactional_push_mac(signing_key, "person", distinct_id.encode()),
             # So whoever holds the token can't send another message with it.
-            "body_mac": transactional_push_body_mac(WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE.signing_keys()[0], body),
+            "body_mac": transactional_push_mac(signing_key, "body", body),
             "jti": uuid.uuid4().hex,
         }
     )
