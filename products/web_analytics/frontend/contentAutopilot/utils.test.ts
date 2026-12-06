@@ -10,11 +10,24 @@ describe('utils', () => {
             ['claude-web-search', 'Claude', AI_LAB_SHADES.Anthropic[MAIN_LAB_SHADE]],
             ['openai-web-search', 'OpenAI', AI_LAB_SHADES.OpenAI[MAIN_LAB_SHADE]],
             ['openai-no-search', 'OpenAI', AI_LAB_SHADES.OpenAI[MAIN_LAB_SHADE - 1]],
+            ['chatgpt-app', 'OpenAI', AI_LAB_SHADES.OpenAI[MAIN_LAB_SHADE + 1]],
+            ['google-ai-mode', 'Google', AI_LAB_SHADES.Google[MAIN_LAB_SHADE + 2]],
             ['gemini-google-search', 'Gemini', AI_LAB_SHADES.Google[MAIN_LAB_SHADE]],
+            ['gemini-no-search', 'Gemini', AI_LAB_SHADES.Google[MAIN_LAB_SHADE - 1]],
             ['perplexity-web-search', 'Perplexity', undefined],
             ['exa-answer', 'Unbranded model', undefined],
         ])('gives %s the %s mark and color %s', (engine, mark, color) => {
             expect([engineMark(engine), engineColor(engine)]).toEqual([mark, color])
+        })
+
+        it.each([
+            ['OpenAI', ['openai-web-search', 'openai-no-search', 'chatgpt-app']],
+            [
+                'Google',
+                ['gemini-google-search', 'gemini-no-search', 'gemini-app', 'google-ai-mode', 'google-ai-overview'],
+            ],
+        ])('gives every %s engine its own color', (_, engines) => {
+            expect(new Set(engines.map(engineColor)).size).toBe(engines.length)
         })
     })
 
