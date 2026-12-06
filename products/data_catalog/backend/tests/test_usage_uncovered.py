@@ -1,10 +1,13 @@
+import json
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
 from posthog.test.base import BaseTest, ClickhouseTestMixin
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 from django.test import SimpleTestCase
 
@@ -12,6 +15,7 @@ from parameterized import parameterized
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.workload import Workload
+from posthog.models import Organization, Team
 
 from products.data_catalog.backend.facade.contracts import UncoveredGroup
 from products.data_catalog.backend.facade.enums import MetricStatus, ShapeOutcome
@@ -19,7 +23,14 @@ from products.data_catalog.backend.logic import usage_uncovered
 from products.data_catalog.backend.logic.measure_fingerprint import extract_measures
 from products.data_catalog.backend.logic.metric_fingerprint import CatalogIndex, CatalogMeasure
 from products.data_catalog.backend.logic.usage_adjusted import AgentQuery
+from products.data_catalog.backend.logic.usage_proposed_metrics import (
+    ForeignTeamIds,
+    fetch_shape_sources,
+    query_log_team_ids,
+)
 from products.data_catalog.backend.logic.usage_uncovered import (
+    HUMAN_QUERY_FILTER,
+    HUMAN_QUERY_PARAMETERS,
     DraftFailed,
     HumanShape,
     HumanShapesTruncated,
@@ -27,7 +38,10 @@ from products.data_catalog.backend.logic.usage_uncovered import (
     ProposalDraft,
     _FoldedWindow,
     apply_drafts,
+    camel_case_name,
     confirm_merges,
+    draft_and_merge,
+    draft_proposal,
     fetch_human_shape_pages,
     find_uncovered_into_snapshot,
     is_bare_measure,
@@ -35,6 +49,7 @@ from products.data_catalog.backend.logic.usage_uncovered import (
     merge_candidates,
     parse_draft_reply,
 )
+from products.data_catalog.backend.models.metric import validate_metric_name
 
 SIGNUPS = "SELECT count() FROM events WHERE event = 'signup'"
 REVENUE = "SELECT sum(properties.amount) FROM events WHERE event = 'purchase' AND properties.paid = true"
@@ -54,6 +69,43 @@ def _index() -> CatalogIndex:
         CatalogMeasure(metric_id=SIGNUPS_ID, status=MetricStatus.APPROVED, created_at=AT, fingerprint=fingerprint)
         for fingerprint in extract_measures(SIGNUPS)
     )
+
+
+def _reply(text: str | None, stop_reason: str = "end_turn") -> SimpleNamespace:
+    return SimpleNamespace(
+        content=[] if text is None else [SimpleNamespace(type="text", text=text)], stop_reason=stop_reason
+    )
+
+
+def _client(create: Callable[..., Awaitable[SimpleNamespace]]) -> SimpleNamespace:
+    return SimpleNamespace(messages=SimpleNamespace(create=create))
+
+
+class _Gateway:
+    def __init__(self, calls_with_consent: int, first_draft_reply: str = "", first_merge_reply: str = "") -> None:
+        self.calls: list[str] = []
+        self.calls_with_consent = calls_with_consent
+        self.first_draft_reply = first_draft_reply
+        self.first_merge_reply = first_merge_reply
+        self.messages = SimpleNamespace(create=self._create)
+
+    async def consent_holds(self) -> bool:
+        return len(self.calls) < self.calls_with_consent
+
+    async def _create(self, **request: Any) -> SimpleNamespace:
+        if '"same"' in request["system"]:
+            self.calls.append("merge check")
+            if self.first_merge_reply and self.calls.count("merge check") == 1:
+                return _reply(self.first_merge_reply)
+            return _reply(json.dumps({"same": [["1", "2", "3"]]}))
+        self.calls.append("draft")
+        if self.first_draft_reply and len(self.calls) == 1:
+            return _reply(self.first_draft_reply)
+        return _reply(
+            json.dumps(
+                {"keep": True, "name": "revenue", "description": "d", "definition": "SELECT 1", "merge_key": "revenue"}
+            )
+        )
 
 
 class TestMeasureFolder(SimpleTestCase):
@@ -186,15 +238,47 @@ class TestBareMeasures(SimpleTestCase):
         }
 
 
+class TestCamelCaseName(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("snake_case", "user_signups", "userSignups"),
+            ("spaces_and_capitals", "User Signups", "userSignups"),
+            ("camel_case_stays", "weeklyActiveUsers", "weeklyActiveUsers"),
+            ("pascal_case", "WeeklyActiveUsers", "weeklyActiveUsers"),
+            ("capitals_only", "MRR", "mrr"),
+            ("a_leading_number_moves_behind_with_its_unit", "30_day_retention", "retention30Day"),
+            ("another_leading_number_gives_another_name", "7_day_retention", "retention7Day"),
+            ("the_same_name_with_the_number_behind", "retention_30_day", "retention30Day"),
+            ("a_leading_number_before_one_word", "2024_revenue", "revenue2024"),
+            ("a_leading_word_that_starts_with_a_number", "1st_purchase_revenue", "purchaseRevenue1st"),
+            ("two_numbers_in_a_row_stay_apart", "30_60_day_retention", "retention30_60Day"),
+            ("a_word_with_a_number_behind_the_unit", "30 day 12mo churn", "churn30Day12mo"),
+            ("another_word_with_a_number_behind_the_unit", "7 day 24h active users", "activeUsers7Day24h"),
+            ("only_one_word_that_starts_with_a_letter", "30 day 12mo", "day12mo30"),
+            ("no_letters", "_42_", ""),
+        ]
+    )
+    def test_camel_case_name(self, _name: str, name: str, expected: str) -> None:
+        camel = camel_case_name(name)
+
+        assert camel == expected
+        if camel:
+            validate_metric_name(camel)
+
+
 class TestProposalDrafts(SimpleTestCase):
     @parameterized.expand(
         [
             ("noise", '{"keep": false}', None),
-            ("kept_without_a_name", '{"keep": true, "name": ""}', None),
             (
                 "kept",
                 '{"keep": true, "name": "revenue", "description": "d", "definition": "SELECT 1", "merge_key": "Total Revenue"}',
                 ProposalDraft(name="revenue", description="d", definition="SELECT 1", merge_key="total revenue"),
+            ),
+            (
+                "kept_with_a_snake_case_name",
+                '{"keep": true, "name": "paid_revenue", "description": "d", "definition": "SELECT 1", "merge_key": "r"}',
+                ProposalDraft(name="paidRevenue", description="d", definition="SELECT 1", merge_key="r"),
             ),
             (
                 "kept_with_a_definition_that_does_not_parse",
@@ -207,11 +291,81 @@ class TestProposalDrafts(SimpleTestCase):
         assert parse_draft_reply(reply) == expected
 
     @parameterized.expand(
-        [("not_json", "Keep it."), ("cut_off", '{"keep": true, "name": "revenue", "definition": "SELECT')]
+        [
+            (
+                "a_readable_second_reply_gives_the_draft",
+                [
+                    _reply("Keep it."),
+                    _reply(
+                        '{"keep": true, "name": "revenue", "description": "d", "definition": "SELECT 1", "merge_key": "r"}'
+                    ),
+                ],
+                ProposalDraft(name="revenue", description="d", definition="SELECT 1", merge_key="r"),
+                2,
+            ),
+            ("not_json_twice", [_reply("Keep it.")] * 2, None, 2),
+            ("kept_without_a_name_twice", [_reply('{"keep": true, "name": ""}')] * 2, None, 2),
+            ("kept_with_a_name_of_no_letters_twice", [_reply('{"keep": true, "name": "30"}')] * 2, None, 2),
+            (
+                "kept_with_a_name_above_the_limit_twice",
+                [_reply(json.dumps({"keep": True, "name": "a" * 129}))] * 2,
+                None,
+                2,
+            ),
+            ("cut_off_twice", [_reply('{"keep": true, "name": "revenue", "definition": "SELECT')] * 2, None, 2),
+            ("stopped_at_the_token_limit", [_reply('{"keep": true, "name": "rev', stop_reason="max_tokens")], None, 1),
+            ("refused", [_reply("I can't help with that.", stop_reason="refusal")], None, 1),
+            (
+                "a_refused_reply_without_content",
+                [
+                    _reply(None),
+                    _reply(
+                        '{"keep": true, "name": "revenue", "description": "d", "definition": "SELECT 1", "merge_key": "r"}'
+                    ),
+                ],
+                ProposalDraft(name="revenue", description="d", definition="SELECT 1", merge_key="r"),
+                2,
+            ),
+            (
+                "only_thinking_twice",
+                [SimpleNamespace(content=[SimpleNamespace(type="thinking", thinking="")], stop_reason="end_turn")] * 2,
+                None,
+                2,
+            ),
+        ]
     )
-    def test_an_unreadable_reply_fails_instead_of_reading_as_noise(self, _name: str, reply: str) -> None:
-        with self.assertRaises(DraftFailed):
-            parse_draft_reply(reply)
+    def test_an_unreadable_reply_is_asked_once_more_and_never_reads_as_noise(
+        self, _name: str, replies: list[SimpleNamespace], expected: ProposalDraft | None, model_calls: int
+    ) -> None:
+        answers = iter(replies)
+        events: list[str] = []
+
+        async def create(**_: Any) -> SimpleNamespace:
+            events.append("model call")
+            return next(answers)
+
+        client = _client(create)
+        group = UncoveredGroup(
+            fingerprint_digest="a",
+            measure="revenue",
+            outcome=ShapeOutcome.UNCOVERED,
+            matched_metric_id=None,
+            distinct_people=2,
+            built=2,
+            sample_sql=REVENUE,
+            draft_name=None,
+            draft_description=None,
+        )
+
+        def draft() -> ProposalDraft | None:
+            return asyncio.run(draft_proposal(client, group, heartbeat=lambda: events.append("heartbeat")))  # type: ignore[arg-type]
+
+        if expected is None:
+            with self.assertRaises(DraftFailed):
+                draft()
+        else:
+            assert draft() == expected
+        assert events == ["model call", "heartbeat", "model call"][: 2 * model_calls - 1]
 
     def test_noise_drops_and_groups_share_a_draft_only_when_the_merge_check_confirms(self) -> None:
         folder = MeasureFolder()
@@ -257,14 +411,14 @@ class TestProposalDrafts(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("different_numbers", {"same": []}, {}),
-            ("two_spellings_of_one_number", {"same": [["2", "1"]]}, {"b": "a"}),
-            ("an_id_in_two_sets_counts_once", {"same": [["1", "2"], ["2", "3"]]}, {"b": "a"}),
-            ("unreadable_reply", ValueError("The reply holds no JSON object"), {}),
+            ("different_numbers", '{"same": []}', {}),
+            ("two_spellings_of_one_number", '{"same": [["2", "1"]]}', {"b": "a"}),
+            ("an_id_in_two_sets_counts_once", '{"same": [["1", "2"], ["2", "3"]]}', {"b": "a"}),
+            ("unreadable_reply", "They all match.", {}),
         ]
     )
     def test_the_merge_check_merges_only_the_groups_it_names(
-        self, _name: str, reply: dict[str, Any] | Exception, expected: dict[str, str]
+        self, _name: str, reply: str, expected: dict[str, str]
     ) -> None:
         candidates = [
             UncoveredGroup(
@@ -280,13 +434,16 @@ class TestProposalDrafts(SimpleTestCase):
             )
             for digest in ("a", "b", "c")
         ]
-        ask = AsyncMock(side_effect=reply) if isinstance(reply, Exception) else AsyncMock(return_value=reply)
+        prompts: list[str] = []
 
-        with patch.object(usage_uncovered, "ask_model_json", ask):
-            merges = asyncio.run(confirm_merges(MagicMock(), candidates))
+        async def create(**request: Any) -> SimpleNamespace:
+            prompts.append(request["messages"][-1]["content"])
+            return _reply(reply)
+
+        merges = asyncio.run(confirm_merges(_client(create), candidates, heartbeat=lambda: None))  # type: ignore[arg-type]
 
         assert merges == expected
-        assert ask.call_args.kwargs["prompt"].count("</measure>") == len(candidates)
+        assert {prompt.count("</measure>") for prompt in prompts} == {len(candidates)}
 
 
 class TestDraftConsent(SimpleTestCase):
@@ -325,6 +482,113 @@ class TestDraftConsent(SimpleTestCase):
         assert [written.draft_name for written in write.call_args.kwargs["uncovered"]] == [expected_draft]
         assert [(row.key, row.name) for row in write.call_args.kwargs["suggested_metrics"]] == [("a", expected_draft)]
 
+    @parameterized.expand(
+        [
+            ("consent_stays", 99, "", "", ["draft", "draft", "draft", "merge check"], False),
+            ("consent_goes_during_the_drafts", 1, "", "", ["draft"], True),
+            ("consent_goes_before_the_second_ask", 1, "Keep it.", "", ["draft"], True),
+            ("consent_goes_before_the_merge_check", 3, "", "", ["draft", "draft", "draft"], True),
+            (
+                "consent_goes_before_the_second_merge_ask",
+                4,
+                "",
+                "They all match.",
+                ["draft", "draft", "draft", "merge check"],
+                True,
+            ),
+        ]
+    )
+    def test_no_model_call_starts_after_consent_goes_away(
+        self,
+        _name: str,
+        calls_with_consent: int,
+        first_draft_reply: str,
+        first_merge_reply: str,
+        expected_calls: list[str],
+        expected_stopped: bool,
+    ) -> None:
+        gateway = _Gateway(calls_with_consent, first_draft_reply, first_merge_reply)
+        candidates = [
+            UncoveredGroup(
+                fingerprint_digest=digest,
+                measure=f"sum(amount) {digest}",
+                outcome=ShapeOutcome.UNCOVERED,
+                matched_metric_id=None,
+                distinct_people=2,
+                built=2,
+                sample_sql=REVENUE,
+                draft_name=None,
+                draft_description=None,
+            )
+            for digest in ("a", "b", "c")
+        ]
+
+        drafted = asyncio.run(
+            draft_and_merge(
+                gateway,  # type: ignore[arg-type]
+                candidates=candidates,
+                stored={},
+                heartbeat=lambda: None,
+                may_continue=gateway.consent_holds,
+            )
+        )
+
+        assert (gateway.calls, drafted.stopped, drafted.failed) == (expected_calls, expected_stopped, 0)
+
+    def test_a_stored_draft_skips_its_call_and_joins_the_merge_check_and_a_failed_call_counts(self) -> None:
+        candidates = [
+            UncoveredGroup(
+                fingerprint_digest=digest,
+                measure=f"sum(amount) {digest}",
+                outcome=ShapeOutcome.UNCOVERED,
+                matched_metric_id=None,
+                distinct_people=2,
+                built=2,
+                sample_sql=REVENUE,
+                draft_name=None,
+                draft_description=None,
+            )
+            for digest in ("stored", "fails", "drafted")
+        ]
+        stored = ProposalDraft(name="revenue", description="d", definition="SELECT 1", merge_key="revenue")
+        calls: list[str] = []
+
+        async def create(**request: Any) -> SimpleNamespace:
+            if '"same"' in request["system"]:
+                calls.append("merge check")
+                return _reply(json.dumps({"same": [["1", "2"]]}))
+            measure = request["messages"][-1]["content"].split("\n")[0].split()[-1]
+            calls.append(measure)
+            if measure == "fails":
+                raise ConnectionError("The gateway is down.")
+            return _reply(
+                json.dumps(
+                    {
+                        "keep": True,
+                        "name": "revenue",
+                        "description": "d",
+                        "definition": "SELECT 1",
+                        "merge_key": "revenue",
+                    }
+                )
+            )
+
+        drafted = asyncio.run(
+            draft_and_merge(
+                _client(create),  # type: ignore[arg-type]
+                candidates=candidates,
+                stored={"stored": stored},
+                heartbeat=lambda: None,
+            )
+        )
+
+        assert (calls, sorted(drafted.drafts), drafted.merges, drafted.failed) == (
+            ["fails", "drafted", "merge check"],
+            ["drafted", "stored"],
+            {"drafted": "stored"},
+            1,
+        )
+
     def test_a_failed_draft_keeps_its_group_and_only_shown_or_drafted_rows_keep_their_whole_query(self) -> None:
         long_sql = "SELECT count() FROM events WHERE " + "x = 1 AND " * 300 + "1"
         groups = [
@@ -343,7 +607,7 @@ class TestDraftConsent(SimpleTestCase):
         ]
         draft = ProposalDraft(name="revenue", description="d", definition="SELECT 1", merge_key="revenue")
 
-        async def draft_or_fail(_client: object, group: UncoveredGroup) -> ProposalDraft:
+        async def draft_or_fail(_client: object, group: UncoveredGroup, **_: Any) -> ProposalDraft:
             if group.fingerprint_digest != "drafted":
                 raise DraftFailed("The draft call failed.")
             return draft
@@ -434,15 +698,24 @@ class TestBuildersAndViewers(SimpleTestCase):
         assert [group.sample_sql for group in groups][:2] == order
         assert groups[0].priority > groups[1].priority
 
+    def test_a_measure_of_one_person_stays_in_the_list(self) -> None:
+        folder = MeasureFolder()
+        folder.add_agent(_agent(REVENUE, "alice"))
+
+        groups = folder.groups(_index())
+
+        assert [(group.sample_sql, group.distinct_people) for group in groups] == [(REVENUE, 1)]
+
     def test_an_agent_retry_is_one_write_and_two_views(self) -> None:
         folder = MeasureFolder()
         folder.add_agent(_agent(REVENUE, "alice"))
         folder.add_agent(_agent(REVENUE, "alice"))
         folder.add_agent(_agent(REVENUE, "bob", trace_id="t2"))
+        folder.add_agent(_agent(REVENUE, "carol", trace_id="t3"), runs=4)
 
         groups = folder.groups(_index())
 
-        assert [(group.built, group.views) for group in groups] == [(2, 3)]
+        assert [(group.built, group.views) for group in groups] == [(3, 7)]
 
     def test_viewers_count_toward_rank_and_a_chart_creator_counts_as_a_builder(self) -> None:
         folder = MeasureFolder()
@@ -588,3 +861,32 @@ class TestFetchHumanShapes(ClickhouseTestMixin, BaseTest):
         ]
         assert shapes[0].user_ids == frozenset({9, 10, 11})
         assert shapes[0].viewer_ids == frozenset({1, 2, 3, 4, 6, 7, 8})
+
+
+class TestQueryLogReadsStayInTheProject(BaseTest):
+    @parameterized.expand([("human_shapes",), ("shape_sources",)])
+    def test_a_team_id_outside_the_project_raises_before_the_query(self, reader: str) -> None:
+        environment = Team.objects.create(organization=self.organization, name="Staging", parent_team=self.team)
+        other = Team.objects.create(organization=Organization.objects.create(name="Other"), name="Other")
+        team_ids = (self.team.id, environment.id, other.id)
+        window = {"window_start": AT - timedelta(days=1), "window_end": AT + timedelta(days=1)}
+
+        with self.assertRaises(ForeignTeamIds) as raised:
+            if reader == "human_shapes":
+                list(fetch_human_shape_pages(team=self.team, team_ids=team_ids, **window))
+            else:
+                fetch_shape_sources(
+                    team=self.team,
+                    query_hashes={1},
+                    where=HUMAN_QUERY_FILTER,
+                    parameters=HUMAN_QUERY_PARAMETERS,
+                    team_ids=team_ids,
+                    **window,
+                )
+
+        assert str(raised.exception) == f"Team {self.team.id} cannot read the query log of teams [{other.id}]."
+
+    def test_the_project_and_its_environments_pass(self) -> None:
+        environment = Team.objects.create(organization=self.organization, name="Staging", parent_team=self.team)
+
+        assert query_log_team_ids(self.team, (self.team.id, environment.id)) == (self.team.id, environment.id)
