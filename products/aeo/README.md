@@ -145,12 +145,16 @@ Answers are stored the same way as every other engine's, parsed when the check r
 A prompt longer than an engine accepts records a failed check without a call.
 Each project may make `AEO_DATAFORSEO_TEAM_DAILY_CALLS` DataForSEO checks a day (default 1,000), so a project that churns its prompts cannot take the account's budget from the others; a check past it fails without a call. The account itself has per-minute, hourly and daily windows in the `dataforseo` egress domain.
 
-| Engine        | Surface                                          | DataForSEO endpoint                                                          | Live price |
-| ------------- | ------------------------------------------------ | ---------------------------------------------------------------------------- | ---------- |
-| `chatgpt-app` | The ChatGPT app with search (`force_web_search`) | `ai_optimization/chat_gpt/llm_scraper/live/advanced`, up to 2,000 characters | \$0.004    |
-| `gemini-app`  | The Gemini app                                   | `ai_optimization/gemini/llm_scraper/live/advanced`, up to 2,000 characters   | \$0.004    |
+| Engine               | Surface                                                             | DataForSEO endpoint                                                          | Live price                                   |
+| -------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------- | -------------------------------------------- |
+| `chatgpt-app`        | The ChatGPT app with search (`force_web_search`)                    | `ai_optimization/chat_gpt/llm_scraper/live/advanced`, up to 2,000 characters | \$0.004                                      |
+| `google-ai-mode`     | Google's AI Mode                                                    | `serp/google/ai_mode/live/advanced`, up to 700 characters                    | \$0.004                                      |
+| `gemini-app`         | The Gemini app                                                      | `ai_optimization/gemini/llm_scraper/live/advanced`, up to 2,000 characters   | \$0.004                                      |
+| `google-ai-overview` | The AI Overview on Google's results page (`load_async_ai_overview`) | `serp/google/organic/live/advanced`, up to 700 characters                    | \$0.002, plus \$0.002 when an overview shows |
 
 ChatGPT cites nothing on some answers even with search forced, so such an answer is stored as an answer without citations, not as a failure.
+Google shows no AI Overview for many searches. Such a check is stored as an empty answer, not a failure, so the share of prompts that get an overview stays countable, and it never counts as a mention.
+Organic search bills five times for a prompt with a search operator such as `site:`, so `google-ai-overview` records a failed check for one without a call.
 
 - The overview, rankings, gaps, opportunities, the "needs improvement" filter and the prompt page KPIs read web-search checks only. A prompt's per-engine stats, check history and the prompts table show every engine, no-search ones included.
 

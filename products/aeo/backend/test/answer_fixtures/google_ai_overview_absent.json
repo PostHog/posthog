@@ -1,0 +1,86 @@
+{
+    "engine": "google-ai-overview",
+    "prompt": "Hedgebox desktop app download",
+    "body": {
+        "version": "0.1.20261204",
+        "status_code": 20000,
+        "status_message": "Ok.",
+        "time": "5.0 sec.",
+        "cost": 0.002,
+        "tasks_count": 1,
+        "tasks_error": 0,
+        "tasks": [
+            {
+                "id": "12051200-4444-0000-0000-000000000001",
+                "status_code": 20000,
+                "status_message": "Ok.",
+                "time": "4.9 sec.",
+                "cost": 0.002,
+                "result_count": 1,
+                "path": ["v3", "serp", "google", "organic", "live", "advanced"],
+                "data": {
+                    "api": "serp",
+                    "function": "live",
+                    "se": "google",
+                    "se_type": "organic",
+                    "keyword": "",
+                    "location_code": 2840,
+                    "language_code": "en",
+                    "load_async_ai_overview": true,
+                    "device": "desktop",
+                    "os": "windows"
+                },
+                "result": [
+                    {
+                        "keyword": "",
+                        "type": "organic",
+                        "se_domain": "google.com",
+                        "location_code": 2840,
+                        "language_code": "en",
+                        "check_url": "https://www.google.com/search?q=x",
+                        "datetime": "2026-12-05 09:15:00 +00:00",
+                        "spell": null,
+                        "refinement_chips": null,
+                        "item_types": ["organic"],
+                        "se_results_count": 120000,
+                        "items_count": 2,
+                        "items": [
+                            {
+                                "type": "organic",
+                                "rank_group": 1,
+                                "rank_absolute": 2,
+                                "domain": "hedgebox.net",
+                                "title": "Hedgebox backup",
+                                "url": "https://hedgebox.net/backup",
+                                "description": "A result."
+                            },
+                            {
+                                "type": "organic",
+                                "rank_group": 2,
+                                "rank_absolute": 3,
+                                "domain": "www.nestvault.com",
+                                "title": "Nestvault",
+                                "url": "https://www.nestvault.com/",
+                                "description": "A result."
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    },
+    "expected": {
+        "error": null,
+        "answer_text": "",
+        "cited_urls": [],
+        "retrieved_urls": [],
+        "search_queries": [],
+        "top_cited_domains": [],
+        "cited": false,
+        "target_urls": [],
+        "target_best_position": null,
+        "names_brand": false,
+        "brands": [],
+        "cost_usd": 0.002
+    }
+}

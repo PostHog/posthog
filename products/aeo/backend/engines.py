@@ -47,7 +47,9 @@ OPENAI_WEB_SEARCH = "openai-web-search"
 OPENAI_NO_SEARCH = "openai-no-search"
 # Answered by DataForSEO from the assistant's consumer app or page (see dataforseo.py).
 CHATGPT_APP = "chatgpt-app"
+GOOGLE_AI_MODE = "google-ai-mode"
 GEMINI_APP = "gemini-app"
+GOOGLE_AI_OVERVIEW = "google-ai-overview"
 
 # Anthropic's server-side web search tool. The gateway passes server tool
 # blocks through unchanged on the native /messages path.
@@ -708,7 +710,9 @@ ENGINE_SPECS: tuple[EngineSpec, ...] = (
         is_configured=_gateway_configured,
     ),
     _dataforseo_spec(CHATGPT_APP),
+    _dataforseo_spec(GOOGLE_AI_MODE),
     _dataforseo_spec(GEMINI_APP),
+    _dataforseo_spec(GOOGLE_AI_OVERVIEW),
 )
 ENGINE_SPECS_BY_ID: dict[str, EngineSpec] = {spec.engine: spec for spec in ENGINE_SPECS}
 
