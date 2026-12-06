@@ -5,6 +5,7 @@ import posthog from 'posthog-js'
 
 import { lemonToast } from '@posthog/lemon-ui'
 
+import { isUUIDLike } from 'lib/utils/guards'
 import { Scene } from 'scenes/sceneTypes'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
@@ -26,6 +27,7 @@ import {
     PushDraft,
     pushContentFrom,
     pushDataError,
+    pushDigest,
     pushDraftError,
     pushDraftFrom,
     variablesInPush,
@@ -225,7 +227,13 @@ export const transactionalPushLogic = kea<transactionalPushLogicType>([
         template: [
             null as MessageTemplateApi | null,
             {
-                loadTemplate: async () => messagingTemplatesRetrieve(String(values.currentTeamIdStrict), props.id),
+                loadTemplate: async () => {
+                    // The ID goes into the request path, so one from a crafted link must not reach another endpoint.
+                    if (!isUUIDLike(props.id)) {
+                        throw Object.assign(new Error('Not found'), { status: 404 })
+                    }
+                    return await messagingTemplatesRetrieve(String(values.currentTeamIdStrict), props.id)
+                },
                 saveTemplate: async () => {
                     // Edits typed while the request is in flight must survive its answer.
                     cache.submitted = JSON.stringify([values.name, values.draft])
@@ -269,10 +277,11 @@ export const transactionalPushLogic = kea<transactionalPushLogicType>([
                 makeTransactional: async () => {
                     cache.submitted = JSON.stringify([values.name, values.draft])
                     try {
+                        // The digest of the template this person sees, so a change someone made since isn't activated.
                         const updated = await messagingTemplatesMakeTransactionalCreate(
                             String(values.currentTeamIdStrict),
                             props.id,
-                            {}
+                            { confirmed_digest: values.template ? await pushDigest(values.template) : undefined }
                         )
                         lemonToast.success('This push notification can now be sent over the API')
                         return updated

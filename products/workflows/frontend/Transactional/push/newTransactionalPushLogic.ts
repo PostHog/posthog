@@ -11,9 +11,10 @@ import {
     messagingTemplatesCreate,
     messagingTemplatesMakeTransactionalCreate,
 } from 'products/messaging/frontend/generated/api'
+import type { MessageTemplateApi } from 'products/messaging/frontend/generated/api.schemas'
 
 import { messageTemplatesLogic } from '../../TemplateLibrary/messageTemplatesLogic'
-import { EMPTY_PUSH_DRAFT, PushDraft, pushContentFrom, pushDraftError } from './pushContent'
+import { EMPTY_PUSH_DRAFT, PushDraft, pushContentFrom, pushDigest, pushDraftError } from './pushContent'
 
 function errorDetail(error: any): string {
     return String(error?.detail || error?.message || 'unknown error').replace(/\.+$/, '')
@@ -96,21 +97,23 @@ export const newTransactionalPushLogic = kea<newTransactionalPushLogicType>([
     listeners(({ actions, values }) => ({
         create: async () => {
             const projectId = String(values.currentTeamIdStrict)
-            let templateId: string
+            let template: MessageTemplateApi
             try {
-                const template = await messagingTemplatesCreate(projectId, {
+                template = await messagingTemplatesCreate(projectId, {
                     name: values.name.trim(),
                     type: 'push',
                     content: { templating: 'liquid', push: pushContentFrom(values.draft) },
                 })
-                templateId = template.id
             } catch (error: any) {
                 lemonToast.error(`Couldn't create the push notification: ${errorDetail(error)}`)
                 actions.createFinished()
                 return
             }
             try {
-                await messagingTemplatesMakeTransactionalCreate(projectId, templateId, {})
+                // So a change someone made right after creating it isn't activated.
+                await messagingTemplatesMakeTransactionalCreate(projectId, template.id, {
+                    confirmed_digest: await pushDigest(template),
+                })
                 posthog.capture('transactional push created', { channel_count: values.draft.channels.length })
                 lemonToast.success('Push notification created')
             } catch (error: any) {
@@ -124,7 +127,7 @@ export const newTransactionalPushLogic = kea<newTransactionalPushLogicType>([
             actions.closeModal()
             // Only refreshes the template library when it is open, so creating a push never loads it.
             messageTemplatesLogic.findMounted()?.actions.loadTemplates()
-            router.actions.push(urls.transactionalPush(templateId))
+            router.actions.push(urls.transactionalPush(template.id))
         },
     })),
 ])
