@@ -18,3 +18,8 @@ class SuggestTeamInput:
     team_id: int
     window_start: datetime
     window_end: datetime
+
+
+@frozen
+class DeleteExpiredInput:
+    renewed_before: datetime

@@ -1,4 +1,5 @@
 from django.db import models
+from django.db.models.functions import Now
 
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 from posthog.models.utils import UUIDModel
@@ -10,6 +11,9 @@ class MetricSuggestion(TeamScopedRootMixin, UUIDModel):
     A later run reuses the stored draft, so only a measure with no draft costs a model call. ``proposal``
     holds a ``ProposedMetric`` on the rows whose measure leads a proposal in the latest run, and is null
     on every other row.
+
+    The text fields hold a marker in place of each credential in a known format. Every other value of the team's
+    queries stays as it is.
     """
 
     # The unique constraint leads with the team, so it serves every read by team without its own index.
@@ -39,10 +43,21 @@ class MetricSuggestion(TeamScopedRootMixin, UUIDModel):
         help_text="An example query of the measure from the latest run that proposed it, cut to the stored length. "
         "A read of the list checks it against the reader's table access.",
     )
+    # Nullable, because the migration risk check reads a column with only a database default as a table rewrite. The
+    # database default fills each existing row, and each write of a run sets the time.
+    renewed_at = models.DateTimeField(
+        null=True,
+        db_default=Now(),
+        help_text="When a run last listed this measure. A row that no run renews for 30 days is deleted.",
+    )
 
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=["team", "fingerprint_digest"], name="dc_metric_suggestion_measure"),
+        ]
+        indexes = [
+            # The weekly cleanup finds the expired rows of every team, so the team-led index cannot serve it.
+            models.Index(fields=["renewed_at"], name="dc_metric_sugg_expiry_idx"),
         ]
 
     def __str__(self) -> str:
