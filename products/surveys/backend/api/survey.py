@@ -75,6 +75,7 @@ from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.models.utils import UUIDT
 from posthog.permissions import get_authenticator_scoped_team_ids
+from posthog.utils import absolute_uri
 from posthog.utils_cors import cors_response
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
@@ -114,12 +115,15 @@ from products.surveys.backend.internal_targeting import (
     is_valid_wait_period,
 )
 from products.surveys.backend.llm import gemini_configured
+from products.surveys.backend.members_only.decisions import members_only_problem
+from products.surveys.backend.members_only.service import MembersOnlySettings, members_only_enabled, set_members_only
 from products.surveys.backend.models import (
     ITERATION_SCHEDULE_FIELDS,
     MAX_ITERATION_COUNT,
     MAX_ITERATION_FREQUENCY_DAYS,
     Survey,
     SurveyMatchType,
+    SurveyMembersOnlyConfig,
     SurveyResponseArchive,
     ensure_question_ids,
 )
@@ -1142,6 +1146,33 @@ class SurveyResponsesListSerializer(PageLinksSerializer):
     offset = serializers.IntegerField(help_text="The offset applied to this query (echoed back for pagination).")
 
 
+_MEMBERS_ONLY_UNCHANGED: Any = object()
+
+
+class SurveyMembersOnlySerializer(serializers.Serializer):
+    anonymity = serializers.ChoiceField(
+        choices=SurveyMembersOnlyConfig.Anonymity.choices,
+        default=SurveyMembersOnlyConfig.Anonymity.RESPONDENT_CHOICE,
+        help_text=(
+            "Who a response is attributed to. `named` stores the respondent, `anonymous` never does, "
+            "and `respondent_choice` lets each respondent decide."
+        ),
+    )
+    allow_multiple_responses = serializers.BooleanField(
+        default=False, help_text="Whether one person can respond more than once."
+    )
+    show_results_to_respondents = serializers.BooleanField(
+        default=True, help_text="Whether a person who has responded can see the aggregated results."
+    )
+
+
+MEMBERS_ONLY_HELP_TEXT = (
+    "Limits a hosted survey to project members. They sign in to PostHog to respond, and each person "
+    "responds once. Null means anyone with the link can respond. Only for surveys of type "
+    "`external_survey` with open, rating, single_choice or multiple_choice questions."
+)
+
+
 class SurveySerializer(SearchMatchTypeSerializerMixin, UserAccessControlSerializerMixin, serializers.ModelSerializer):
     linked_flag_id = serializers.IntegerField(required=False, allow_null=True, source="linked_flag.id")
     linked_flag = MinimalFeatureFlagSerializer(read_only=True)
@@ -1158,6 +1189,7 @@ class SurveySerializer(SearchMatchTypeSerializerMixin, UserAccessControlSerializ
     schedule = serializers.CharField(required=False, allow_null=True)
     enable_partial_responses = serializers.BooleanField(required=False, allow_null=True)
     enable_iframe_embedding = serializers.BooleanField(required=False, allow_null=True)
+    members_only = SurveyMembersOnlySerializer(read_only=True, allow_null=True, help_text=MEMBERS_ONLY_HELP_TEXT)
     base_language = serializers.CharField(
         required=False,
         allow_blank=True,
@@ -1227,6 +1259,7 @@ class SurveySerializer(SearchMatchTypeSerializerMixin, UserAccessControlSerializ
             "translations",
             "user_access_level",
             "form_content",
+            "members_only",
             "search_match_type",
         ]
         read_only_fields = ["id", "created_at", "created_by"]
@@ -1275,6 +1308,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
     linked_insight_id = serializers.IntegerField(required=False, write_only=True, allow_null=True)
     targeting_flag_id = serializers.IntegerField(required=False, write_only=True)
     targeting_flag_filters = serializers.JSONField(required=False, write_only=True, allow_null=True)
+    members_only = SurveyMembersOnlySerializer(required=False, allow_null=True, help_text=MEMBERS_ONLY_HELP_TEXT)
 
     def _validate_and_sanitize_link(self, link: str) -> str:
         """Validate URL scheme and format, then sanitize HTML. Returns cleaned link."""
@@ -1381,6 +1415,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
             "translations",
             "_create_in_folder",
             "form_content",
+            "members_only",
         ]
         read_only_fields = ["id", "linked_flag", "targeting_flag", "created_at"]
 
@@ -1844,7 +1879,30 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
             raise serializers.ValidationError("Schedule must be one of: once, recurring, always")
         return value
 
+    def _validate_members_only(self, data: dict[str, Any]) -> None:
+        instance = self.instance
+        if "members_only" in data:
+            settings = data["members_only"]
+        else:
+            settings = instance.members_only if instance is not None else None
+        if settings is None:
+            return
+        request = self.context["request"]
+        if "members_only" in data and not members_only_enabled(
+            user=request.user, organization=self.context["get_organization"]()
+        ):
+            raise serializers.ValidationError(
+                {"members_only": "Members-only surveys are not available for this organization."}
+            )
+        problem = members_only_problem(
+            survey_type=data.get("type", instance.type if instance is not None else None),
+            questions=data.get("questions", (instance.questions if instance is not None else None) or []),
+        )
+        if problem:
+            raise serializers.ValidationError({"members_only": problem})
+
     def validate(self, data):
+        self._validate_members_only(data)
         linked_flag_id = data.get("linked_flag_id")
         linked_flag = None
         if linked_flag_id:
@@ -2113,6 +2171,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
         )
 
     def create(self, validated_data: dict[str, Any]) -> Survey:
+        members_only = validated_data.pop("members_only", _MEMBERS_ONLY_UNCHANGED)
         if "remove_targeting_flag" in validated_data:
             validated_data.pop("remove_targeting_flag")
 
@@ -2158,6 +2217,12 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
 
             validated_data["created_by"] = self.context["request"].user
             instance = super().create(validated_data)
+            # In the same block as the survey row, so that a members-only survey never exists without its limit.
+            if members_only is not _MEMBERS_ONLY_UNCHANGED:
+                set_members_only(
+                    survey=instance,
+                    settings=MembersOnlySettings(**members_only) if members_only is not None else None,
+                )
             # An attached flag keeps its owner's state until the survey's next update, but a flag minted
             # here exists only for this survey and must match a survey created already running.
             if minted_targeting_flag is not None:
@@ -2183,6 +2248,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
         before_update = Survey.objects.get(pk=instance.pk)
         user = self.context["request"].user
         changes = []
+        members_only = validated_data.pop("members_only", _MEMBERS_ONLY_UNCHANGED)
 
         if validated_data.get("targeting_flag_id"):
             # Re-pointing the survey at an existing flag takes write control of it (the
@@ -2280,6 +2346,11 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
                 validated_data.pop("targeting_flag_filters")
 
             instance = super().update(instance, validated_data)
+            if members_only is not _MEMBERS_ONLY_UNCHANGED:
+                set_members_only(
+                    survey=instance,
+                    settings=MembersOnlySettings(**members_only) if members_only is not None else None,
+                )
 
             team = Team.objects.get(id=self.context["team_id"])
             # `changes_between` will not catch changes to the ForeignKey relationships
@@ -2628,7 +2699,7 @@ class SurveyFilterSet(FilterSet):
 class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewsets.ModelViewSet):
     scope_object = "survey"
     queryset = Survey.objects.select_related(
-        "linked_flag", "linked_insight", "targeting_flag", "internal_targeting_flag"
+        "linked_flag", "linked_insight", "targeting_flag", "internal_targeting_flag", "members_only_config"
     ).all()
     filter_backends = [DjangoFilterBackend]
     filterset_class = SurveyFilterSet
@@ -4079,6 +4150,8 @@ def get_surveys_response(team: Team) -> dict[str, Any]:
         # No SDK can display one: the web SDK renders only in-app types, and the mobile SDKs have no
         # external_survey case in their type enums at all.
         .exclude(type=Survey.SurveyType.EXTERNAL_SURVEY)
+        # Only signed-in project members may read a members-only survey's questions, and this response is public.
+        .exclude(members_only_config__isnull=False)
         .select_related("linked_flag", "targeting_flag", "internal_targeting_flag")
         .prefetch_related("actions")
         # SDKs display one popover at a time and break appearance-delay ties by payload
@@ -4241,6 +4314,13 @@ def public_survey_page(request: HttpRequest, survey_id: str) -> HttpResponse:
             status=404,
             appearance=survey.appearance or {},
         )
+
+    if survey.members_only is not None:
+        # This page is public and holds the questions, so a members-only survey is answered in the app,
+        # which asks for sign-in first.
+        response = HttpResponseRedirect(absolute_uri(f"/project/{survey.team_id}/surveys/{survey.id}/respond"))
+        response["Cache-Control"] = "no-store"
+        return response
 
     # Build project config
     project_config = {

@@ -61,6 +61,7 @@ tools:
             - repeat_until_stopped
             - enable_partial_responses
             - enable_iframe_embedding
+            - members_only
             - linked_flag_id
             - targeting_flag_filters
             - base_language
@@ -198,6 +199,41 @@ tools:
                     - survey_id
                     - surveyId
         ui_app: survey
+    survey-member-respond:
+        operation: survey_member_responses_respond_create
+        enabled: true
+        feature_flag: surveys-members-only
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: false
+        title: Respond to a members-only survey.
+        description: >
+            Stores the current user's response to a members-only survey, which is a hosted survey that only project
+            members can answer. Read the questions and the members_only settings with survey-get first. Only call this
+            when the user gave the answers themselves; never answer on their behalf from a guess. When the survey's
+            anonymity is respondent_choice, ask the user whether to respond anonymously before calling, and leave
+            anonymous unset or true unless they asked to be named. A response cannot be changed or withdrawn
+            afterwards.
+        param_overrides:
+            id:
+                aliases:
+                    - survey_id
+                    - surveyId
+    survey-member-results:
+        operation: survey_member_responses_results_retrieve
+        enabled: true
+        feature_flag: surveys-members-only
+        title: Get the results of a members-only survey.
+        description: >
+            Returns the aggregated answers for each question of a members-only survey. When hidden_reason is set the
+            results are hidden: the user has not responded yet, the owner keeps them private, or too few people have
+            responded to show totals without revealing who answered.
+        param_overrides:
+            id:
+                aliases:
+                    - survey_id
+                    - surveyId
     survey-stats:
         operation: surveys_stats_retrieve
         enabled: true
@@ -278,6 +314,7 @@ tools:
             - repeat_until_stopped
             - enable_partial_responses
             - enable_iframe_embedding
+            - members_only
             - linked_flag_id
             - targeting_flag_id
             - targeting_flag_filters

@@ -11,6 +11,24 @@ from products.surveys.backend.desktop_feedback import (
     read_desktop_feedback_media,
     submit_desktop_feedback,
 )
+from products.surveys.backend.members_only.decisions import (
+    Anonymity as MemberResponseAnonymity,
+    Answer as MemberResponseAnswer,
+    ResponseRefusal as MemberResponseRefusal,
+    ResultsRefusal as MemberResultsRefusal,
+)
+from products.surveys.backend.members_only.service import (
+    MemberResponseInvalid,
+    MemberResponseRefused,
+    MemberResponseUnavailable,
+    MembersOnlySurveyNotFound,
+    MemberSurveyResults,
+    MemberSurveyState,
+    get_member_results,
+    get_member_survey_state,
+    members_only_enabled,
+    submit_member_response,
+)
 from products.surveys.backend.models import Survey
 from products.surveys.backend.responses.linked import (
     LinkedResponseUnavailable,
@@ -24,6 +42,20 @@ from products.surveys.backend.responses.linked import (
 )
 
 __all__ = [
+    "MemberResponseAnonymity",
+    "MemberResponseAnswer",
+    "MemberResponseInvalid",
+    "MemberResponseRefusal",
+    "MemberResponseRefused",
+    "MemberResponseUnavailable",
+    "MemberResultsRefusal",
+    "MembersOnlySurveyNotFound",
+    "MemberSurveyResults",
+    "MemberSurveyState",
+    "get_member_results",
+    "get_member_survey_state",
+    "members_only_enabled",
+    "submit_member_response",
     "DesktopFeedbackUnavailable",
     "existing_survey_ids",
     "survey_summaries",

@@ -1,0 +1,50 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "anonymous": {
+            "anyOf": [
+                {
+                    "type": "boolean"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Whether to respond anonymously. Only read when the survey's anonymity is `respondent_choice`, where an omitted value means anonymous."
+        },
+        "answers": {
+            "description": "One entry for each answered question.",
+            "items": {
+                "properties": {
+                    "question_id": {
+                        "description": "Identifier of the question this answers.",
+                        "maxLength": 100,
+                        "type": "string"
+                    },
+                    "value": {
+                        "description": "Answer to an open, rating or single_choice question. Send a rating as a whole number.",
+                        "maxLength": 4000,
+                        "type": "string"
+                    },
+                    "values": {
+                        "description": "Selected choices of a multiple_choice question.",
+                        "items": {
+                            "maxLength": 4000,
+                            "type": "string"
+                        },
+                        "maxItems": 50,
+                        "type": "array"
+                    }
+                },
+                "required": ["question_id"],
+                "type": "object"
+            },
+            "type": "array"
+        },
+        "id": {
+            "type": "string"
+        }
+    },
+    "required": ["id", "answers"],
+    "type": "object"
+}

@@ -20,6 +20,7 @@ import {
 } from '@posthog/lemon-ui'
 
 import { FEATURE_FLAGS } from 'lib/constants'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { SortableDragIcon } from 'lib/lemon-ui/icons'
 import { LemonField } from 'lib/lemon-ui/LemonField'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
@@ -37,6 +38,9 @@ import { urls } from 'scenes/urls'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { Survey, SurveyQuestion, SurveyQuestionType, SurveyType } from '~/types'
+
+import type { SurveyMembersOnlyApi } from 'products/surveys/frontend/generated/api.schemas'
+import { SurveyMembersOnlySetting } from 'products/surveys/frontend/membersOnly/components/SurveyMembersOnlySetting'
 
 import { SurveyBranchingFlowModal } from './branching-flow/SurveyBranchingFlowModal'
 import { SurveyPublicContentNotice } from './components/SurveyPublicContentNotice'
@@ -62,6 +66,7 @@ function HostedSurveyQuestionRail({
     onMoveQuestion,
     onDeleteQuestion,
     onIframeEmbeddingChange,
+    onMembersOnlyChange,
 }: {
     id: string
     survey: Survey | NewSurvey
@@ -74,7 +79,9 @@ function HostedSurveyQuestionRail({
     onMoveQuestion: (from: number, to: number) => void
     onDeleteQuestion: (index: number) => void
     onIframeEmbeddingChange: (checked: boolean) => void
+    onMembersOnlyChange: (membersOnly: SurveyMembersOnlyApi | null) => void
 }): JSX.Element {
+    const membersOnlyEnabled = useFeatureFlag('SURVEYS_MEMBERS_ONLY')
     const sortedItemIds = survey.questions.map((_, index) => index.toString())
 
     const handleDragEnd = ({ active, over }: DragEndEvent): void => {
@@ -155,6 +162,9 @@ function HostedSurveyQuestionRail({
                 enableIframeEmbedding={!!survey.enable_iframe_embedding}
                 onIframeEmbeddingChange={onIframeEmbeddingChange}
             />
+            {membersOnlyEnabled ? (
+                <SurveyMembersOnlySetting value={survey.members_only} onChange={onMembersOnlyChange} />
+            ) : null}
         </nav>
     )
 }
@@ -566,6 +576,7 @@ export function HostedSurveyEdit({ id }: { id: string }): JSX.Element {
                         onMoveQuestion={moveSurveyQuestion}
                         onDeleteQuestion={deleteSurveyQuestion}
                         onIframeEmbeddingChange={(checked) => setSurveyValue('enable_iframe_embedding', checked)}
+                        onMembersOnlyChange={(membersOnly) => setSurveyValue('members_only', membersOnly)}
                     />
                     <div className="HostedSurveyCanvasLayout">
                         <HostedSurveyCanvas

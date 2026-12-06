@@ -51802,6 +51802,10 @@
                 {
                     "param": "form_content",
                     "key": "form_content"
+                },
+                {
+                    "param": "members_only",
+                    "key": "members_only"
                 }
             ],
             "injectBody": {},
@@ -51937,6 +51941,83 @@
                 "suffix": "",
                 "source": "result"
             },
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {
+                "id": ["survey_id", "surveyId"]
+            },
+            "casts": {},
+            "validators": []
+        }
+    },
+    "survey-member-respond": {
+        "name": "survey-member-respond",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/survey_member_responses/{id}/respond/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "answers",
+                    "key": "answers"
+                },
+                {
+                    "param": "anonymous",
+                    "key": "anonymous"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {
+                "id": ["survey_id", "surveyId"]
+            },
+            "casts": {},
+            "validators": []
+        }
+    },
+    "survey-member-results": {
+        "name": "survey-member-results",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/survey_member_responses/{id}/results/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
             "agentNote": null,
             "informational": null,
             "textInclude": []
@@ -52153,6 +52234,10 @@
                 {
                     "param": "form_content",
                     "key": "form_content"
+                },
+                {
+                    "param": "members_only",
+                    "key": "members_only"
                 }
             ],
             "injectBody": {},

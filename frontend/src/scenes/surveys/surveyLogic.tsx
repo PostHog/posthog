@@ -1009,6 +1009,9 @@ export interface surveyLogicActions {
                   iteration_start_dates?: string[]
                   linked_flag: FeatureFlagBasicType | null
                   linked_flag_id: number | null
+                  members_only?:
+                      | null
+                      | import('node_modules/@posthog/products-surveys/frontend/generated/api.schemas').SurveyMembersOnlyApi
                   name: string
                   questions: (
                       | BasicSurveyQuestion
@@ -1065,6 +1068,9 @@ export interface surveyLogicActions {
                   iteration_start_dates?: string[]
                   linked_flag: FeatureFlagBasicType | null
                   linked_flag_id: number | null
+                  members_only?:
+                      | null
+                      | import('node_modules/@posthog/products-surveys/frontend/generated/api.schemas').SurveyMembersOnlyApi
                   name: string
                   questions: (
                       | BasicSurveyQuestion

@@ -14,6 +14,10 @@ import type {
     DesktopFeedbackResponseApi,
     GenerateSurveyTranslationsRequestApi,
     GenerateSurveyTranslationsResponseApi,
+    MemberResponseRequestApi,
+    MemberResponseResultApi,
+    MemberSurveyResultsApi,
+    MemberSurveyStateApi,
     PaginatedSurveyListApi,
     PatchedSurveySerializerCreateUpdateOnlySchemaApi,
     SiteSnapshotApi,
@@ -117,6 +121,66 @@ export const desktopFeedbackAttachmentsRetrieve = async (
     options?: RequestInit
 ): Promise<Blob> => {
     return apiMutator<Blob>(getDesktopFeedbackAttachmentsRetrieveUrl(projectId, mediaId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getSurveyMemberResponsesRetrieveUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/survey_member_responses/${id}/`
+}
+
+/**
+ * Returns the members-only settings of a survey and whether the current user has responded. Returns 404 for a survey that anyone with the link can answer.
+ * @summary Get the response state of a members-only survey
+ */
+export const surveyMemberResponsesRetrieve = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<MemberSurveyStateApi> => {
+    return apiMutator<MemberSurveyStateApi>(getSurveyMemberResponsesRetrieveUrl(projectId, id), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getSurveyMemberResponsesRespondCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/survey_member_responses/${id}/respond/`
+}
+
+/**
+ * Stores the current user's response. An anonymous response is stored without the user, and the record that the user responded holds no answer and no time.
+ * @summary Respond to a members-only survey
+ */
+export const surveyMemberResponsesRespondCreate = async (
+    projectId: string,
+    id: string,
+    memberResponseRequestApi: MemberResponseRequestApi,
+    options?: RequestInit
+): Promise<MemberResponseResultApi> => {
+    return apiMutator<MemberResponseResultApi>(getSurveyMemberResponsesRespondCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(memberResponseRequestApi),
+    })
+}
+
+export const getSurveyMemberResponsesResultsRetrieveUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/survey_member_responses/${id}/results/`
+}
+
+/**
+ * Returns aggregated answers for each question. The results are hidden, with a reason, until the current user is allowed to see them.
+ * @summary Get the results of a members-only survey
+ */
+export const surveyMemberResponsesResultsRetrieve = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<MemberSurveyResultsApi> => {
+    return apiMutator<MemberSurveyResultsApi>(getSurveyMemberResponsesResultsRetrieveUrl(projectId, id), {
         ...options,
         method: 'GET',
     })

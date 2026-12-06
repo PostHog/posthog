@@ -17,8 +17,11 @@ from posthog.migration_helpers import deprecate_field
 from posthog.models.file_system.constants import DEFAULT_SURFACE
 from posthog.models.file_system.file_system_mixin import FileSystemSyncMixin
 from posthog.models.file_system.file_system_representation import FileSystemRepresentation
+from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 from posthog.models.utils import RootTeamMixin, UUIDModel, UUIDTModel
 from posthog.storage.hypercache import HyperCache
+
+from products.surveys.backend.members_only.decisions import Anonymity as MembersOnlyAnonymity
 
 # we have seen users accidentally set a huge value for iteration count
 # and cause performance issues, so we are extra careful with this value
@@ -336,6 +339,14 @@ class Survey(FileSystemSyncMixin, RootTeamMixin, UUIDTModel):
         base_qs = cls.objects.filter(team=team)
         return cls._filter_unfiled_queryset(base_qs, team, type="survey", ref_field="id", surface=surface)
 
+    @property
+    def members_only(self) -> "SurveyMembersOnlyConfig | None":
+        """The members-only settings, or None when anyone with the link can respond."""
+        cached = self._state.fields_cache.get("members_only_config", self)
+        if cached is not self:
+            return cached
+        return SurveyMembersOnlyConfig.objects.for_team(self.team_id).filter(survey_id=self.id).first()
+
     @classmethod
     def get_internal_flag_ids(
         cls,
@@ -566,3 +577,45 @@ class SurveyResponseArchive(UUIDModel):
 
     def __str__(self):
         return f"Archived response {self.response_uuid} for survey {self.survey_id}"
+
+
+class SurveyMembersOnlyConfig(TeamScopedRootMixin, UUIDModel):
+    """Limits a hosted survey to project members, who answer it while signed in to PostHog.
+
+    The foreign key to `posthog.Team` skips the database constraint so that creating this table
+    takes no lock on `posthog_team`. Django still cascades the delete.
+    """
+
+    Anonymity = MembersOnlyAnonymity
+
+    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+", db_constraint=False)
+    survey = models.OneToOneField("surveys.Survey", on_delete=models.CASCADE, related_name="members_only_config")
+    anonymity = models.CharField(max_length=20, choices=Anonymity.choices, default=Anonymity.RESPONDENT_CHOICE)
+    allow_multiple_responses = models.BooleanField(default=False)
+    show_results_to_respondents = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self) -> str:
+        return f"Members-only settings for survey {self.survey_id}"
+
+
+class SurveyMemberParticipation(TeamScopedRootMixin):
+    """Records that a user answered a members-only survey, and nothing about the answer.
+
+    An anonymous answer must not be traceable to its author, so this table has no timestamp
+    and a random primary key. A time-ordered key or a `created_at` column would let a reader
+    match a row to the response event that was captured at the same moment.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+", db_constraint=False)
+    survey = models.ForeignKey("surveys.Survey", on_delete=models.CASCADE, related_name="member_participations")
+    user = models.ForeignKey("posthog.User", on_delete=models.CASCADE, related_name="+", db_constraint=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["survey", "user"], name="unique_member_participation_per_user"),
+        ]
+
+    def __str__(self) -> str:
+        return f"Participation in survey {self.survey_id}"

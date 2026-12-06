@@ -212,6 +212,7 @@ export interface NewSurvey extends Pick<
     | 'schedule'
     | 'enable_partial_responses'
     | 'enable_iframe_embedding'
+    | 'members_only'
     | 'user_access_level'
     | 'headline_summary'
     | 'headline_response_count'

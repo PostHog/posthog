@@ -249,6 +249,7 @@ export class ToolDomainExtractor {
         'remove',
         'rename',
         'reset',
+        'respond',
         'restore',
         'resume',
         'revoke',

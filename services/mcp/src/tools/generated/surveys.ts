@@ -129,6 +129,9 @@ const surveyCreate = (): ToolBase<
             if (params.form_content !== undefined) {
                 body['form_content'] = params.form_content
             }
+            if (params.members_only !== undefined) {
+                body['members_only'] = params.members_only
+            }
             const result = await context.api.request<Schemas.SurveySerializerCreateUpdateOnly>({
                 method: 'POST',
                 path: `/api/projects/${encodeURIComponent(String(projectId))}/surveys/`,
@@ -203,6 +206,65 @@ const surveyLaunch = (): ToolBase<ReturnType<typeof SurveyLaunchSchema>, WithPos
             return await withPostHogUrl(context, result, `/surveys/${result.id}`)
         },
     })
+
+const SurveyMemberRespondSchema = () => {
+    const SurveyMemberResponsesRespondCreateBody = orvalSchemas.SurveyMemberResponsesRespondCreateBody()
+    const SurveyMemberResponsesRespondCreateParams = orvalSchemas.SurveyMemberResponsesRespondCreateParams()
+    return z.preprocess(
+        normalizeParamAliases({ id: ['survey_id', 'surveyId'] }),
+        SurveyMemberResponsesRespondCreateParams.omit({ project_id: true }).extend(
+            SurveyMemberResponsesRespondCreateBody.shape
+        )
+    )
+}
+
+const surveyMemberRespond = (): ToolBase<
+    ReturnType<typeof SurveyMemberRespondSchema>,
+    Schemas.MemberResponseResult
+> => ({
+    name: 'survey-member-respond',
+    schema: SurveyMemberRespondSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof SurveyMemberRespondSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.answers !== undefined) {
+            body['answers'] = params.answers
+        }
+        if (params.anonymous !== undefined) {
+            body['anonymous'] = params.anonymous
+        }
+        const result = await context.api.request<Schemas.MemberResponseResult>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/survey_member_responses/${encodeURIComponent(String(params.id))}/respond/`,
+            body,
+        })
+        return result
+    },
+})
+
+const SurveyMemberResultsSchema = () => {
+    const SurveyMemberResponsesResultsRetrieveParams = orvalSchemas.SurveyMemberResponsesResultsRetrieveParams()
+    return z.preprocess(
+        normalizeParamAliases({ id: ['survey_id', 'surveyId'] }),
+        SurveyMemberResponsesResultsRetrieveParams.omit({ project_id: true })
+    )
+}
+
+const surveyMemberResults = (): ToolBase<
+    ReturnType<typeof SurveyMemberResultsSchema>,
+    Schemas.MemberSurveyResults
+> => ({
+    name: 'survey-member-results',
+    schema: SurveyMemberResultsSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof SurveyMemberResultsSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.MemberSurveyResults>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/survey_member_responses/${encodeURIComponent(String(params.id))}/results/`,
+        })
+        return result
+    },
+})
 
 const SurveyStatsSchema = () => {
     const SurveysStatsRetrieveParams = orvalSchemas.SurveysStatsRetrieveParams()
@@ -379,6 +441,9 @@ const surveyUpdate = (): ToolBase<
             if (params.form_content !== undefined) {
                 body['form_content'] = params.form_content
             }
+            if (params.members_only !== undefined) {
+                body['members_only'] = params.members_only
+            }
             const result = await context.api.request<Schemas.SurveySerializerCreateUpdateOnly>({
                 method: 'PATCH',
                 path: `/api/projects/${encodeURIComponent(String(projectId))}/surveys/${encodeURIComponent(String(params.id))}/`,
@@ -531,6 +596,8 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'survey-delete': surveyDelete,
     'survey-get': surveyGet,
     'survey-launch': surveyLaunch,
+    'survey-member-respond': surveyMemberRespond,
+    'survey-member-results': surveyMemberResults,
     'survey-stats': surveyStats,
     'survey-stop': surveyStop,
     'survey-update': surveyUpdate,
