@@ -242,16 +242,19 @@ describe('SQL table rendering', () => {
         }
     )
 
-    it('updates conditional cell colors when rules and results change', async () => {
-        const rule: ConditionalFormattingRule = {
+    it.each([
+        { stored: 'the template bytecode', bytecode: ['_H', 1, 32, 'input', 1, 1, 32, 'value', 1, 1, 11, 38] },
+        { stored: 'no bytecode', bytecode: undefined },
+    ])('updates conditional cell colors when rules and results change, storing $stored', async ({ bytecode }) => {
+        const rule = {
             id: 'equals',
             templateId: 'equals',
             columnName: 'value',
             input: '10',
             color: '#FFADAD',
             colorMode: 'light',
-            bytecode: ['_H', 1, 32, 'input', 1, 1, 32, 'value', 1, 1, 11, 38],
-        }
+            bytecode,
+        } as ConditionalFormattingRule
         const node = { ...query, tableSettings: { ...query.tableSettings, conditionalFormatting: [rule] } }
         const { logic, props, sourceProps } = mountResult(node, response)
         userLogic.actions.loadUserSuccess({ ...MOCK_DEFAULT_USER, theme_mode: 'light' })
@@ -295,25 +298,28 @@ describe('SQL table rendering', () => {
     })
 
     it.each([
-        { bytecode: ['bad'], captureTelemetry: true },
-        { bytecode: ['_H', 1, 999], captureTelemetry: true },
-        { bytecode: ['_H', 1, 39, -2], captureTelemetry: true },
-        { bytecode: ['bad'], captureTelemetry: false },
-        { bytecode: ['_H', 1, 999], captureTelemetry: false },
-        { bytecode: ['_H', 1, 39, -2], captureTelemetry: false },
+        { templateId: 'equals', bytecode: ['bad'], captureTelemetry: true },
+        { templateId: 'equals', bytecode: ['_H', 1, 999], captureTelemetry: true },
+        { templateId: 'equals', bytecode: ['_H', 1, 29, 39, -3], captureTelemetry: true },
+        { templateId: 'equals', bytecode: { 0: '_H', length: 1, stack: [] }, captureTelemetry: true },
+        { templateId: 'not_a_template', bytecode: undefined, captureTelemetry: true },
+        { templateId: 'equals', bytecode: ['_H', 1, 32, 'x', 2, 'print', 1, 35, 29, 38], captureTelemetry: true },
+        { templateId: 'equals', bytecode: ['bad'], captureTelemetry: false },
+        { templateId: 'equals', bytecode: ['_H', 1, 999], captureTelemetry: false },
+        { templateId: 'equals', bytecode: ['_H', 1, 29, 39, -3], captureTelemetry: false },
     ])(
-        'bounds invalid formatting reports for $bytecode, telemetry=$captureTelemetry',
-        ({ bytecode, captureTelemetry }) => {
+        'bounds invalid formatting reports for $templateId $bytecode, telemetry=$captureTelemetry',
+        ({ templateId, bytecode, captureTelemetry }) => {
             const captureException = jest.spyOn(posthog, 'captureException')
             captureException.mockClear()
-            const rule: ConditionalFormattingRule = {
+            const rule = {
                 id: 'invalid',
-                templateId: 'equals',
+                templateId,
                 columnName: 'value',
                 input: 'example-condition',
                 color: '#FFADAD',
                 bytecode,
-            }
+            } as ConditionalFormattingRule
             const node = { ...query, tableSettings: { ...query.tableSettings, conditionalFormatting: [rule] } }
             const { logic, props, sourceProps } = mountResult(node, response)
             logic.actions.setHogVm(hog)
@@ -330,8 +336,8 @@ describe('SQL table rendering', () => {
                 </BindLogic>
             )
 
-            expect(screen.getByText('USD 10')).toBeVisible()
-            expect(screen.getByText('USD 0')).toBeVisible()
+            expect(screen.getByText('USD 10').closest('td')).not.toHaveStyle({ backgroundColor: '#FFADAD' })
+            expect(screen.getByText('USD 0').closest('td')).not.toHaveStyle({ backgroundColor: '#FFADAD' })
             expect(captureException).toHaveBeenCalledTimes(captureTelemetry ? 1 : 0)
             expect(JSON.stringify(captureException.mock.calls)).not.toContain('example-condition')
             captureException.mockRestore()
