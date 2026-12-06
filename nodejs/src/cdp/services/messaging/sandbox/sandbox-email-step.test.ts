@@ -251,7 +251,12 @@ describe('SandboxEmailSendStep', () => {
 
     it("sends a code send's own content when it names a template on the test sender", async () => {
         const executor = buildExecutor()
-        const codeSend = runFor(member().toLowerCase())
+        // The step's own recipient differs, so the send goes to the request's recipient.
+        const codeSend = runFor('not-the-request@example.com')
+        codeSend.state.event = {
+            ...codeSend.state.event!,
+            properties: { ...codeSend.state.event!.properties, to: member() },
+        }
         codeSend.state.send = {
             content: { subject: 'Your order shipped', html: '<p>On its way</p>' },
             tracking: { captureEngagement: false },
