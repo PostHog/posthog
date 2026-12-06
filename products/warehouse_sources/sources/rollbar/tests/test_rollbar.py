@@ -229,6 +229,7 @@ class TestGetRowsRankedReport:
 
         assert result.raised is None
         assert result.paths == ["/api/1/reports/top_active_items"]
+        assert result.queries == [{"hours": ("24",)}]
         assert result.rows == [
             {"id": 31, "title": "Timeout", "level": 50, "counts": [0, 2, 5], "rank": 1},
             {"id": 17, "title": "KeyError", "level": 40, "counts": [4, 0, 1], "rank": 5},

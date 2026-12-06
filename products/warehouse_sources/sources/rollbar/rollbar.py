@@ -78,6 +78,7 @@ def _extract_ranked_items(body: Any) -> list[dict[str, Any]]:
     """Turn the `{item, counts}` entries of the top active items report into item rows with a 1-based `rank`."""
     result = body.get("result") if isinstance(body, dict) else None
     rows: list[dict[str, Any]] = []
+    # `rank` is the position in the API response, so a skipped malformed entry leaves a gap in the ranks.
     for rank, entry in enumerate(result if isinstance(result, list) else [], start=1):
         if not isinstance(entry, dict) or not isinstance(entry.get("item"), dict) or entry["item"].get("id") is None:
             continue
