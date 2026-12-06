@@ -20,7 +20,7 @@ from products.metrics.backend.models import (
     MetricsDashboardTemplate,
 )
 from products.metrics.backend.suggested_dashboards.analysis import analyze_team, bank_revision
-from products.metrics.backend.suggested_dashboards.bank import sync_curated_templates
+from products.metrics.backend.suggested_dashboards.bank import CuratedTemplate, sync_curated_templates
 from products.metrics.backend.suggested_dashboards.dashboards import attribute_variable
 from products.metrics.backend.suggested_dashboards.discovery import record_opened, teams_to_analyze
 from products.metrics.backend.suggested_dashboards.generation import (
@@ -29,7 +29,7 @@ from products.metrics.backend.suggested_dashboards.generation import (
     generation_key,
 )
 from products.metrics.backend.suggested_dashboards.review import SuggestionGone, create_from_suggestion, reject
-from products.metrics.backend.suggested_dashboards.spec import EvaluationAnswer
+from products.metrics.backend.suggested_dashboards.spec import EvaluationAnswer, TemplateDefinition
 from products.metrics.backend.tests._seeder import seed_metric, truncate_metrics_tables
 from products.metrics.backend.variable_options import list_variable_options
 
@@ -455,6 +455,87 @@ class TestSuggestedDashboardsAPI(APIBaseTest):
         sync_curated_templates()
 
         assert MetricsDashboardTemplate.objects.get(key="redis").status == "approved"
+
+    def test_a_banked_template_keeps_the_dismissals_and_dashboards_of_the_generated_ones_it_replaces(self) -> None:
+        other = Team.objects.create(organization=self.organization, name="Other")
+        first = _template("generated-a", "approved", *QUEUE_METRICS, source="generated")
+        second = _template("generated-b", "approved", *QUEUE_METRICS, source="generated")
+        live = Dashboard.objects.create(team=self.team, name="Live")
+        gone = Dashboard.objects.create(team=self.team, name="Gone", deleted=True)
+        MetricsDashboardSuggestion.objects.for_team(self.team.id).create(
+            team_id=self.team.id, template=first, dismissed_at=dt.datetime.now(dt.UTC), dashboard_id=live.id
+        )
+        MetricsDashboardSuggestion.objects.for_team(self.team.id).create(
+            team_id=self.team.id, template=second, dashboard_id=gone.id
+        )
+        MetricsDashboardSuggestion.objects.for_team(other.id).create(team_id=other.id, template=first, dashboard_id=42)
+        banked = CuratedTemplate(
+            key="job-queue",
+            definition=TemplateDefinition.model_validate(
+                {
+                    "name": "Job queue",
+                    "description": "Queue health.",
+                    "panels": [_panel(f"p{index}", name, 0) for index, name in enumerate(QUEUE_METRICS)],
+                    "replaces": ["generated-b", "generated-a"],
+                }
+            ),
+            content_hash="v1",
+        )
+        with patch("products.metrics.backend.suggested_dashboards.bank.curated_templates", return_value=(banked,)):
+            sync_curated_templates()
+            assert sync_curated_templates() == 0
+
+        answer = self._answer(suggested=[{"key": "job-queue", "reason": "Queue health"}])
+        with patch("products.metrics.backend.suggested_dashboards.analysis.ask_model", return_value=answer):
+            analyze_team(self.team.id, force=True)
+
+        row = MetricsDashboardTemplate.objects.get(key="job-queue")
+        assert (row.id, row.source) == (second.id, "curated")
+        assert MetricsDashboardTemplate.objects.get(id=first.id).status == "rejected"
+        assert self.client.get(f"{self.base_url}/suggested_dashboards/").json() == []
+        assert MetricsDashboardSuggestion.objects.for_team(self.team.id).get().dashboard_id == live.id
+        moved = MetricsDashboardSuggestion.objects.for_team(other.id).get()
+        assert (moved.template_id, moved.dashboard_id) == (row.id, 42)
+
+    def test_a_banked_template_skips_a_generating_template_until_its_generation_finishes(self) -> None:
+        generating = _template("generated-a", "generating", *QUEUE_METRICS, source="generated")
+        approved = _template("generated-b", "approved", *QUEUE_METRICS, source="generated")
+        preview = Dashboard.objects.create(
+            team=self.team, name="Preview", creation_mode=Dashboard.CreationMode.UNLISTED
+        )
+        MetricsDashboardTemplate.objects.filter(id=approved.id).update(
+            preview_team_id=self.team.id, preview_dashboard_id=preview.id, generation={"rounds": []}
+        )
+        MetricsDashboardSuggestion.objects.for_team(self.team.id).create(
+            team_id=self.team.id, template=generating, dismissed_at=dt.datetime.now(dt.UTC)
+        )
+        banked = CuratedTemplate(
+            key="job-queue",
+            definition=TemplateDefinition.model_validate(
+                {
+                    "name": "Job queue",
+                    "description": "Queue health.",
+                    "panels": [_panel(f"p{index}", name, 0) for index, name in enumerate(QUEUE_METRICS)],
+                    "replaces": ["generated-a", "generated-b"],
+                }
+            ),
+            content_hash="v1",
+        )
+        with patch("products.metrics.backend.suggested_dashboards.bank.curated_templates", return_value=(banked,)):
+            sync_curated_templates()
+            row = MetricsDashboardTemplate.objects.get(key="job-queue")
+            generating.refresh_from_db()
+            assert row.id == approved.id
+            assert (row.preview_dashboard_id, row.generation) == (None, {})
+            assert Dashboard.objects_including_soft_deleted.get(id=preview.id).deleted
+            assert (generating.source, generating.status) == ("generated", "generating")
+
+            finish_generation(str(generating.id))
+            sync_curated_templates()
+
+        generating.refresh_from_db()
+        assert generating.status == "rejected"
+        assert MetricsDashboardSuggestion.objects.for_team(self.team.id).get().template_id == row.id
 
     def test_the_sweep_fails_a_generation_that_stopped(self) -> None:
         preview = Dashboard.objects.create(
