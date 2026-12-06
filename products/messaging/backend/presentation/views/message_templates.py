@@ -161,43 +161,45 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 
-# Shallow skeleton of the Unlayer design document — enough structure for API callers
-# (and the LLMs behind MCP tools) to author against; the full row/column/content
-# shape is documented in the designing-email-templates skill.
+# Enough structure for API callers (and the LLMs behind MCP tools) to author against. The document's blocks and
+# styles are documented in the designing-email-templates skill.
 @extend_schema_field(
     {
         "type": "object",
         "additionalProperties": True,
         "properties": {
-            "counters": {
+            "emailDocument": {
                 "type": "object",
-                "description": 'Highest htmlID suffix per element type, e.g. {"u_row": 1, "u_content_text": 2}.',
+                "additionalProperties": True,
+                "description": "The email editor's document. To write an email, send only {doc} here and leave out "
+                "html: the server renders html and text and fills in the rest of the design.",
+                "properties": {
+                    "doc": {
+                        "type": "object",
+                        "additionalProperties": True,
+                        "description": 'A TipTap document: {"type": "doc", "attrs": {"page": {...}}, "content": '
+                        "[blocks]}.",
+                        "properties": {
+                            "type": {"type": "string", "enum": ["doc"]},
+                            "attrs": {"type": "object", "additionalProperties": True},
+                            "content": {"type": "array", "items": {"type": "object", "additionalProperties": True}},
+                        },
+                        "required": ["type", "content"],
+                    },
+                    "version": {"type": "integer", "description": "Set by the server."},
+                    "html": {"type": "string", "description": "Set by the server: the html the document rendered."},
+                },
+                "required": ["doc"],
             },
-            "schemaVersion": {"type": "integer", "description": "Design schema version, e.g. 16."},
             "body": {
                 "type": "object",
                 "additionalProperties": True,
-                "properties": {
-                    "id": {"type": "string", "description": "Any unique string."},
-                    "rows": {
-                        "type": "array",
-                        "items": {"type": "object"},
-                        "description": "Rows of {id, cells, columns[{id, contents[{id, type, values}], values}], values}.",
-                    },
-                    "headers": {"type": "array", "items": {"type": "object"}},
-                    "footers": {"type": "array", "items": {"type": "object"}},
-                    "values": {
-                        "type": "object",
-                        "description": "Body-level settings: backgroundColor, contentWidth ('600px'), fontFamily, textColor.",
-                    },
-                },
-                "required": ["rows"],
+                "description": "The old editor's design, which the server writes next to the document. Leave it out.",
             },
         },
-        "required": ["body", "schemaVersion"],
     }
 )
-class UnlayerDesignField(serializers.JSONField):
+class EmailDesignField(serializers.JSONField):
     pass
 
 
@@ -260,7 +262,8 @@ class EmailTemplateSerializer(serializers.Serializer):
     text = serializers.CharField(
         required=False,
         allow_blank=True,
-        help_text="Plain-text fallback body for clients that can't render the email.",
+        help_text="Plain-text fallback body for clients that can't render the email. Written from the design's "
+        "emailDocument when html is left out, unless the document sets attrs.ownPlainText to true.",
     )
     preheader = serializers.CharField(
         required=False,
@@ -273,11 +276,12 @@ class EmailTemplateSerializer(serializers.Serializer):
         help_text="Rendered email body — derived from the design at save time. "
         "The visual editor's save path supplies it directly; omit it otherwise.",
     )
-    design = UnlayerDesignField(
+    design = EmailDesignField(
         required=False,
-        help_text="Design JSON for PostHog's visual email editor — the authoring surface and source of "
-        "truth. The server renders the sent email from it, and it opens as editable blocks in the editor. "
-        "Full schema in the designing-email-templates skill.",
+        help_text="The email editor's state. To write an email, send {emailDocument: {doc}}, where doc is the "
+        "editor's document (blocks and styles in the designing-email-templates skill), and leave out html: the "
+        "server renders html and text from the document and fills in the rest of the design. A design the old "
+        "editor saved, without emailDocument, is still accepted and rendered.",
     )
 
     def to_internal_value(self, data: Any) -> Any:

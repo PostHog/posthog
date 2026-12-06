@@ -8,7 +8,7 @@ The MCP tools for the workflows product, grouped by job. The lifecycle that stri
 
 - `workflows-create` — create a workflow. Always created as a `draft`.
 - `workflows-patch-graph` — **the way to edit a workflow's graph.** An ordered, id-addressed op list (`update_action`, `add_action`, `remove_action`, `add_edge`, `remove_edge`, `replace_action_edges`) applied atomically; `update_action` deep-merges (a `null` leaf deletes a key). Returns the full updated graph, so no re-fetch. On an active workflow, patches stage a draft (published with `workflows-publish`) instead of changing what's running.
-- `workflows-patch-action-email` — **the way to edit the email inside a `function_email` step.** The template patch's design ops (id-addressed Unlayer blocks) plus an `email_patch` merge for subject/preheader/text/recipients; HTML is re-rendered server-side so it can't go stale. Stages a draft on active workflows, same as `workflows-patch-graph`.
+- `workflows-patch-action-email` — **the way to edit the email inside a `function_email` step.** The template patch's document ops (blocks addressed by path) plus an `email_patch` merge for subject/preheader/recipients; html and text are rendered server-side so they can't go stale. Stages a draft on active workflows, same as `workflows-patch-graph`.
 - `workflows-update` — **fallback editor.** Top-level metadata a graph patch can't express (renaming), or an escape hatch to replace the whole workflow when `workflows-patch-graph` won't land a change. On an active workflow, content fields stage a draft; name/description apply live.
 - `workflows-enable` — draft → `active`. It starts running on real people, so test first and get the user's explicit approval before enabling. Later changes stage as drafts and take effect only on publish.
 - `workflows-disable` — stop an active workflow by returning it to `draft`. Content edits after disabling still stage as a draft and need the normal test and publish cycle before they take effect.
@@ -47,6 +47,6 @@ The MCP tools for the workflows product, grouped by job. The lifecycle that stri
 **Email templates** (compose and edit with the `designing-email-templates` skill)
 
 - `workflows-create-email-template` — create a new template.
-- `workflows-patch-email-template` — **the way to edit an existing template's design.** Id-addressed ops over the Unlayer blocks, applied atomically; same shape as `workflows-patch-graph`. Use for any change to an existing design.
+- `workflows-patch-email-template` — **the way to edit an existing template's design.** Ops over the email document's blocks, addressed by path and applied atomically. Use for any change to an existing design.
 - `workflows-update-email-template` — full-replace, last resort (see `workflows-update` vs `workflows-patch-graph`).
 - `workflows-list-email-templates`, `workflows-get-email-template` / `workflows-show-email-template` — list and read.
