@@ -68,7 +68,7 @@ class FakeQueryResponse:
 def test_issue_event_search_escapes_like_wildcards_and_quotes() -> None:
     where = build_issue_event_where("01936e7f-d7ff-7314-b2d4-7627981e34f0", r"a%_'\\")
 
-    assert where[0] == "issue_id = toUUID('01936e7f-d7ff-7314-b2d4-7627981e34f0')"
+    assert where[0] == "ifNull(issue_id, event_issue_id) = toUUID('01936e7f-d7ff-7314-b2d4-7627981e34f0')"
     assert r"\%" in where[1]
     assert r"\_" in where[1]
     assert r"\'" in where[1]
