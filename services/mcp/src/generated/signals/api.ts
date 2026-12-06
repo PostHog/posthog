@@ -859,7 +859,7 @@ export const SignalsReportsCreateBody = () => zod
             .string()
             .max(signalsReportsCreateBodyTitleMax)
             .describe(
-                'One-line report title the inbox shows. Conventional-commit style (`type(scope): description`, e.g. `fix(insights): missing series color`) renders with type\/scope styling.'
+                'One-line report title the inbox shows. Name the problem a reader has and the entity it affects, not the change that fixes it: `Trend export drops the series color`, not `fix(insights): missing series color`.'
             ),
         summary: zod
             .string()
@@ -4476,7 +4476,7 @@ export const SignalsScoutEditReportBody = () => zod
             .max(signalsScoutEditReportBodyTitleMax)
             .nullish()
             .describe(
-                'Optional new title. Conventional-commit style (`type(scope): description`) renders with type\/scope styling. The pipeline may later re-research and overwrite it.'
+                'Optional new title. Name the problem a reader has and the entity it affects, not the change that fixes it. The pipeline may later re-research and overwrite it.'
             ),
         summary: zod
             .string()
@@ -4922,7 +4922,7 @@ export const SignalsScoutEmitReportBody = () => zod
             .string()
             .max(signalsScoutEmitReportBodyTitleMax)
             .describe(
-                'One-line report title the inbox shows. Conventional-commit style (`type(scope): description`, e.g. `fix(insights): missing series color`) renders with type\/scope styling.'
+                'One-line report title the inbox shows. Name the problem a reader has and the entity it affects, not the change that fixes it: `Trend export drops the series color`, not `fix(insights): missing series color`.'
             ),
         summary: zod
             .string()
