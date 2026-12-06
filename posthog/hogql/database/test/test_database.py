@@ -4002,6 +4002,23 @@ class TestDatabase(BaseTest, QueryMatchingTest):
             sync_type_config={"schema_metadata": {"foreign_keys": foreign_keys}},
         )
 
+    def test_synced_foreign_key_join_uses_the_stored_column_names(self) -> None:
+        # The sync stores `teamId` as `team_id`. The foreign key keeps the name from the source database.
+        self._postgres_warehouse_source_with_foreign_key(
+            foreign_keys=[{"column": "teamId", "target_table": "posthog_team", "target_column": "Id"}]
+        )
+        database = Database.create_for(team=self.team)
+
+        query, _ = prepare_and_print_ast(
+            parse_select("SELECT team.id FROM postgres.ph3.posthog_activitylog"),
+            HogQLContext(team_id=self.team.pk, enable_select_queries=True, database=database),
+            dialect="clickhouse",
+        )
+
+        assert (
+            "ON equals(postgres__ph3__posthog_activitylog.team_id, postgres__ph3__posthog_activitylog__team." in query
+        )
+
     @parameterized.expand(
         [
             ("events", "events"),

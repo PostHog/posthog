@@ -11,6 +11,7 @@ from posthog.hogql.database.utils import get_join_field_chain
 
 from posthog.exceptions_capture import capture_exception
 
+from products.warehouse_sources.backend.facade.sources import NamingConvention
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceAccessMethod
 
 if TYPE_CHECKING:
@@ -162,6 +163,18 @@ def _add_foreign_key_lazy_join(
     if not column or not target_table or not target_column:
         return
 
+    resolved_target = _resolve_target_table(
+        target_table=target_table,
+        source_table_name=hogql_table.name if isinstance(hogql_table.name, str) else None,
+        database=database,
+    )
+    if resolved_target is None:
+        return
+
+    join_table, target_hogql_table = resolved_target
+    column = _queryable_column(hogql_table, column)
+    target_column = _queryable_column(target_hogql_table, target_column)
+
     try:
         from_field = get_join_field_chain(column)
         to_field = get_join_field_chain(target_column)
@@ -176,15 +189,6 @@ def _add_foreign_key_lazy_join(
     if _existing_field_blocks_join(hogql_table.fields.get(field_name), overridable_expression_field_ids):
         return
 
-    resolved_target = _resolve_target_table(
-        target_table=target_table,
-        source_table_name=hogql_table.name if isinstance(hogql_table.name, str) else None,
-        database=database,
-    )
-    if resolved_target is None:
-        return
-
-    join_table, target_hogql_table = resolved_target
     if not _is_same_external_scope(hogql_table, target_hogql_table, warehouse_table):
         return
 
@@ -209,6 +213,21 @@ def _add_foreign_key_lazy_join(
             from_field=to_field, to_field=from_field, join_table=hogql_table, resolver=FOREIGN_KEY
         ),
     }
+
+
+def _queryable_column(hogql_table: Table, column: str) -> str:
+    """The name under which the table has a column that the source database calls `column`.
+
+    A foreign key keeps the name from the source database. A direct connection queries that name, but a sync stores
+    the column in snake case, so `teamId` becomes `team_id`.
+    """
+    if hogql_table.fields.get(column) is not None:
+        return column
+    try:
+        synced_column = NamingConvention.normalize_identifier(column)
+    except ValueError:
+        return column
+    return synced_column if hogql_table.fields.get(synced_column) is not None else column
 
 
 def _resolve_target_table(
