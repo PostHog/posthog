@@ -470,6 +470,42 @@ class TestReusableWidgets(APIBaseTest):
         assert response.status_code == 403
         assert reusable_widget_catalog_context(team_id=self.team.id, user=self.user) == ""
 
+    def test_generation_api_checks_model_rollout_before_starting_a_job(self) -> None:
+        self._publish()
+        url = f"/api/projects/{self.team.id}/notebook_widgets/{self.widget.id}/generate/"
+        payload = {
+            "prompt": "Improve the chart",
+            "model": "claude-opus-5-5",
+            "generation_id": str(uuid4()),
+            "generation_operation": "improve",
+            "expected_current_version_id": str(self.version.id),
+        }
+        with (
+            patch(
+                "products.notebooks.backend.presentation.views.reusable_widget.notebook_app_builder_enabled",
+                return_value=False,
+            ),
+            patch("products.notebooks.backend.widgets.start_widget_generation_workflow") as dispatch,
+        ):
+            assert self.client.post(url, payload, format="json").status_code == 403
+            assert not GeneratedWidgetGenerationJob.objects.for_team(self.team.id).exists()
+            dispatch.assert_not_called()
+        with (
+            patch(
+                "products.notebooks.backend.presentation.views.reusable_widget.notebook_app_builder_enabled",
+                return_value=True,
+            ),
+            patch("products.notebooks.backend.widgets._is_ai_usage_limited", return_value=False),
+            patch("products.notebooks.backend.widgets.start_widget_generation_workflow"),
+            patch(
+                "products.canvas.backend.facade.notebooks.list_notebook_canvas_versions",
+                return_value=[self._canvas_version()],
+            ),
+        ):
+            response = self.client.post(url, payload, format="json")
+            assert response.status_code == 202, response.json()
+            assert GeneratedWidgetGenerationJob.objects.for_team(self.team.id).get().model == "claude-opus-5-5"
+
     def test_catalog_lists_only_published_widgets_for_the_team(self) -> None:
         assert list_reusable_widgets(team_id=self.team.id).count == 0
         assert reusable_widget_catalog_context(team_id=self.team.id, user=self.user) == ""
@@ -737,7 +773,7 @@ class TestReusableWidgets(APIBaseTest):
                 team_id=self.team.id,
                 widget_id=self.widget.id,
                 prompt="Use a stacked bar chart",
-                model="claude-sonnet-4-6",
+                model="claude-sonnet-5-5",
                 generation_id=generation_id,
                 operation=GeneratedWidgetVersion.Operation.IMPROVE,
                 expected_current_version_id=self.version.id,
@@ -748,7 +784,7 @@ class TestReusableWidgets(APIBaseTest):
                 team_id=self.team.id,
                 widget_id=self.widget.id,
                 prompt="Use a stacked bar chart",
-                model="claude-sonnet-4-6",
+                model="claude-sonnet-5-5",
                 generation_id=generation_id,
                 operation=GeneratedWidgetVersion.Operation.IMPROVE,
                 expected_current_version_id=self.version.id,

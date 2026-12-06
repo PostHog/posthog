@@ -6,6 +6,7 @@ import {
 } from 'scenes/notebooks/Notebook/notebookVariables'
 
 import { isAbsoluteAppDate } from './AppBuilder/notebookAppDate'
+import type { NotebookAppBlockApi } from './generated/api.schemas'
 
 function isText(value: unknown): value is string {
     return (
@@ -35,4 +36,25 @@ export function acceptsNotebookInputValue(
     value: unknown
 ): value is NotebookVariableValue {
     return value === null ? type !== 'list' : acceptsValue[type](value)
+}
+
+type AppInputConstraints = Pick<NotebookAppBlockApi, 'input_kind' | 'min' | 'max' | 'step' | 'options'>
+
+function validSliderValue(block: AppInputConstraints, value: NotebookVariableValue): boolean {
+    const min = block.min ?? 0
+    const max = block.max ?? 100
+    const step = block.step ?? 1
+    if (typeof value !== 'number' || value < min || value > max || step <= 0) {
+        return false
+    }
+    const tick = (value - min) / step
+    return Math.abs(tick - Math.round(tick)) < 1e-8
+}
+
+export function allowedByInput(block: AppInputConstraints, value: NotebookVariableValue): boolean {
+    if (block.input_kind === 'select') {
+        const options = block.options ?? []
+        return (Array.isArray(value) ? value : [value]).every((item) => options.includes(String(item)))
+    }
+    return block.input_kind !== 'slider' || validSliderValue(block, value)
 }

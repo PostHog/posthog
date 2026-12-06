@@ -9,6 +9,26 @@
                             "description": "Ordered components, arranged in rows within each tab.",
                             "items": {
                                 "properties": {
+                                    "canvas_exports": {
+                                        "description": "Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.",
+                                        "items": {
+                                            "properties": {
+                                                "slot": {
+                                                    "description": "Dataframe slot read by the React canvas.",
+                                                    "maxLength": 128,
+                                                    "type": "string"
+                                                },
+                                                "source_node_id": {
+                                                    "description": "Stable ID of the notebook SQL cell supplying this slot.",
+                                                    "maxLength": 160,
+                                                    "type": "string"
+                                                }
+                                            },
+                                            "required": ["slot", "source_node_id"],
+                                            "type": "object"
+                                        },
+                                        "type": "array"
+                                    },
                                     "display": {
                                         "default": "output",
                                         "description": "Whether to display cell source, output, or both.\n\n* `output` - Output\n* `source` - Source\n* `both` - Source and output",
@@ -39,8 +59,8 @@
                                         "type": "string"
                                     },
                                     "kind": {
-                                        "description": "Type of app component.\n\n* `cell` - Notebook cell\n* `text` - Text\n* `input` - Input\n* `divider` - Divider",
-                                        "enum": ["cell", "text", "input", "divider"],
+                                        "description": "Type of app component.\n\n* `cell` - Notebook cell\n* `widget` - App widget\n* `text` - Text\n* `input` - Input\n* `divider` - Divider",
+                                        "enum": ["cell", "widget", "text", "input", "divider"],
                                         "type": "string"
                                     },
                                     "max": {
@@ -55,7 +75,7 @@
                                     },
                                     "node_id": {
                                         "default": "",
-                                        "description": "Source notebook cell ID.",
+                                        "description": "Source notebook cell ID or app widget placement ID.",
                                         "maxLength": 160,
                                         "type": "string"
                                     },
@@ -153,6 +173,10 @@
                                         "maxLength": 80,
                                         "type": "string"
                                     },
+                                    "widget_version_id": {
+                                        "description": "Generated version frozen in this app release. Assigned by the server on publication.",
+                                        "type": "string"
+                                    },
                                     "width": {
                                         "default": 12,
                                         "description": "Width in a twelve-column grid.",
@@ -176,6 +200,11 @@
                             "default": false,
                             "description": "Use all available width instead of a centered page.",
                             "type": "boolean"
+                        },
+                        "presentation": {
+                            "description": "A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.\n\n* `canvas` - Canvas\n* `grid` - Grid",
+                            "enum": ["canvas", "grid"],
+                            "type": "string"
                         },
                         "tabs": {
                             "description": "Ordered app tabs.",
@@ -221,6 +250,26 @@
                             "description": "Ordered components, arranged in rows within each tab.",
                             "items": {
                                 "properties": {
+                                    "canvas_exports": {
+                                        "description": "Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.",
+                                        "items": {
+                                            "properties": {
+                                                "slot": {
+                                                    "description": "Dataframe slot read by the React canvas.",
+                                                    "maxLength": 128,
+                                                    "type": "string"
+                                                },
+                                                "source_node_id": {
+                                                    "description": "Stable ID of the notebook SQL cell supplying this slot.",
+                                                    "maxLength": 160,
+                                                    "type": "string"
+                                                }
+                                            },
+                                            "required": ["slot", "source_node_id"],
+                                            "type": "object"
+                                        },
+                                        "type": "array"
+                                    },
                                     "display": {
                                         "default": "output",
                                         "description": "Whether to display cell source, output, or both.\n\n* `output` - Output\n* `source` - Source\n* `both` - Source and output",
@@ -251,8 +300,8 @@
                                         "type": "string"
                                     },
                                     "kind": {
-                                        "description": "Type of app component.\n\n* `cell` - Notebook cell\n* `text` - Text\n* `input` - Input\n* `divider` - Divider",
-                                        "enum": ["cell", "text", "input", "divider"],
+                                        "description": "Type of app component.\n\n* `cell` - Notebook cell\n* `widget` - App widget\n* `text` - Text\n* `input` - Input\n* `divider` - Divider",
+                                        "enum": ["cell", "widget", "text", "input", "divider"],
                                         "type": "string"
                                     },
                                     "max": {
@@ -267,7 +316,7 @@
                                     },
                                     "node_id": {
                                         "default": "",
-                                        "description": "Source notebook cell ID.",
+                                        "description": "Source notebook cell ID or app widget placement ID.",
                                         "maxLength": 160,
                                         "type": "string"
                                     },
@@ -365,6 +414,10 @@
                                         "maxLength": 80,
                                         "type": "string"
                                     },
+                                    "widget_version_id": {
+                                        "description": "Generated version frozen in this app release. Assigned by the server on publication.",
+                                        "type": "string"
+                                    },
                                     "width": {
                                         "default": 12,
                                         "description": "Width in a twelve-column grid.",
@@ -388,6 +441,11 @@
                             "default": false,
                             "description": "Use all available width instead of a centered page.",
                             "type": "boolean"
+                        },
+                        "presentation": {
+                            "description": "A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.\n\n* `canvas` - Canvas\n* `grid` - Grid",
+                            "enum": ["canvas", "grid"],
+                            "type": "string"
                         },
                         "tabs": {
                             "description": "Ordered app tabs.",

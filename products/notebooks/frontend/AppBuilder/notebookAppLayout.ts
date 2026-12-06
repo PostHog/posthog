@@ -6,6 +6,8 @@ import {
 import type { NotebookBlockNode } from 'lib/components/MarkdownNotebook/types'
 import { getInlineText } from 'lib/components/MarkdownNotebook/utils'
 import { uuid } from 'lib/utils/dom'
+import { collectNotebookFrameNodes, type NotebookFrameNodeSummary } from 'scenes/notebooks/Nodes/notebookNodeContent'
+import { buildMarkdownNotebookContent } from 'scenes/notebooks/Notebook/markdownNotebookV2'
 
 import type { NotebookAppBlockApi, NotebookAppLayoutApi } from '../generated/api.schemas'
 
@@ -60,6 +62,57 @@ export function appSourceCells(markdown: string): NotebookBlockNode[] {
 
 export function emptyAppLayout(): NotebookAppLayoutApi {
     return { title: '', description: '', full_width: false, tabs: [{ id: 'overview', title: 'Overview' }], blocks: [] }
+}
+
+export function newCanvasAppLayout(): NotebookAppLayoutApi {
+    const layout = emptyAppLayout()
+    return {
+        ...layout,
+        presentation: 'canvas',
+        full_width: true,
+        blocks: [
+            newAppBlock('widget', layout.tabs[0].id, {
+                node_id: `app-widget-${uuid()}`,
+                display: 'output',
+                canvas_exports: [],
+            }),
+        ],
+    }
+}
+
+export function appLayoutForPresentation(
+    layout: NotebookAppLayoutApi,
+    presentation: 'canvas' | 'grid'
+): NotebookAppLayoutApi {
+    const inputs = layout.blocks.filter((block) => block.kind === 'input')
+    if (presentation === 'grid') {
+        return { ...layout, presentation, blocks: inputs }
+    }
+    const tab = layout.tabs[0]
+    return {
+        ...layout,
+        presentation,
+        full_width: true,
+        tabs: [tab],
+        blocks: [...inputs, ...newCanvasAppLayout().blocks].map((block) => ({ ...block, tab_id: tab.id })),
+    }
+}
+
+export function canvasExportSources(markdown: string, cells = appSourceCells(markdown)): NotebookFrameNodeSummary[] {
+    const nativeSql = new Set(
+        cells
+            .filter(
+                (cell) =>
+                    cell.type === 'component' &&
+                    cell.tagName === 'SQLV2' &&
+                    !cell.props.connectionId &&
+                    !cell.props.sendRawQuery
+            )
+            .map((cell) => cell.id)
+    )
+    return collectNotebookFrameNodes(buildMarkdownNotebookContent(markdown)).filter(({ nodeId }) =>
+        nativeSql.has(nodeId)
+    )
 }
 
 export function isEmptyAppLayout(layout: NotebookAppLayoutApi): boolean {

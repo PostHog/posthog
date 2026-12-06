@@ -2,7 +2,30 @@ import { NodeKind } from '~/queries/schema/schema-general'
 import { FilterLogicalOperator, PropertyFilterType, PropertyOperator } from '~/types'
 
 import { buildLaunchReview, notebookFunnel } from './launchReview'
-import { appSourceCells, emptyAppLayout, newAppBlock } from './notebookAppLayout'
+import { appSourceCells, emptyAppLayout, newAppBlock, newCanvasAppLayout } from './notebookAppLayout'
+
+it('replaces the initial canvas with a visible launch review grid', () => {
+    const result = buildLaunchReview('', newCanvasAppLayout(), {
+        flagId: 42,
+        flagKey: 'example-checkout',
+        flagValue: 'true',
+        funnel: {
+            kind: NodeKind.FunnelsQuery,
+            series: [
+                { kind: NodeKind.EventsNode, event: 'checkout opened' },
+                { kind: NodeKind.EventsNode, event: 'checkout completed' },
+            ],
+        },
+        replaceLayout: true,
+    })
+    expect(result.layout.presentation).not.toBe('canvas')
+    expect(result.layout.tabs).toHaveLength(1)
+    expect(result.layout.blocks).toHaveLength(3)
+    expect(result.layout.blocks.every((block) => block.kind === 'cell' && block.canvas_exports === undefined)).toBe(
+        true
+    )
+    expect(appSourceCells(result.markdown)).toHaveLength(3)
+})
 
 it.each([
     { dateRange: undefined, expectedRange: { date_from: '-7d' } },

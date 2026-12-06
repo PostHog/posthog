@@ -1,6 +1,6 @@
 import { MAX_NOTEBOOK_VARIABLE_VALUE_CHARS } from 'scenes/notebooks/Notebook/notebookVariables'
 
-import { hiddenChoiceSources, queryChoices } from './notebookAppChoices'
+import { hiddenResultSources, queryChoices } from './notebookAppChoices'
 import { appSourceCells } from './notebookAppLayout'
 
 it('preserves scalar options in result order and skips unusable values', () => {
@@ -39,7 +39,31 @@ it('keeps a single run observer for each option source without a mounted output'
         node_id: 'regions',
     }
     const output = { id: 'table', tab_id: 'details', kind: 'cell' as const, node_id: 'regions' }
-    expect(hiddenChoiceSources(cells, [input, { ...input, id: 'second' }, output], 'main')).toEqual(cells)
-    expect(hiddenChoiceSources(cells, [input, output], 'details')).toEqual([])
-    expect(hiddenChoiceSources(cells, [input, { ...output, display: 'source' }], 'details')).toEqual(cells)
+    expect(hiddenResultSources(cells, [input, { ...input, id: 'second' }, output], 'main')).toEqual(cells)
+    expect(hiddenResultSources(cells, [input, output], 'details')).toEqual([])
+    expect(hiddenResultSources(cells, [input, { ...output, display: 'source' }], 'details')).toEqual(cells)
+})
+
+it('observes exported canvas sources so completed runs can be saved before publishing', () => {
+    const cells = appSourceCells(
+        '<SQLV2 nodeId="traffic" code="SELECT 1" />\n\n<SQLV2 nodeId="browsers" code="SELECT 2" />\n\n<SQLV2 nodeId="private" code="SELECT 3" />'
+    )
+    const canvas = {
+        id: 'canvas',
+        tab_id: 'main',
+        kind: 'widget' as const,
+        node_id: 'app-widget-canvas',
+        canvas_exports: [
+            { source_node_id: 'traffic', slot: 'traffic' },
+            { source_node_id: 'browsers', slot: 'browsers' },
+        ],
+    }
+    const input = {
+        id: 'chooser',
+        tab_id: 'main',
+        kind: 'input' as const,
+        input_kind: 'query_select' as const,
+        node_id: 'browsers',
+    }
+    expect(hiddenResultSources(cells, [canvas, input], 'main')).toEqual(cells.slice(0, 2))
 })

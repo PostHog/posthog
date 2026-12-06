@@ -7,6 +7,7 @@ export function inAppPromptSeed(request: AiPromptRequest, dataProcessingAccepted
         prompt: request.prompt,
         autoSubmit: request.autoSubmit && dataProcessingAccepted,
         handoffRequestId: request.id,
+        model: request.model,
         files: request.files,
         contextItems: request.contextItems
             ? request.contextItems.length

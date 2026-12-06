@@ -25,6 +25,7 @@ import { resolveAppSelection } from './notebookAppSelection'
 import { NotebookAppTableCanvas } from './NotebookAppTableCanvas'
 import { notebookAppViewerLogic, type ViewerProps } from './notebookAppViewerLogic'
 import { PublishedNotebookAppControls } from './PublishedNotebookAppControls'
+import { PublishedNotebookCanvas } from './PublishedNotebookCanvas'
 import { PublishedNotebookQuery } from './PublishedNotebookQuery'
 import { ViewerComputeControls, ViewerComputeResult } from './ViewerComputeCell'
 import { viewerWidgetSession } from './viewerWidgetFrames'
@@ -56,6 +57,11 @@ export default function PublishedNotebookApp({
     if (!release) {
         return <Spinner />
     }
+    const canvas = release.layout.blocks.find((block) => block.canvas_exports !== undefined)
+    if (canvas) {
+        return <PublishedNotebookCanvas key={release.revision} viewer={viewer} release={release} block={canvas} />
+    }
+
     return (
         <NotebookAppOutputControlsContext.Provider
             value={(cell) =>

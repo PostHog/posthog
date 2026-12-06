@@ -2,6 +2,7 @@ jest.unmock('lib/utils/concurrencyController')
 
 import { waitFor } from '@testing-library/react'
 import { decodeParams } from 'kea-router'
+import { expectLogic } from 'kea-test-utils'
 
 import api from 'lib/api'
 import { promiseResolveReject } from 'lib/utils/async'
@@ -187,6 +188,68 @@ describe('published viewer refreshes', () => {
             expect(plan).toHaveBeenCalledTimes(1)
         } finally {
             viewer.unmount()
+        }
+    })
+
+    it('keeps unchanged canvas frames stable and bounds canvas refresh commands', async () => {
+        const weeks = { name: 'weeks', type: 'number', value: 1 }
+        jest.spyOn(notebookApi, 'notebooksAppReleaseRetrieve').mockResolvedValue({
+            revision: 1,
+            title: 'Weekly totals',
+            markdown: '',
+            layout: {
+                ...emptyAppLayout(),
+                blocks: [
+                    { id: 'weeks', kind: 'input', tab_id: 'overview', variable: 'weeks' },
+                    {
+                        id: 'canvas',
+                        kind: 'cell',
+                        tab_id: 'overview',
+                        node_id: 'canvas',
+                        display: 'output',
+                        canvas_exports: [{ slot: 'totals', source_node_id: 'totals' }],
+                    },
+                ],
+            },
+            variables: [weeks],
+            has_previous: false,
+            results_as_of: null,
+            published_at: null,
+        })
+        jest.spyOn(notebookApi, 'notebooksAppQueriesCreate').mockImplementation(async (_project, _shortId, request) => [
+            {
+                node_id: 'totals',
+                query: `SELECT count() FROM events WHERE timestamp >= now() - INTERVAL ${request.variables[0].value} WEEK`,
+                widget_slots: [{ node_id: 'canvas', version_id: 'build', slot: 'totals', run_id: 'published' }],
+                matches_defaults: request.variables[0].value === 1,
+            },
+        ])
+        let count = 7
+        jest.spyOn(queryRunner, 'performQuery').mockImplementation(async () => ({
+            columns: ['count'],
+            results: [[count]],
+        }))
+        let now = 0
+        jest.spyOn(performance, 'now').mockImplementation(() => now)
+        const viewer = notebookAppViewerLogic({ project: '1', shortId: 'totals', sessionId: 'canvas-refresh' })
+        const unmount = viewer.mount()
+        try {
+            await waitFor(() => expect(viewer.values.results?.outputs.totals.generation).toBe(1))
+            viewer.actions.changeInput('weeks', 2)
+            await waitFor(() => expect(viewer.values.results?.variables).toEqual([{ ...weeks, value: 2 }]))
+            expect(viewer.values.results?.outputs.totals.generation).toBe(1)
+
+            await expectLogic(viewer, () => viewer.actions.refreshFromCanvas()).toFinishAllListeners()
+            expect(viewer.values.results?.outputs.totals.generation).toBe(1)
+            count = 8
+            await expectLogic(viewer, () => viewer.actions.refreshFromCanvas()).toFinishAllListeners()
+            expect(viewer.values.results?.outputs.totals.result?.results).toEqual([[7]])
+            now = 10_000
+            viewer.actions.refreshFromCanvas()
+            await waitFor(() => expect(viewer.values.results?.outputs.totals.generation).toBe(2))
+            expect(viewer.values.results?.outputs.totals.result?.results).toEqual([[8]])
+        } finally {
+            unmount()
         }
     })
 

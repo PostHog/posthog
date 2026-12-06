@@ -1,24 +1,73 @@
-import type { WidgetFrameApi } from '../generated/api.schemas'
-import type { WidgetFrameSession } from '../NotebookNodeGeneratedWidget/widgetFrameSession'
+import type { NotebookVariable } from 'scenes/notebooks/Notebook/notebookVariables'
+
+import type { NotebookAppBlockApi, NotebookAppReleaseApi, WidgetFrameApi } from '../generated/api.schemas'
+import type {
+    CanvasInput,
+    NotebookCanvasSession,
+    WidgetFrameSession,
+} from '../NotebookNodeGeneratedWidget/widgetFrameSession'
+import { dropdownOptions, queryChoices, sqlChoiceSource } from './notebookAppChoices'
+import { appSourceCells } from './notebookAppLayout'
+import { type PublishedRunResult, savedQueryResult } from './notebookAppPublishedResults'
 import type { ViewerOutput } from './notebookAppViewerLogic'
+
+export function viewerCanvasInputs(
+    variables: NotebookVariable[],
+    release: NotebookAppReleaseApi,
+    outputs: Record<string, ViewerOutput>,
+    publishedResults: Record<string, PublishedRunResult>
+): CanvasInput[] {
+    const cells = new Map(appSourceCells(release.markdown).map((cell) => [cell.id, cell]))
+    return variables.map((variable) => {
+        const input = release.layout.blocks.find((block) => block.kind === 'input' && block.variable === variable.name)
+        let choices = null
+        if (input?.input_kind === 'query_select') {
+            const nodeId = input.node_id ?? ''
+            const attributes = sqlChoiceSource(cells.get(nodeId))
+            const saved = attributes && savedQueryResult(attributes, publishedResults[nodeId])
+            const result = outputs[nodeId]?.result ?? (saved && typeof saved === 'object' ? saved.result : undefined)
+            choices = result
+                ? queryChoices(result.columns, result.results, input.option_column ?? '', !!result.hasMore)
+                : null
+        }
+        return {
+            ...variable,
+            label: input?.title || variable.name,
+            kind: input?.input_kind,
+            options: input ? dropdownOptions(input, choices) : undefined,
+            min: input?.min,
+            max: input?.max,
+            step: input?.step,
+        }
+    })
+}
 
 export function viewerWidgetSession(
     outputs: Record<string, ViewerOutput>,
     widgetId: string,
-    versionId: string | null
+    versionId: string | null,
+    canvasExports?: NotebookAppBlockApi['canvas_exports'],
+    controls?: Omit<NotebookCanvasSession, 'frames'>
 ): WidgetFrameSession {
     const frames = viewerWidgetFrames(outputs, widgetId, versionId)
+    const revisions = Object.fromEntries(
+        Array.from(frames, ([name, { sourceNodeId, runId, output }]) => [
+            name,
+            JSON.stringify([sourceNodeId, runId, output.generation]),
+        ])
+    )
     return {
-        revision: JSON.stringify(
-            Array.from(frames, ([name, { sourceNodeId, runId, output }]) => [
-                name,
-                sourceNodeId,
-                runId,
-                output.generation,
-            ])
-        ),
+        revision: JSON.stringify(revisions),
+        canvas: canvasExports && controls ? { ...controls, frames: revisions, exports: canvasExports } : undefined,
         read: async (slot, offset, limit, load) => {
             const viewer = frames.get(slot)
+            if (
+                canvasExports &&
+                (!viewer ||
+                    !canvasExports.some((entry) => entry.slot === slot && entry.source_node_id === viewer.sourceNodeId))
+            ) {
+                throw new Error('This dataframe is unavailable for this canvas release.')
+            }
             if (!viewer) {
                 return await load(offset, limit)
             }

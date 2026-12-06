@@ -22,8 +22,8 @@ from products.notebooks.backend.widget_models import (
     DEFAULT_WIDGET_MODEL,
     MAX_WIDGET_EFFECTIVE_PROMPT_LENGTH,
     MAX_WIDGET_PROMPT_LENGTH,
-    WIDGET_MODEL_CHOICES,
     LifecycleStatus,
+    WidgetModel,
 )
 from products.notebooks.backend.widgets import (
     WidgetConflictError,
@@ -47,9 +47,9 @@ __all__ = [
     "MAX_WIDGET_EFFECTIVE_PROMPT_LENGTH",
     "MAX_WIDGET_PROMPT_LENGTH",
     "LifecycleStatus",
-    "WIDGET_MODEL_CHOICES",
     "WidgetConflictError",
     "WidgetError",
+    "WidgetModel",
     "WidgetRateLimitError",
     "attach_reusable_widget",
     "discard_reusable_widget_version",

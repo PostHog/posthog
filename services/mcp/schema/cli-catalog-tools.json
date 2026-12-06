@@ -40953,6 +40953,10 @@
                 {
                     "param": "expected_current_version_id",
                     "key": "expected_current_version_id"
+                },
+                {
+                    "param": "dataframes",
+                    "key": "dataframes"
                 }
             ],
             "injectBody": {},
@@ -40994,7 +40998,13 @@
             "path": "/api/projects/{project_id}/notebooks/{short_id}/widgets/{node_id}/status/",
             "pathParams": ["node_id", "short_id"],
             "fallbacks": [],
-            "query": null,
+            "query": [
+                {
+                    "param": "version_id",
+                    "key": "version_id",
+                    "csv": false
+                }
+            ],
             "body": null,
             "injectBody": {},
             "softDelete": null,

@@ -163,11 +163,11 @@ from products.notebooks.backend.presentation.reusable_widget_serializers import 
 from products.notebooks.backend.presentation.widget_analytics import reusable_widget_origin
 from products.notebooks.backend.presentation.widget_serializers import (
     LiveWidgetFrameQuerySerializer,
+    NotebookWidgetGenerateRequestSerializer,
     WidgetCancelRequestSerializer,
     WidgetErrorSerializer,
     WidgetFrameQuerySerializer,
     WidgetFrameSerializer,
-    WidgetGenerateRequestSerializer,
     WidgetPinRequestSerializer,
     WidgetRevertRequestSerializer,
     WidgetSourceQuerySerializer,
@@ -950,7 +950,10 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         layout = NotebookAppLayoutSerializer(data=request.data)
         layout.is_valid(raise_exception=True)
         review = review_release(
-            notebook.team_id, notebook.pk, [AppBlockSource(**block) for block in layout.validated_data["blocks"]]
+            notebook.team_id,
+            notebook.pk,
+            [AppBlockSource(**block) for block in layout.validated_data["blocks"]],
+            canvas=layout.validated_data.get("presentation") == "canvas",
         )
         return Response(NotebookAppReleaseReviewSerializer(review).data)
 
@@ -1238,7 +1241,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
 
     @extend_schema(
         operation_id="notebooks_widget_generate",
-        request=WidgetGenerateRequestSerializer,
+        request=NotebookWidgetGenerateRequestSerializer,
         responses={
             202: WidgetStatusSerializer,
             400: WidgetErrorSerializer,
@@ -1268,18 +1271,23 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         user = self._current_user()
         if user is None:
             raise PermissionDenied("A user is required to generate a widget.")
-        serializer = WidgetGenerateRequestSerializer(data=request.data)
+        serializer = NotebookWidgetGenerateRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         notebook = self.get_object()
         self._require_query_access()
         try:
-            input_candidates = infer_widget_inputs(notebook, node_id)
+            requested_frames = serializer.validated_data.get("dataframes")
+            if serializer.validated_data["model"] == "claude-opus-5-5" and not notebook_app_builder_enabled(
+                user, self.team
+            ):
+                raise PermissionDenied("This model requires access to the notebook app builder.")
+            input_candidates = infer_widget_inputs(notebook, node_id) if requested_frames is None else requested_frames
             inspection = inspect_widget_inputs(
                 notebook,
                 input_candidates,
                 self._authorize_widget_run,
                 node_id=node_id,
-                skip_unready=True,
+                skip_unready=requested_frames is None,
             )
             result = start_widget_generation(
                 notebook=notebook,
@@ -1291,6 +1299,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
                 generation_id=serializer.validated_data["generation_id"],
                 operation=serializer.validated_data["generation_operation"],
                 expected_current_version_id=serializer.validated_data.get("expected_current_version_id"),
+                requested_frames=requested_frames,
             )
         except WidgetError as error:
             return self._widget_error_response(error)
@@ -1337,27 +1346,33 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         operation_id="notebooks_widget_status",
         responses={200: WidgetStatusSerializer, 404: WidgetErrorSerializer},
         parameters=[
+            WidgetSourceQuerySerializer,
             OpenApiParameter(
                 "node_id",
                 type=OpenApiTypes.STR,
                 location=OpenApiParameter.PATH,
                 description="Stable identifier of the generated widget node.",
-            )
+            ),
         ],
     )
     @action(
         methods=["GET"],
         url_path="widgets/(?P<node_id>[^/.]+)/status",
         detail=True,
-        required_scopes=["notebook:read"],
+        required_scopes=["notebook:read", "query:read"],
     )
     def widget_status(self, request: Request, node_id: str | None = None, **kwargs) -> Response:
         if node_id is None:
             raise Http404()
         if self._current_user() is None:
             raise Http404()
+        self._require_query_access()
+        query = WidgetSourceQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
         try:
-            result = get_widget_status(notebook=self.get_object(), node_id=node_id)
+            result = get_widget_status(
+                notebook=self.get_object(), node_id=node_id, version_id=query.validated_data.get("version_id")
+            )
         except WidgetError as error:
             return self._widget_error_response(error)
         return Response(WidgetStatusSerializer(result).data)
@@ -1724,12 +1739,34 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
                 user=self._current_user(),
                 version_id=query.validated_data.get("version_id"),
                 run_id=query.validated_data.get("run_id"),
+                draft=self.action == "widget_draft_frame",
                 offset=query.validated_data["offset"],
                 limit=query.validated_data["limit"],
             )
         except WidgetError as error:
             return self._widget_error_response(error)
         return Response(WidgetFrameSerializer(result.frame).data)
+
+    @extend_schema(
+        operation_id="notebooks_widget_draft_frame",
+        responses={200: WidgetFrameSerializer, 403: WidgetErrorSerializer, 409: WidgetErrorSerializer},
+        parameters=[
+            OpenApiParameter("node_id", type=OpenApiTypes.STR, location=OpenApiParameter.PATH),
+            OpenApiParameter("frame_name", type=OpenApiTypes.STR, location=OpenApiParameter.PATH),
+            LiveWidgetFrameQuerySerializer,
+        ],
+    )
+    @action(
+        methods=["GET"],
+        url_path="widgets/(?P<node_id>[^/.]+)/draft_frames/(?P<frame_name>[^/.]+)",
+        detail=True,
+        required_scopes=["notebook:write", "query:read"],
+        throttle_classes=[WidgetFrameBurstThrottle, WidgetFrameSustainedThrottle],
+    )
+    def widget_draft_frame(
+        self, request: Request, node_id: str | None = None, frame_name: str | None = None, **kwargs
+    ) -> Response:
+        return self.widget_frame(request, node_id=node_id, frame_name=frame_name, **kwargs)
 
     def safely_get_queryset(self, queryset) -> QuerySet:
         if not self.action.endswith("update"):
