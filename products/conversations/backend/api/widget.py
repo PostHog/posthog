@@ -70,6 +70,7 @@ from products.conversations.backend.services.identity import (
     verify_identity_claim_hash,
     verify_identity_hash,
 )
+from products.conversations.backend.services.team_attachments import widget_team_message_body
 from products.conversations.backend.services.widget_attachments import (
     StagedWidgetAttachment,
     WidgetAttachmentUnavailable,
@@ -795,7 +796,14 @@ class WidgetMessagesView(APIView):
             # A session can file a ticket under any distinct ID, and that ticket then shows in the
             # history of the verified owner of the ID. A file from such a message stays a name.
             uploader_verified = isinstance(m.item_context, dict) and m.item_context.get("distinct_id_verified") is True
-            body = widget_message_body(
+            body = widget_team_message_body(
+                m.content,
+                m.rich_content,
+                m.item_context,
+                team_id=team.id,
+                ticket_id=str(ticket.id),
+                show_attachment_urls=viewer_verified,
+            ) or widget_message_body(
                 m.content,
                 m.rich_content,
                 m.item_context,
