@@ -45,7 +45,12 @@ const dashboard = {
 describe('importPostHog', () => {
     const { dashboard: board, report } = importPostHog(dashboard)
     const tiles = board.tabs.flatMap((tab) => ('tiles' in tab ? tab.tiles : []))
-    const byTitle = Object.fromEntries(tiles.map((tile) => [(tile.panel as any).title, tile]))
+    const byTitle = Object.fromEntries(
+        tiles.map((tile) => [
+            (tile.panel as any).title ?? report.tiles.find((reported) => reported.tileId === tile.id)?.title,
+            tile,
+        ])
+    )
 
     it('makes a valid board that keeps the title, description, tags, date range and variables', () => {
         expect(validateDashboard(board, DEFAULT_PANELS, [TIME_FILTER_SPEC, variableFilterSpec()])).toEqual([])
@@ -63,10 +68,9 @@ describe('importPostHog', () => {
         expect(byTitle.Countries.place.y).toBeGreaterThanOrEqual(byTitle.Notes.place.y + byTitle.Notes.place.h)
     })
 
-    it('picks the chart from the query and a title from a text heading', () => {
+    it('picks the chart from the query', () => {
         expect(byTitle.Signups.panel.config.viz).toEqual({ type: 'metric' })
         expect(byTitle.Funnel.panel.config.viz).toEqual({ type: 'funnel' })
-        expect(byTitle.Notes.panel).toMatchObject({ type: 'markdown', config: { text: 'Read me' } })
     })
 
     it('reports what it could not convert instead of dropping it', () => {
@@ -163,10 +167,18 @@ describe('importPostHog', () => {
         expect(board.filters?.map((filter) => filter.type)).toEqual(['time'])
     })
 
-    it('keeps a heading-only text card as its text', () => {
-        const { dashboard: board } = importPostHog({ tiles: [{ text: { body: '## Section' }, layouts: {} }] })
-        const panel = (board.tabs[0] as any).tiles[0].panel
-        expect(panel.title).toBeUndefined()
-        expect(panel.config.text).toBe('## Section')
+    it.each([
+        ['a heading and body', '# Dashboards\r\n\r\nSome body', 6, '# Dashboards\n\nSome body', 5, 'Dashboards'],
+        ['only a heading', '## Section', 6, '## Section', 3, 'Section'],
+        ['more text than its v1 card showed', 'line\n'.repeat(40), 2, 'line\n'.repeat(40), 9, ''],
+    ])('keeps a text card with %s as its text, sized to it', (_name, body, v1Rows, text, rows, title) => {
+        const { dashboard: board, report } = importPostHog({
+            tiles: [{ text: { body }, layouts: { sm: { x: 0, y: 0, w: 12, h: v1Rows } } }],
+        })
+        const tile = (board.tabs[0] as any).tiles[0]
+        expect(tile.panel.title).toBeUndefined()
+        expect(tile.panel.config.text).toBe(text)
+        expect(tile.place.h).toBe(rows)
+        expect(report.tiles[0].title).toBe(title)
     })
 })

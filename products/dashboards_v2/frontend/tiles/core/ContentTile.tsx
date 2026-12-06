@@ -27,6 +27,7 @@ import { PanelView } from '../../panels/core/PanelView'
 import { TileBackgroundContext } from '../../panels/core/tileBackground'
 import { type TileWarning, TileWarningContext } from '../../panels/core/tileWarning'
 import { DescriptionIcon } from './DescriptionIcon'
+import { DescriptionMarkdown, descriptionText } from './DescriptionMarkdown'
 import type { TileEditControl } from './EditTileButton'
 import { TileActions } from './TileActions'
 import { showsBorder, tileBackgroundColor, tileBackgroundStyle } from './tileAppearance'
@@ -180,9 +181,9 @@ export function ContentTile({
                                         'dash-ContentTile__description TileGrid__text',
                                         descriptionMode === 'icon' && DESCRIPTION_IMAGE_ONLY_CLASS
                                     )}
-                                    title={description}
+                                    title={descriptionText(description)}
                                 >
-                                    {description}
+                                    <DescriptionMarkdown text={description} />
                                 </CardDescription>
                             )}
                             {(HeaderExtra || hasActions) && (
