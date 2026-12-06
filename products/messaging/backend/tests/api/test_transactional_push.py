@@ -519,6 +519,24 @@ class TestTransactionalPushSend(APIBaseTest):
         properties = capture.call_args.kwargs["properties"]
         assert (properties["outcome"], properties["authorized_by"]) == ("queued", "messaging")
 
+    @parameterized.expand([("leading_space", " ada"), ("trailing_space", "ada ")])
+    def test_sends_to_the_exact_distinct_id(self, mock_post, _flag, _capture, _name, distinct_id):
+        mock_post.return_value = MagicMock(status_code=202, json=lambda: {"invocation_id": "invocation-1"})
+
+        response = self.client.post(self.url, {**self.body, "distinct_id": distinct_id}, format="json")
+
+        assert response.status_code == status.HTTP_202_ACCEPTED, response.json()
+        assert json.loads(mock_post.call_args.kwargs["data"])["distinct_id"] == distinct_id
+
+    def test_refuses_message_data_too_large_to_queue_before_calling_the_cdp_service(self, mock_post, _flag, _capture):
+        response = self.client.post(
+            self.url, {**self.body, "message_data": {"note": "a" * (1024 * 1024)}}, format="json"
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["code"] == "content_too_large"
+        mock_post.assert_not_called()
+
     @parameterized.expand(
         [
             ("email_send_scope", ["transactional_email:write"], False),
