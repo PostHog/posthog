@@ -18,7 +18,14 @@ from posthog.models.team import Team
 
 from products.aeo.backend.dataforseo import ENDPOINTS, LiveResult, build_engine, post_live
 from products.aeo.backend.engine_settings import list_engine_settings, update_engine_setting
-from products.aeo.backend.engines import CHATGPT_APP, GEMINI_APP, GOOGLE_AI_MODE, GOOGLE_AI_OVERVIEW, _ThreadSessions
+from products.aeo.backend.engines import (
+    CHATGPT_APP,
+    GEMINI_APP,
+    GOOGLE_AI_MODE,
+    GOOGLE_AI_OVERVIEW,
+    PERPLEXITY_API,
+    _ThreadSessions,
+)
 from products.aeo.backend.facade.contracts import EngineNotFoundError, EngineSettingUpdate
 from products.aeo.backend.models import AEOCitationCheck
 from products.aeo.backend.runner import revoke_closed_engines, run_citation_checks
@@ -200,6 +207,11 @@ KEYWORD_TASK = {"keyword": ENCODED_PRIVACY_PROMPT, "location_code": 2840, "langu
             "/v3/serp/google/organic/live/advanced",
             {**KEYWORD_TASK, "load_async_ai_overview": True},
         ),
+        (
+            PERPLEXITY_API,
+            "/v3/ai_optimization/perplexity/llm_responses/live",
+            {"user_prompt": PRIVACY_PROMPT, "model_name": "sonar", "web_search_country_iso_code": "US"},
+        ),
     ]
 )
 def test_a_dataforseo_engine_sends_only_the_prompt_and_the_market(engine: str, path: str, task: dict[str, Any]) -> None:
@@ -238,6 +250,7 @@ def test_a_dataforseo_engine_sends_only_the_prompt_and_the_market(engine: str, p
             0.004,
         ),
         ("prompt_longer_than_the_engine_takes", GOOGLE_AI_MODE, "q" * 701, None, "prompt_too_long", 0, None),
+        ("prompt_longer_than_perplexity_takes", PERPLEXITY_API, "q" * 501, None, "prompt_too_long", 0, None),
         # Organic search bills five times for a search operator, so the prompt is not sent.
         ("search_operator", GOOGLE_AI_OVERVIEW, "best storage site:example.com", None, "search_operator", 0, None),
     ]

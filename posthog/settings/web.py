@@ -1602,6 +1602,9 @@ AEO_OPENAI_MODEL = get_from_env("AEO_OPENAI_MODEL", "gpt-6-luna")
 # One fixed market for every project, so nothing about a project reaches DataForSEO. 2840 is the United States.
 AEO_DATAFORSEO_LOCATION_CODE = get_from_env("AEO_DATAFORSEO_LOCATION_CODE", 2840, type_cast=int)
 AEO_DATAFORSEO_LANGUAGE_CODE = get_from_env("AEO_DATAFORSEO_LANGUAGE_CODE", "en")
+AEO_DATAFORSEO_COUNTRY_ISO_CODE = get_from_env("AEO_DATAFORSEO_COUNTRY_ISO_CODE", "US")
+# Perplexity's cheapest search model. DataForSEO does not pass Perplexity's search context size, so it runs at the default.
+AEO_PERPLEXITY_MODEL = get_from_env("AEO_PERPLEXITY_MODEL", "sonar")
 # DataForSEO checks one project may make in a day, across its engines: two full runs of a 100-prompt set on five engines.
 AEO_DATAFORSEO_TEAM_DAILY_CALLS = get_from_env("AEO_DATAFORSEO_TEAM_DAILY_CALLS", 1000, type_cast=int)
 # A full daily run covers the whole prompt set, so the cap only guards against a runaway import.

@@ -39,6 +39,7 @@ from products.aeo.backend.engines import (
     GEMINI_APP,
     GOOGLE_AI_MODE,
     GOOGLE_AI_OVERVIEW,
+    PERPLEXITY_API,
     CitationCheck,
     ParsedAnswer,
     _dedupe_urls,
@@ -215,7 +216,8 @@ class DataForSEOEndpoint:
 
     `switches` are fixed per engine, never derived from the project. `answer_required` fails a check whose result
     holds no answer, for surfaces that always answer; where a missing answer is a real outcome (Google shows no AI
-    Overview for many searches), the check is recorded as an empty answer instead."""
+    Overview for many searches), the check is recorded as an empty answer instead. An endpoint whose request is not
+    the keyword shape passes `build_task`, and names the field that holds the prompt in `prompt_field`."""
 
     engine: str
     model: str
@@ -223,6 +225,8 @@ class DataForSEOEndpoint:
     switches: dict[str, bool]
     max_keyword_chars: int
     parse: Callable[[dict[str, Any]], ParsedAnswer]
+    build_task: Callable[[str], dict[str, DataForSEOJSON]] | None = None
+    prompt_field: str = "keyword"
     answer_required: bool = True
     # Organic search bills five times for a keyword with a search operator such as `site:`.
     refuse_search_operators: bool = False
@@ -258,8 +262,8 @@ class DataForSEOEngine:
         team_id = custom_properties.get("team_id")
         if not team_id:
             return self._failed("no_team: a DataForSEO check needs the project it runs for")
-        task = live_task(prompt, endpoint.switches)
-        keyword_chars = len(str(task["keyword"]))
+        task = endpoint.build_task(prompt) if endpoint.build_task else live_task(prompt, endpoint.switches)
+        keyword_chars = len(str(task[endpoint.prompt_field]))
         if keyword_chars > endpoint.max_keyword_chars:
             return self._failed(
                 f"prompt_too_long: {keyword_chars} characters, this engine takes up to {endpoint.max_keyword_chars}"
@@ -337,6 +341,52 @@ def parse_ai_overview(result: dict[str, Any]) -> ParsedAnswer:
     )
 
 
+def perplexity_task(prompt: str) -> dict[str, DataForSEOJSON]:
+    """LLM Responses takes the prompt as is, without the keyword encoding, and the market as a country code."""
+    return {
+        "user_prompt": prompt,
+        "model_name": settings.AEO_PERPLEXITY_MODEL,
+        "web_search_country_iso_code": settings.AEO_DATAFORSEO_COUNTRY_ISO_CODE,
+    }
+
+
+# Perplexity's numbered citation markers, "[1]" or "[2][5]", each the position of a page in its result list.
+_CITATION_MARKER = re.compile(r"\[(\d{1,3})\](?!\()")
+
+
+def _referenced_urls(text: str, results: list[str]) -> list[str]:
+    """The results the answer's markers point at, in the order the answer first cites them. An answer without
+    markers cites every result, the way it read them."""
+    markers = [int(match.group(1)) for match in _CITATION_MARKER.finditer(text)]
+    if not markers:
+        return results
+    return [results[number - 1] for number in markers if 0 < number <= len(results)]
+
+
+def parse_llm_responses(result: dict[str, Any]) -> ParsedAnswer:
+    """An LLM Responses result. Perplexity numbers its citations against `search_results`, so the pages the answer's
+    markers point at are cited and the whole list is what it retrieved. The sections' `annotations` stand in for the
+    list when a result has none."""
+    texts: list[str] = []
+    annotated: list[str] = []
+    for item in result.get("items") or []:
+        if not isinstance(item, dict) or item.get("type") != "message":
+            continue
+        for section in item.get("sections") or []:
+            if isinstance(section, dict) and section.get("type") == "text":
+                texts.append(str(section.get("text") or ""))
+                annotated.extend(source_urls(section.get("annotations")))
+    text = "".join(texts).strip()
+    results = source_urls(result.get("search_results")) or annotated
+    queries = result.get("fan_out_queries")
+    return ParsedAnswer(
+        answer_text=text,
+        cited_urls=_dedupe_urls(_referenced_urls(text, results)),
+        retrieved_urls=_dedupe_urls(results),
+        search_queries=[str(query) for query in queries if query] if isinstance(queries, list) else [],
+    )
+
+
 ENDPOINTS: dict[str, DataForSEOEndpoint] = {
     endpoint.engine: endpoint
     for endpoint in (
@@ -376,6 +426,16 @@ ENDPOINTS: dict[str, DataForSEOEndpoint] = {
             parse=parse_ai_overview,
             answer_required=False,
             refuse_search_operators=True,
+        ),
+        DataForSEOEndpoint(
+            engine=PERPLEXITY_API,
+            model="sonar",
+            path="/v3/ai_optimization/perplexity/llm_responses/live",
+            switches={},
+            max_keyword_chars=500,
+            parse=parse_llm_responses,
+            build_task=perplexity_task,
+            prompt_field="user_prompt",
         ),
     )
 }
