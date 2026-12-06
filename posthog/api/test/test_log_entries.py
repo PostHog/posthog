@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, QueryMatchingTest
@@ -185,6 +186,67 @@ class TestLogEntries(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         expected_kinds = [] if access == "restricted" else kinds
         assert response.json()["results"] == [[kind, f"{kind} error message"] for kind in expected_kinds]
+
+    @parameterized.expand([("restricted",), ("granted",)])
+    @time_machine.travel("2026-11-01 12:00:00", tick=False)
+    def test_mirrored_pipeline_logs_follow_property_access(self, access: PropertyAccess) -> None:
+        set_member_property_access(team=self.team, membership=self.organization_membership, access=access)
+        services = ["application", "posthog-internal-hog-functions", "posthog-internal-workflows"]
+        for service in services:
+            sync_execute(
+                """INSERT INTO logs
+                (uuid, team_id, timestamp, observed_timestamp, body, severity_text, severity_number, service_name, attributes_map_str)
+                VALUES (%(uuid)s, %(team_id)s, %(timestamp)s, %(timestamp)s, %(body)s, 'info', 9, %(service)s, %(attributes)s)""",
+                {
+                    "uuid": str(uuid4()),
+                    "team_id": self.team.pk,
+                    "timestamp": datetime(2026, 11, 1, 11, tzinfo=UTC),
+                    "body": f"{service} message",
+                    "service": service,
+                    "attributes": {"permission_note__str": service},
+                },
+                workload=Workload.LOGS,
+            )
+        expected_services = ["application"] if access == "restricted" else services
+
+        hogql = self.client.post(
+            f"/api/projects/{self.team.pk}/query/",
+            {
+                "query": {"kind": "HogQLQuery", "query": "SELECT service_name, body FROM logs ORDER BY service_name"},
+                "refresh": "force_blocking",
+            },
+        )
+        assert hogql.status_code == 200, hogql.json()
+        assert hogql.json()["results"] == [[service, f"{service} message"] for service in expected_services]
+
+        logs = self.client.post(
+            f"/api/projects/{self.team.pk}/logs/query/",
+            {"query": {"dateRange": {"date_from": "-1d"}, "limit": 100}},
+        )
+        assert logs.status_code == 200, logs.json()
+        assert sorted(row["body"] for row in logs.json()["results"]) == [
+            f"{service} message" for service in expected_services
+        ]
+
+        groups = self.client.post(
+            f"/api/projects/{self.team.pk}/logs/group-by/",
+            {"query": {"dateRange": {"date_from": "-1d"}, "groupBy": "permission_note"}},
+        )
+        assert groups.status_code == 200, groups.json()
+        assert sorted(row["value"] for row in groups.json()["groups"]) == expected_services
+
+        attributes = self.client.post(
+            f"/api/projects/{self.team.pk}/query/",
+            {
+                "query": {
+                    "kind": "HogQLQuery",
+                    "query": "SELECT DISTINCT service_name, attribute_value FROM log_attributes ORDER BY service_name",
+                },
+                "refresh": "force_blocking",
+            },
+        )
+        assert attributes.status_code == 200, attributes.json()
+        assert attributes.json()["results"] == [[service, service] for service in expected_services]
 
     @time_machine.travel("2023-09-23 12:00:00", tick=False)
     def test_pages_log_entries_by_offset(self):
