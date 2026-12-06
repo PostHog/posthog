@@ -25,7 +25,7 @@ import structlog
 import posthoganalytics
 from prometheus_client import Counter
 
-from posthog.schema import HogQLQueryModifiers, SessionsV2JoinMode, WebAnalyticsPreComputeStrategy
+from posthog.schema import HogQLQueryModifiers, SessionsV2JoinMode, SessionTableVersion, WebAnalyticsPreComputeStrategy
 
 from posthog.hogql import ast
 from posthog.hogql.modifiers import create_default_modifiers_for_team
@@ -616,11 +616,23 @@ def web_ensure_precomputed(
     """
     runner = kwargs.pop("runner", None)
     family = kwargs.pop("family", None)
-    modifiers = create_default_modifiers_for_team(team, kwargs.get("modifiers"))
+    modifiers = create_default_modifiers_for_team(
+        team, kwargs.get("modifiers"), sessions_reads_from=kwargs.get("time_range_start")
+    )
     if runner is not None:
-        # Use the runner's value, which can carry a per-query override, so the INSERT and the job hash match the read.
+        # Use the runner's values, which can carry a per-query override, so the INSERT and the job hash match the read.
+        # The runner resolved the sessions table for its whole range, comparison period included, so a bucket and the
+        # live read of the same tile read the same table.
         modifiers.cookielessTrafficIsRegular = runner.modifiers.cookielessTrafficIsRegular
+        modifiers.sessionTableVersion = runner.modifiers.sessionTableVersion
     kwargs["modifiers"] = modifiers
+    # "auto" and v2 read the same table, so their buckets keep the hash they had. Any other version gets its own
+    # buckets, so a bucket built on one sessions table is never served to a read of another.
+    if modifiers.sessionTableVersion not in (None, SessionTableVersion.AUTO, SessionTableVersion.V2):
+        kwargs["cache_key_context"] = {
+            **(kwargs.get("cache_key_context") or {}),
+            "sessions_table": SessionTableVersion(modifiers.sessionTableVersion).value,
+        }
     # The job hash covers the HogQL text, not what `$virt_*` expands to, so a classification change
     # needs a new marker. Only queries that classify traffic get it, so other jobs keep their hash.
     markers = []

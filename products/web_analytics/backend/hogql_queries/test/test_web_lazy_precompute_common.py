@@ -22,6 +22,7 @@ from posthog.schema import (
     PersonPropertyFilter,
     PropertyOperator,
     SessionPropertyFilter,
+    SessionTableVersion,
     WebAnalyticsPreComputeStrategy,
     WebOverviewQuery,
     WebStatsBreakdown,
@@ -804,6 +805,55 @@ class TestWebEnsurePrecomputed(BaseTest):
         )
         ensure_web_overview_precomputed(runner, datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 8, tzinfo=UTC))
         assert mock_ensure.call_args.kwargs["cache_key_context"] == expected
+
+    @parameterized.expand(
+        [
+            ("v3", SessionTableVersion.V3, {"sessions_table": "v3"}),
+            ("v2", SessionTableVersion.V2, None),
+            ("auto", SessionTableVersion.AUTO, None),
+        ]
+    )
+    @mock.patch(f"{_COMMON}.ensure_precomputed")
+    def test_a_bucket_reads_the_runners_sessions_table_and_v3_buckets_are_keyed_apart(
+        self, _name: str, version: SessionTableVersion, expected_context: dict | None, mock_ensure: mock.Mock
+    ) -> None:
+        mock_ensure.return_value = LazyComputationResult(ready=True, job_ids=[])
+        runner = WebOverviewQueryRunner(
+            team=self.team, query=_overview(), modifiers=HogQLQueryModifiers(sessionTableVersion=version)
+        )
+
+        ensure_web_overview_precomputed(runner, datetime(2026, 11, 1, tzinfo=UTC), datetime(2026, 11, 8, tzinfo=UTC))
+
+        assert mock_ensure.call_args.kwargs["modifiers"].sessionTableVersion == version
+        assert mock_ensure.call_args.kwargs.get("cache_key_context") == expected_context
+
+    @parameterized.expand(
+        [
+            ("inside_the_coverage", datetime(2026, 11, 1, tzinfo=UTC), SessionTableVersion.V3),
+            ("before_the_coverage", datetime(2026, 9, 1, tzinfo=UTC), SessionTableVersion.AUTO),
+        ]
+    )
+    @mock.patch(f"{_COMMON}.ensure_precomputed")
+    def test_a_build_without_a_runner_resolves_the_sessions_table_from_its_start(
+        self, _name: str, time_range_start: datetime, expected: SessionTableVersion, mock_ensure: mock.Mock
+    ) -> None:
+        mock_ensure.return_value = LazyComputationResult(ready=True, job_ids=[])
+        self.team.created_at = datetime(2024, 1, 1, tzinfo=UTC)
+        self.team.save()
+
+        with (
+            mock.patch("posthog.hogql.modifiers.is_cloud", return_value=True),
+            mock.patch(
+                "posthog.ph_client.feature_enabled_or_false",
+                side_effect=lambda key, *args, **kwargs: key == "sessions-v3-rollout",
+            ),
+            override_settings(CLOUD_DEPLOYMENT="US"),
+        ):
+            web_ensure_precomputed(
+                team=self.team, ttl_seconds={"default": 3600}, table=None, time_range_start=time_range_start
+            )
+
+        assert mock_ensure.call_args.kwargs["modifiers"].sessionTableVersion == expected
 
     @mock.patch(f"{_COMMON}.ensure_precomputed")
     def test_test_account_cohort_that_classifies_traffic_gets_a_new_hash(self, mock_ensure: mock.Mock) -> None:
