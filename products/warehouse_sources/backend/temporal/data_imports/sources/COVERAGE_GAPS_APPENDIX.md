@@ -7727,13 +7727,13 @@ Note: The Mintlify docs site serves the same 537KB SPA shell for every path (inc
 Re-audited 2026-11-19 against: <https://docs.incident.io/_llms/api-reference.txt>
 
 - [x] `Incident timeline items (GET /v2/incident_timeline_items)` — chronological events per incident for response-time and activity analysis; needs incident_id so fan-out over incidents (high). Added as `incident_timeline_items` (fan-out over `incidents`). Listing an incident also returns the items on its streams, with the stream's id in `incident_id`, so the listed incident's id is kept as `parent_incident_id`.
-- [ ] `Workflow runs (GET /v2/workflow_runs)` — automation execution history, newest first (medium)
+- [x] `Workflow runs (GET /v2/workflow_runs)` — automation execution history, newest first (medium). Added as `workflow_runs`, incremental on `created_at` (`created_at[gte]`, no ordering promise). Webhook step URLs keep only their origin, because the full URL can carry interpolated secrets.
 - [x] `Workflows (GET /v2/workflows)` — automation definitions, lookup for workflow runs (medium). Added as `workflows` (one unpaginated list of the slim workflow shape).
-- [ ] `Alert routes (GET /v3/alert_routes)` — routing rules that decide which alerts page whom, lookup for alert handling (medium)
+- [x] `Alert routes (GET /v3/alert_routes)` — routing rules that decide which alerts page whom, lookup for alert handling (medium). Added as `alert_routes` (the slim list shape: id, name, enabled).
 - [x] `Post-mortem documents (GET /v1/postmortem_documents)` — post-incident write-ups linked to incidents (medium). Added as `postmortem_documents` (metadata only, full refresh: the list has no time filter).
 - [x] `Schedule overrides (GET /v2/schedule_overrides)` — on-call swaps and overrides, needed to know who really was on call; needs schedule_id so fan-out over schedules (medium). Added as `schedule_overrides` (fan-out over `schedules`).
-- [ ] `Status page components (GET /v2/status_page_components)` — components shown on status pages, lookup for status page incidents (low)
-- [ ] `Status page maintenances (GET /v2/status_page_maintenances)` — scheduled maintenance on status pages, sibling of status_page_incidents (low)
+- [x] `Status page components (GET /v2/status_page_components)` — components shown on status pages, lookup for status page incidents (low). Added as `status_page_components` (one unpaginated list).
+- [x] `Status page maintenances (GET /v2/status_page_maintenances)` — scheduled maintenance on status pages, sibling of status_page_incidents (low). Added as `status_page_maintenances` (fan-out over `status_pages`, since `status_page_id` is a required query param).
 - [ ] `Incident templates (GET /v1/incident_templates)` — templates used to create incidents, lookup (low)
 - [ ] `Policy findings (GET /v2/policy_findings)` — policy violations raised against incidents and follow-ups (low)
 
