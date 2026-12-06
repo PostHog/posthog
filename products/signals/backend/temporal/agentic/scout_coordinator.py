@@ -787,7 +787,7 @@ def _collect_planned_runs(
     except Exception:
         logger.exception("signals_scout coordinator: withheld release exposure capture failed; continuing")
 
-    lane_ticks: list[_BackgroundLaneTick] = []
+    lane_dues: list[tuple[BackgroundEnrollment, set[int], list[_BackgroundDueRun]]] = []
     for lane in background_lanes or ():
         if not lane.enabled:
             continue
@@ -798,8 +798,21 @@ def _collect_planned_runs(
             team_configs,
             default_team_config,
             now,
+            spend_limit_candidates,
             start_delay_spread_seconds=start_delay_spread_seconds,
         )
+        lane_dues.append((lane, listed_team_ids, lane_due))
+
+    # One spend read for every due config. Background runs leave before the lane budget admits
+    # them, so an over-limit scout does not take a slot from the lane.
+    over_limit, spend_limited = _over_spend_limit(
+        [*due, *(d.run for _, _, lane_due in lane_dues for d in lane_due)], spend_limit_candidates, now
+    )
+    due = [d for d in due if d.config_pk not in over_limit]
+
+    lane_ticks: list[_BackgroundLaneTick] = []
+    for lane, listed_team_ids, lane_due in lane_dues:
+        lane_due = [d for d in lane_due if d.run.config_pk not in over_limit]
         admitted = [d.run for d in lane_due]
         runs_last_24h: int | None = None
         if lane.budget is not None and lane_due:
@@ -807,8 +820,6 @@ def _collect_planned_runs(
             admitted = _apply_background_budget(lane_due, lane.budget, runs_last_24h)
         due.extend(admitted)
         lane_ticks.append(_BackgroundLaneTick(lane=lane, due=lane_due, runs_last_24h=runs_last_24h))
-
-    due, spend_limited = _drop_over_spend_limit(due, spend_limit_candidates, now)
 
     selected: list[_DueRun] = []
     runs_today: dict[int, int] = {}
@@ -844,27 +855,26 @@ def _collect_planned_runs(
     return planned
 
 
-def _drop_over_spend_limit(
+def _over_spend_limit(
     due: list[_DueRun], candidates: list[SignalScoutConfig], now: datetime
-) -> tuple[list[_DueRun], Counter[int]]:
-    """Leave out the due runs of scouts at or over their spend limit, before any cap counts them.
+) -> tuple[set[str], Counter[int]]:
+    """The config pks of the scouts at or over their spend limit, and the due runs they leave out per project.
 
-    Dropped before the per-project budget is allocated, so an over-limit scout does not take a slot
-    from the project's tick or daily budget. Returns the kept runs and the dropped count per project.
+    The caller drops these runs before any cap counts them, so an over-limit scout does not take a
+    slot from the project's tick or daily budget, or from a background lane's budget.
     """
     if not candidates:
-        return due, Counter()
+        return set(), Counter()
     over_limit = {str(pk) for pk in over_spend_limit_config_ids(candidates, now=now)}
     if not over_limit:
-        return due, Counter()
-    kept = [d for d in due if d.config_pk not in over_limit]
+        return set(), Counter()
     dropped = Counter(d.team_id for d in due if d.config_pk in over_limit)
     logger.info(
         "signals_scout coordinator: skipped scouts at their spend limit",
         skipped=sum(dropped.values()),
         project_count=len(dropped),
     )
-    return kept, dropped
+    return over_limit, dropped
 
 
 def _pending_trigger_lanes_for(selected: list[_DueRun]) -> dict[tuple[int, str], PendingTriggerLane]:
@@ -1588,10 +1598,14 @@ def _collect_background_runs(
     team_configs: dict[int, dict],
     default_team_config: dict,
     now: datetime,
+    spend_limit_candidates: list[SignalScoutConfig],
     *,
     start_delay_spread_seconds: int = 0,
 ) -> list[_BackgroundDueRun]:
     """Due runs for background configs on listed teams whose organization approved AI data processing.
+
+    Appends each due config that carries a spend limit to `spend_limit_candidates`, so the caller
+    reads their spend together with the project's own scouts.
 
     Checks consent again at dispatch, because an organization can withdraw it after its config was
     created. Breaker-paused background configs get their probes here too, so no background run
@@ -1667,6 +1681,8 @@ def _collect_background_runs(
                     )
                 ]
             )
+        if runs and has_spend_limit(config):
+            spend_limit_candidates.append(config)
         for run in runs:
             due.append(
                 _BackgroundDueRun(
