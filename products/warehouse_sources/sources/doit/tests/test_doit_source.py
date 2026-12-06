@@ -43,6 +43,8 @@ class TestDoItSource:
             ("Assets", None, None),
             ("Annotations", None, None),
             ("SupportTickets", None, None),
+            ("Commitments", None, None),
+            ("Allocations", None, None),
             ("InsightResourceResults", None, None),
         ]
 
@@ -62,6 +64,8 @@ class TestDoItSource:
             "Assets",
             "Annotations",
             "SupportTickets",
+            "Commitments",
+            "Allocations",
             "InsightResourceResults",
         ]
 

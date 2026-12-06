@@ -1,0 +1,68 @@
+.VariableFilter__popover {
+    width: 16rem;
+    padding: 0.5rem;
+}
+
+.VariableFilter__form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.VariableFilter__fields.VariableFilter__fields {
+    gap: 0.875rem;
+}
+
+.VariableFilter__mono input,
+.VariableFilter__mono {
+    font-family: var(--font-mono);
+}
+
+.VariableFilter__checks {
+    display: flex;
+    gap: 1rem;
+}
+
+.VariableFilter__actions {
+    display: flex;
+    gap: 0.5rem;
+    justify-content: flex-end;
+}
+
+.VariableFilter__menu.VariableFilter__menu {
+    min-width: 10rem;
+}
+
+/* Only the options scroll, so Edit and Remove stay in view under a long list. */
+.VariableFilter__options {
+    max-height: 16rem;
+    overflow-y: auto;
+}
+
+.VariableFilter__editor {
+    gap: 1rem;
+    width: 20rem;
+    padding: 0.75rem;
+}
+
+.VariableFilter__query {
+    min-height: 4rem;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+}
+
+.VariableFilter__error {
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+    color: var(--color-text-error);
+}
+
+.VariableFilter__load-error,
+.VariableFilter__status {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    padding: 0.25rem 0.5rem;
+    font-size: var(--text-xs);
+    color: var(--muted-foreground);
+}

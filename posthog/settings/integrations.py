@@ -69,6 +69,11 @@ GOOGLE_ANALYTICS_APP_CLIENT_SECRET = get_from_env("GOOGLE_ANALYTICS_APP_CLIENT_S
 GOOGLE_CALENDAR_APP_CLIENT_ID = get_from_env("GOOGLE_CALENDAR_APP_CLIENT_ID", "")
 GOOGLE_CALENDAR_APP_CLIENT_SECRET = get_from_env("GOOGLE_CALENDAR_APP_CLIENT_SECRET", "")
 
+# Registered in the Google Cloud console with the AdMob API enabled. Empty defaults keep the
+# connector dormant until the client exists.
+GOOGLE_ADMOB_APP_CLIENT_ID = get_from_env("GOOGLE_ADMOB_APP_CLIENT_ID", "")
+GOOGLE_ADMOB_APP_CLIENT_SECRET = get_from_env("GOOGLE_ADMOB_APP_CLIENT_SECRET", "")
+
 # Registered in the Google Cloud console with the YouTube Analytics API and the YouTube Data API
 # enabled. Empty defaults keep the app importable and the connector dormant until the client exists.
 YOUTUBE_ANALYTICS_APP_CLIENT_ID = get_from_env("YOUTUBE_ANALYTICS_APP_CLIENT_ID", "")
@@ -81,6 +86,9 @@ LINEAR_APP_CLIENT_ID = get_from_env("LINEAR_APP_CLIENT_ID", "")
 LINEAR_APP_CLIENT_SECRET = get_from_env("LINEAR_APP_CLIENT_SECRET", "")
 # The signing secret from the Linear App's webhook settings. Empty leaves `webhooks/linear` unconfigured.
 LINEAR_APP_WEBHOOK_SECRET = get_from_env("LINEAR_APP_WEBHOOK_SECRET", "")
+
+# The base64 keys, newest first and comma-separated so the key can rotate, that the docs feedback CDP destination signs its pings with. Empty leaves `webhooks/knowledge_writer/docs-reports` unconfigured.
+DOCS_REPORT_WEBHOOK_SECRET = get_from_env("DOCS_REPORT_WEBHOOK_SECRET", "")
 
 HELPSCOUT_APP_CLIENT_ID = get_from_env("HELPSCOUT_APP_CLIENT_ID", "")
 HELPSCOUT_APP_CLIENT_SECRET = get_from_env("HELPSCOUT_APP_CLIENT_SECRET", "")

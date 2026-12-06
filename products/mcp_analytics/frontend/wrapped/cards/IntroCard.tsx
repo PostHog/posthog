@@ -15,7 +15,7 @@ export function IntroCard({
 }): JSX.Element {
     const Hoggie = CARD_THEMES.intro.hoggie
     return (
-        <WrappedCard cardKey="intro" kicker={`MCP Wrapped ${year}`} hideHoggie>
+        <WrappedCard cardKey="intro" kicker="MCP analytics recap" hideHoggie>
             <div className="MCPWrapped__rise">
                 <div className="text-2xl font-semibold leading-tight">{projectName} MCP server in</div>
                 <h2 className="m-0 text-8xl font-semibold leading-none tracking-tight tabular-nums">{year}</h2>

@@ -4,8 +4,8 @@ import { IconChevronDown, IconChevronRight } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
-import { useWizardCommand } from 'scenes/onboarding/shared/useWizardCommand'
-import { WizardCommandBlock } from 'scenes/onboarding/shared/wizard-command/WizardCommandBlock'
+import { useWizardCommand } from 'lib/onboarding/useWizardCommand'
+import { WizardCommandBlock } from 'lib/onboarding/wizard-command/WizardCommandBlock'
 
 import { QuillSDKInstallOptions } from './QuillSDKInstallOptions'
 import { SDKSetupInstructions } from './SDKSetupInstructions'

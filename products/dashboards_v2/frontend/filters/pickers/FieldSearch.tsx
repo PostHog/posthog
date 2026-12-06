@@ -1,3 +1,5 @@
+import './FieldSearch.css'
+
 import { useState } from 'react'
 
 import {
@@ -39,7 +41,7 @@ export function FieldSearch<Option extends FieldOption>({
     const [highlighted, setHighlighted] = useState<Option | undefined>()
 
     return (
-        <div className="w-80">
+        <div className="FieldSearch">
             <Autocomplete
                 inline
                 mode="none"
@@ -62,7 +64,7 @@ export function FieldSearch<Option extends FieldOption>({
                     }}
                 />
                 {failed ? (
-                    <div className="flex items-center justify-between gap-2 px-2 py-1.5 text-sm text-secondary">
+                    <div className="FieldSearch__failed">
                         Couldn't load fields.
                         <Button size="sm" variant="outline" onClick={retry} data-attr="dashboard-v2-field-search-retry">
                             Try again
@@ -71,20 +73,16 @@ export function FieldSearch<Option extends FieldOption>({
                 ) : (
                     <AutocompleteStatus>{(count) => statusText(loading, count)}</AutocompleteStatus>
                 )}
-                <AutocompleteList className="max-h-72">
+                <AutocompleteList className="FieldSearch__list">
                     {(option: Option) => (
                         <AutocompleteItem
-                            key={option.key}
+                            key={`${option.key}:${option.label}`}
                             value={option}
                             onClick={() => onPick(option)}
                             data-attr="dashboard-v2-field-option"
                         >
-                            <span className="truncate">{option.label}</span>
-                            {option.label !== option.key && (
-                                <span className="ml-auto truncate font-mono text-xs text-muted-foreground">
-                                    {option.key}
-                                </span>
-                            )}
+                            <span className="FieldSearch__label">{option.label}</span>
+                            {option.label !== option.key && <span className="FieldSearch__key">{option.key}</span>}
                         </AutocompleteItem>
                     )}
                 </AutocompleteList>

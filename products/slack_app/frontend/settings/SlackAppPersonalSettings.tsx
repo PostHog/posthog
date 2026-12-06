@@ -150,7 +150,10 @@ export function SlackAppPersonalSettings(): JSX.Element {
                         data-attr="slack-app-settings-untagged-replies"
                     />
                 </SlackAppSettingRow>
-                <SlackAppSettingRow label="Questions in channels" description="You ask a question in a channel.">
+                <SlackAppSettingRow
+                    label="Questions in channels"
+                    description="You ask a question in a channel. Channel settings replace this setting."
+                >
                     <LemonSegmentedButton
                         size="small"
                         value={inherits('untagged_question_mode') ? WORKSPACE_DEFAULT : personal.untagged_question_mode}

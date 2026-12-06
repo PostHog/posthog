@@ -69,6 +69,7 @@ from products.replay_vision.backend.scanner_dashboard import DashboardNotViewabl
 from products.replay_vision.backend.scanner_draft import (
     DraftError,
     UnknownExperimentVariantError,
+    UnrepresentableChosenScopeError,
     UnwatchableExperimentError,
     draft_scanner_from_goal,
     scopes_allow_read,
@@ -197,7 +198,7 @@ class ReplayScannerViewSet(
         # viewset is concerned; its results are read through the observations endpoint instead.
         return (
             queryset.filter(team_id=self.team_id)
-            .select_related("created_by", "team__organization")
+            .select_related("created_by", "team__organization", "sweep_state")
             # prefetched_tags feeds the tags in to_representation; without it list serialization is N+1.
             .prefetch_related(
                 Prefetch(
@@ -756,6 +757,10 @@ class ReplayScannerViewSet(
             )
         except UnknownExperimentVariantError as error:
             raise ValidationError({"query": f"The experiment has no variant named {error.variant!r}."})
+        except UnrepresentableChosenScopeError as error:
+            # The query may carry no experiment at all; a chosen one arrives on its own field.
+            field = "chosen_scope" if body.validated_data.get("chosen_scope") else "query"
+            raise ValidationError({field: f"A scanner cannot watch {error.experiment_name!r}, because {error.reason}."})
         except DraftError as e:
             # The 503 below is deliberately uniform, so the reason only survives here.
             logger.warning(
@@ -788,7 +793,9 @@ class ReplayScannerViewSet(
                 "query_extended": bool(drafted.query_additions),
                 # Why proposed narrowing was not kept, so a prompt that keeps proposing dead filters shows up.
                 "narrowing_refusal": drafted.narrowing_refusal,
-                "has_experiment_targeting": drafted.scanner_type == ScannerType.EXPERIMENT,
+                # Either store, so the rate a goal maps to an experiment stays comparable across the flag.
+                "has_experiment_targeting": drafted.scanner_type == ScannerType.EXPERIMENT or drafted.scope is not None,
+                "drafted_scope_kind": (drafted.scope or {}).get("kind"),
                 "experiment_picked": experiment_id is not None,
                 "sampling_rate": drafted.sampling_rate,
                 "model": drafted.model,
@@ -814,6 +821,7 @@ class ReplayScannerViewSet(
                     "credit_limit": drafted.credit_limit,
                     "free_only": drafted.free_only,
                     "estimated_monthly_observations": drafted.estimated_monthly_observations,
+                    "scope": drafted.scope,
                 }
             ).data
         )

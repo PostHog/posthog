@@ -27,7 +27,12 @@ if TYPE_CHECKING:
     from rest_framework.request import Request
     from rest_framework.views import APIView
 
-from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication, ProjectSecretAPIKeyAuthentication
+from posthog.auth import (
+    OAuthAccessTokenAuthentication,
+    PersonalAPIKeyAuthentication,
+    ProjectSecretAPIKeyAuthentication,
+    SessionAuthentication,
+)
 from posthog.event_usage import report_user_action
 from posthog.exceptions_capture import capture_exception
 from posthog.metrics import LABEL_PATH, LABEL_ROUTE, LABEL_TEAM_ID
@@ -572,6 +577,12 @@ class PostHogAIAccessRequestIPThrottle(IPThrottle):
     rate = "1/day"
 
 
+# Each estimate compiles HogQL and runs a Trino EXPLAIN. Unlike the default throttles, this one also counts browser sessions.
+class ManagedWarehouseEstimateThrottle(UserRateThrottle):
+    scope = "managed_warehouse_estimate"
+    rate = "30/minute"
+
+
 class CodexConnectUserThrottle(UserRateThrottle):
     scope = "codex_connect_user"
     rate = "10/hour"
@@ -722,6 +733,53 @@ class ClickHouseSustainedRateThrottle(PersonalApiKeyRateThrottle):
     rate = "1200/hour"
 
 
+class _BillingReadRateThrottle(PersonalApiKeyOrUserRateThrottle):
+    """Holds two budgets: one for token callers and one for the app's browser sessions.
+
+    Token callers are personal keys, OAuth tokens, the MCP and project secret keys. They spend
+    `scope` at `rate`. A browser session spends `session_scope` at `session_rate`. The two scopes
+    are separate, so a person's reads in the app do not use up the budget of their agent, and the
+    reverse. Each budget keys a request by personal key, else by project on a project route, else
+    by user.
+    """
+
+    session_scope: str
+    session_rate: str
+
+    def allow_request(self, request, view):
+        if isinstance(getattr(request, "successful_authenticator", None), SessionAuthentication):
+            # DRF makes a new throttle object for each request, so these assignments change the
+            # budget of this request only.
+            self.scope = self.session_scope
+            self.rate = self.session_rate
+            self.num_requests, self.duration = self.parse_rate(self.rate)
+        return super().allow_request(request, view)
+
+
+class BillingReadBurstRateThrottle(_BillingReadRateThrottle):
+    """Burst limit on the organization and project billing reads. Its own scopes, so a client that
+    hammers billing does not spend the caller's general budget, and the reverse. The token rate
+    starts low and loosens with production evidence.
+
+    The session rate sits above what the app's pages can send. One filter change on the usage or
+    spend page sends one read, after the 200 ms debounce in `billingUsageLogic` and
+    `billingSpendLogic`. So filter changes send at most 300 reads a minute from one page.
+    """
+
+    scope = "billing_read_burst"
+    rate = "30/minute"
+    session_scope = "billing_read_session_burst"
+    session_rate = "480/minute"
+
+
+class BillingReadSustainedRateThrottle(_BillingReadRateThrottle):
+    # To reach the session rate, a person changes a filter more than once a second for a full hour.
+    scope = "billing_read_sustained"
+    rate = "300/hour"
+    session_scope = "billing_read_session_sustained"
+    session_rate = "4800/hour"
+
+
 # copy_flags fans out to up to 50 target projects per call, creating a feature flag (and any
 # missing cohorts) in each one, a much heavier write than most endpoints, so it gets its own
 # tighter budget instead of the general per-project Burst/SustainedRateThrottle. It's a plain
@@ -731,21 +789,6 @@ class ClickHouseSustainedRateThrottle(PersonalApiKeyRateThrottle):
 # flagSelectionLogic.ts) awaits one copy_flags call per flag, sequentially, for up to 100 flags
 # in one operation, and does not retry on 429, so the burst rate has to clear a full legitimate
 # session (which can complete in well under a minute when each call is fast) without tripping.
-class BillingReadBurstRateThrottle(PersonalApiKeyOrUserRateThrottle):
-    """Burst limit on the organization billing API's reads, per personal key or, for session,
-    OAuth and MCP callers, per user. Its own scope, so a client hammering billing does not spend
-    the caller's general budget and vice versa. The rates start low and loosen with production
-    evidence."""
-
-    scope = "billing_read_burst"
-    rate = "30/minute"
-
-
-class BillingReadSustainedRateThrottle(PersonalApiKeyOrUserRateThrottle):
-    scope = "billing_read_sustained"
-    rate = "300/hour"
-
-
 class CopyFlagsBurstRateThrottle(PersonalApiKeyOrUserRateThrottle):
     # 120/minute clears a full 100-call session with headroom even if every call returns quickly,
     # while still catching a tight scripted loop well beyond normal bulk-copy usage.
@@ -757,6 +800,17 @@ class CopyFlagsSustainedRateThrottle(PersonalApiKeyOrUserRateThrottle):
     # Bounds an hour to a couple of full bulk-copy sessions plus retries, well short of what
     # sustained abuse could rack up unthrottled.
     scope = "copy_flags_sustained"
+    rate = "300/hour"
+
+
+# One delete_in_projects call deletes a flag in up to 50 projects, so it gets its own budget.
+class DeleteFlagInProjectsBurstRateThrottle(PersonalApiKeyOrUserRateThrottle):
+    scope = "delete_flag_in_projects_burst"
+    rate = "60/minute"
+
+
+class DeleteFlagInProjectsSustainedRateThrottle(PersonalApiKeyOrUserRateThrottle):
+    scope = "delete_flag_in_projects_sustained"
     rate = "300/hour"
 
 
@@ -1009,6 +1063,57 @@ class AEOLastRunBurstRateThrottle(_TeamBucketRateThrottle):
 
 class AEOLastRunSustainedRateThrottle(_TeamBucketRateThrottle):
     scope = "aeo_last_run_sustained"
+    rate = "600/hour"
+
+
+# AEO rankings aggregate the window's checks and brand rows, its topic matrix included, and each distinct set of
+# filters is a new cache entry. A filter change on the Rankings tab is one request, so it gets the search detail's
+# rates in a bucket of its own.
+class AEORankingsBurstRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_rankings_burst"
+    rate = "60/minute"
+
+
+class AEORankingsSustainedRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_rankings_sustained"
+    rate = "600/hour"
+
+
+# AEO movers aggregate the prompts and pages of the window and of the window before it, and each distinct window
+# is a new read. A filter change on the Overview tab is one request, so it gets the rankings' rates.
+class AEOMoversBurstRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_movers_burst"
+    rate = "60/minute"
+
+
+class AEOMoversSustainedRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_movers_sustained"
+    rate = "600/hour"
+
+
+# An AEO topic brand drill-down aggregates the window's checks and brand rows of one topic, and each distinct
+# topic and brand is a new cache entry. Opening a matrix cell is a click per request, so it gets the search
+# detail's rates in a bucket of its own.
+class AEOTopicBrandPromptsBurstRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_topic_brand_prompts_burst"
+    rate = "60/minute"
+
+
+class AEOTopicBrandPromptsSustainedRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_topic_brand_prompts_sustained"
+    rate = "600/hour"
+
+
+# An AEO head-to-head drill-down aggregates the window's checks and brand rows of one topic, and each distinct
+# topic and competitor is a new cache entry. Opening a topic is a click per request, so it gets the topic brand
+# drill-down's rates in a bucket of its own.
+class AEOHeadToHeadPromptsBurstRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_head_to_head_prompts_burst"
+    rate = "60/minute"
+
+
+class AEOHeadToHeadPromptsSustainedRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_head_to_head_prompts_sustained"
     rate = "600/hour"
 
 
@@ -1336,6 +1441,17 @@ class AIObservabilityTranslationSustainedThrottle(_TranslationMemberRateThrottle
 class AIObservabilityTranslationDailyThrottle(_TranslationMemberRateThrottle):
     scope = "llm_analytics_translation_daily"
     rate = "500/day"
+
+
+class AIBlobBurstThrottle(_UserBucketRateThrottle):
+    # A trace page requests one blob per media item, so the budget is generous but also covers session users.
+    scope = "ai_blob_burst"
+    rate = "600/minute"
+
+
+class AIBlobSustainedThrottle(_UserBucketRateThrottle):
+    scope = "ai_blob_sustained"
+    rate = "20000/hour"
 
 
 class AIObservabilitySummarizationBurstThrottle(PersonalApiKeyOrUserRateThrottle):
@@ -1885,6 +2001,33 @@ class WidgetTeamWriteThrottle(_WidgetTeamTokenThrottle):
     scope = "widget_team_write"
 
 
+class WidgetUploadIPThrottle(_CountedWidgetThrottle):
+    """Rate limit widget file uploads per client IP, separately for each widget token.
+
+    The key ignores widget_session_id, because a client chooses that value and can send a new one
+    with each upload. It holds the token, so uploads to one team's widget cannot use up the
+    bucket of another team's customers behind the same address.
+    """
+
+    scope = "widget_upload_ip"
+    rate = "20/minute"
+
+    @staticmethod
+    def client_address(request: "Request") -> str:
+        """The address to limit an upload by.
+
+        A client can send any X-Forwarded-For value, so the forwarded address counts only when the
+        trusted proxy chain vouches for it. Otherwise the limit applies to the connecting peer.
+        """
+        from posthog.utils import get_trusted_client_ip
+
+        return get_trusted_client_ip(request) or request.META.get("REMOTE_ADDR") or ""
+
+    def get_cache_key(self, request: "Request", view: "APIView") -> str:
+        token_digest = hashlib.sha256(request.headers.get("X-Conversations-Token", "").encode()).hexdigest()
+        return self.cache_format % {"scope": self.scope, "ident": f"{token_digest}:{self.client_address(request)}"}
+
+
 WIDGET_POLL_THROTTLES = (WidgetUserBurstThrottle, WidgetTeamPollThrottle)
 WIDGET_WRITE_THROTTLES = (WidgetUserBurstThrottle, WidgetTeamWriteThrottle)
 
@@ -2305,8 +2448,23 @@ class EmailSenderCreateThrottle(PersonalApiKeyOrUserRateThrottle):
     def get_cache_key(self, request, view):
         organization_id = self.safely_get_organization_id_from_view(view)
         if organization_id:
-            return self.cache_format % {"scope": self.scope, "ident": f"organization_{organization_id}"}
+            return self.organization_key(organization_id)
         return super().get_cache_key(request, view)
+
+    def allow_for_organization(self, organization_id: str) -> bool:
+        """Count a sender created outside a request, such as by an import, against the same budget."""
+        assert self.num_requests is not None and self.duration is not None
+        self.key = self.organization_key(organization_id)
+        self.history = self.cache.get(self.key, [])
+        self.now = self.timer()
+        while self.history and self.history[-1] <= self.now - self.duration:
+            self.history.pop()
+        if len(self.history) >= self.num_requests:
+            return False
+        return self.throttle_success()
+
+    def organization_key(self, organization_id: str) -> str:
+        return self.cache_format % {"scope": self.scope, "ident": f"organization_{organization_id}"}
 
 
 class PostHogConnectionForwardThrottle(PersonalApiKeyOrUserRateThrottle):
@@ -2398,6 +2556,36 @@ class TicketNoteBurstThrottle(UserRateThrottle):
 class TicketNoteSustainedThrottle(UserRateThrottle):
     scope = "ticket_note_sustained"
     rate = "60/hour"
+
+
+class TicketIssueTrackerBurstThrottle(UserRateThrottle):
+    """
+    Searching and creating tracker issues spend the integration's quota with the provider, which other
+    PostHog features share. The default throttles skip session users, so this bucket counts every caller.
+    """
+
+    scope = "ticket_issue_tracker_burst"
+    rate = "60/minute"
+
+
+class TicketIssueTrackerSustainedThrottle(UserRateThrottle):
+    scope = "ticket_issue_tracker_sustained"
+    rate = "600/hour"
+
+
+class TicketTagsBurstThrottle(UserRateThrottle):
+    """
+    The ticket tag list counts every caller per user. The default throttles only count personal API
+    keys, so OAuth and session callers would otherwise run its aggregate query without a budget.
+    """
+
+    scope = "ticket_tags_burst"
+    rate = "60/minute"
+
+
+class TicketTagsSustainedThrottle(UserRateThrottle):
+    scope = "ticket_tags_sustained"
+    rate = "600/hour"
 
 
 class TeamsAdminGraphThrottle(UserRateThrottle):

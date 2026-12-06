@@ -36,6 +36,7 @@ import { UtmTeamDefaultControls } from '../steps/components/UtmTeamDefaultContro
 import { useHogFlowStep } from '../steps/HogFlowSteps'
 import { isEmailAction, isOptOutEligibleAction, isPushAction } from '../steps/types'
 import type { HogFlowAction } from '../types'
+import { isBranchingAction } from '../workflowBranches'
 import { AiTaskReturns } from './AiTaskReturns'
 import {
     WORKFLOW_VARIABLE_TYPE_OPTIONS,
@@ -69,9 +70,11 @@ export function HogFlowEditorPanelBuildDetail(): JSX.Element | null {
         setVariableType,
     } = useActions(hogFlowOutputMappingLogic(logicProps))
 
+    const selectedTemplateId =
+        selectedNode && 'template_id' in selectedNode.data.config ? selectedNode.data.config.template_id : null
     useEffect(() => {
         setSelectedActionId(selectedNode?.data.id ?? null)
-    }, [selectedNode?.data.id]) // oxlint-disable-line react-hooks/exhaustive-deps
+    }, [selectedNode?.data.id, selectedTemplateId]) // oxlint-disable-line react-hooks/exhaustive-deps
 
     const Step = useHogFlowStep(selectedNode?.data)
 
@@ -84,7 +87,7 @@ export function HogFlowEditorPanelBuildDetail(): JSX.Element | null {
     // known result fields instead of a live test call.
     const isAiTaskAction = action.type === 'function' && action.config.template_id === 'template-posthog-create-task'
 
-    const isBranchingStep = ['conditional_branch', 'wait_until_condition', 'random_cohort_branch'].includes(action.type)
+    const isBranchingStep = isBranchingAction(action)
     const actionFilters = action.filters ?? {}
     const numberOfActionFilters =
         (actionFilters.events?.length ?? 0) +

@@ -108,12 +108,14 @@ class PostgresProducer:
         destination_ids: list[str] | None = None,
         external_destination_ids: list[str] | None = None,
         continued_job_ids: list[str] | None = None,
+        source_type: str | None = None,
     ) -> None:
         self._team_id = team_id
         self._job_id = job_id
         self._schema_id = schema_id
         self._source_id = source_id
         self._resource_name = resource_name
+        self._source_type = source_type
         self._sync_type = sync_type
         self._run_uuid = run_uuid
         self._primary_keys = primary_keys
@@ -371,6 +373,9 @@ class PostgresProducer:
             metadata["replace_scope"] = self._replace_scope.to_dict()
         if self._continued_job_ids:
             metadata["continued_job_ids"] = self._continued_job_ids
+        # Lets queue readers show the source type without reading the main database.
+        if self._source_type is not None:
+            metadata["source_type"] = self._source_type
 
         with _queue_db_errors():
             self._conn.execute(

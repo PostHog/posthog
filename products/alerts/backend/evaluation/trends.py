@@ -1,5 +1,6 @@
 import json
 from collections.abc import Callable
+from functools import partial
 from typing import Any, cast
 
 from posthog.schema import (
@@ -39,6 +40,7 @@ from products.alerts.backend.evaluation.contract import (
 )
 from products.alerts.backend.evaluation.delay import apply_evaluation_delay
 from products.alerts.backend.evaluation.formatting import make_trends_value_formatter
+from products.alerts.backend.evaluation.series_values_shadow import calculate_alert_trends
 from products.alerts.backend.models.alert import AlertConfiguration
 from products.product_analytics.backend.facade.models import Insight
 
@@ -55,6 +57,13 @@ RELATIVE_CONDITION_ON_NON_TIME_SERIES_MESSAGE = (
     "The insight no longer shows values over time, so the alert can't compare against the previous period. "
     "Edit the alert to check the value itself, or change the insight back to a time series."
 )
+
+
+def threshold_filters_override(query: TrendsQuery, condition: AlertCondition, delay: int) -> dict | None:
+    # Non-time-series aggregates over the full interval; time-series looks back N intervals.
+    if _is_non_time_series_trend(query):
+        return None
+    return _date_range_override_for_intervals(query, last_x_intervals=lookback_intervals_for(condition) + delay)
 
 
 class TrendsExtractor:
@@ -101,21 +110,15 @@ class TrendsExtractor:
         if check_current_interval and already_complete:
             raise AlertExtractionError(ONGOING_PERIOD_EXCLUDED_MESSAGE)
         delay = alert.evaluation_delay_intervals
-        lookback_intervals = lookback_intervals_for(condition) + delay
+        filters_override = threshold_filters_override(query, condition, delay)
         interval_type = None if is_non_time_series else query.interval
 
         match condition.type:
             case AlertConditionType.ABSOLUTE_VALUE:
                 if threshold.type != InsightThresholdType.ABSOLUTE:
                     raise AlertExtractionError(PERCENTAGE_THRESHOLD_ON_ABSOLUTE_VALUE_MESSAGE)
-                # Non-time-series aggregates over the full interval; time-series looks back N intervals.
-                filters_override = (
-                    None
-                    if is_non_time_series
-                    else _date_range_override_for_intervals(query, last_x_intervals=lookback_intervals)
-                )
                 calculation_result = self._calculate(
-                    alert, insight, execution_mode, cache_age_seconds, filters_override
+                    alert, insight, query, execution_mode, cache_age_seconds, filters_override
                 )
                 if (
                     empty := self._empty_result(
@@ -130,11 +133,8 @@ class TrendsExtractor:
             case AlertConditionType.RELATIVE_INCREASE:
                 if is_non_time_series:
                     raise AlertExtractionError(RELATIVE_CONDITION_ON_NON_TIME_SERIES_MESSAGE)
-                # When the current interval is incomplete we compare the previous interval
-                # against the one before it, so we need the extra lookback interval.
-                filters_override = _date_range_override_for_intervals(query, last_x_intervals=lookback_intervals)
                 calculation_result = self._calculate(
-                    alert, insight, execution_mode, cache_age_seconds, filters_override
+                    alert, insight, query, execution_mode, cache_age_seconds, filters_override
                 )
                 if (
                     empty := self._empty_result(
@@ -149,9 +149,8 @@ class TrendsExtractor:
             case AlertConditionType.RELATIVE_DECREASE:
                 if is_non_time_series:
                     raise AlertExtractionError(RELATIVE_CONDITION_ON_NON_TIME_SERIES_MESSAGE)
-                filters_override = _date_range_override_for_intervals(query, last_x_intervals=lookback_intervals)
                 calculation_result = self._calculate(
-                    alert, insight, execution_mode, cache_age_seconds, filters_override
+                    alert, insight, query, execution_mode, cache_age_seconds, filters_override
                 )
                 if (
                     empty := self._empty_result(
@@ -193,20 +192,28 @@ class TrendsExtractor:
         self,
         alert: AlertConfiguration,
         insight: Insight,
+        query: TrendsQuery,
         execution_mode: ExecutionMode,
         cache_age_seconds: int | None,
         filters_override: dict | None,
     ) -> InsightResult:
-        return calculate_for_query_based_insight(
-            insight,
-            team=alert.team,
-            execution_mode=execution_mode,
-            cache_age_seconds=cache_age_seconds,
-            # Scheduled alert check (no request user); attribute the read to the alert owner so
-            # warehouse HogQL access control resolves against their access.
-            user=alert.created_by,
-            filters_override=filters_override,
-            analytics_props={"source": EventSource.ALERT},
+        return calculate_alert_trends(
+            alert,
+            query,
+            filters_override,
+            alert_kind="threshold",
+            calculate=partial(
+                calculate_for_query_based_insight,
+                insight,
+                team=alert.team,
+                execution_mode=execution_mode,
+                cache_age_seconds=cache_age_seconds,
+                # Scheduled alert check (no request user); attribute the read to the alert owner so
+                # warehouse HogQL access control resolves against their access.
+                user=alert.created_by,
+                filters_override=filters_override,
+                analytics_props={"source": EventSource.ALERT},
+            ),
         )
 
     def _empty_result(

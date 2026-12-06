@@ -3,10 +3,8 @@ from posthog.settings.utils import get_from_env, str_to_bool
 
 CONSTANCE_DATABASE_PREFIX = "constance:posthog:"
 
-# Warning: Dynamically updating these settings should only be done through the API.
-# CONSTANCE_CONFIG: https://django-constance.readthedocs.io/en/latest/
-#
-# To edit, visit: ${SITE_URL}/admin/posthog/instancesetting/
+# Only for values that must change live, without a deploy. Everything else, and every secret, is an
+# env var: these are stored in plain text and any staff user can change them.
 #
 # Do not add keys here. Use an environment variable or a feature flag instead.
 # The no-new-instance-settings semgrep rule blocks new keys; see .agents/architecture.md.
@@ -165,11 +163,6 @@ CONSTANCE_CONFIG = {
         "Whether teams are on an allow list to bypass rate limiting. Comma separated list of team-ids",
         str,
     ),
-    "TRANSACTIONAL_EMAIL_RATE_LIMIT_ALLOW_LIST_TEAMS": (
-        get_from_env("TRANSACTIONAL_EMAIL_RATE_LIMIT_ALLOW_LIST_TEAMS", ""),
-        "Comma-separated team IDs that skip the transactional email send rate limits. Unlike RATE_LIMITING_ALLOW_LIST_TEAMS, no other limit is lifted.",
-        str,
-    ),
     "FLAGS_LOG_BODIES_TEAMS": (
         get_from_env("FLAGS_LOG_BODIES_TEAMS", "{}"),
         'Per-team /flags request and response body logging. JSON object mapping team_id (string) to a non-empty list of flag-key wildcard patterns; the response is filtered to flags matching any pattern. "{}" disables logging entirely. Examples: \'{"123": ["my-feature", "checkout-*"]}\' logs only matching flag keys for team 123. To capture every flag (rare, noisy), use [\\"*\\"] explicitly. The Rust feature-flags service polls this every ~60s. Limits: at most 100 teams, 50 patterns per team, 256 bytes per pattern.',
@@ -269,10 +262,10 @@ CONSTANCE_CONFIG = {
     ),
     "REALTIME_COHORT_JOIN_OPEN": (
         False,
-        "Whether a project in this region joins the realtime cohorts beta when a member opts in. "
+        "Whether a project in this region joins the real-time cohorts beta when a member opts in. "
         "Turning it off stops new joins within about a minute. Projects already in keep access. "
-        "Turn it on only once ingestion's PERSON_MERGE_EVENTS_TEAM_ALLOWLIST is * (every team) in this region, because "
-        "realtime cohorts miss the person merges of a project that list leaves out.",
+        "Turn it on only once personhog-publisher's PERSON_MERGE_EVENTS_TEAM_ALLOWLIST is * (every team) in this region, because "
+        "real-time cohorts miss the person merges of a project that list leaves out.",
         bool,
     ),
     "WORKOS_RADAR_LOGIN_MODE": (
@@ -346,7 +339,6 @@ SETTINGS_ALLOWING_API_OVERRIDE = (
     "STRICT_CACHING_TEAMS",
     "RATE_LIMIT_ENABLED",
     "RATE_LIMITING_ALLOW_LIST_TEAMS",
-    "TRANSACTIONAL_EMAIL_RATE_LIMIT_ALLOW_LIST_TEAMS",
     "FLAGS_LOG_BODIES_TEAMS",
     "FLAG_EVALUATIONS_READS_FORCE_EVENTS",
     "FLAG_EVALUATIONS_UNION_DISABLED",
@@ -367,7 +359,3 @@ SETTINGS_ALLOWING_API_OVERRIDE = (
     "WORKOS_RADAR_LOGIN_SAMPLE_PERCENT",
     "TEAM_DELETE_PERSONS_MAX_CONCURRENT_BATCHES",
 )
-
-# SECRET_SETTINGS can only be updated but will never be exposed through the API (we do store them plain text in the DB)
-# On the frontend UI will clearly show which configuration elements are secret and whether they have a set value or not.
-SECRET_SETTINGS: list[str] = []

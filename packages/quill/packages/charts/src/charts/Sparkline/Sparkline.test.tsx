@@ -1,4 +1,4 @@
-import { fireEvent, render } from '@testing-library/react'
+import { fireEvent, render, waitFor } from '@testing-library/react'
 
 import type { ChartTheme, TooltipContext } from '../../core/types'
 import { DefaultTooltip } from '../../overlays/DefaultTooltip'
@@ -60,6 +60,22 @@ describe('Sparkline', () => {
             />
         )
         expect(chart.seriesCount).toBe(2)
+    })
+
+    it('draws a baseline inside the canvas so empty bar buckets still read as days', async () => {
+        const { chart } = renderChart(<Sparkline type="bar" data={[0, 0, 0, 0]} labels={LABELS} theme={THEME} />)
+        const canvas = chart.element.querySelector('canvas')!
+        const ctx = canvas.getContext('2d') as unknown as {
+            __getDrawCalls: () => { type: string; props: { path: { type: string; props: { y?: number } }[] } }[]
+        }
+        await waitFor(() => expect(ctx.__getDrawCalls().some((call) => call.type === 'stroke')).toBe(true))
+        const strokeYs = ctx
+            .__getDrawCalls()
+            .filter((call) => call.type === 'stroke')
+            .flatMap((call) => call.props.path.filter((step) => step.type === 'lineTo').map((step) => step.props.y!))
+        // A stroke centered on the canvas's bottom edge is clipped away, so the line must sit above it.
+        expect(strokeYs.length).toBeGreaterThan(0)
+        expect(Math.max(...strokeYs)).toBeLessThan(canvas.height)
     })
 
     it('tooltips a bar the cursor is above, which a bar chart would not', async () => {

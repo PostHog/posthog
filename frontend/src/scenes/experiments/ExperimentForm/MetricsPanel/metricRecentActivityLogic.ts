@@ -4,7 +4,8 @@ import { loaders } from 'kea-loaders'
 
 import { performQuery } from '~/queries/query'
 import type { ExperimentMetric } from '~/queries/schema/schema-general'
-import { getEventCountQuery } from '~/scenes/experiments/utils'
+
+import { getEventCountQuery } from 'products/experiments/frontend/utils'
 
 export type MetricRecentActivityLogicProps = {
     metric: ExperimentMetric

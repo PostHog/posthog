@@ -1,3 +1,5 @@
+import './TapTooltip.css'
+
 import { type ReactNode, useState } from 'react'
 
 import { Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
@@ -22,8 +24,8 @@ export function TapTooltip({
             >
                 {children}
             </TooltipTrigger>
-            <TooltipContent className="max-w-80">
-                <span className="line-clamp-6">{text}</span>
+            <TooltipContent className="TapTooltip__content">
+                <span className="TapTooltip__text">{text}</span>
             </TooltipContent>
         </Tooltip>
     )
