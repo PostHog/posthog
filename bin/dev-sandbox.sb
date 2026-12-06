@@ -12,6 +12,12 @@
 ;;   PROJECT   canonical (physical) path to the repository root
 ;;   MAINREPO  main repo root when PROJECT is a git worktree, else == PROJECT
 ;;
+;; Limits: writes are allowed by default and denied for a fixed list of paths that
+;; run or load outside the sandbox (shell startup files, git config and hooks, bin/,
+;; .flox/env, .husky, and so on). bin/dev-sandbox also denies renaming the folders
+;; above the repo, its git dirs and the SSH agent socket. Other repo files stay
+;; writable, including code that later runs outside the sandbox (tools/, .venv).
+;;
 ;; SBPL is last-match-wins, so the re-allows below override the broad denies.
 ;;
 ;; bin/dev-sandbox appends `(allow file-read* (literal ...))` for the directory
@@ -210,3 +216,8 @@
 (allow file-write*
     (subpath (string-append (param "PROJECT") "/.husky/_"))
     (subpath (string-append (param "MAINREPO") "/.husky/_")))
+
+;; Older copies of bin/dev-sandbox (on branches cut before it stopped caching) keep
+;; their rendered profile in TMPDIR under this name and load it without checking it.
+;; Deny writes to that name so a sandbox started here cannot plant one for them.
+(deny file-write* (regex #"/posthog-dev-sandbox[-.][^/]*$"))
