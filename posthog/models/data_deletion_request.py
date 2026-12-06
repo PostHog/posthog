@@ -302,6 +302,7 @@ CRITERIA_FIELDS = frozenset(
         "hogql_predicate",
         "hogql_query",
         "hogql_variables",
+        "hogql_session_table_version",
         "person_uuids",
         "person_distinct_ids",
         "person_drop_profiles",
@@ -370,7 +371,8 @@ class DataDeletionRequest(UUIDModel):
         null=True,
         blank=True,
         help_text="The sessions table version the HogQL query read when it was submitted. The count and the deletion "
-        "read the same version, so a change to the project's default cannot change which events the query selects.",
+        "read the same version, so a change to the project's sessions table version cannot change which events the "
+        "query selects.",
     )
     submission_id = models.UUIDField(
         null=True,

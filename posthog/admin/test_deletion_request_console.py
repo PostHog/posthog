@@ -883,6 +883,7 @@ class TestDeletionRequestConsole(BaseTest):
                 end_time=None,
                 hogql_query="SELECT uuid FROM events WHERE event = {event}",
                 hogql_variables={"event": "$pageview"},
+                hogql_session_table_version="v3",
                 execution_mode=ExecutionMode.DEFERRED,
                 status=RequestStatus.COMPLETED,
             )
@@ -895,11 +896,19 @@ class TestDeletionRequestConsole(BaseTest):
 
         copy = DataDeletionRequest.objects.exclude(pk=original.pk).get()
         assert response["Location"] == self._url(copy)
-        assert (copy.team_id, copy.events, copy.hogql_query, copy.hogql_variables, copy.execution_mode) == (
+        assert (
+            copy.team_id,
+            copy.events,
+            copy.hogql_query,
+            copy.hogql_variables,
+            copy.hogql_session_table_version,
+            copy.execution_mode,
+        ) == (
             original.team_id,
             original.events,
             original.hogql_query,
             original.hogql_variables,
+            original.hogql_session_table_version,
             original.execution_mode,
         )
         assert (copy.status, copy.count, copy.approved, copy.attempt_count, copy.created_by) == (
