@@ -36,6 +36,7 @@ from products.workflows.backend.services.batch_jobs import annotate_broadcast_st
 from products.workflows.backend.services.email_health import team_email_sending_allowance
 from products.workflows.backend.services.setup_status import team_email_sending_paused
 from products.workflows.backend.services.workflow_classification import OWNED_ORIGIN_KINDS, channel_q, kind_q
+from products.workflows.backend.utils.email_sending_tiers import is_tier_enforced
 
 APP_SOURCE: Final = "hog_flow"
 MAX_RANGE: Final = timedelta(days=APP_METRICS2_TTL_DAYS)
@@ -635,7 +636,8 @@ def _email_health(
         email_sending_paused=sending_paused,
         sending_allowance=SendingAllowance(
             tier=allowance.tier,
-            emails_per_day=allowance.emails_per_day,
+            # The rollout mode says whether tiers cap sends; `allowance.enforced` is also false after a failed tier lookup.
+            emails_per_day=allowance.emails_per_day if is_tier_enforced() else None,
             emails_sent_last_day=allowance.emails_sent_last_day,
         )
         if allowance is not None

@@ -1,5 +1,10 @@
+import { urls } from 'scenes/urls'
+
 import type {
+    MessagingAttentionReasonEnumApi,
+    MessagingBroadcastStateEnumApi,
     MessagingCountsApi,
+    MessagingMessageApi,
     MessagingOverviewKindEnumApi,
 } from 'products/workflows/frontend/generated/api.schemas'
 
@@ -7,6 +12,42 @@ export const KIND_LABELS: Record<MessagingOverviewKindEnumApi, string> = {
     workflow: 'Workflow',
     broadcast: 'Broadcast',
     transactional: 'Transactional',
+}
+
+export const ATTENTION_REASON_LABELS: Record<MessagingAttentionReasonEnumApi, string> = {
+    email_sending_paused: 'PostHog paused email for this message.',
+    broadcast_failed: 'The broadcast failed to send.',
+    bounce_rate_high: 'Too many emails bounce.',
+    complaint_rate_high: 'Too many people mark the email as spam.',
+    failure_rate_high: 'Too many sends fail.',
+    workflow_email_paused: 'PostHog paused email for this workflow.',
+}
+
+const BROADCAST_STATUS_LABELS: Partial<Record<MessagingBroadcastStateEnumApi, string>> = {
+    draft: 'Draft',
+    scheduled: 'Scheduled',
+    sending: 'Sending',
+    partially_sent: 'Partly sent',
+    failed: 'Failed',
+    archived: 'Archived',
+}
+
+/** The status tags a row needs; none for a message that sends or has sent as planned. */
+export function messageStatusLabels(
+    message: Pick<MessagingMessageApi, 'paused' | 'email_sending_paused' | 'broadcast_state' | 'status'>
+): string[] {
+    const lifecycle = message.broadcast_state
+        ? BROADCAST_STATUS_LABELS[message.broadcast_state]
+        : message.status === 'draft'
+          ? message.paused && !message.email_sending_paused
+              ? 'Paused'
+              : 'Draft'
+          : message.status === 'archived'
+            ? 'Archived'
+            : undefined
+    return [lifecycle, message.email_sending_paused ? 'Email paused' : undefined].filter(
+        (label): label is string => !!label
+    )
 }
 
 export function ratio(part: number, whole: number): number | null {
@@ -17,6 +58,33 @@ export function sentCount(counts: MessagingCountsApi): number {
     return counts.email_sent + counts.push_sent
 }
 
+export function openRate(counts: MessagingCountsApi): number | null {
+    return ratio(counts.email_opened + counts.push_opened, counts.email_delivered + counts.push_sent)
+}
+
 export function clickRate(counts: MessagingCountsApi): number | null {
     return ratio(counts.email_clicked, counts.email_delivered)
+}
+
+export function bounceRate(counts: MessagingCountsApi): number | null {
+    return ratio(counts.email_bounced, counts.email_sent)
+}
+
+export function noDeviceRate(
+    counts: Pick<MessagingCountsApi, 'push_sent' | 'push_skipped' | 'push_failed'>
+): number | null {
+    return ratio(counts.push_skipped, counts.push_sent + counts.push_skipped + counts.push_failed)
+}
+
+export function messageEditorHref(message: MessagingMessageApi): string {
+    if (message.kind === 'broadcast') {
+        return urls.broadcast(message.workflow_id)
+    }
+    if (message.is_code_send && message.code_email_id) {
+        return urls.transactionalCodeEmail(message.code_email_id)
+    }
+    if (message.kind === 'transactional' && message.template_id) {
+        return urls.transactionalTemplate(message.template_id)
+    }
+    return urls.workflow(message.workflow_id, 'workflow')
 }
