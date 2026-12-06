@@ -29,6 +29,7 @@ from posthog.rate_limit import (
     AEOKeywordReportBurstRateThrottle,
     AEOLastRunBurstRateThrottle,
     AEOPromptCoverageBurstRateThrottle,
+    AEOPromptCoverageUserBurstRateThrottle,
     AEORankingsBurstRateThrottle,
     AEOSearchDetailBurstRateThrottle,
     AEOTopicBrandPromptsBurstRateThrottle,
@@ -777,6 +778,31 @@ class TestAEOPromptAPI(APIBaseTest):
 
         assert statuses[-1] == (status.HTTP_429_TOO_MANY_REQUESTS if throttled else status.HTTP_200_OK)
         assert statuses[:2] == [status.HTTP_200_OK, status.HTTP_200_OK]
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    def test_one_reader_over_their_coverage_limit_leaves_the_project_budget_to_others(
+        self, _rate_limit_enabled: MagicMock
+    ) -> None:
+        cache.clear()
+        self.addCleanup(cache.clear)
+        query = {"include_brand_coverage": "true"}
+        colleague = self._create_user("colleague@example.com")
+
+        with (
+            patch.object(AEOPromptCoverageUserBurstRateThrottle, "rate", "2/minute"),
+            patch.object(AEOPromptCoverageBurstRateThrottle, "rate", "3/minute"),
+        ):
+            own = [self.client.get(self.url, query).status_code for _ in range(4)]
+            self.client.force_login(colleague)
+            theirs = self.client.get(self.url, query).status_code
+
+        assert own == [
+            status.HTTP_200_OK,
+            status.HTTP_200_OK,
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            status.HTTP_429_TOO_MANY_REQUESTS,
+        ]
+        assert theirs == status.HTTP_200_OK
 
     @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
     def test_a_coverage_read_with_a_refused_range_spends_no_budget(self, _rate_limit_enabled: MagicMock) -> None:

@@ -1043,6 +1043,20 @@ class AEOPromptCoverageSustainedRateThrottle(_ProjectBucketRateThrottle):
     rate = "1200/hour"
 
 
+# Half the project's coverage budget per person, checked first, so one reader can't spend all of it. A new
+# personal API key gets no fresh budget.
+class AEOPromptCoverageUserBurstRateThrottle(_UserBucketRateThrottle):
+    bucket_per_api_key = False
+    scope = "aeo_prompt_coverage_user_burst"
+    rate = "60/minute"
+
+
+class AEOPromptCoverageUserSustainedRateThrottle(_UserBucketRateThrottle):
+    bucket_per_api_key = False
+    scope = "aeo_prompt_coverage_user_sustained"
+    rate = "600/hour"
+
+
 class AEOKeywordReportBurstRateThrottle(_TeamBucketRateThrottle):
     scope = "aeo_keyword_report_burst"
     rate = "30/minute"
