@@ -19,8 +19,16 @@ import { SES_SEND_TIMEOUT_MS } from './sandbox-deadlines'
 import { SandboxMessage } from './sandbox-message'
 import { SandboxSesClient } from './sandbox-ses-client'
 
-const untilTrue = async (condition: () => boolean): Promise<void> => {
+const untilTrueBefore = async (condition: () => boolean, send: Promise<unknown>): Promise<void> => {
+    let settled = false
+    void send.then(
+        () => (settled = true),
+        () => (settled = true)
+    )
     while (!condition()) {
+        if (settled) {
+            throw new Error('The send settled before the endpoint saw it')
+        }
         await new Promise((resolve) => setImmediate(resolve))
     }
 }
@@ -167,7 +175,7 @@ describe('SandboxSesClient', () => {
         jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
         try {
             const result = new SandboxSesClient(stalled, settings).send(message, tags)
-            await untilTrue(() => sockets.length === 1)
+            await untilTrueBefore(() => sockets.length === 1, result)
             await jest.advanceTimersByTimeAsync(SES_SEND_TIMEOUT_MS)
 
             await expect(result).resolves.toEqual({ status: 'retry', reason: 'ses_transient' })
@@ -179,8 +187,15 @@ describe('SandboxSesClient', () => {
         }
     })
 
-    it.each<[string, SesReply, string]>([
-        ['an access denial, with the refused role and resource', SES_ACCESS_DENIED, SES_ACCESS_DENIED.message],
+    const REJECTED = { status: 'failed', reason: 'ses_rejected' }
+
+    it.each<[string, SesReply, string, object]>([
+        [
+            'an access denial, with the refused role and resource',
+            SES_ACCESS_DENIED,
+            SES_ACCESS_DENIED.message,
+            REJECTED,
+        ],
         [
             'a rejection that names recipients, without their addresses',
             {
@@ -191,12 +206,19 @@ describe('SandboxSesClient', () => {
                     'Email address is not verified. The following identities failed the check: Member@Example.com, <ota.jun+test@example.com>',
             },
             'Email address is not verified. The following identities failed the check: <email> <email>',
+            REJECTED,
         ],
-    ])('logs the reason SES gives for %s', async (_name, reply, loggedReason) => {
+        [
+            'an answer without a message id',
+            { kind: 'accept-without-id' },
+            'No messageId returned from SES',
+            MAY_HAVE_SENT,
+        ],
+    ])('logs the reason SES gives for %s', async (_name, reply, loggedReason, expected) => {
         ses.replyAlways(reply)
         const logs = captureLogRecords()
         try {
-            await expect(client.send(message, tags)).resolves.toEqual({ status: 'failed', reason: 'ses_rejected' })
+            await expect(client.send(message, tags)).resolves.toEqual(expected)
         } finally {
             logs.stop()
         }
@@ -215,7 +237,7 @@ describe('SandboxSesClient', () => {
         jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
         try {
             const result = client.send(message, tags)
-            await untilTrue(() => ses.attempts === 1)
+            await untilTrueBefore(() => ses.attempts === 1, result)
             await jest.advanceTimersByTimeAsync(SES_SEND_TIMEOUT_MS)
 
             await expect(result).resolves.toEqual(MAY_HAVE_SENT)

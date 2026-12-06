@@ -230,7 +230,7 @@ function failedAttempt(
     attempt: Attempt,
     error: unknown,
     deadline: AbortSignal | undefined,
-    connection: ConnectionOfASend
+    stillConnecting: boolean
 ): FailedSend {
     switch (attempt.reached) {
         case 'never_left_the_worker':
@@ -257,7 +257,7 @@ function failedAttempt(
                 : { kind: 'refused', errorName: name, message: messageOf(error) }
         }
         case 'may_have_reached_ses':
-            if (deadline?.aborted && connection.state === 'opening') {
+            if (deadline?.aborted && stillConnecting) {
                 return { kind: 'not_sent', reason: 'before_deadline', cause: error }
             }
             return {
@@ -329,7 +329,7 @@ export class SesTransport {
                     : client.send(command)
             )
             if (!response.MessageId) {
-                throw new Error('No messageId returned from SES')
+                throw Object.assign(new Error('No messageId returned from SES'), { $metadata: response.$metadata })
             }
             observeDuration('success')
             sesSendResultsTotal.inc({ result: 'success' })
@@ -337,7 +337,8 @@ export class SesTransport {
         } catch (error: unknown) {
             observeDuration('error')
             const { last, anEarlierMayHaveReachedSes } = attempts()
-            const lastAttempt = failedAttempt(last, error, deadline, connection)
+            const oneAttemptStillConnecting = mode === 'one_attempt' && connection.state === 'opening'
+            const lastAttempt = failedAttempt(last, error, deadline, oneAttemptStillConnecting)
             if (lastAttempt.kind === 'not_sent' && lastAttempt.reason === 'throttled') {
                 sesThrottleResponsesTotal.inc({ error_code: lastAttempt.errorName })
             }
