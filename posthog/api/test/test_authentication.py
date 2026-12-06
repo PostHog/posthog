@@ -1362,6 +1362,18 @@ class TestLogoutRedirect(APIBaseTest):
         expected = settings.LOGIN_URL if error_code is None else f"{settings.LOGIN_URL}?error_code={error_code}"
         self.assertEqual(response["Location"], expected)
 
+    def test_logout_clears_pending_oauth_state_cookies(self):
+        self.client.cookies["ph_oauth_state_0123456789abcdef"] = "pending-token"
+        self.client.cookies["unrelated"] = "keep"
+        cookie_header = "; ".join(f"{name}={morsel.value}" for name, morsel in self.client.cookies.items())
+
+        # A name SimpleCookie rejects, as another app on a parent domain could plant, must not break logout.
+        response = self.client.post("/logout", HTTP_COOKIE=f"{cookie_header}; ph_oauth_state_x(y=1")
+
+        assert response.status_code == status.HTTP_302_FOUND
+        assert response.cookies["ph_oauth_state_0123456789abcdef"]["max-age"] == 0
+        assert "unrelated" not in response.cookies
+
     def test_logout_forwards_safe_next_param(self):
         response = self.client.post("/logout", {"next": "/settings/user-notifications"}, format="multipart")
         self.assertEqual(response.status_code, status.HTTP_302_FOUND)

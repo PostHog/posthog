@@ -36,6 +36,19 @@ from . import apple_ads, common, model, refresh_tracking, row_writes, tiktok_ads
 
 logger = structlog.get_logger(__name__)
 
+# How long a connect may stay at the provider (sign-in, MFA, picking an ad account) before PostHog
+# refuses its callback. The state cookie and the PKCE verifier share it, so neither expires first.
+OAUTH_STATE_MAX_AGE_SECONDS = 60 * 30
+
+
+def _check_pkce_flow_owner(owner: Any, *, team_id: int, user_id: int) -> None:
+    # A flow started on a worker without the owner key has no binding to check.
+    if not isinstance(owner, dict):
+        return
+    for key, expected in (("user_id", user_id), ("team_id", team_id)):
+        if owner.get(key) is not None and owner[key] != expected:
+            raise ValidationError("This connection was started by another user or project. Please start it again.")
+
 
 def _extract_oauth_error_message(res: requests.Response) -> str | None:
     """Pull a human-readable error from a failed OAuth token-exchange response.
@@ -1112,6 +1125,7 @@ class OauthIntegration:
         region: str | None = None,
         scopes: list[str] | None = None,
         team_id: int | None = None,
+        user_id: int | None = None,
     ) -> str:
         oauth_config = cls.oauth_config_for_kind(kind, region)
         # Only the id goes into the URL, but resolving the pair keeps the "not configured" check on
@@ -1121,7 +1135,9 @@ class OauthIntegration:
         # Carry the initiating team through the OAuth round-trip. The fixed callback URL is not
         # project-scoped, so without this the SPA re-resolves to the user's default team on
         # reload and the integration lands on the wrong project.
-        state_payload: dict[str, str] = {"next": next, "token": token}
+        # started_at lets the callback report how long the user spent at the provider when the state
+        # no longer matches, because the expired cookie can't say.
+        state_payload: dict[str, str] = {"next": next, "token": token, "started_at": str(int(time.time()))}
         if team_id is not None:
             state_payload["team_id"] = str(team_id)
         if kind in OAUTH_REDIRECT_URI_ALIASES:
@@ -1168,7 +1184,15 @@ class OauthIntegration:
                 )
                 query_params["code_challenge"] = code_challenge
                 query_params["code_challenge_method"] = "S256"
-                cache.set(f"oauth_pkce_verifier/{token}", code_verifier, timeout=60 * 5)
+                # The owner sits under its own key so the verifier keeps its plain-string format,
+                # which a worker on the previous release still reads during a deploy or rollback.
+                cache.set_many(
+                    {
+                        f"oauth_pkce_verifier/{token}": code_verifier,
+                        f"oauth_pkce_owner/{token}": {"user_id": user_id, "team_id": team_id},
+                    },
+                    timeout=OAUTH_STATE_MAX_AGE_SECONDS,
+                )
 
         return f"{oauth_config.authorize_url}?{urlencode(query_params)}"
 
@@ -1190,8 +1214,12 @@ class OauthIntegration:
             state_token = parse_qs(params.get("state", "")).get("token", [""])[0]
             if state_token:
                 verifier_cache_key = f"oauth_pkce_verifier/{state_token}"
-                code_verifier = cache.get(verifier_cache_key)
-                cache.delete(verifier_cache_key)  # single-use, per RFC 7636
+                owner_cache_key = f"oauth_pkce_owner/{state_token}"
+                pending = cache.get_many([verifier_cache_key, owner_cache_key])
+                # Check the owner before consuming, so a refused attempt cannot burn the verifier.
+                _check_pkce_flow_owner(pending.get(owner_cache_key), team_id=team_id, user_id=created_by.id)
+                code_verifier = pending.get(verifier_cache_key)
+                cache.delete_many([verifier_cache_key, owner_cache_key])  # single-use, per RFC 7636
             # Missing verifier still exchanges without PKCE (Salesforce accepts that until it
             # requires PKCE). Log it so the gap is visible before we enforce PKCE provider-side.
             if not code_verifier:
