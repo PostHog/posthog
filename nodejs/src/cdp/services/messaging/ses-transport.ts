@@ -337,8 +337,9 @@ export class SesTransport {
         } catch (error: unknown) {
             observeDuration('error')
             const { last, anEarlierMayHaveReachedSes } = attempts()
-            const oneAttemptStillConnecting = mode === 'one_attempt' && connection.state === 'opening'
-            const lastAttempt = failedAttempt(last, error, deadline, oneAttemptStillConnecting)
+            const plainOneAttemptStillConnecting =
+                kind === 'plain' && mode === 'one_attempt' && connection.state === 'opening'
+            const lastAttempt = failedAttempt(last, error, deadline, plainOneAttemptStillConnecting)
             if (lastAttempt.kind === 'not_sent' && lastAttempt.reason === 'throttled') {
                 sesThrottleResponsesTotal.inc({ error_code: lastAttempt.errorName })
             }

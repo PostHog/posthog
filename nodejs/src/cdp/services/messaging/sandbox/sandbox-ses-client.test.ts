@@ -19,15 +19,17 @@ import { SES_SEND_TIMEOUT_MS } from './sandbox-deadlines'
 import { SandboxMessage } from './sandbox-message'
 import { SandboxSesClient } from './sandbox-ses-client'
 
+const EVENT_LOOP_TURNS_FOR_A_LOCAL_REQUEST = 10_000
+
 const untilTrueBefore = async (condition: () => boolean, send: Promise<unknown>): Promise<void> => {
     let settled = false
     void send.then(
         () => (settled = true),
         () => (settled = true)
     )
-    while (!condition()) {
-        if (settled) {
-            throw new Error('The send settled before the endpoint saw it')
+    for (let turn = 0; !condition(); turn++) {
+        if (settled || turn === EVENT_LOOP_TURNS_FOR_A_LOCAL_REQUEST) {
+            throw new Error('The endpoint never saw the send')
         }
         await new Promise((resolve) => setImmediate(resolve))
     }
