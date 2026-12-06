@@ -359,9 +359,8 @@ class TestDesktopGatewayTokenMint(_GatewayTestBase):
         ]
         self.organization.save()
         with (
-            patch(
-                "products.tasks.backend.feature_flags.get_required_model_flag",
-                side_effect=lambda model: "tasks-test-model-gate" if model == "gpt-6.2-sol" else None,
+            patch.dict(
+                "products.tasks.backend.model_catalog.MODEL_FAMILY_ACCESS_FLAGS", {"gpt-sol": "tasks-test-model-gate"}
             ),
             patch(
                 "products.tasks.backend.feature_flags.posthoganalytics.feature_enabled", return_value=in_rollout

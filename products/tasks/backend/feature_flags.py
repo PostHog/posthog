@@ -17,6 +17,7 @@ from products.tasks.backend.constants import (
     PROMPT_MODEL_SWITCH_FEATURE_FLAG,
     get_required_model_flag,
 )
+from products.tasks.backend.logic.services.gateway_model_pin import minted_family_access_flags
 
 if TYPE_CHECKING:
     from posthog.models.team.team import Team
@@ -144,7 +145,18 @@ def get_model_access_error(model: str | None, *, distinct_id: str | None) -> str
     so an evaluation outage withholds a preview model from everyone rather than opening it to
     everyone, because this flag decides spend.
     """
-    flag_key = get_required_model_flag(model)
+    return _flag_access_error(model, get_required_model_flag(model), distinct_id=distinct_id)
+
+
+def entitled_family_models(product: str, *, distinct_id: str | None) -> tuple[str, ...]:
+    return tuple(
+        model
+        for model, flag_key in minted_family_access_flags(product).items()
+        if _flag_access_error(model, flag_key, distinct_id=distinct_id) is None
+    )
+
+
+def _flag_access_error(model: str | None, flag_key: str | None, *, distinct_id: str | None) -> str | None:
     if flag_key is None:
         return None
 
