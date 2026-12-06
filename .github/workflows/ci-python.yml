@@ -77,6 +77,7 @@ jobs:
             stamphog: ${{ steps.filter.outputs.stamphog || 'true' }}
             bin_scripts: ${{ steps.filter.outputs.bin_scripts || 'true' }}
             api_ratchet: ${{ steps.filter.outputs.api_ratchet || 'true' }}
+            workflows_comment_ratchet: ${{ steps.filter.outputs.workflows_comment_ratchet || 'true' }}
             schema_python: ${{ steps.filter.outputs.schema_python || 'true' }}
             warehouse_sources: ${{ steps.filter.outputs.warehouse_sources || 'true' }}
             credentials_digest: ${{ steps.filter.outputs.credentials_digest || 'true' }}
@@ -113,6 +114,7 @@ jobs:
                   reuse-proof-checks: |
                       Python code quality (depot-ubuntu-24.04-4)
                       lib/api.ts codegen ratchet
+                      Workflows comment ratchet
                       Warehouse sources checks and tests
                   reuse-blocking-labels: ci-no-reuse
                   reuse-disabled: ${{ vars.DISABLE_CI_REUSE }}
@@ -291,6 +293,12 @@ jobs:
                         - '.semgrep/rules/devex/prefer-codegen-api-namespaced.yaml'
                         - 'hogli.yaml'
                         - .github/workflows/ci-python.yml
+                      workflows_comment_ratchet:
+                        - 'products/workflows/**'
+                        - 'products/messaging/**'
+                        - 'nodejs/src/cdp/**'
+                        - .github/workflows/ci-python.yml
+                        - .github/actions/setup-python-cached/**
                       # The warehouse source vendors, their SDK and the product code the
                       # SDK re-exports.
                       warehouse_sources:
@@ -806,6 +814,35 @@ jobs:
                   fi
                   ./bin/hogli lint:api-ratchet
 
+    workflows-comment-ratchet:
+        needs: changes
+        if: needs.changes.outputs.workflows_comment_ratchet == 'true' && github.event_name != 'push'
+        name: Workflows comment ratchet
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+        steps:
+            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              with:
+                  fetch-depth: 2
+                  persist-credentials: false
+
+            - name: Set up Python
+              uses: ./.github/actions/setup-python-cached
+              with:
+                  python-version: 3.14.7
+
+            - name: Check Workflows and CDP comment ratchet
+              run: |
+                  if [ ! -f products/workflows/scripts/check_comment_ratchet.py ]; then
+                      if git cat-file -e HEAD^1:products/workflows/scripts/check_comment_ratchet.py 2>/dev/null; then
+                          echo "check_comment_ratchet.py existed on HEAD^1 but was removed or moved in this branch" >&2
+                          exit 1
+                      fi
+                      echo "check_comment_ratchet.py not present on base or branch yet, skipping"
+                      exit 0
+                  fi
+                  python3 products/workflows/scripts/check_comment_ratchet.py --against-ref HEAD^1
+
     # The warehouse source vendors under products/warehouse_sources/sources/ need no service:
     # no Postgres, ClickHouse, Redis or Kafka. So a pull request that changes only vendors
     # runs this job, and Backend CI does not start (its `backend` filter excludes that
@@ -995,7 +1032,7 @@ jobs:
     # The code-quality job skips when no Python changes, but this job always
     # runs and reports success, allowing PRs to merge.
     python_tests:
-        needs: [changes, code-quality, mypy, api-ratchet, warehouse-sources]
+        needs: [changes, code-quality, mypy, api-ratchet, workflows-comment-ratchet, warehouse-sources]
         name: Python code quality checks
         runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
@@ -1013,6 +1050,11 @@ jobs:
                   # own filter, so it can run on a pull request that touches no Python.
                   if [[ "${{ needs.api-ratchet.result }}" != "success" && "${{ needs.api-ratchet.result }}" != "skipped" ]]; then
                     echo "lib/api.ts codegen ratchet did not succeed (result: ${{ needs.api-ratchet.result }})."
+                    exit 1
+                  fi
+
+                  if [[ "${{ needs.workflows-comment-ratchet.result }}" != "success" && "${{ needs.workflows-comment-ratchet.result }}" != "skipped" ]]; then
+                    echo "Workflows comment ratchet did not succeed (result: ${{ needs.workflows-comment-ratchet.result }})."
                     exit 1
                   fi
 
