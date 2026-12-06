@@ -9157,8 +9157,8 @@ Diffed against: <https://api.cloud.llamaindex.ai/api/openapi.json>
 - [ ] `GET /api/v1/beta/batch-processing/{job_id}/items` — per-item rows inside a batch; batches alone give only the job header (medium). Skipped: it lists items of beta batch-processing jobs (`bjb-` ids), not of the v2 batches the `batches` table syncs (`bat-` ids), so it has no synced parent; v2 per-file results come from `expand=results` on batches.
 - [x] `GET /api/v1/data-sources` — lookup resolving the data-source ids attached to pipelines (medium). Added as `data_sources` (full refresh). The `component` connector config holds credentials and is not imported.
 - [x] `GET /api/v1/retrievers` — retriever configs referenced by retrieval activity (low). Added as `retrievers`, read from `GET /api/v1/beta/retrievers`: the v1 listing is deprecated and unpaginated (full refresh).
-- [ ] `GET /api/v1/chat` — chat sessions over pipelines, usable as engagement data (low)
-- [ ] `GET /api/v1/organizations` — lookup resolving organization ids on projects (low)
+- [x] `GET /api/v1/chat` — chat sessions over pipelines, usable as engagement data (low). Added as `chat_sessions` (full refresh: the listing has no timestamp filter).
+- [x] `GET /api/v1/organizations` — lookup resolving organization ids on projects (low). Added as `organizations`, read from `GET /api/v2/organizations`: the v1 listing is unpaginated, and the v2 listing returns the same organizations with page tokens (full refresh).
 
 ## Lob — gaps
 
