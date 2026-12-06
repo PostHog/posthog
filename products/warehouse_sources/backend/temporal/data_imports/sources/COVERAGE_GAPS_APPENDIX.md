@@ -14862,10 +14862,10 @@ Today (7): `accounts`, `customers`, `holiday_schemes`, `plans`, `teams`, `worklo
 
 Diffed against: <https://apidocs.tempo.io/tempo-openapi.yaml>
 
-- [ ] `/4/work-attributes and /4/worklogs/work-attribute-values` — the customer-defined breakdown dimensions attached to the worklogs we already sync; without them worklog reporting can't be sliced (high)
-- [ ] `/4/team-memberships (POST /search)` — membership table linking users to the teams we already sync (high)
-- [ ] `/4/account-links` — lookup joining the accounts we sync to Jira projects/issues — the bridge between Tempo and Jira data (high)
-- [ ] `/4/reports/costs-and-revenues` — Tempo's headline cost/revenue report over logged time (high)
+- [x] `/4/work-attributes and /4/worklogs/work-attribute-values` — the customer-defined breakdown dimensions attached to the worklogs we already sync; without them worklog reporting can't be sliced (high) Built `work_attributes`. Skipped the values search: it takes 1–500 worklog ids per request, and the synced `worklogs` rows already carry their values in `attributes`.
+- [x] `/4/team-memberships (POST /search)` — membership table linking users to the teams we already sync (high)
+- [x] `/4/account-links` — lookup joining the accounts we sync to Jira projects/issues — the bridge between Tempo and Jira data (high)
+- [x] `/4/reports/costs-and-revenues` — Tempo's headline cost/revenue report over logged time (high) Built `cost_revenue_reports` (the saved report list); the per-report `/data` payload is not synced.
 - [ ] `/4/periods` — timesheet period boundaries, required to aggregate worklogs the way Tempo does (medium)
 - [ ] `/4/timesheet-approvals/waiting and /4/timesheet-approvals/logs/search` — timesheet approval state and its transition history (medium)
 - [ ] `/4/account-categories and /4/account-category-types` — category lookups classifying the accounts we already sync (medium)
