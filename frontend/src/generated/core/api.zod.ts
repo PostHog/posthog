@@ -1492,12 +1492,24 @@ export const WorkloadTrustPoliciesCreateBody = /* @__PURE__ */ zod.object({
     issuer: zod
         .string()
         .max(workloadTrustPoliciesCreateBodyIssuerMax)
-        .describe('The OIDC issuer of the workload provider, from the list of supported providers.'),
+        .describe(
+            "The OIDC issuer: a supported provider's issuer, or for a custom_oidc policy the HTTPS URL of your own issuer, which must serve an OpenID Connect discovery document."
+        ),
+    provider: zod
+        .enum(['github_actions', 'gitlab', 'depot_ci', 'custom_oidc'])
+        .describe(
+            '\* `github_actions` - GitHub Actions\n\* `gitlab` - GitLab\n\* `depot_ci` - Depot CI\n\* `custom_oidc` - Custom OIDC issuer'
+        )
+        .optional()
+        .describe(
+            "The workload provider. Set custom_oidc to trust your own OIDC issuer. Otherwise PostHog sets it from the issuer. It can't change once the policy exists.\n\n\* `github_actions` - GitHub Actions\n\* `gitlab` - GitLab\n\* `depot_ci` - Depot CI\n\* `custom_oidc` - Custom OIDC issuer"
+        ),
     subject_name: zod
         .string()
         .max(workloadTrustPoliciesCreateBodySubjectNameMax)
+        .optional()
         .describe(
-            "The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly."
+            "The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly. Required except for custom_oidc, where PostHog copies the subject."
         ),
     subject: zod
         .string()
@@ -1534,12 +1546,24 @@ export const WorkloadTrustPoliciesUpdateBody = /* @__PURE__ */ zod.object({
     issuer: zod
         .string()
         .max(workloadTrustPoliciesUpdateBodyIssuerMax)
-        .describe('The OIDC issuer of the workload provider, from the list of supported providers.'),
+        .describe(
+            "The OIDC issuer: a supported provider's issuer, or for a custom_oidc policy the HTTPS URL of your own issuer, which must serve an OpenID Connect discovery document."
+        ),
+    provider: zod
+        .enum(['github_actions', 'gitlab', 'depot_ci', 'custom_oidc'])
+        .describe(
+            '\* `github_actions` - GitHub Actions\n\* `gitlab` - GitLab\n\* `depot_ci` - Depot CI\n\* `custom_oidc` - Custom OIDC issuer'
+        )
+        .optional()
+        .describe(
+            "The workload provider. Set custom_oidc to trust your own OIDC issuer. Otherwise PostHog sets it from the issuer. It can't change once the policy exists.\n\n\* `github_actions` - GitHub Actions\n\* `gitlab` - GitLab\n\* `depot_ci` - Depot CI\n\* `custom_oidc` - Custom OIDC issuer"
+        ),
     subject_name: zod
         .string()
         .max(workloadTrustPoliciesUpdateBodySubjectNameMax)
+        .optional()
         .describe(
-            "The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly."
+            "The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly. Required except for custom_oidc, where PostHog copies the subject."
         ),
     subject: zod
         .string()
@@ -1581,13 +1605,24 @@ export const WorkloadTrustPoliciesPartialUpdateBody = /* @__PURE__ */ zod.object
         .string()
         .max(workloadTrustPoliciesPartialUpdateBodyIssuerMax)
         .optional()
-        .describe('The OIDC issuer of the workload provider, from the list of supported providers.'),
+        .describe(
+            "The OIDC issuer: a supported provider's issuer, or for a custom_oidc policy the HTTPS URL of your own issuer, which must serve an OpenID Connect discovery document."
+        ),
+    provider: zod
+        .enum(['github_actions', 'gitlab', 'depot_ci', 'custom_oidc'])
+        .describe(
+            '\* `github_actions` - GitHub Actions\n\* `gitlab` - GitLab\n\* `depot_ci` - Depot CI\n\* `custom_oidc` - Custom OIDC issuer'
+        )
+        .optional()
+        .describe(
+            "The workload provider. Set custom_oidc to trust your own OIDC issuer. Otherwise PostHog sets it from the issuer. It can't change once the policy exists.\n\n\* `github_actions` - GitHub Actions\n\* `gitlab` - GitLab\n\* `depot_ci` - Depot CI\n\* `custom_oidc` - Custom OIDC issuer"
+        ),
     subject_name: zod
         .string()
         .max(workloadTrustPoliciesPartialUpdateBodySubjectNameMax)
         .optional()
         .describe(
-            "The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly."
+            "The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly. Required except for custom_oidc, where PostHog copies the subject."
         ),
     subject: zod
         .string()

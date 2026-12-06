@@ -678,6 +678,7 @@ export const FEATURE_FLAGS = {
     WORKFLOWS_TRANSACTIONAL_EMAIL_WIZARD: 'workflows-transactional-email-wizard', // owner: @silthus #team-workflows, leads sending from code with the Wizard command once Wizard ships it
     WORKFLOWS_TRANSACTIONAL_PUSH_API: 'workflows-transactional-push-api', // owner: @dmarchuk #team-workflows, send push notifications from code with one API call
     WORKFLOWS_WIZARD_JOURNEY_FIRST: 'workflows-wizard-journey-first', // owner: @silthus #team-workflows multivariate=control,test, shows the onboarding wizard's journey or broadcast step before the email setup; gate on === 'test'
+    WORKLOAD_CUSTOM_OIDC_ISSUERS: 'workload-custom-oidc-issuers', // owner: @rafaeelaudibert #team-growth, lets admins trust their own OIDC issuer for trusted workloads
     XAA_AUTHENTICATION: 'xaa-authentication', // owner: @reecejones #team-platform-features
     XPM_REPLAY_PLACEMENT: 'xpm-replay-placement', // owner: @silthus #team-workflows multivariate=control,player_chip, the messaging experiment of Session Replay
 } as const

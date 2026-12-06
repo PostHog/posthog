@@ -212,13 +212,7 @@ def load_jwks(jwks_uri: str, *, force_refresh: bool = False, max_keys: int = JWK
     Failures are cached too (briefly), so a client with a broken or hostile jwks_uri can't
     turn each of its requests into an outbound fetch.
     """
-    # A row stored before its host was listed still names it until the next metadata refresh,
-    # so the host is refused here too, before the cache and before PostHog sends it a request.
-    # This is not a JWKSUnavailableError, because a retry cannot succeed.
-    if is_throwaway_host(jwks_uri):
-        logger.warning("client_assertion_jwks_throwaway_host_refused", jwks_uri=jwks_uri)
-        raise ClientAssertionError(f"{THROWAWAY_JWKS_HOST_MESSAGE} Then call client_registration to apply the change.")
-
+    _refuse_throwaway_host(jwks_uri)
     cache_key = _jwks_cache_key(jwks_uri, max_keys)
     cached = None if force_refresh else cache.get(cache_key)
     if cached is not None:
@@ -234,6 +228,23 @@ def load_jwks(jwks_uri: str, *, force_refresh: bool = False, max_keys: int = JWK
 
     cache.set(cache_key, parsed, timeout=JWKS_CACHE_TTL_SECONDS)
     return PyJWKSet.from_dict(parsed)
+
+
+def refresh_jwks(jwks_uri: str, *, max_keys: int = JWKS_MAX_KEYS) -> None:
+    """Fetch the key set now and cache it, so a key its publisher removed stops verifying at once. A failure is
+    raised and leaves the cached set alone, because other callers may still rely on it."""
+    _refuse_throwaway_host(jwks_uri)
+    parsed = _fetch_jwks_document(jwks_uri, max_keys=max_keys)
+    cache.set(_jwks_cache_key(jwks_uri, max_keys), parsed, timeout=JWKS_CACHE_TTL_SECONDS)
+
+
+def _refuse_throwaway_host(jwks_uri: str) -> None:
+    # A row stored before its host was listed still names it until the next metadata refresh,
+    # so the host is refused here too, before the cache and before PostHog sends it a request.
+    # This is not a JWKSUnavailableError, because a retry cannot succeed.
+    if is_throwaway_host(jwks_uri):
+        logger.warning("client_assertion_jwks_throwaway_host_refused", jwks_uri=jwks_uri)
+        raise ClientAssertionError(f"{THROWAWAY_JWKS_HOST_MESSAGE} Then call client_registration to apply the change.")
 
 
 def _fetch_jwks_document(jwks_uri: str, *, max_keys: int = JWKS_MAX_KEYS) -> dict:
@@ -258,6 +269,10 @@ def _fetch_jwks_document(jwks_uri: str, *, max_keys: int = JWKS_MAX_KEYS) -> dic
         raise ClientAssertionError(f"JWKS must not contain more than {max_keys} keys")
     if isinstance(keys, list) and any(isinstance(key, dict) and key.get("kty") == "oct" for key in keys):
         raise ClientAssertionError('JWKS contains a symmetric key (kty "oct"). Publish only RSA or EC public keys.')
+    # Refused before parsing, because the cached set is parsed on every load, and parsing an RSA private key
+    # without its primes recovers them, which takes seconds for a large key.
+    if isinstance(keys, list) and any(isinstance(key, dict) and "d" in key for key in keys):
+        raise ClientAssertionError("JWKS contains a private key. Publish only RSA or EC public keys.")
 
     try:
         PyJWKSet.from_dict(parsed)
@@ -300,7 +315,8 @@ def select_signing_key(jwks_uri: str, assertion: str, *, max_keys: int = JWKS_MA
     try:
         return _select_key(load_jwks(jwks_uri, max_keys=max_keys), assertion)
     except UnknownSigningKeyError:
-        marker = f"{JWKS_CACHE_PREFIX}rotation-refresh:{jwks_uri}"
+        # Per cap like the cache entry it refreshes, so a caller with another cap can't use up this one's refresh.
+        marker = f"{JWKS_CACHE_PREFIX}rotation-refresh:{max_keys}:{jwks_uri}"
         if not cache.add(marker, True, timeout=JWKS_ROTATION_REFRESH_MIN_INTERVAL_SECONDS):
             raise
         # Fetched directly rather than through load_jwks(force_refresh=True), whose failure

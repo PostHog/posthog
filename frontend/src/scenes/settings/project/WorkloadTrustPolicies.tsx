@@ -99,9 +99,11 @@ export function WorkloadTrustPolicies(): JSX.Element {
                                 render: (_, policy) => (
                                     <div className="flex flex-col">
                                         <span className="font-mono">{policy.subject_name}</span>
-                                        <span className="text-secondary text-xs">
-                                            {policy.claim_labels.subject} {policy.subject}
-                                        </span>
+                                        {policy.subject !== policy.subject_name ? (
+                                            <span className="text-secondary text-xs">
+                                                {policy.claim_labels.subject} {policy.subject}
+                                            </span>
+                                        ) : null}
                                     </div>
                                 ),
                             },

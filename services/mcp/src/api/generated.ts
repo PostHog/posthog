@@ -94880,6 +94880,7 @@ export namespace Schemas {
      * * `github_actions` - GitHub Actions
      * * `gitlab` - GitLab
      * * `depot_ci` - Depot CI
+     * * `custom_oidc` - Custom OIDC issuer
      */
     export type WorkloadProviderKeyEnum = typeof WorkloadProviderKeyEnum[keyof typeof WorkloadProviderKeyEnum];
 
@@ -94888,6 +94889,7 @@ export namespace Schemas {
       GithubActions: 'github_actions',
       Gitlab: 'gitlab',
       DepotCi: 'depot_ci',
+      CustomOidc: 'custom_oidc',
     } as const;
 
     /**
@@ -94917,21 +94919,22 @@ export namespace Schemas {
          */
       name: string;
       /**
-         * The OIDC issuer of the workload provider, from the list of supported providers.
+         * The OIDC issuer: a supported provider's issuer, or for a custom_oidc policy the HTTPS URL of your own issuer, which must serve an OpenID Connect discovery document.
          * @maxLength 255
          */
       issuer: string;
-      /** The key of the workload provider the issuer belongs to. PostHog sets it from the issuer.
+      /** The workload provider. Set custom_oidc to trust your own OIDC issuer. Otherwise PostHog sets it from the issuer. It can't change once the policy exists.
        *
        * * `github_actions` - GitHub Actions
        * * `gitlab` - GitLab
-       * * `depot_ci` - Depot CI */
-      readonly provider: WorkloadProviderKeyEnum;
+       * * `depot_ci` - Depot CI
+       * * `custom_oidc` - Custom OIDC issuer */
+      provider?: WorkloadProviderKeyEnum;
       /**
-         * The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly.
+         * The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly. Required except for custom_oidc, where PostHog copies the subject.
          * @maxLength 255
          */
-      subject_name: string;
+      subject_name?: string;
       /**
          * The workload's immutable ID, from the provider's subject claim, for example a repository ID. Matched exactly together with the name, so a deleted and re-created workload with the same name does not match.
          * @maxLength 255
@@ -94998,7 +95001,8 @@ export namespace Schemas {
        *
        * * `github_actions` - GitHub Actions
        * * `gitlab` - GitLab
-       * * `depot_ci` - Depot CI */
+       * * `depot_ci` - Depot CI
+       * * `custom_oidc` - Custom OIDC issuer */
       readonly provider: WorkloadProviderKeyEnum;
       /**
          * The display name of the workload provider, or null.
@@ -106801,18 +106805,19 @@ export namespace Schemas {
          */
       name?: string;
       /**
-         * The OIDC issuer of the workload provider, from the list of supported providers.
+         * The OIDC issuer: a supported provider's issuer, or for a custom_oidc policy the HTTPS URL of your own issuer, which must serve an OpenID Connect discovery document.
          * @maxLength 255
          */
       issuer?: string;
-      /** The key of the workload provider the issuer belongs to. PostHog sets it from the issuer.
+      /** The workload provider. Set custom_oidc to trust your own OIDC issuer. Otherwise PostHog sets it from the issuer. It can't change once the policy exists.
        *
        * * `github_actions` - GitHub Actions
        * * `gitlab` - GitLab
-       * * `depot_ci` - Depot CI */
-      readonly provider?: WorkloadProviderKeyEnum;
+       * * `depot_ci` - Depot CI
+       * * `custom_oidc` - Custom OIDC issuer */
+      provider?: WorkloadProviderKeyEnum;
       /**
-         * The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly.
+         * The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly. Required except for custom_oidc, where PostHog copies the subject.
          * @maxLength 255
          */
       subject_name?: string;
@@ -141209,7 +141214,8 @@ export namespace Schemas {
        *
        * * `github_actions` - GitHub Actions
        * * `gitlab` - GitLab
-       * * `depot_ci` - Depot CI */
+       * * `depot_ci` - Depot CI
+       * * `custom_oidc` - Custom OIDC issuer */
       key: WorkloadProviderKeyEnum;
       /** Display name of the provider. */
       name: string;
@@ -141241,6 +141247,13 @@ export namespace Schemas {
       readonly subject_lookup_conditions: WorkloadProviderSubjectLookupConditions;
       /** The CI config a job needs to get a token for PostHog, empty when the provider has none. */
       readonly setup_snippet: string;
+      /** Whether a policy can require any claim of the token by name, instead of only condition_claims. */
+      free_condition_claims: boolean;
+      /**
+         * The longest a token may live from iat to exp, or null when the provider sets no limit.
+         * @nullable
+         */
+      max_token_lifetime_seconds: number | null;
     }
 
     /**
@@ -141251,6 +141264,8 @@ export namespace Schemas {
     export interface WorkloadProvidersResponse {
       /** Providers a policy can trust. */
       supported: WorkloadProvider[];
+      /** How a policy that trusts your own OIDC issuer works: its subject claim and its conditions. The issuer is empty, because each such policy names its own. Needs a plan that includes custom OIDC issuers. */
+      custom_issuer: WorkloadProvider;
       /** Where a job's host and project come from: posthog.json first, or HOG_HOST and HOG_PROJECT_ID. */
       job_settings: WorkloadJobSettings;
       /** Every scope a policy's ceiling may hold. */

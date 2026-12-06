@@ -76,6 +76,7 @@ class AvailableFeature(StrEnum):
     AUDIT_LOGS = "audit_logs"
     APPROVALS = "approvals"
     XAA_AUTHENTICATION = "xaa_authentication"
+    CUSTOM_OIDC_ISSUERS = "custom_oidc_issuers"
     POSTHOG_CODE_USAGE = "posthog_code_usage"
     TOOLBAR_HEATMAPS = "toolbar_heatmaps"
     PERSONAL_API_KEYS = "personal_api_keys"
