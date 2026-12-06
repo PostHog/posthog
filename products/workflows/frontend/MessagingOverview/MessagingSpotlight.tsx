@@ -1,4 +1,4 @@
-import { useActions, useValues } from 'kea'
+import { useActions } from 'kea'
 
 import { IconTrending, IconWarning } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
@@ -95,9 +95,8 @@ function spotlightCards(overview: MessagingOverviewApi): SpotlightCard[] {
 }
 
 export function MessagingSpotlight({ overview }: { overview: MessagingOverviewApi }): JSX.Element {
-    const { openPeek, openPeekForHighlight } = useActions(messagingPeekLogic)
-    const { openingHighlightId } = useValues(messagingPeekLogic)
-    const { overviewLoading, selectionPending } = useValues(messagingOverviewLogic)
+    const { openPeek } = useActions(messagingPeekLogic)
+    const { showMessageInTable } = useActions(messagingOverviewLogic)
 
     return (
         <section className="grid gap-3 @min-[48rem]/main-content:grid-cols-4" data-attr="messaging-overview-spotlight">
@@ -129,25 +128,12 @@ export function MessagingSpotlight({ overview }: { overview: MessagingOverviewAp
                                 size="xsmall"
                                 type="tertiary"
                                 className="mt-auto self-start"
-                                loading={openingHighlightId === highlight.workflow_id}
-                                disabledReason={
-                                    openingHighlightId && openingHighlightId !== highlight.workflow_id
-                                        ? 'Another message is still opening.'
-                                        : overviewLoading || selectionPending
-                                          ? 'The overview is still loading.'
-                                          : undefined
-                                }
                                 onClick={() =>
-                                    message
-                                        ? openPeek(message)
-                                        : openPeekForHighlight(highlight, {
-                                              date_from: overview.date_from,
-                                              date_to: overview.date_to,
-                                          })
+                                    message ? openPeek(message) : showMessageInTable(highlight.workflow_id)
                                 }
                                 data-attr={`messaging-overview-spotlight-${card.key}`}
                             >
-                                {`Open ${KIND_LABELS[highlight.kind].toLowerCase()}`}
+                                {message ? `Open ${KIND_LABELS[highlight.kind].toLowerCase()}` : 'Show in table'}
                             </LemonButton>
                         )}
                     </div>

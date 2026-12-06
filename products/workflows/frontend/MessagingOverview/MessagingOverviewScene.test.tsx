@@ -21,7 +21,6 @@ import type { EmailDomainStatusApi } from 'products/integrations/frontend/genera
 import type {
     MessagingCountsApi,
     MessagingFilterOptionApi,
-    MessagingMessageApi,
     MessagingOverviewApi,
 } from 'products/workflows/frontend/generated/api.schemas'
 
@@ -175,7 +174,8 @@ function overviewFor(
     workflowIds: string[],
     tab: string,
     offset: number,
-    limit: number
+    limit: number,
+    flagged: ReadonlySet<string> = new Set()
 ): MessagingOverviewApi {
     const { buckets, interval, hours } = RANGES[range]
     const labels = Array.from({ length: buckets }, (_, i) =>
@@ -183,11 +183,21 @@ function overviewFor(
     )
     const zeros = labels.map(() => 0)
     const sending = options
-        .map((option, index) => ({ ...option, paused: index % 10 === 9 }))
+        .map((option, index) => ({
+            ...option,
+            flagged: flagged.has(option.workflow_id),
+            paused: index % 10 === 9 || flagged.has(option.workflow_id),
+        }))
         .filter((option) => workflowIds.length === 0 || workflowIds.includes(option.workflow_id))
     const paused = sending.filter((option) => option.paused).length
     const inTab = sending
-        .filter((option) => tab === 'all' || (tab === 'live' && !option.paused) || (tab === 'paused' && option.paused))
+        .filter(
+            (option) =>
+                tab === 'all' ||
+                (tab === 'live' && !option.paused) ||
+                (tab === 'paused' && option.paused) ||
+                (tab === 'needs_attention' && option.flagged)
+        )
         .sort(
             (a, b) =>
                 a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.workflow_id.localeCompare(b.workflow_id)
@@ -223,14 +233,14 @@ function overviewFor(
         highlights: { top_volume: null, top_click_rate: null, top_conversions: null, watch_out: null },
         tab_counts: {
             all: sending.length,
-            needs_attention: 0,
+            needs_attention: sending.filter((option) => option.flagged).length,
             live: sending.length - paused,
             scheduled: 0,
             paused,
             drafts: 0,
         },
         count: inTab.length,
-        messages: inTab.slice(offset, offset + limit).map(({ workflow_id, name, paused }) => ({
+        messages: inTab.slice(offset, offset + limit).map(({ workflow_id, name, paused, flagged: needsAttention }) => ({
             workflow_id,
             name,
             kind: 'workflow' as const,
@@ -240,11 +250,11 @@ function overviewFor(
             is_code_send: false,
             code_email_id: null,
             template_id: null,
-            email_sending_paused: false,
+            email_sending_paused: needsAttention,
             paused,
             updated_at: labels[0],
-            needs_attention: false,
-            attention_reasons: [],
+            needs_attention: needsAttention,
+            attention_reasons: needsAttention ? ['email_sending_paused' as const] : [],
             counts: { ...COUNTS, email_sent: perMessage },
             sent_delta_pct: null,
             sent_series: labels.map(() => SENT_PER_BUCKET),
@@ -266,6 +276,7 @@ describe('MessagingOverviewScene', () => {
     let failuresLeft: number
     let integrationsFail: boolean
     let needsAttention: number
+    let topVolumeId: string | null
 
     function open(url: string, flags: string[] = [FEATURE_FLAGS.EMAIL_MESSAGING_HOME]): void {
         featureFlagLogic.actions.setFeatureFlags(flags, Object.fromEntries(flags.map((flag) => [flag, true])))
@@ -317,6 +328,7 @@ describe('MessagingOverviewScene', () => {
         failuresLeft = 0
         integrationsFail = false
         needsAttention = 0
+        topVolumeId = null
         const held = new Promise<void>((resolve) => {
             releaseHeld = resolve
         })
@@ -333,43 +345,22 @@ describe('MessagingOverviewScene', () => {
                         failuresLeft -= 1
                         return [500, { detail: 'Server error' }]
                     }
+                    const flagged = new Set(options.slice(0, needsAttention).map((option) => option.workflow_id))
                     const overview = overviewFor(
                         params.date_from,
                         options,
                         params.workflow_ids?.split(',') ?? [],
                         params.tab,
                         Number(params.offset),
-                        Number(params.limit)
+                        Number(params.limit),
+                        flagged
                     )
                     if (sendingStateWithheld) {
                         overview.health.email_sending_paused = null
                     }
-                    const flagged = new Set(options.slice(0, needsAttention).map((option) => option.workflow_id))
-                    const flag = (message: MessagingMessageApi): MessagingMessageApi => ({
-                        ...message,
-                        needs_attention: flagged.has(message.workflow_id),
-                        email_sending_paused: flagged.has(message.workflow_id),
-                        attention_reasons: flagged.has(message.workflow_id) ? ['email_sending_paused'] : [],
-                    })
-                    if (params.tab === 'needs_attention') {
-                        const all = overviewFor(
-                            params.date_from,
-                            options,
-                            params.workflow_ids?.split(',') ?? [],
-                            'all',
-                            0,
-                            200
-                        )
-                        const rows = all.messages.filter((message) => flagged.has(message.workflow_id))
-                        overview.messages = rows.slice(
-                            Number(params.offset),
-                            Number(params.offset) + Number(params.limit)
-                        )
-                        overview.count = rows.length
-                    }
-                    overview.messages = overview.messages.map(flag)
-                    overview.tab_counts.needs_attention = flagged.size
-                    const top = overview.messages[0]
+                    const top = topVolumeId
+                        ? overviewFor(params.date_from, options, [topVolumeId], 'all', 0, 1).messages[0]
+                        : overview.messages[0]
                     overview.highlights.top_volume = top
                         ? {
                               workflow_id: top.workflow_id,
@@ -654,23 +645,16 @@ describe('MessagingOverviewScene', () => {
         await waitFor(() => expect(rowNames()).toHaveLength(count))
     })
 
-    it('keeps a spotlight message from opening while a picker click settles', async () => {
-        open('/messaging')
-        await sentTotal('42')
-        const openTop = (): HTMLElement => element('messaging-overview-spotlight-top-volume')
-        const beforeClick = openTop().getAttribute('aria-disabled')
-        fireEvent.click(element('messaging-overview-message-filter'))
-        await pickerOption('Message 2')
+    it('shows a spotlight message from another page and tab in the table, keeping the range', async () => {
+        options = optionsFor(Array.from({ length: 30 }, (_, index) => flow(index + 1)))
+        topVolumeId = flow(10)
+        open('/messaging?date_from=30d&tab=live&page=2')
+        const showInTable = await waitFor(() => screen.getByText('Show in table'))
 
-        jest.useFakeTimers()
-        fireEvent.click(pickerOptionNow('Message 2'))
-        const whilePending = openTop().getAttribute('aria-disabled')
-        act(() => {
-            jest.advanceTimersByTime(300)
-        })
-        jest.useRealTimers()
+        fireEvent.click(showInTable)
 
-        expect([beforeClick, whilePending]).toEqual(['false', 'true'])
+        await waitFor(() => expect(rowNames()).toEqual(['Message 10']))
+        expect(requests.at(-1)).toMatchObject({ date_from: '30d', workflow_ids: flow(10), tab: 'all', offset: '0' })
     })
 
     it('says the channels could not load instead of showing none', async () => {
