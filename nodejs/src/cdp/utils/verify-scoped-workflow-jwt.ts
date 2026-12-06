@@ -4,7 +4,7 @@ import { ModifiedRequest } from '~/common/api/router'
 
 import { ScopedServiceJwt } from './scoped-service-jwt'
 
-// Shared gate for the per-call scoped JWTs Django mints (reschedule, cancel): verifies the
+// Shared gate for the per-call scoped JWTs Django mints: verifies the
 // token and requires its claims to match the URL's team + workflow, so a leaked token can't
 // touch another team or flow. Routes scoped tighter than a workflow (batch cancel) pass the
 // narrower claims via extraClaims and every one must match too; a route without a workflow

@@ -78,18 +78,18 @@ const sendBodies = (invocation: CyclotronJobInvocationHogFlow): MessageBodies =>
 
 export class TransactionalEmailBodySizing {
     constructor(
-        private config: PluginsServerConfig,
+        private siteUrl: PluginsServerConfig['SITE_URL'],
         private hogFlowFunctionsService: HogFlowFunctionsService,
         private groupsManager: GroupsManagerService,
         private personsManager: PersonsManagerService
     ) {}
 
     async messageBodyBytes(
-        hogFlow: HogFlow,
         invocation: CyclotronJobInvocationHogFlow,
         emailStep: EmailStep,
         deadline: AbortSignal
     ): Promise<MessageBodySizing> {
+        const { hogFlow } = invocation
         const longUtmValue = emailStep.config.utm_tags_enabled
             ? utmValueOverLimit(emailStep.config.utm_params)
             : undefined
@@ -128,7 +128,7 @@ export class TransactionalEmailBodySizing {
             this.groupsManager.getGroupsForEvent(
                 hogFlow.team_id,
                 invocation.state.event.properties ?? {},
-                `${this.config.SITE_URL}/project/${hogFlow.team_id}`
+                `${this.siteUrl}/project/${hogFlow.team_id}`
             ),
         ])
         return { person, groups }

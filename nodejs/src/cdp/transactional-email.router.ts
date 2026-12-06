@@ -191,7 +191,7 @@ export class TransactionalEmailRouter {
         this.batchResolverProducer = services.batchResolverProducer
         this.hogFlowManager = services.hogFlowManager
         this.emailBodySizing = new TransactionalEmailBodySizing(
-            config,
+            config.SITE_URL,
             services.hogFlowFunctionsService,
             services.groupsManager,
             services.personsManager
@@ -348,7 +348,7 @@ export class TransactionalEmailRouter {
                         {
                             shape: filesShape,
                             sizeMessageBodies: (invocation, emailStep, deadline) =>
-                                this.emailBodySizing.messageBodyBytes(hogFlow, invocation, emailStep, deadline),
+                                this.emailBodySizing.messageBodyBytes(invocation, emailStep, deadline),
                             deadline: verificationDeadline,
                         },
                         sender
