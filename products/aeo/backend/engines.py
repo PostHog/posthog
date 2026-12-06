@@ -18,7 +18,7 @@ import hashlib
 import threading
 from collections.abc import Callable
 from dataclasses import field
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 from urllib.parse import urlparse
 
 from django.conf import settings
@@ -118,6 +118,15 @@ class CitationEngine(Protocol):
     mode: CheckMode
 
     def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck: ...
+
+
+@runtime_checkable
+class RevocableEngine(Protocol):
+    """An engine a run can turn off part way, when the project's flag or setting closes on it."""
+
+    name: str
+
+    def revoke(self) -> None: ...
 
 
 class _ThreadSessions:
@@ -632,13 +641,17 @@ def _answered_check(engine: CitationEngine, trace_id: str, parsed: ParsedAnswer)
 
 @frozen
 class EngineSpec:
-    """An engine a project can run. `default_enabled` applies until someone changes the project's setting."""
+    """An engine a project can run. `default_enabled` applies until someone changes the project's setting.
+
+    An engine with a `feature_flag` exists only for the projects in that flag: elsewhere it is not listed and
+    never runs."""
 
     engine: str
     mode: CheckMode
     default_enabled: bool
     build: Callable[[], CitationEngine]
     is_configured: Callable[[], bool]
+    feature_flag: str | None = None
 
 
 def _gateway_configured() -> bool:
