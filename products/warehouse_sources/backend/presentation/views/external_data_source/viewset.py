@@ -226,11 +226,8 @@ class ExternalDataSourceViewSet(
         if request.method in SAFE_METHODS:
             return
         if "pk" in kwargs:
-            source_type: object = (
-                ExternalDataSource.objects.filter(team_id=self.team_id, pk=kwargs["pk"])
-                .values_list("source_type", flat=True)
-                .first()
-            )
+            # The normal lookup, so a missing or restricted source still answers 404 or 403.
+            source_type: object = self.get_object().source_type
         else:
             source_type = request.data.get("source_type") if isinstance(request.data, dict) else None
         helpers.refuse_if_source_type_paused(self.team_id, source_type)

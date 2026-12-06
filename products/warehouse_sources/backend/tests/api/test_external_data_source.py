@@ -4655,19 +4655,28 @@ class TestExternalDataSource(APIBaseTest):
         )
         self.assertCountEqual(names, ["table_a", "table_b"])
 
-    @parameterized.expand([("refresh_schemas",), ("database_schema",)])
+    @parameterized.expand(
+        [
+            ("refresh_schemas", None),
+            ("database_schema", "Stripe"),
+            ("database_schema_with_another_spelling", "stripe"),
+        ]
+    )
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry.get_source")
-    def test_a_paused_source_type_is_refused_before_the_source_is_reached(self, endpoint, mock_get_source):
+    def test_a_paused_source_type_is_refused_before_the_source_is_reached(self, _name, submitted_type, mock_get_source):
         source = self._create_external_data_source()
-        if endpoint == "refresh_schemas":
+        if submitted_type is None:
             url = f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/refresh_schemas/"
             data: dict[str, Any] = {}
         else:
             url = f"/api/environments/{self.team.pk}/external_data_sources/database_schema/"
-            data = {"source_type": source.source_type, "stripe_secret_key": "sk_test_fake"}
+            data = {"source_type": submitted_type, "stripe_secret_key": "sk_test_fake"}
 
         with patch(
-            "posthoganalytics.feature_enabled", side_effect=lambda flag, *_, **__: flag == WAREHOUSE_SOURCES_PAUSED_FLAG
+            "posthoganalytics.feature_enabled",
+            side_effect=lambda flag, *_, person_properties=None, **__: (
+                flag == WAREHOUSE_SOURCES_PAUSED_FLAG and (person_properties or {}).get("source_type") == "Stripe"
+            ),
         ):
             response = self.client.post(url, data=data, format="json")
 

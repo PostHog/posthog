@@ -3325,6 +3325,9 @@ class WarehouseTableAccessPermission(AccessControlPermission):
         return True
 
 
+_LOCAL_ONLY_SCHEMA_ACTIONS = frozenset({"cancel", "destroy", "delete_data", "delete_history_table"})
+
+
 @extend_schema(extensions={"x-product": "warehouse_sources"})
 @extend_schema_view(list=extend_schema(parameters=[ExternalDataSchemaListQuerySerializer]))
 class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
@@ -3359,14 +3362,11 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
         # Every change to a schema of a paused source type is refused, so no action can reach its source.
-        if request.method in SAFE_METHODS or "pk" not in kwargs:
+        # Cancelling a run and deleting stored data stay available because they do not connect to it.
+        if request.method in SAFE_METHODS or "pk" not in kwargs or self.action in _LOCAL_ONLY_SCHEMA_ACTIONS:
             return
-        source_type = (
-            ExternalDataSchema.objects.filter(team_id=self.team_id, pk=kwargs["pk"])
-            .values_list("source__source_type", flat=True)
-            .first()
-        )
-        source_helpers.refuse_if_source_type_paused(self.team_id, source_type)
+        # The normal lookup, so a missing or restricted schema still answers 404 or 403.
+        source_helpers.refuse_if_source_type_paused(self.team_id, self.get_object().source.source_type)
 
     def check_object_permissions(self, request: Request, obj: Any) -> None:
         super().check_object_permissions(request, obj)
