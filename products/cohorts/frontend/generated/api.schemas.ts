@@ -960,6 +960,38 @@ export interface CohortUsedInResponseApi {
     experiments: CohortUsedInExperimentsBlockApi
 }
 
+export interface CohortRealtimeCriteriaRequestApi {
+    /** Cohort criteria to check, in the shape a cohort's `filters` takes. Nothing is saved. */
+    filters: CohortFiltersApi
+}
+
+export interface CohortCriterionRealtimeApi {
+    /**
+     * Where the criterion sits: its index in each nested `values` list, from `filters.properties` down.
+     * @items.minimum 0
+     */
+    path: number[]
+    /** Whether the criterion can update in real time. A cohort updates in real time only when all of its criteria can, and when cohort-wide checks pass, such as its member count and the plan's history limit. */
+    realtime: boolean
+    /** Why the criterion keeps its cohort out of real time, or null when it doesn't.
+     *
+     * * `history_over_limit` - History over limit
+     * * `too_large_to_build` - Too large to build
+     * * `unsupported_criteria` - Unsupported criteria
+     * * `action_criteria` - Action criteria
+     * * `includes_non_realtime_cohort` - Includes a cohort that is not realtime
+     * * `members_over_limit` - Members over limit
+     * * `test_account_filter` - Test account filter
+     * * `unsupported_time_range` - Unsupported time range
+     * * `negated_criteria` - Negated criteria */
+    reason: CohortRealtimeUnavailableReasonEnumApi | null
+}
+
+export interface CohortRealtimeCriteriaResponseApi {
+    /** One entry per complete criterion. A criterion that isn't filled in yet is left out. */
+    criteria: CohortCriterionRealtimeApi[]
+}
+
 /**
  * * `serving` - Serving
  * * `setting_up` - Setting up
