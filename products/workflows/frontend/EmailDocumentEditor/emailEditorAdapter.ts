@@ -1,4 +1,4 @@
-import type { Editor, EditorEvents } from '@tiptap/core'
+import type { Editor, EditorEvents, JSONContent } from '@tiptap/core'
 import posthog from 'posthog-js'
 
 import {
@@ -9,17 +9,26 @@ import {
     isEmailDocEmpty,
 } from './emailDocument'
 import { emailDocumentToUnlayer } from './emailDocumentToUnlayer'
+import { EmailVariableSyntax, withHogVariables } from './emailVariables'
 import { htmlToEmailText } from './htmlToEmailText'
 import { renderEmailHtml, renderEmailText, safeEmailDoc } from './renderEmailHtml'
 import { unlayerToEmailDocument } from './unlayerToEmailDocument'
 
 type Listener = () => void
 
+export function sentDoc(doc: JSONContent, variableSyntax: EmailVariableSyntax): JSONContent {
+    return variableSyntax === 'hog' ? withHogVariables(doc) : doc
+}
+
 /**
  * The saved form of a document: the same email as an old-editor design, so it stays editable there if the new editor
  * is turned off, with the document and the html it rendered alongside it.
  */
-export function designForDocument(doc: Record<string, any>, html: string): Record<string, any> | null {
+export function designForDocument(
+    doc: Record<string, any>,
+    html: string,
+    variableSyntax: EmailVariableSyntax = 'liquid'
+): Record<string, any> | null {
     if (isEmailDocEmpty(doc)) {
         return null
     }
@@ -28,7 +37,7 @@ export function designForDocument(doc: Record<string, any>, html: string): Recor
         doc,
         html,
     }
-    return { ...emailDocumentToUnlayer(doc), [EMAIL_DOCUMENT_DESIGN_KEY]: document }
+    return { ...emailDocumentToUnlayer(sentDoc(doc, variableSyntax)), [EMAIL_DOCUMENT_DESIGN_KEY]: document }
 }
 
 /**
@@ -47,7 +56,10 @@ export function isDocumentEdit({ transaction }: EditorEvents['update']): boolean
  * Gives `emailTemplaterLogic` the part of Unlayer's editor API it calls, so everything it does around saving
  * (no-op saves, debounced live changes, external edits, save as template) works the same for both editors.
  */
-export function createEmailEditorAdapter(editor: Editor): Record<string, any> {
+export function createEmailEditorAdapter(
+    editor: Editor,
+    variableSyntax: EmailVariableSyntax = 'liquid'
+): Record<string, any> {
     const listeners: Record<string, Listener[]> = {}
     const emit = (type: string): void => (listeners[type] ?? []).forEach((listener) => listener())
 
@@ -77,11 +89,11 @@ export function createEmailEditorAdapter(editor: Editor): Record<string, any> {
         },
         exportHtml: (callback: (data: { html: string; design: any }) => void) => {
             const doc = editor.getJSON()
-            const html = renderEmailHtml(doc)
-            callback({ html, design: designForDocument(doc, html) })
+            const html = renderEmailHtml(sentDoc(doc, variableSyntax))
+            callback({ html, design: designForDocument(doc, html, variableSyntax) })
         },
         exportPlainText: (callback: (data: { text: string }) => void) => {
-            const doc = editor.getJSON()
+            const doc = sentDoc(editor.getJSON(), variableSyntax)
             try {
                 callback({ text: renderEmailText(doc) })
             } catch (error) {

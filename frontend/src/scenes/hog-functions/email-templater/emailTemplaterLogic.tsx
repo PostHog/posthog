@@ -44,6 +44,7 @@ import {
     starterEmailDoc,
     withoutEmailDocument,
 } from 'products/workflows/frontend/EmailDocumentEditor/emailDocument'
+import type { EmailVariableSyntax } from 'products/workflows/frontend/EmailDocumentEditor/emailVariables'
 import type { EmailDocumentConversion } from 'products/workflows/frontend/EmailDocumentEditor/unlayerToEmailDocument'
 import { NEW_TEMPLATE } from 'products/workflows/frontend/TemplateLibrary/constants'
 import { MessageTemplate } from 'products/workflows/frontend/TemplateLibrary/types'
@@ -346,15 +347,35 @@ function newEditorKeepsHtml(
     return editor.keepOwnPlainText({ checkOnly: !markOwnText }) === true
 }
 
+/** A destination's email is a Hog template, so a brace in its css has to be escaped. */
+function sentHtmlAndDesign(
+    type: EmailTemplaterType,
+    { html, design }: { html: string; design: JSONTemplate }
+): { html: string; design: JSONTemplate } {
+    if (type !== 'email') {
+        return { html, design }
+    }
+    const sentHtml = escapeHTMLStringCurlies(html)
+    const document = (design as Record<string, any> | null)?.[EMAIL_DOCUMENT_DESIGN_KEY]
+    // The document keeps the html it was saved with, and an html that differs marks the document as out of date.
+    return {
+        html: sentHtml,
+        design: document
+            ? ({ ...design, [EMAIL_DOCUMENT_DESIGN_KEY]: { ...document, html: sentHtml } } as JSONTemplate)
+            : design,
+    }
+}
+
 function emailWithEdit(
     { type }: Pick<EmailTemplaterLogicProps, 'type'>,
     template: EmailTemplate,
-    { html, design }: { html: string; design: JSONTemplate },
+    exportedHtml: { html: string; design: JSONTemplate },
     exported: { text: string }
 ): EmailTemplate {
+    const { html, design } = sentHtmlAndDesign(type, exportedHtml)
     return {
         ...template,
-        html: type !== 'email' ? html : escapeHTMLStringCurlies(html),
+        html,
         text: plainTextForEdit(exported, design, template),
         design,
     }
@@ -510,6 +531,7 @@ export interface emailTemplaterLogicValues {
     emailTemplate: EmailTemplate
     emailTemplateAllErrors: Record<string, any>
     emailTemplateChanged: boolean
+    emailVariableSyntax: EmailVariableSyntax
     emailTemplateErrors: DeepPartialMap<EmailTemplate, ValidationErrorType>
     emailTemplateHasErrors: boolean
     emailTemplateManualErrors: Record<string, any>
@@ -703,7 +725,8 @@ export interface emailTemplaterLogicMeta {
                   id: string
               }
             | undefined
-        documentEditorOffered: (featureFlags: FeatureFlagsSet, arg: EmailTemplaterType) => boolean
+        documentEditorOffered: (featureFlags: FeatureFlagsSet) => boolean
+        emailVariableSyntax: (arg: EmailTemplaterType) => EmailVariableSyntax
         needsEmailConversion: (
             documentEditorOffered: boolean,
             prefersOldEmailEditor: boolean,
@@ -942,9 +965,13 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
                 emailMediaLibraryEnabled ? { id: `project-${currentProjectId}` } : undefined,
         ],
         documentEditorOffered: [
-            (s) => [s.featureFlags, (_, props: EmailTemplaterLogicProps) => props.type],
-            (featureFlags: Record<string, any>, type: EmailTemplaterType): boolean =>
-                !!featureFlags[FEATURE_FLAGS.WORKFLOWS_EMAIL_DOCUMENT_EDITOR] && type !== 'email',
+            (s) => [s.featureFlags],
+            (featureFlags: Record<string, any>): boolean =>
+                !!featureFlags[FEATURE_FLAGS.WORKFLOWS_EMAIL_DOCUMENT_EDITOR],
+        ],
+        emailVariableSyntax: [
+            () => [(_, props: EmailTemplaterLogicProps) => props.type],
+            (type: EmailTemplaterType): EmailVariableSyntax => (type === 'email' ? 'hog' : 'liquid'),
         ],
         needsEmailConversion: [
             (s) => [
@@ -1501,11 +1528,12 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
                             new Promise<any>((res) => editor.exportPlainText(res)),
                         ])
 
+                    const { html, design } = sentHtmlAndDesign(props.type, htmlData)
                     emailContent = {
                         ...currentValues,
-                        html: props.type !== 'email' ? htmlData.html : escapeHTMLStringCurlies(htmlData.html),
-                        text: plainTextForEdit(textData, htmlData.design, currentValues),
-                        design: htmlData.design,
+                        html,
+                        text: plainTextForEdit(textData, design, currentValues),
+                        design,
                     }
                 }
 

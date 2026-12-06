@@ -176,7 +176,14 @@ function DestinationEmailTemplaterForm({
     mode: EmailEditorMode
     fieldsHidden?: boolean
 }): JSX.Element {
-    const { logicProps, mergeTags, activeContentTab } = useValues(emailTemplaterLogic)
+    const {
+        logicProps,
+        mergeTags,
+        activeContentTab,
+        usesDocumentEditor,
+        documentEditorOffered,
+        emailConversionPending,
+    } = useValues(emailTemplaterLogic)
     // The editor rebuilds itself when its options change, so it keeps the tags it started with.
     // Later changes reach it through setMergeTags in the logic.
     const [initialMergeTags] = useState(mergeTags)
@@ -221,8 +228,38 @@ function DestinationEmailTemplaterForm({
                     ))}
                 </div>
 
-                {mode === 'full' ? (
+                {mode === 'full' && usesDocumentEditor ? (
+                    <div className="relative flex flex-col flex-1 min-h-0">
+                        <div
+                            className={clsx(
+                                activeContentTab === 'visual'
+                                    ? 'flex flex-col flex-1 min-h-0'
+                                    : 'absolute inset-0 -z-10 opacity-0 pointer-events-none invisible'
+                            )}
+                        >
+                            <Suspense
+                                fallback={
+                                    <div className="flex justify-center p-8">
+                                        <Spinner className="text-2xl" />
+                                    </div>
+                                }
+                            >
+                                <EmailDocumentEditor />
+                            </Suspense>
+                        </div>
+                        {activeContentTab === 'plaintext' && <PlainTextEditor />}
+                    </div>
+                ) : mode === 'full' && emailConversionPending ? (
+                    <div className="flex justify-center p-8">
+                        <Spinner className="text-2xl" />
+                    </div>
+                ) : mode === 'full' ? (
                     <>
+                        {documentEditorOffered ? (
+                            <Suspense fallback={null}>
+                                <EmailEditorOldBar />
+                            </Suspense>
+                        ) : null}
                         <div className="relative flex flex-col flex-1">
                             <div
                                 className={clsx(

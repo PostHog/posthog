@@ -14,6 +14,7 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { Realm } from '~/types'
 
+import { emailDocumentFromValue } from 'products/workflows/frontend/EmailDocumentEditor/emailDocument'
 import { createEmailEditorAdapter } from 'products/workflows/frontend/EmailDocumentEditor/emailEditorAdapter'
 import { buildEmailExtensions } from 'products/workflows/frontend/EmailDocumentEditor/emailExtensions'
 import { NEW_TEMPLATE } from 'products/workflows/frontend/TemplateLibrary/constants'
@@ -387,13 +388,14 @@ describe('emailTemplaterLogic', () => {
         const mountDocumentEditor = async (
             value: Record<string, any>,
             onChange: jest.Mock,
-            layout: 'inline' | 'modal' = 'inline'
+            layout: 'inline' | 'modal' = 'inline',
+            type: EmailTemplaterLogicProps['type'] = 'native_email'
         ): Promise<{ editor: TiptapEditor }> => {
             featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.WORKFLOWS_EMAIL_DOCUMENT_EDITOR], {
                 [FEATURE_FLAGS.WORKFLOWS_EMAIL_DOCUMENT_EDITOR]: true,
             })
             logic = emailTemplaterLogic({
-                ...makeProps({ value: { ...blankEmail, ...value } as any }),
+                ...makeProps({ value: { ...blankEmail, ...value } as any, type }),
                 layout,
                 onChange,
             })
@@ -406,11 +408,48 @@ describe('emailTemplaterLogic', () => {
                 extensions: buildEmailExtensions(''),
                 content: logic.values.documentEditorInitialDoc,
             })
-            logic.actions.setEmailEditorRef({ editor: createEmailEditorAdapter(editor) } as any)
+            logic.actions.setEmailEditorRef({
+                editor: createEmailEditorAdapter(editor, logic.values.emailVariableSyntax),
+            } as any)
             logic.actions.onEmailEditorReady()
             await expectLogic(logic).toFinishAllListeners()
             return { editor }
         }
+
+        it("saves a destination email's variables as Hog, which its template engine reads", async () => {
+            const onChange = jest.fn()
+            const { editor } = await mountDocumentEditor(
+                { html: '<p>Old</p>', text: 'Old' },
+                onChange,
+                'inline',
+                'email'
+            )
+            expect(logic.values.usesDocumentEditor).toBe(true)
+
+            editor.commands.setContent({
+                type: 'doc',
+                content: [
+                    {
+                        type: 'paragraph',
+                        content: [
+                            { type: 'text', text: 'Plan: ' },
+                            {
+                                type: 'variable',
+                                attrs: { expression: 'person.properties.plan', fallback: "it's free" },
+                            },
+                        ],
+                    },
+                ],
+            })
+            await logic.asyncActions.flushPendingDesignEdit()
+
+            const saved = onChange.mock.lastCall[0]
+            expect(saved.html).toContain("Plan: {person.properties.plan ?? 'it\\'s free'}")
+            expect(saved.html).not.toContain('{{')
+            expect(saved.text).toEqual("Plan: {person.properties.plan ?? 'it\\'s free'}")
+            expect(emailDocumentFromValue(saved).document?.doc.content?.[0].content?.[1].type).toEqual('variable')
+            editor.destroy()
+        })
 
         it('keeps the html when the plain text tab is edited, and keeps that text on later edits', async () => {
             const onChange = jest.fn()
@@ -594,16 +633,6 @@ describe('emailTemplaterLogic', () => {
             expect(converted).not.toBeNull()
             expect(logic.values.convertedEmailDocument).toBe(converted)
             expect(logic.values.activeContentTab).toBe('plaintext')
-        })
-
-        it('keeps the destination email type on the old editor', async () => {
-            featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.WORKFLOWS_EMAIL_DOCUMENT_EDITOR], {
-                [FEATURE_FLAGS.WORKFLOWS_EMAIL_DOCUMENT_EDITOR]: true,
-            })
-            logic = emailTemplaterLogic(makeProps({ value: blankEmail, type: 'email' }))
-            logic.mount()
-
-            await expectLogic(logic).toMatchValues({ usesDocumentEditor: false })
         })
 
         it('refreshes the old-editor wrap of a document whose html changed elsewhere', () => {
