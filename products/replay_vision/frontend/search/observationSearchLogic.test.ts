@@ -53,7 +53,7 @@ describe('observationSearchLogic', () => {
     ])('searching %s sends the scope from the URL and stores ranked results', async (_name, scannerId) => {
         const logic = observationSearchLogic({ teamId: 1, userId: 'user-1' })
         logic.mount()
-        router.actions.push(urls.replayVision(), { tab: 'search', scanner: scannerId ?? undefined })
+        router.actions.push(urls.replayVisionSearch(), { scanner: scannerId ?? undefined })
         logic.actions.setQuery('confused users')
         await expectLogic(logic, () => logic.actions.search()).toFinishAllListeners()
 
@@ -69,7 +69,7 @@ describe('observationSearchLogic', () => {
         expect(searchSpy).toHaveBeenCalledTimes(2)
         expect(new URL(searchSpy.mock.calls[1][0].request.url).searchParams.get('scanner_id')).toBe('scanner-2')
 
-        router.actions.push(urls.replayVision(), { tab: 'search', scanner: 'scanner-3', q: 'rage clicks' })
+        router.actions.push(urls.replayVisionSearch(), { scanner: 'scanner-3', q: 'rage clicks' })
         await expectLogic(logic).toFinishAllListeners()
         expect(searchSpy).toHaveBeenCalledTimes(3)
         const lastRequest = new URL(searchSpy.mock.calls[2][0].request.url).searchParams
@@ -80,7 +80,7 @@ describe('observationSearchLogic', () => {
     it('sends the date range with the search, re-searches on change, and syncs it with the URL', async () => {
         const logic = observationSearchLogic({ teamId: 1, userId: 'user-1' })
         logic.mount()
-        router.actions.push(urls.replayVision(), { tab: 'search' })
+        router.actions.push(urls.replayVisionSearch())
         logic.actions.setDateRange('-30d', null)
         logic.actions.setQuery('confused users')
         await expectLogic(logic, () => logic.actions.search()).toFinishAllListeners()
@@ -103,7 +103,7 @@ describe('observationSearchLogic', () => {
         expect(new URL(searchSpy.mock.calls[2][0].request.url).searchParams.get('date_from')).toBeNull()
         expect(logic.values.dateFrom).toBeNull()
 
-        router.actions.push(urls.replayVision(), { tab: 'search', q: 'confused users', date_from: '-90d' })
+        router.actions.push(urls.replayVisionSearch(), { q: 'confused users', date_from: '-90d' })
         await expectLogic(logic).toFinishAllListeners()
         expect(logic.values.dateFrom).toBe('-90d')
         expect(logic.values.dateTo).toBeNull()
@@ -127,7 +127,7 @@ describe('observationSearchLogic', () => {
 
         const logic = observationSearchLogic({ teamId: 1, userId: 'user-1' })
         logic.mount()
-        router.actions.push(urls.replayVision(), { tab: 'search' })
+        router.actions.push(urls.replayVisionSearch())
         logic.actions.setQuery('confused users')
         await expectLogic(logic, () => logic.actions.search()).toFinishAllListeners()
 
@@ -152,7 +152,7 @@ describe('observationSearchLogic', () => {
 
         const logic = observationSearchLogic({ teamId: 1, userId: 'user-1' })
         logic.mount()
-        router.actions.push(urls.replayVision(), { tab: 'search' })
+        router.actions.push(urls.replayVisionSearch())
         logic.actions.setQuery('confused users')
         await expectLogic(logic, () => logic.actions.search()).toFinishAllListeners()
 
@@ -208,15 +208,13 @@ describe('observationSearchLogic', () => {
     it('a deep-linked q runs the search once, not on every navigation', async () => {
         const logic = observationSearchLogic({ teamId: 1, userId: 'user-1' })
         logic.mount()
-        router.actions.push(urls.replayVision(), {
-            tab: 'search',
+        router.actions.push(urls.replayVisionSearch(), {
             q: 'rage clicks',
         })
         await expectLogic(logic).toFinishAllListeners()
         expect(searchSpy).toHaveBeenCalledTimes(1)
 
-        router.actions.push(urls.replayVision(), {
-            tab: 'search',
+        router.actions.push(urls.replayVisionSearch(), {
             q: 'rage clicks',
         })
         await expectLogic(logic).toFinishAllListeners()
@@ -227,7 +225,7 @@ describe('observationSearchLogic', () => {
     it('a query with trailing whitespace searches once, despite the trimmed actionToUrl echo', async () => {
         const logic = observationSearchLogic({ teamId: 1, userId: 'user-1' })
         logic.mount()
-        router.actions.push(urls.replayVision(), { tab: 'search' })
+        router.actions.push(urls.replayVisionSearch())
         logic.actions.setQuery('rage clicks ')
         await expectLogic(logic, () => logic.actions.search()).toFinishAllListeners()
 
@@ -239,15 +237,13 @@ describe('observationSearchLogic', () => {
         searchSpy.mockImplementation(() => [500, { detail: 'embedding service down' }])
         const logic = observationSearchLogic({ teamId: 1, userId: 'user-1' })
         logic.mount()
-        router.actions.push(urls.replayVision(), {
-            tab: 'search',
+        router.actions.push(urls.replayVisionSearch(), {
             q: 'rage clicks',
         })
         await expectLogic(logic).toFinishAllListeners()
         expect(searchSpy).toHaveBeenCalledTimes(1)
 
-        router.actions.push(urls.replayVision(), {
-            tab: 'search',
+        router.actions.push(urls.replayVisionSearch(), {
             q: 'rage clicks',
             unrelated: '1',
         })
@@ -266,7 +262,7 @@ describe('observationSearchLogic', () => {
         const captureSpy = jest.spyOn(posthog, 'capture').mockImplementation(() => undefined as any)
         const logic = observationSearchLogic({ teamId: 1, userId: 'user-1' })
         logic.mount()
-        router.actions.push(urls.replayVision(), { tab: 'search' })
+        router.actions.push(urls.replayVisionSearch())
         logic.actions.setQuery('rage clicks')
         await expectLogic(logic, () => logic.actions.search()).toFinishAllListeners()
 
@@ -310,7 +306,7 @@ describe('observationSearchLogic', () => {
         const toastSpy = jest.spyOn(lemonToast, 'error').mockImplementation(() => 'toast-id')
         const logic = observationSearchLogic({ teamId: 1, userId: 'user-1' })
         logic.mount()
-        router.actions.push(urls.replayVision(), { tab: 'search' })
+        router.actions.push(urls.replayVisionSearch())
 
         logic.actions.setQuery('rage clicks')
         logic.actions.search()
@@ -337,7 +333,7 @@ describe('observationSearchLogic', () => {
         const toastSpy = jest.spyOn(lemonToast, 'error').mockImplementation(() => 'toast-id')
         const logic = observationSearchLogic({ teamId: 1, userId: 'user-1' })
         logic.mount()
-        router.actions.push(urls.replayVision(), { tab: 'search' })
+        router.actions.push(urls.replayVisionSearch())
         logic.actions.setQuery('anything')
         await expectLogic(logic, () => logic.actions.search()).toFinishAllListeners()
         expect(toastSpy).toHaveBeenCalledWith(
@@ -351,7 +347,7 @@ describe('observationSearchLogic', () => {
     it('loads suggestions for the scope, and a deep link into a scope records one view, not two', async () => {
         const logic = observationSearchLogic({ teamId: 1, userId: 'user-1' })
         logic.mount()
-        router.actions.push(urls.replayVision(), { tab: 'search', scanner: 'scanner-1' })
+        router.actions.push(urls.replayVisionSearch(), { scanner: 'scanner-1' })
         await expectLogic(logic).toFinishAllListeners()
         expect(suggestionsSpy).toHaveBeenCalledTimes(1)
         expect(new URL(suggestionsSpy.mock.calls[0][0].request.url).searchParams.get('scanner_id')).toBe('scanner-1')
@@ -379,7 +375,7 @@ describe('observationSearchLogic', () => {
     it('emptying the input returns to the empty state and drops q from the URL', async () => {
         const logic = observationSearchLogic({ teamId: 1, userId: 'user-1' })
         logic.mount()
-        router.actions.push(urls.replayVision(), { tab: 'search' })
+        router.actions.push(urls.replayVisionSearch())
         logic.actions.setQuery('rage clicks')
         await expectLogic(logic, () => logic.actions.search()).toFinishAllListeners()
         expect(logic.values.results).not.toBeNull()
@@ -407,7 +403,7 @@ describe('observationSearchLogic', () => {
         } as unknown as ReplayObservationApi)
         const logic = observationSearchLogic({ teamId: 1, userId: 'user-1' })
         logic.mount()
-        router.actions.push(urls.replayVision(), { tab: 'search', similar: 'obs-0', scanner: 'scanner-2' })
+        router.actions.push(urls.replayVisionSearch(), { similar: 'obs-0', scanner: 'scanner-2' })
         await expectLogic(logic).toFinishAllListeners()
 
         expect(logic.values.results?.map((r) => r.observation.id)).toEqual(['obs-1'])
@@ -419,7 +415,7 @@ describe('observationSearchLogic', () => {
         // Editing the prose keeps the shown results' provenance until the edited search lands as a regular one.
         logic.actions.setQuery('Stalled at checkout twice')
         expect(logic.values.sourceObservationId).toBe('obs-0')
-        router.actions.push(urls.replayVision(), { tab: 'search', similar: 'obs-0', scanner: 'scanner-2', t: 12 })
+        router.actions.push(urls.replayVisionSearch(), { similar: 'obs-0', scanner: 'scanner-2', t: 12 })
         await expectLogic(logic).toFinishAllListeners()
         expect(logic.values.query).toBe('Stalled at checkout twice')
         expect(searchSpy).toHaveBeenCalledTimes(1)
@@ -429,7 +425,7 @@ describe('observationSearchLogic', () => {
         expect(router.values.searchParams.q).toBe('Stalled at checkout twice')
         expect(logic.values.recentQueries).toEqual(['Stalled at checkout twice'])
 
-        router.actions.push(urls.replayVision(), { tab: 'search', similar: 'obs-9', scanner: 'scanner-2' })
+        router.actions.push(urls.replayVisionSearch(), { similar: 'obs-9', scanner: 'scanner-2' })
         await expectLogic(logic).toFinishAllListeners()
         expect(router.values.searchParams.similar).toBeUndefined()
         expect(router.values.searchParams.q).toBeUndefined()
@@ -441,10 +437,10 @@ describe('observationSearchLogic', () => {
     it('a URL without q after a search shows the empty state instead of the old results', async () => {
         const logic = observationSearchLogic({ teamId: 1, userId: 'user-1' })
         logic.mount()
-        router.actions.push(urls.replayVision(), { tab: 'search', q: 'rage clicks' })
+        router.actions.push(urls.replayVisionSearch(), { q: 'rage clicks' })
         await expectLogic(logic).toFinishAllListeners()
         expect(logic.values.results).not.toBeNull()
-        router.actions.push(urls.replayVision(), { tab: 'search' })
+        router.actions.push(urls.replayVisionSearch())
         await expectLogic(logic).toFinishAllListeners()
         expect(logic.values.results).toBeNull()
         expect(searchSpy).toHaveBeenCalledTimes(1)

@@ -1,6 +1,7 @@
 """Assembling one page of the Highlights feed: the window, the scanners it reads, its picks and filler, and the re-fetched rows."""
 
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -14,6 +15,7 @@ from products.access_control.backend.facade.user_access_control import UserAcces
 from products.replay_vision.backend.highlight_feed import HIGHLIGHT_FEED_MIN_ITEMS
 from products.replay_vision.backend.highlight_feed_impressions import feed_impression_counts
 from products.replay_vision.backend.highlight_rank import (
+    EMBEDDING_PICK,
     ISSUE_CATEGORIES,
     feed_window,
     rank_highlight_feed_by_embedding,
@@ -78,6 +80,7 @@ class HighlightFeedItem:
 class HighlightFeedPage:
     items: tuple[HighlightFeedItem, ...]
     has_more: bool
+    highlight_counts_by_scanner: Mapping[str, int]
 
 
 def resolve_feed_bounds(
@@ -184,6 +187,18 @@ def build_highlight_feed_page(query: HighlightFeedQuery) -> HighlightFeedPage:
         row["feed_impressions"] = impressions.get(row["id"], 0)
     ranked = rank_highlight_feed_by_embedding(candidate_rows)
     has_more = len(ranked) > page_end
+    highlight_counts_by_scanner: Counter[str] = Counter()
+    # Later pages read the first page's window, so only the first page pays for the count.
+    if query.offset == 0:
+        scanner_by_observation = {row["id"]: row.get("scanner_id") for row in candidate_rows}
+        pick_ids = [entry.observation_id for entry in ranked if entry.reason["kind"] == EMBEDDING_PICK]
+        # The rank row can admit a pick its snapshot hides, so the counts take the same snapshot gate as the page rows.
+        readable_pick_ids = accessible_observations(
+            query.access,
+            query.team_id,
+            ReplayObservation.objects.filter(team_id=query.team_id, id__in=pick_ids),
+        ).values_list("id", flat=True)
+        highlight_counts_by_scanner.update(str(scanner_by_observation[pick_id]) for pick_id in readable_pick_ids)
     ranked = ranked[query.offset : page_end]
     reasons_by_id = {entry.observation_id: entry.reason for entry in ranked}
     rows = {
@@ -206,4 +221,8 @@ def build_highlight_feed_page(query: HighlightFeedQuery) -> HighlightFeedPage:
         for entry in ranked
         if entry.observation_id in rows
     )
-    return HighlightFeedPage(items=items, has_more=has_more)
+    return HighlightFeedPage(
+        items=items,
+        has_more=has_more,
+        highlight_counts_by_scanner=highlight_counts_by_scanner,
+    )

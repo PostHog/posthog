@@ -33,7 +33,6 @@ export function QuillHighlightPicksEmptyState({ size }: { size: 'small' | 'large
               scanners,
               quota,
               recordingsBlock,
-              hasFeedFilters: false,
           })
 
     useEffect(() => {

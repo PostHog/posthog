@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 import { Suspense, useEffect } from 'react'
 
-import { LemonBanner, LemonButton, LemonTag, Spinner } from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, LemonSwitch, LemonTag, Spinner, Tooltip } from '@posthog/lemon-ui'
 import { Button } from '@posthog/quill'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
@@ -23,12 +23,17 @@ import { getReplayVisionEditDisabledReason } from '../utils/accessControl'
 import { formatCreditsRange } from '../utils/credits'
 import { quotaBannerState } from '../utils/quotaProjection'
 import { ScannerObservationsTable } from './components/ScannerObservationsTable'
-import { ScannerOverview } from './components/ScannerOverview'
+import { ScannerPageMoreMenu } from './components/ScannerPageMoreMenu'
+import { ScannerStatusLabel } from './components/ScannerStatusLabel'
+import { ScannerStatusNote } from './components/ScannerStatusNote'
 import { scannerExperimentScope, scannerScopeEnabled } from './experimentTargeting'
 import { replayScannerLogic } from './replayScannerLogic'
 import { ReplayScannerTab, replayScannerSceneLogic } from './replayScannerSceneLogic'
 import { scannerEditUrl } from './scannerEditorSceneLogic'
 import { scannerObservationStatsLogic } from './scannerObservationStatsLogic'
+import { scannerStatus, statusEndsOnItsOwn } from './scannerStatus'
+import { scannerStatusDetail } from './scannerStatusDetail'
+import { type ReplayScanner, scannerFromApi } from './types'
 
 const ScannerAlertsTab = lazyWithRetry(() =>
     import('./components/ScannerAlertsTab').then((module) => ({ default: module.ScannerAlertsTab }))
@@ -58,7 +63,9 @@ export function ReplayScannerSceneComponent(): JSX.Element {
     // Keeps the in-flight poll and its grace window alive on tabs that never read the stats.
     useAttachedLogic(scannerObservationStatsLogic({ id: scannerId }), replayScannerSceneLogic)
 
-    const { scanner, scannerLoading } = useValues(scannerLogic)
+    const { scanner, scannerLoading, togglingEnabled } = useValues(scannerLogic)
+    const { toggleEnabled, setStatusPolling, refreshScannerStatus, scannerStatusRefreshed } = useActions(scannerLogic)
+    const { quota } = useValues(visionQuotaLogic)
     const experimentScanners = useFeatureFlag('VISION_EXPERIMENT_SCANNER')
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     // Not the exported `watchesAnExperiment`: the tab also needs the flag and the scope-aware read.
@@ -68,11 +75,19 @@ export function ReplayScannerSceneComponent(): JSX.Element {
     // The scene logic can't see the scanner's type, so the page tells it which tab this scanner lands on.
     useEffect(() => {
         if (loadedScannerId) {
-            setDefaultTab(showsVariantsTab ? ReplayScannerTab.Variants : ReplayScannerTab.Overview)
+            setDefaultTab(showsVariantsTab ? ReplayScannerTab.Variants : ReplayScannerTab.Observations)
         }
     }, [loadedScannerId, showsVariantsTab, setDefaultTab])
 
-    if (scannerLoading || !scanner) {
+    const quotaState = quotaBannerState(quota)
+    const status = scanner ? scannerStatus(scanner) : null
+    const pollStatus = statusEndsOnItsOwn(status ?? undefined)
+    useEffect(() => {
+        setStatusPolling(pollStatus)
+        return () => setStatusPolling(false)
+    }, [pollStatus, setStatusPolling])
+
+    if (scannerLoading || !scanner || !status) {
         return (
             <SceneContent>
                 <SceneTitleSection name="Loading…" resourceType={{ type: 'replay_vision' }} />
@@ -82,6 +97,20 @@ export function ReplayScannerSceneComponent(): JSX.Element {
 
     const editDisabledReason = getReplayVisionEditDisabledReason(scanner.user_access_level)
     const editUrl = scannerEditUrl(scannerId, activeTab === defaultTab ? null : activeTab)
+    const enabledSwitch = (
+        <LemonSwitch
+            checked={scanner.enabled}
+            onChange={() => toggleEnabled()}
+            loading={togglingEnabled}
+            disabledReason={editDisabledReason}
+            label="Enabled"
+            bordered
+            size="small"
+            data-attr="vision-scanner-toggle-enabled"
+            data-ph-capture-attribute-scanner-type={scanner.scanner_type}
+            data-ph-capture-attribute-will-be-enabled={!scanner.enabled}
+        />
+    )
 
     return (
         <SceneContent>
@@ -89,9 +118,17 @@ export function ReplayScannerSceneComponent(): JSX.Element {
                 name={scanner.name || 'Untitled scanner'}
                 description={scanner.description}
                 resourceType={{ type: 'replay_vision' }}
+                nameSuffix={
+                    <Tooltip title={scannerStatusDetail(status, quotaState.kind ? quotaState.resetsOn : null)}>
+                        <span className="ml-2 cursor-default text-sm font-normal" data-attr="vision-scanner-status">
+                            <ScannerStatusLabel status={status} />
+                        </span>
+                    </Tooltip>
+                }
                 actions={
                     todayRailNav ? (
                         <>
+                            {enabledSwitch}
                             <Button
                                 variant="primary"
                                 render={<LinkPrimitive to={editDisabledReason ? undefined : editUrl} />}
@@ -101,10 +138,12 @@ export function ReplayScannerSceneComponent(): JSX.Element {
                             >
                                 Edit scanner
                             </Button>
+                            <ScannerPageMoreMenu scanner={scanner} />
                             <ReplayVisionFeedbackButton />
                         </>
                     ) : (
                         <>
+                            {enabledSwitch}
                             <LemonButton
                                 type="primary"
                                 size="small"
@@ -115,6 +154,7 @@ export function ReplayScannerSceneComponent(): JSX.Element {
                             >
                                 Edit scanner
                             </LemonButton>
+                            <ScannerPageMoreMenu scanner={scanner} />
                             <ReplayVisionFeedbackButton />
                         </>
                     )
@@ -124,20 +164,26 @@ export function ReplayScannerSceneComponent(): JSX.Element {
             <IngestionLimitBanner />
             <RecordingsBlockBanner />
             <QuotaBanner />
+            <ScannerStatusNote
+                scanner={scanner as ReplayScanner}
+                status={status}
+                onSaved={(saved) => {
+                    // Applied first, so the page is right even when the follow-up read fails.
+                    scannerStatusRefreshed(scannerFromApi(saved))
+                    refreshScannerStatus()
+                }}
+            />
 
             <LemonTabs
                 // Only an experiment scanner has a Variants tab, so a stale ?tab=variants falls back.
                 activeKey={
-                    activeTab === ReplayScannerTab.Variants && !showsVariantsTab ? ReplayScannerTab.Overview : activeTab
+                    activeTab === ReplayScannerTab.Variants && !showsVariantsTab
+                        ? ReplayScannerTab.Observations
+                        : activeTab
                 }
                 onChange={setActiveTab}
                 data-attr="vision-scanner-tabs"
                 tabs={[
-                    {
-                        key: ReplayScannerTab.Overview,
-                        label: 'Overview',
-                        content: <ScannerOverview scannerId={scannerId} />,
-                    },
                     ...(showsVariantsTab
                         ? [
                               {
