@@ -5,8 +5,13 @@ over-limit scout off the due list) and `run_gates.check_scout_spend_limit` (whic
 off-schedule run). Spend comes from `SignalScoutRun.total_spend`, which the task cost updates keep
 current, so no new accounting is involved.
 
+Every run of a scout counts, whatever started it: scheduled, Run now, a workflow, a report check, an
+onboarding run, or a private trial. Its spend is in the window total, and it is refused when the scout
+is at its limit.
+
 The limit is soft. It is checked before a run starts and never during one, so a scout can go over
-by the cost of one run.
+by the cost of one run. A private trial is checked once before it launches its runs, so it can go
+over by the cost of the whole trial.
 
 The feature is behind the `scouts-spend-limit` flag. `spend_limit_states` is the only read of a
 stored limit, and it leaves out projects with the flag off. So turning the flag off stops
@@ -29,7 +34,6 @@ from posthog.dataclasses import frozen
 from posthog.models import Team
 
 from products.signals.backend.models import SignalScoutConfig, SignalScoutRun
-from products.signals.backend.scout_harness.limits import SCOUT_TRIAL_METADATA_KEY
 from products.signals.backend.scout_harness.model_selection import project_flag_enabled
 
 # Gates setting a limit (config API) and honoring a stored one (every run path). The frontend reads
@@ -81,8 +85,7 @@ def spend_limit_states(
     it. Configs without a limit are left out, and when none has one no query runs at all. Configs of
     a project with the `scouts-spend-limit` flag off are left out too, which makes a stored limit inert.
 
-    A run with a null `total_spend` counts as zero. Private trial runs are left out, as they are
-    from the spend overview.
+    A run with a null `total_spend` counts as zero. Private trial runs count like every other run.
 
     With `include_resumes_at`, each state at its limit also carries `resumes_at` (see
     `_resume_times`), at the cost of one more query only when some config is at its limit.
@@ -106,7 +109,6 @@ def spend_limit_states(
             scout_config_id__in=limits.keys(),
             created_at__gte=min(starts[window] for window in windows_in_use),
         )
-        .exclude(metadata__has_key=SCOUT_TRIAL_METADATA_KEY)
         .values("scout_config_id")
         .annotate(
             **{
@@ -145,7 +147,6 @@ def _resume_times(reached: dict[UUID, ScoutSpendLimitState], starts: dict[str, d
             created_at__gte=min(starts[state.window] for state in reached.values()),
             total_spend__gt=0,
         )
-        .exclude(metadata__has_key=SCOUT_TRIAL_METADATA_KEY)
         .order_by("created_at")
         .values_list("scout_config_id", "created_at", "total_spend")
     )

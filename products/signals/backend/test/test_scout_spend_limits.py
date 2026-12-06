@@ -116,6 +116,15 @@ class TestScoutSpendInWindow(BaseTest):
                 False,
                 None,
             ),
+            (
+                "trial_spend_counts",
+                "week",
+                [(300, timedelta(days=1))],
+                Decimal("5"),
+                True,
+                timedelta(days=5),
+                [(200, timedelta(days=2)), (900, timedelta(days=8))],
+            ),
         ]
     )
     def test_window_spend_decides_the_gate(
@@ -126,13 +135,14 @@ class TestScoutSpendInWindow(BaseTest):
         spend_usd: Decimal,
         reached: bool,
         resumes_in: timedelta | None,
+        trial_runs: list[tuple[int | None, timedelta]] | None = None,
     ) -> None:
         with time_machine.travel(timezone.now(), tick=False):
             config = self._config("signals-scout-errors", window)
             for cents, age in runs:
                 _record_run(config, cents=cents, age=age)
-            # A private trial run never counts, however much it spent.
-            _record_run(config, cents=10_000, age=timedelta(hours=1), trial=True)
+            for cents, age in trial_runs or []:
+                _record_run(config, cents=cents, age=age, trial=True)
 
             state = spend_limit_states([config], include_resumes_at=True)[config.pk]
             rejection = check_scout_spend_limit(config)

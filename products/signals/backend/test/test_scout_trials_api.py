@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Literal, cast
 from uuid import UUID, uuid4
@@ -697,6 +698,32 @@ class TestScoutTrialLaunch(APIBaseTest):
             assert result.json()["status"] == "pending"
             assert result.json()["cost_usd"] is None
             assert self.client.get(f"{base}trial_result/", {"launch_id": str(uuid4())}).status_code == 404
+
+    def test_trial_is_refused_once_earlier_trial_spend_reaches_the_scout_limit(self) -> None:
+        base = self._internal_scout_base()
+        self.config.spend_limit_usd = Decimal("5.00")
+        self.config.spend_limit_window = SignalScoutConfig.SpendLimitWindow.WEEK
+        self.config.save(update_fields=["spend_limit_usd", "spend_limit_window"])
+        _make_run(
+            self.team,
+            scout_config=self.config,
+            skill_name=self.config.skill_name,
+            metadata={"scout_trial": {"version": 1}},
+            total_spend=500,
+        )
+        saved = dict(self.documents)
+        with (
+            patch("products.signals.backend.scout_harness.trial_views.check_fleet_gates", return_value=None),
+            patch("products.signals.backend.scout_harness.trial_views.check_spend_gates", return_value=None),
+            patch("products.signals.backend.scout_harness.spend_limits.scout_spend_limit_enabled", return_value=True),
+            patch("products.signals.backend.scout_harness.trial_views.sync_connect"),
+            patch("products.signals.backend.temporal.agentic.scout_scheduler.start_trial_signals_scout_run"),
+        ):
+            response = self.client.post(f"{base}trial/", {"launch_id": str(uuid4())}, format="json")
+
+        assert response.status_code == 429, response.data
+        assert "spend limit" in response.json()["detail"]
+        assert self.documents == saved
 
     @parameterized.expand([False, True])
     def test_direct_trial_endpoints_require_staff_in_internal_project(self, other_project: bool) -> None:

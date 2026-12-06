@@ -104074,7 +104074,7 @@ export namespace Schemas {
          */
       max_messages_per_day?: number | null;
       /**
-         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.
+         * The most this scout may spend in its window, in USD. Null means no limit. Every run counts toward the limit, private trials included, and no run starts while the scout is at or over it. The limit is soft: it is checked before each run starts, so one run can take the scout over it. A private trial is checked once before it starts its runs, so it can go over by the cost of the whole trial. Set it together with `spend_limit_window`, or set both to null.
          * @minimum 0.01
          * @exclusiveMaximum 100000000
          * @nullable
@@ -122973,7 +122973,7 @@ export namespace Schemas {
       /** The highest `max_messages_per_day` this project allows. */
       readonly message_cap_ceiling: number;
       /**
-         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.
+         * The most this scout may spend in its window, in USD. Null means no limit. Every run counts toward the limit, private trials included, and no run starts while the scout is at or over it. The limit is soft: it is checked before each run starts, so one run can take the scout over it. A private trial is checked once before it starts its runs, so it can go over by the cost of the whole trial. Set it together with `spend_limit_window`, or set both to null.
          * @minimum 0.01
          * @exclusiveMaximum 100000000
          * @nullable
