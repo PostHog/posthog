@@ -543,13 +543,13 @@ export interface emailTemplaterLogicValues {
     emailTemplate: EmailTemplate
     emailTemplateAllErrors: Record<string, any>
     emailTemplateChanged: boolean
-    emailVariableSyntax: EmailVariableSyntax
     emailTemplateErrors: DeepPartialMap<EmailTemplate, ValidationErrorType>
     emailTemplateHasErrors: boolean
     emailTemplateManualErrors: Record<string, any>
     emailTemplateTouched: boolean
     emailTemplateTouches: Record<string, boolean>
     emailTemplateValidationErrors: DeepPartialMap<EmailTemplate, ValidationErrorType>
+    emailVariableSyntax: EmailVariableSyntax
     hiddenAdvancedFields: EmailMetaField[]
     isEmailEditorReady: boolean
     isEmailTemplateSubmitting: boolean
