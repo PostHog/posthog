@@ -311,6 +311,10 @@ describe('CdpDeadLetterService', () => {
             ],
         },
         {
+            name: 'in a batch of thirty, which the window leaves to the batch check',
+            batches: [{ size: 30, unparseable: 3, at: 'end' }],
+        },
+        {
             name: 'after a long batch whose failures are older than the last thirty messages',
             batches: [
                 { size: 40, unparseable: 4 },
@@ -402,6 +406,24 @@ describe('CdpDeadLetterService', () => {
         }
 
         expect(parkedRuns()).toEqual(['a-0', 'a-1', 'a-32'])
+    })
+
+    it('parks a failure on one topic after a long batch that ended in failures on another', async () => {
+        const service = new CdpDeadLetterService(
+            { CDP_DLQ_ENABLED: true, CDP_DLQ_BATCH_FAIL_RATIO: 0.1 },
+            intakeOptions()
+        )
+        const on = (topic: string, from: number, size: number): Message[] =>
+            Array.from({ length: size }, (_, index) => ({
+                ...message(`${topic}-${from + index}`, from + index),
+                topic,
+            }))
+        const [long, mixed] = [on('a', 0, 40), [...on('a', 40, 1), ...on('b', 0, 1)]]
+
+        await produceIntakeBatch(service, { messages: long, failing: long.slice(-3) })
+        await produceIntakeBatch(service, { messages: mixed, failing: mixed.slice(-1) })
+
+        expect(parkedRuns()).toEqual(['a-37', 'a-38', 'a-39', 'b-0'])
     })
 
     it('parks a failure the owner caused after a long batch that ended in unexpected ones', async () => {

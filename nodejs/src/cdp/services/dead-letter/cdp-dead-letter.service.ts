@@ -268,8 +268,10 @@ export class CdpDeadLetterService implements InvocationFailureSink {
             ...[...unexpectedEvents].flatMap((globals) => this.options.resolveMessage?.(globals) ?? []),
         ])
         const recentOutcomes = this.recentOutcomesWith(messages, unexpectedSources)
-        const recent = [...(unexpected && messages.length < BREAKER_WINDOW_MESSAGES ? recentOutcomes.values() : [])]
-            .map((outcomes) => ({ unexpected: outcomes.filter(Boolean).length, messages: outcomes.length }))
+        const failingTopics = new Set([...unexpectedSources].map((source) => source.topic))
+        const recent = [...(messages.length < BREAKER_WINDOW_MESSAGES ? recentOutcomes : [])]
+            .filter(([topic]) => failingTopics.has(topic))
+            .map(([, outcomes]) => ({ unexpected: outcomes.filter(Boolean).length, messages: outcomes.length }))
             .find((count) => this.windowBreaks(count))
         const batchBreaks = this.batchBreaks({ unexpected, messages: messages.length })
         if (batchBreaks || recent) {
