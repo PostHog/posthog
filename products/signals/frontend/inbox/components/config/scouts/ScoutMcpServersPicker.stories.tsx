@@ -1,3 +1,5 @@
+import { MOCK_USER_UUID } from 'lib/api.mock'
+
 import type { Meta, StoryObj } from '@storybook/react'
 import { useState } from 'react'
 
@@ -9,7 +11,7 @@ import { ScoutMcpServersPicker } from './ScoutMcpServersPicker'
 
 /** Stories drive the picker like its call sites do: selection state lives outside. */
 function ControlledPicker({ compact }: { compact?: boolean }): JSX.Element {
-    const [selectedServerIds, setSelectedServerIds] = useState<string[]>(['linear-id'])
+    const [selectedServerIds, setSelectedServerIds] = useState<string[]>(['linear-id', 'retired-id'])
     return (
         <ScoutMcpServersPicker
             compact={compact}
@@ -19,7 +21,7 @@ function ControlledPicker({ compact }: { compact?: boolean }): JSX.Element {
     )
 }
 
-const YOU = { id: 179, uuid: 'you-uuid', email: 'you@posthog.com', hedgehog_config: null }
+const YOU = { id: 179, uuid: MOCK_USER_UUID, email: 'you@posthog.com', hedgehog_config: null }
 const TEAMMATE = { id: 2, uuid: 'mate-uuid', email: 'mate@posthog.com', hedgehog_config: null }
 
 function grant(
@@ -56,8 +58,9 @@ const scoutAccount = {
         grant('github-id', 'GitHub', TEAMMATE),
         grant('stripe-id', 'Stripe', YOU, 'team', 'needs_reauth'),
         grant('slack-id', 'Slack'),
-        // Personal grants never back a scout run, so this one must not render.
         grant('zendesk-id', 'Zendesk', YOU, 'personal'),
+        // A teammate's "Only me" grant is not the viewer's to share, so it does not render.
+        grant('sentry-id', 'Sentry', TEAMMATE, 'personal'),
     ],
     last_active_at: null,
     created_at: '2026-07-22T00:00:00Z',
