@@ -510,7 +510,7 @@ mod tests {
     use super::*;
     use crate::batcher::packer::{PackTargets, Packer};
     use crate::batcher::retry_policy::RetryPolicy;
-    use crate::batcher::state_machine::RequestBudget;
+    use crate::batcher::state_machine::{AdaptiveRunSize, RequestBudget};
     use crate::batcher::test_support::{message, offsets};
     use crate::batcher::worker_assigner::{WorkerAssigner, WorkerInFlight};
     use crate::routing::{Router, RoutingStrategy};
@@ -776,6 +776,7 @@ mod tests {
             4,
             Some(RequestBudget {
                 soft_budget: budget,
+                adaptive_run_size: AdaptiveRunSize::Off,
             }),
         );
         h.submit(vec![run("a", &[1])]);
