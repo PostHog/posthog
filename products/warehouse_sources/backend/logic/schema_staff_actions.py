@@ -37,6 +37,7 @@ from products.warehouse_sources.backend.facade.contracts import (
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import SourceTypePausedError
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import (
     PartitionFormat,
     PartitionMode,
@@ -407,6 +408,8 @@ class SchemaStaffActions:
         except WorkflowStartError as e:
             return _failed(f"Failed to trigger sync: {e}")
         except SyncStillRunningError as e:
+            return _failed(str(e))
+        except SourceTypePausedError as e:
             return _failed(str(e))
 
         billable_label = "billable" if billable else "non-billable"
