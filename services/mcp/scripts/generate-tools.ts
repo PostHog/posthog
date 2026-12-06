@@ -1540,6 +1540,7 @@ function generateToolCode(
             needsProjectId,
             needsOrgId,
             paramFallbacks: composition.paramFallbacks,
+            paramsUsed,
         })
         return {
             code: wrapped.code,
@@ -1620,6 +1621,7 @@ function buildConfirmedActionFactories(args: {
     needsProjectId: boolean
     needsOrgId: boolean
     paramFallbacks: Record<string, string>
+    paramsUsed: boolean
 }): { code: string } {
     const {
         toolName,
@@ -1631,6 +1633,7 @@ function buildConfirmedActionFactories(args: {
         needsProjectId,
         needsOrgId,
         paramFallbacks,
+        paramsUsed,
     } = args
     const baseFactory = toCamelCase(toolName)
     const prepareName = `${toolName}-prepare`
@@ -1778,8 +1781,7 @@ ${executeScopeField}${executePreviewField}        })
         if (!__guard.ok) {
             return __guard.result as never
         }
-        const params = __guard.verifiedArgs
-${executeHandlerBody}`
+${paramsUsed ? '        const params = __guard.verifiedArgs\n' : ''}${executeHandlerBody}`
 
     const prepareBody = `{
     name: '${prepareName}',
