@@ -301,6 +301,9 @@ pub struct Config {
     #[envconfig(nested = true)]
     pub outputs: OutputsConfig,
 
+    #[envconfig(nested = true)]
+    pub fallback_outputs: FallbackOutputsConfig,
+
     /// Application-level compression of session replay payloads, independent of
     /// broker-level compression. Consumers detect and decompress it.
     #[envconfig(from = "KAFKA_REPLAY_ENVELOPE_COMPRESSION", default = "none")]
@@ -311,6 +314,9 @@ pub struct Config {
     /// blanks a topic it never produces to still boots.
     #[envconfig(from = "CAPTURE_OUTPUTS_COMPLETENESS_CHECK_ENABLED", default = "false")]
     pub outputs_completeness_check_enabled: bool,
+
+    #[envconfig(from = "CAPTURE_ANALYTICS_KAFKA_EMERGENCY_FALLBACK_CHECK")]
+    pub kafka_emergency_fallback_check: Option<String>,
 
     #[envconfig(default = "1.0")]
     pub otel_sampling_rate: f64,
@@ -609,6 +615,74 @@ pub struct OutputsConfig {
     pub custom_producer: ProducerName,
 }
 
+/// The topics on the fallback cluster. Every output publishes through the
+/// `FALLBACK` producer, so this holds no producers.
+#[derive(Envconfig, Clone)]
+pub struct FallbackOutputsConfig {
+    #[envconfig(
+        from = "CAPTURE_OUTPUT_ANALYTICS_MAIN_FALLBACK_TOPIC",
+        default = "events_plugin_ingestion"
+    )]
+    pub analytics_main_topic: String,
+    #[envconfig(
+        from = "CAPTURE_OUTPUT_ANALYTICS_OVERFLOW_FALLBACK_TOPIC",
+        default = "events_plugin_ingestion_overflow"
+    )]
+    pub analytics_overflow_topic: String,
+    #[envconfig(
+        from = "CAPTURE_OUTPUT_ANALYTICS_HISTORICAL_FALLBACK_TOPIC",
+        default = "events_plugin_ingestion_historical"
+    )]
+    pub analytics_historical_topic: String,
+    #[envconfig(
+        from = "CAPTURE_OUTPUT_SESSION_REPLAY_MAIN_FALLBACK_TOPIC",
+        default = "session_recording_snapshot_item_events"
+    )]
+    pub session_replay_main_topic: String,
+    #[envconfig(
+        from = "CAPTURE_OUTPUT_SESSION_REPLAY_OVERFLOW_FALLBACK_TOPIC",
+        default = "session_recording_snapshot_item_overflow"
+    )]
+    pub session_replay_overflow_topic: String,
+    #[envconfig(
+        from = "CAPTURE_OUTPUT_HEATMAPS_FALLBACK_TOPIC",
+        default = "heatmaps_ingestion"
+    )]
+    pub heatmaps_topic: String,
+    #[envconfig(
+        from = "CAPTURE_OUTPUT_CLIENT_WARNINGS_FALLBACK_TOPIC",
+        default = "ingestion-clientwarnings-main-1"
+    )]
+    pub client_warnings_topic: String,
+    #[envconfig(
+        from = "CAPTURE_OUTPUT_ERROR_TRACKING_FALLBACK_TOPIC",
+        default = "ingestion-errortracking-main"
+    )]
+    pub error_tracking_topic: String,
+    #[envconfig(
+        from = "CAPTURE_OUTPUT_DLQ_FALLBACK_TOPIC",
+        default = "events_plugin_ingestion_dlq"
+    )]
+    pub dlq_topic: String,
+    #[envconfig(
+        from = "CAPTURE_OUTPUT_AI_MAIN_FALLBACK_TOPIC",
+        default = "events_plugin_ingestion_ai"
+    )]
+    pub ai_main_topic: String,
+    #[envconfig(
+        from = "CAPTURE_OUTPUT_AI_OVERFLOW_FALLBACK_TOPIC",
+        default = "events_plugin_ingestion_ai_overflow"
+    )]
+    pub ai_overflow_topic: String,
+}
+
+impl Default for FallbackOutputsConfig {
+    fn default() -> Self {
+        Self::init_from_hashmap(&std::collections::HashMap::new())
+            .expect("every fallback topic has a default")
+    }
+}
+
 #[derive(Envconfig, Clone)]
 pub struct KafkaConfig {
     #[envconfig(default = "20")]
@@ -720,6 +794,17 @@ mod tests {
     #[case("CAPTURE_OUTPUT_DLQ_TOPIC", |c: &Config| c.outputs.dlq_topic.clone())]
     #[case("CAPTURE_OUTPUT_AI_MAIN_TOPIC", |c: &Config| c.outputs.ai_main_topic.clone())]
     #[case("CAPTURE_OUTPUT_AI_OVERFLOW_TOPIC", |c: &Config| c.outputs.ai_overflow_topic.clone())]
+    #[case("CAPTURE_OUTPUT_ANALYTICS_MAIN_FALLBACK_TOPIC", |c: &Config| c.fallback_outputs.analytics_main_topic.clone())]
+    #[case("CAPTURE_OUTPUT_ANALYTICS_OVERFLOW_FALLBACK_TOPIC", |c: &Config| c.fallback_outputs.analytics_overflow_topic.clone())]
+    #[case("CAPTURE_OUTPUT_ANALYTICS_HISTORICAL_FALLBACK_TOPIC", |c: &Config| c.fallback_outputs.analytics_historical_topic.clone())]
+    #[case("CAPTURE_OUTPUT_SESSION_REPLAY_MAIN_FALLBACK_TOPIC", |c: &Config| c.fallback_outputs.session_replay_main_topic.clone())]
+    #[case("CAPTURE_OUTPUT_SESSION_REPLAY_OVERFLOW_FALLBACK_TOPIC", |c: &Config| c.fallback_outputs.session_replay_overflow_topic.clone())]
+    #[case("CAPTURE_OUTPUT_HEATMAPS_FALLBACK_TOPIC", |c: &Config| c.fallback_outputs.heatmaps_topic.clone())]
+    #[case("CAPTURE_OUTPUT_CLIENT_WARNINGS_FALLBACK_TOPIC", |c: &Config| c.fallback_outputs.client_warnings_topic.clone())]
+    #[case("CAPTURE_OUTPUT_ERROR_TRACKING_FALLBACK_TOPIC", |c: &Config| c.fallback_outputs.error_tracking_topic.clone())]
+    #[case("CAPTURE_OUTPUT_DLQ_FALLBACK_TOPIC", |c: &Config| c.fallback_outputs.dlq_topic.clone())]
+    #[case("CAPTURE_OUTPUT_AI_MAIN_FALLBACK_TOPIC", |c: &Config| c.fallback_outputs.ai_main_topic.clone())]
+    #[case("CAPTURE_OUTPUT_AI_OVERFLOW_FALLBACK_TOPIC", |c: &Config| c.fallback_outputs.ai_overflow_topic.clone())]
     fn topic_env_var_binds_to_its_field(
         #[case] env_var: &str,
         #[case] field: fn(&Config) -> String,
