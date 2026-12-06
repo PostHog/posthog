@@ -152,9 +152,10 @@ def resolve_run_preferences(
     # exists leaves the triple empty, so `create_run` resolves it (and a warm run
     # provisioned under that default still matches).
     central_default = _central_run_default(team_id, user_id) if team_id is not None else None
+    steps_aside = central_default or not _may_use(SLACK_DEFAULT_MODEL, user_id)
     base = (
         AIPreferences()
-        if central_default
+        if steps_aside
         else _coherent_preferences(SLACK_DEFAULT_MODEL, None, fallback_runtime_adapter=None)
     )
     if not override_effort:
