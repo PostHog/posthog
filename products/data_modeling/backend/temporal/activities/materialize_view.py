@@ -1487,8 +1487,7 @@ def _delete_vacuum_batch(s3: s3fs.S3FileSystem, bucket: str, keys: list[str]) ->
         return True
     if all(error.get("Code") in S3_THROTTLE_ERROR_CODES for error in errors):
         return False
-    first = errors[0]
-    raise OSError(f"S3 did not delete {len(errors)} vacuum files: {first.get('Code')}: {first.get('Message')}")
+    raise OSError(f"S3 did not delete {len(errors)} vacuum files: {errors[0].get('Code')}")
 
 
 async def _vacuum_in_batches(delta_table: deltalake.DeltaTable, logger: FilteringBoundLogger) -> None:
