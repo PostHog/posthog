@@ -121,7 +121,11 @@ export function testSenderMembershipCheck(db: PostgresRouter, tenantName: string
     return async (teamId, recipients) => {
         const authorizations = await readSandboxAuthorizations(db, { teamId, recipients, tenantName })
         // A member's stored address must be the exact delivered address, since a mail server can treat case as distinct.
-        if (authorizations.every((authorization, i) => authorization.ok && authorization.storedAddress === recipients[i])) {
+        if (
+            authorizations.every(
+                (authorization, i) => authorization.ok && authorization.storedAddress === recipients[i]
+            )
+        ) {
             return 'member'
         }
         return authorizations.some(
