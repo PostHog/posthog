@@ -14,17 +14,39 @@ from posthog.exceptions_capture import capture_exception
 from posthog.models.organization_integration import OrganizationIntegration
 
 from ee.api.authentication import BillingServiceAuthentication, BillingServiceUser
+from ee.api.vercel.vercel_region_proxy_mixin import invalidate_installation_cache
 from ee.vercel.client import InstallationTokenError, get_installation_access_token
+from ee.vercel.integration import PENDING_FINALIZATION_CONFIG_KEY
 
 logger = structlog.get_logger(__name__)
+
+FINALIZE_INSTALLATION_PATH = "/billing/finalize"
 
 ALLOWED_VERCEL_PATHS = frozenset(
     [
         "/billing",
         "/billing/invoices",
         "/billing/usage",
+        FINALIZE_INSTALLATION_PATH,
     ]
 )
+
+INSTALLATION_GONE_STATUS_CODES = frozenset({401, 403, 404, 410})
+
+
+class InstallationGoneError(Exception):
+    pass
+
+
+def is_installation_gone(error: InstallationTokenError) -> bool:
+    # Vercel refuses the grant once it has finalized or removed the installation. Other refusals, such as a
+    # wrong client secret, come from our configuration and say nothing about the installation.
+    return not error.is_transient and error.code == "invalid_grant"
+
+
+def installation_gone_response() -> Response:
+    return Response({"error": "Vercel installation is finalized"}, status=status.HTTP_410_GONE)
+
 
 ALLOWED_VERCEL_PATH_PREFIXES = (
     "/billing/invoices/",  # GET /billing/invoices/{invoiceId}
@@ -122,7 +144,13 @@ class VercelProxyViewSet(viewsets.ViewSet):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        access_token = self._get_access_token(integration, organization_id)
+        if path == FINALIZE_INSTALLATION_PATH:
+            return self._finalize_installation(integration, organization_id)
+
+        try:
+            access_token = self._get_access_token(integration, organization_id)
+        except InstallationGoneError:
+            return installation_gone_response()
         if not access_token:
             return Response(
                 {"error": "Failed to retrieve Vercel credentials"},
@@ -130,6 +158,39 @@ class VercelProxyViewSet(viewsets.ViewSet):
             )
 
         return self._call_vercel(integration.integration_id, access_token, path, method, body)
+
+    def _finalize_installation(self, integration: OrganizationIntegration, organization_id: str) -> Response:
+        """Tell Vercel billing has sent the uninstall's last invoice, then delete the installation.
+
+        Only an installation an uninstall left pending can be finalized. Vercel removes it once finalized and its
+        tokens stop working, so it's deleted here too, including when Vercel already finalized it, for example
+        after its 24-hour wait. Either way billing gets 204 or 410, never Vercel's own 401 or 403, which billing
+        could not tell apart from a failed proxy login.
+        """
+        if not integration.config.get(PENDING_FINALIZATION_CONFIG_KEY):
+            return Response({"error": "No uninstall is waiting to be finalized"}, status=status.HTTP_409_CONFLICT)
+        config_id = integration.integration_id
+        try:
+            access_token = self._get_access_token(integration, organization_id)
+        except InstallationGoneError:
+            response = installation_gone_response()
+        else:
+            if not access_token:
+                return Response(
+                    {"error": "Failed to retrieve Vercel credentials"},
+                    status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                )
+            response = self._call_vercel(config_id, access_token, FINALIZE_INSTALLATION_PATH, "POST", {})
+            if response.status_code in INSTALLATION_GONE_STATUS_CODES:
+                response = installation_gone_response()
+            elif not status.is_success(response.status_code):
+                return response
+
+        logger.info("Vercel installation finalized", organization_id=organization_id, config_id=config_id)
+        integration.delete()
+        if config_id:
+            invalidate_installation_cache(config_id)
+        return response
 
     def _get_integration(self, organization_id: str) -> OrganizationIntegration | None:
         try:
@@ -155,6 +216,8 @@ class VercelProxyViewSet(viewsets.ViewSet):
         try:
             return get_installation_access_token(integration.integration_id)
         except InstallationTokenError as e:
+            if is_installation_gone(e):
+                raise InstallationGoneError from e
             capture_exception(e, {"organization_id": organization_id, "config_id": integration.integration_id})
             logger.exception(
                 "Failed to get Vercel access token",

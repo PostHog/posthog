@@ -139,7 +139,9 @@ class VercelInstallationViewSet(VercelRegionProxyMixin, VercelErrorResponseMixin
         installation_id = validate_installation_id(self.kwargs.get("installation_id"))
         try:
             response_data = VercelIntegration.delete_installation(installation_id)
-            self.invalidate_installation_cache(installation_id)
+            # A pending installation still exists until billing finalizes it.
+            if response_data.get("finalized", True):
+                self.invalidate_installation_cache(installation_id)
         except BillingServiceOpenInvoicesError as e:
             return Response(
                 {

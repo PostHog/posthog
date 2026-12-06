@@ -20,6 +20,10 @@ from ee.api.authentication import VercelAuthentication
 logger = structlog.get_logger(__name__)
 
 
+def invalidate_installation_cache(installation_id: str) -> None:
+    cache.delete(f"vercel_installation_exists:{installation_id}")
+
+
 class VercelRegionProxyMixin:
     """
     Mixin for handling Vercel region-based request routing.
@@ -61,8 +65,7 @@ class VercelRegionProxyMixin:
 
     def invalidate_installation_cache(self, installation_id: str) -> None:
         """Invalidate cache after installation create/update/delete operations"""
-        cache_key = f"vercel_installation_exists:{installation_id}"
-        cache.delete(cache_key)
+        invalidate_installation_cache(installation_id)
 
     def set_installation_cache(self, installation_id: str, exists: bool) -> None:
         """Update cache after installation operations"""
