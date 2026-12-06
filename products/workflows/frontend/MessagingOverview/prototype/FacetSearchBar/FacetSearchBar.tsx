@@ -100,7 +100,8 @@ export function FacetSearchBar<TItem>({
             moveHighlight(-1)
         } else if (event.key === 'Enter') {
             event.preventDefault()
-            if (open) {
+            // Enter right after a typed filter became a pill would otherwise start the first facet.
+            if (open && (input.trim() !== '' || highlightedSuggestion?.kind !== 'facet')) {
                 applyHighlighted()
             }
         } else if (
