@@ -2998,9 +2998,6 @@ facade-bypass	products.tasks.backend.model_catalog.CAPABILITY_LADDER_BY_RUNTIME_
 facade-bypass	products.tasks.backend.model_catalog.COST_BASELINE_MODEL	products.slack_app.backend.services.model_router	import	1
 facade-bypass	products.tasks.backend.model_catalog.COST_BASELINE_MODEL	products.slack_app.backend.services.slack_app_home	import	1
 facade-bypass	products.tasks.backend.model_catalog.REASONING_EFFORT_LABELS	products.slack_app.backend.services.slack_app_home	import	1
-facade-bypass	products.tasks.backend.model_catalog.display_name_for_model	products.slack_app.backend.services.model_router	import	1
-facade-bypass	products.tasks.backend.model_catalog.display_name_for_model	products.slack_app.backend.services.slack_app_home	import	1
-facade-bypass	products.tasks.backend.model_catalog.display_name_for_model	products.slack_app.backend.tests.services.test_run_preferences	import	1
 facade-bypass	products.tasks.backend.model_catalog.normalize_model_id	products.slack_app.backend.services.model_router	import	1
 facade-bypass	products.tasks.backend.temporal.client.execute_task_processing_workflow	products.account_audits.backend.tests.test_account_audits	dotted-path	1
 facade-bypass	products.tasks.backend.temporal.client.execute_task_processing_workflow	products.canvas.backend.tests.test_canvas_api	dotted-path	1
