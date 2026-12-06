@@ -321,7 +321,13 @@ class DataForSEOEngine:
         if not endpoint.answer_required and not isinstance((live.result or {}).get("items"), list):
             # An absent answer counts only on a whole search result, or a broken reply would read as "no overview".
             return self._failed("no_result: the result holds no search results", cost_usd=live.cost_usd)
-        parsed = endpoint.parse(live.result or {})
+        try:
+            parsed = endpoint.parse(live.result or {})
+        except Exception:
+            # A reply in a shape the parser does not expect fails this check alone, and keeps its cost, so the
+            # other engines' answers for the prompt are still recorded.
+            logger.warning("aeo_dataforseo_result_unreadable", engine=self.name)
+            return self._failed("invalid_result: the result is not in the expected shape", cost_usd=live.cost_usd)
         if endpoint.answer_required and not parsed.answer_text:
             return self._failed("no_answer: the result holds no answer", cost_usd=live.cost_usd)
         model = (live.result or {}).get("model") or (live.result or {}).get("model_name")
@@ -422,48 +428,66 @@ def parse_ai_overview(result: dict[str, Any]) -> ParsedAnswer:
     )
 
 
+# The one model the engine runs, Perplexity's cheapest search model. Its price per answer is known, and the project's
+# budget counts answers, so a pricier model would let the same budget spend more. The provider does not pass
+# Perplexity's search context size, so it runs at the default.
+PERPLEXITY_MODEL = "sonar"
+
+
 def perplexity_task(prompt: str) -> dict[str, DataForSEOJSON]:
     """LLM Responses takes the prompt as is, without the keyword encoding, and the market as a country code."""
     return {
         "user_prompt": prompt,
-        "model_name": settings.AEO_PERPLEXITY_MODEL,
+        "model_name": PERPLEXITY_MODEL,
         "web_search_country_iso_code": settings.AEO_DATAFORSEO_COUNTRY_ISO_CODE,
     }
 
 
-# Perplexity's numbered citation markers, "[1]" or "[2][5]", each the position of a page in its result list.
-_CITATION_MARKER = re.compile(r"\[(\d{1,3})\](?!\()")
+# Perplexity's numbered citation markers, "[1]" or "[2][5]", each the position of a page in its result list. A
+# bracketed number before "(" is a Markdown link, and before ":" a reference definition, so neither is a marker.
+_CITATION_MARKER = re.compile(r"\[(\d{1,3})\](?![(:])")
 
 
-def _referenced_urls(text: str, results: list[str]) -> list[str]:
+def _positional_urls(entries: object) -> list[str | None]:
+    """The web link of each entry, with None where an entry has none, so a marker still finds its own position."""
+    if not isinstance(entries, list):
+        return []
+    return [next(iter(source_urls([entry])), None) for entry in entries]
+
+
+def _referenced_urls(text: str, results: list[str | None]) -> list[str]:
     """The results the answer's markers point at, in the order the answer first cites them. An answer without
-    markers cites every result, the way it read them."""
-    markers = [int(match.group(1)) for match in _CITATION_MARKER.finditer(text)]
-    if not markers:
-        return results
-    return [results[number - 1] for number in markers if 0 < number <= len(results)]
+    markers cites nothing: the results are what it read, not what it cited."""
+    referenced = (
+        results[number - 1]
+        for number in (int(match.group(1)) for match in _CITATION_MARKER.finditer(text))
+        if 0 < number <= len(results)
+    )
+    return [url for url in referenced if url]
 
 
 def parse_llm_responses(result: dict[str, Any]) -> ParsedAnswer:
     """An LLM Responses result. Perplexity numbers its citations against `search_results`, so the pages the answer's
-    markers point at are cited and the whole list is what it retrieved. The sections' `annotations` stand in for the
-    list when a result has none."""
+    markers point at are cited and the whole list is what it retrieved. Without `search_results` nothing says which
+    number belongs to which page, so the sections' `annotations` count as cited in the order given, and no marker
+    is read."""
     texts: list[str] = []
     annotated: list[str] = []
-    for item in result.get("items") or []:
+    for item in _list(result.get("items")):
         if not isinstance(item, dict) or item.get("type") != "message":
             continue
-        for section in item.get("sections") or []:
+        for section in _list(item.get("sections")):
             if isinstance(section, dict) and section.get("type") == "text":
                 texts.append(str(section.get("text") or ""))
                 annotated.extend(source_urls(section.get("annotations")))
     text = "".join(texts).strip()
-    results = source_urls(result.get("search_results")) or annotated
+    numbered = _positional_urls(result.get("search_results"))
+    retrieved = [url for url in numbered if url] or annotated
     queries = result.get("fan_out_queries")
     return ParsedAnswer(
         answer_text=text,
-        cited_urls=_dedupe_urls(_referenced_urls(text, results)),
-        retrieved_urls=_dedupe_urls(results),
+        cited_urls=_dedupe_urls(_referenced_urls(text, numbered) if numbered else annotated),
+        retrieved_urls=_dedupe_urls(retrieved),
         search_queries=[str(query) for query in queries if query] if isinstance(queries, list) else [],
     )
 

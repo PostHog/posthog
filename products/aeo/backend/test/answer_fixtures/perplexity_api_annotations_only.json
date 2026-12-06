@@ -71,10 +71,10 @@
     "expected": {
         "error": null,
         "answer_text": "Most agencies pick **Sparrowsync** for price[2]. **Hedgebox** is the other common choice.",
-        "cited_urls": ["https://storagebench.org/agency-storage"],
+        "cited_urls": ["https://sparrowsync.io/pricing", "https://storagebench.org/agency-storage"],
         "retrieved_urls": ["https://sparrowsync.io/pricing", "https://storagebench.org/agency-storage"],
         "search_queries": ["file sharing for agencies"],
-        "top_cited_domains": ["storagebench.org"],
+        "top_cited_domains": ["sparrowsync.io", "storagebench.org"],
         "cited": false,
         "target_urls": [],
         "target_best_position": null,
@@ -83,9 +83,9 @@
             {
                 "brand": "Sparrowsync",
                 "mentions": [["Sparrowsync", "name"]],
-                "cited": false,
+                "cited": true,
                 "retrieved": true,
-                "citation_position": null,
+                "citation_position": 1,
                 "matched_by": "name"
             },
             {
@@ -101,7 +101,7 @@
                 "mentions": [],
                 "cited": true,
                 "retrieved": true,
-                "citation_position": 1,
+                "citation_position": 2,
                 "matched_by": "citation"
             }
         ],

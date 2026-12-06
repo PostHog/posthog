@@ -24,6 +24,7 @@ from products.aeo.backend.dataforseo import (
     answer_markdown,
     build_engine,
     parse_ai_overview,
+    parse_llm_responses,
     post_live,
     source_urls,
 )
@@ -323,6 +324,15 @@ def test_a_dataforseo_engine_sends_only_the_prompt_and_the_market(engine: str, p
         ),
         ("prompt_longer_than_the_engine_takes", GOOGLE_AI_MODE, "q" * 701, None, "prompt_too_long", 0, None),
         ("prompt_longer_than_perplexity_takes", PERPLEXITY_API, "q" * 501, None, "prompt_too_long", 0, None),
+        (
+            "perplexity_reply_in_an_unexpected_shape_keeps_its_cost",
+            PERPLEXITY_API,
+            "q?",
+            envelope(result=[{"items": [{"type": "message", "sections": 3}], "search_results": 7}]),
+            "no_answer",
+            1,
+            0.004,
+        ),
         # Organic search bills five times for a search operator, so the prompt is not sent.
         ("search_operator", GOOGLE_AI_OVERVIEW, "best storage site:example.com", None, "search_operator", 0, None),
         ("file_type_alias", GOOGLE_AI_OVERVIEW, "storage comparison ext:pdf", None, "search_operator", 0, None),
@@ -377,6 +387,45 @@ def test_an_overview_with_malformed_lists_parses_to_what_it_can_read() -> None:
     )
 
     assert parsed.answer_text == "An overview." and parsed.cited_urls == []
+
+
+def _perplexity_answer(text: str, search_results: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "items": [{"type": "message", "sections": [{"type": "text", "text": text}]}],
+        "search_results": search_results,
+    }
+
+
+@parameterized.expand(
+    [
+        ("no_marker_cites_nothing", "Sparrowsync is cheapest.", [], ["https://a.example.com", "https://b.example.com"]),
+        (
+            "a_result_without_a_url_keeps_the_numbering",
+            "Sparrowsync is cheapest[2].",
+            ["https://b.example.com"],
+            [None, "https://b.example.com"],
+        ),
+        (
+            "a_result_that_is_not_a_web_link_keeps_the_numbering",
+            "Sparrowsync is cheapest[1][2].",
+            ["https://b.example.com"],
+            ["javascript:alert(1)", "https://b.example.com"],
+        ),
+        (
+            "a_reference_definition_is_not_a_marker",
+            "See the spec[1].\n\n[2]: https://b.example.com",
+            ["https://a.example.com"],
+            ["https://a.example.com", "https://b.example.com"],
+        ),
+    ]
+)
+def test_perplexity_cites_only_the_results_its_markers_point_at(
+    _name: str, text: str, cited: list[str], urls: list[str | None]
+) -> None:
+    parsed = parse_llm_responses(_perplexity_answer(text, [{"url": url} if url else {"title": "x"} for url in urls]))
+
+    assert parsed.cited_urls == cited
+    assert parsed.retrieved_urls == [url for url in urls if url and url.startswith("https://")]
 
 
 def test_an_overview_cites_its_component_sources_and_drops_only_google_redirects() -> None:
