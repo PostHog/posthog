@@ -15,6 +15,7 @@ from products.alerts_platform.backend.delivery import (
     refusal_notices,
     subscribers,
     team_flags,
+    withheld_values,
 )
 from products.alerts_platform.backend.facade.contracts import (
     AlertDeliveryRequest,
@@ -33,6 +34,7 @@ from products.alerts_platform.backend.facade.contracts import (
     SourceKind,
     SourceRecipients,
     SourceSlackRenderer,
+    SourceValueWithholder,
     SubscriberAccess,
 )
 from products.alerts_platform.backend.logic import alert_destinations
@@ -65,6 +67,10 @@ def register_subscriber_access(source: SourceKind, access: SubscriberAccess) -> 
 
 def register_source_alert_creator(source: SourceKind, lookup: SourceAlertCreator) -> None:
     refusal_notices.register_creator(source, lookup)
+
+
+def register_value_withholder(source: SourceKind, withholder: SourceValueWithholder) -> None:
+    withheld_values.register(source, withholder)
 
 
 def register_source_describer(source: SourceKind, describer: SourceDescriber) -> None:

@@ -11,6 +11,7 @@ from products.logs.backend.natural_language_query import (
     is_valid_date,
     translate_natural_language_query,
 )
+from products.logs.backend.pipeline_log_access import reads_pipeline_logs
 from products.logs.backend.platform_alert_backfill import logs_state_of_platform
 from products.logs.backend.platform_alert_event_history import (
     MAX_MERGED_EVENT_ROWS,
@@ -49,6 +50,7 @@ __all__ = [
     "platform_check_rows",
     "platform_control_rows",
     "platform_control_timelines",
+    "reads_pipeline_logs",
     "translate_natural_language_query",
 ]
 
