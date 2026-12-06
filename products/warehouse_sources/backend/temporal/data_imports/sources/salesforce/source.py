@@ -1,11 +1,14 @@
 from typing import cast
 
+from posthog.integrations.contracts import IntegrationRecord
+
 from products.warehouse_sources.backend.facade.codebase_detection import detect
 from products.warehouse_sources.backend.facade.source_config import (
     DataWarehouseSourceCategory,
     SourceConfig,
     SourceFieldOauthConfig,
 )
+from products.warehouse_sources.backend.temporal.data_imports.naming_convention import NamingConvention
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import FieldType, ResumableSource
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.canonical_descriptions import (
     CanonicalDescriptions,
@@ -13,14 +16,25 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.can
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins import OAuthMixin
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import SourceRegistry
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.resumable import ResumableSourceManager
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import (
+    SourceSchema,
+    incremental_field,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import SourceInputs, SourceResponse
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.salesforce import (
     SalesforceSourceConfig,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.salesforce.auth import (
     INSTANCE_HOST_NOT_FOUND_ERROR,
-    salesforce_refresh_access_token,
+    SalesforceAuth,
+)
+from products.warehouse_sources.backend.temporal.data_imports.sources.salesforce.metadata import (
+    INVALID_ORIGIN,
+    UNSUPPORTED_OBJECT,
+    SalesforceMetadata,
+    SalesforceObject,
+    UnsupportedSalesforceObject,
+    salesforce_origin,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.salesforce.salesforce import (
     SalesforceResumeConfig,
@@ -151,7 +165,6 @@ class SalesforceSource(ResumableSource[SalesforceSourceConfig, SalesforceResumeC
         ),
     )
 
-    lists_tables_without_credentials = True  # static endpoint catalog — safe for public docs
     # Salesforce moves orgs onto a new release over several weeks, and an org still on the previous
     # release answers 404 to every path of the new version. New sources are pinned to the default, so
     # declare a release's version only once it has reached every production org.
@@ -207,7 +220,15 @@ class SalesforceSource(ResumableSource[SalesforceSourceConfig, SalesforceResumeC
                 "Your Salesforce org's address no longer exists, so the org may be deleted or its My Domain "
                 "renamed. Reconnect your Salesforce account, then re-enable the sync."
             ),
+            UNSUPPORTED_OBJECT: UNSUPPORTED_OBJECT,
+            INVALID_ORIGIN: INVALID_ORIGIN,
         }
+
+    def _get_salesforce_integration(self, config: SalesforceSourceConfig, team_id: int) -> IntegrationRecord:
+        integration = self.get_oauth_integration(config.salesforce_integration_id, team_id)
+        if integration.kind not in {"salesforce", "salesforce-sandbox"}:
+            raise ValueError("Integration not found: Select a Salesforce connection.")
+        return integration
 
     def get_schemas(
         self,
@@ -218,6 +239,7 @@ class SalesforceSource(ResumableSource[SalesforceSourceConfig, SalesforceResumeC
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
+        selected = set(names) if names is not None else None
         schemas = [
             SourceSchema(
                 name=endpoint,
@@ -226,10 +248,45 @@ class SalesforceSource(ResumableSource[SalesforceSourceConfig, SalesforceResumeC
                 incremental_fields=INCREMENTAL_FIELDS.get(endpoint, []),
             )
             for endpoint in ENDPOINTS
+            if selected is None or endpoint in selected
         ]
-        if names:
-            names_set = set(names)
-            schemas = [s for s in schemas if s.name in names_set]
+        requested_objects = selected.difference(ENDPOINTS) if selected is not None else None
+        if (requested_objects is not None and not requested_objects) or not config.salesforce_integration_id:
+            return schemas
+
+        integration = self._get_salesforce_integration(config, team_id)
+        instance_url = salesforce_origin(integration.config.get("instance_url"))
+        auth = SalesforceAuth(integration.refresh_token, integration.access_token, instance_url)
+        metadata = SalesforceMetadata(auth, self.resolve_api_version(api_version))
+        objects: list[SalesforceObject] = []
+        if requested_objects is None:
+            objects = metadata.list_objects()
+        else:
+            for name in sorted(requested_objects):
+                try:
+                    objects.append(metadata.describe_object(name))
+                except UnsupportedSalesforceObject:
+                    continue
+
+        names_by_table = {NamingConvention.normalize_identifier(name): name for name in ENDPOINTS}
+        for obj in objects:
+            table_name = NamingConvention.normalize_identifier(obj.name)
+            if table_name in names_by_table:
+                if names_by_table[table_name] != obj.name:
+                    raise ValueError("Two Salesforce objects map to the same warehouse table name.")
+                continue
+            names_by_table[table_name] = obj.name
+            fields = [incremental_field(field) for field in obj.incremental_fields]
+            schemas.append(
+                SourceSchema(
+                    name=obj.name,
+                    label=obj.label,
+                    supports_incremental=bool(fields),
+                    supports_append=bool(fields),
+                    incremental_fields=fields,
+                    should_sync_default=False,
+                )
+            )
         return schemas
 
     @property
@@ -260,22 +317,16 @@ class SalesforceSource(ResumableSource[SalesforceSourceConfig, SalesforceResumeC
         resumable_source_manager: ResumableSourceManager[SalesforceResumeConfig],
         inputs: SourceInputs,
     ) -> SourceResponse:
-        integration = self.get_oauth_integration(config.salesforce_integration_id, inputs.team_id)
+        integration = self._get_salesforce_integration(config, inputs.team_id)
 
         salesforce_refresh_token = integration.refresh_token
 
         if not salesforce_refresh_token:
             raise ValueError(f"Salesforce refresh token not found for job {inputs.job_id}")
 
-        salesforce_access_token = integration.access_token
-        salesforce_instance_url = cast(str, integration.config.get("instance_url"))
-
-        if not salesforce_access_token:
-            salesforce_access_token = salesforce_refresh_access_token(salesforce_refresh_token, salesforce_instance_url)
-
         resource = salesforce_source(
-            instance_url=salesforce_instance_url,
-            access_token=salesforce_access_token,
+            instance_url=salesforce_origin(integration.config.get("instance_url")),
+            access_token=integration.access_token,
             refresh_token=salesforce_refresh_token,
             endpoint=inputs.schema_name,
             team_id=inputs.team_id,
@@ -283,6 +334,7 @@ class SalesforceSource(ResumableSource[SalesforceSourceConfig, SalesforceResumeC
             resumable_source_manager=resumable_source_manager,
             api_version=self.resolve_api_version(inputs.api_version),
             should_use_incremental_field=inputs.should_use_incremental_field,
+            incremental_field=inputs.incremental_field,
             db_incremental_field_last_value=inputs.db_incremental_field_last_value
             if inputs.should_use_incremental_field
             else None,

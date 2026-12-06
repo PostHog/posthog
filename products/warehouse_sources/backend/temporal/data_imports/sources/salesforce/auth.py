@@ -46,7 +46,7 @@ class SalesforceAuth(BearerTokenAuth):
     def obtain_token(self) -> None:
         if self.refresh_token is None or self.instance_url is None:
             raise ValueError("refresh_token and instance_url are required to obtain a new token")
-        new_token = salesforce_refresh_access_token(self.refresh_token, self.instance_url)
+        new_token = salesforce_refresh_access_token(self.refresh_token, self.instance_url, capture=False)
         self.token = new_token
         self.token_expiry = datetime.now(UTC) + timedelta(hours=1)
 
