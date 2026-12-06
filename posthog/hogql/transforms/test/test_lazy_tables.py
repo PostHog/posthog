@@ -43,7 +43,7 @@ from posthog.hogql.printer import prepare_and_print_ast
 from posthog.hogql.property_access_types import RestrictedProperty
 from posthog.hogql.property_metadata import PropertyMetadata
 from posthog.hogql.query import execute_hogql_query
-from posthog.hogql.test.utils import pretty_print_in_tests
+from posthog.hogql.test.utils import as_app_query, pretty_print_in_tests
 
 from posthog.models import Organization, Team
 from posthog.schema_enums import PersonsArgMaxVersion
@@ -285,6 +285,7 @@ class TestWrappedEventJoins(SimpleTestCase):
             ("order_by_only", "joined.uuid", "ORDER BY joined.properties.amount", {"uuid", "properties___amount"}),
         ]
     )
+    @as_app_query()
     def test_exports_the_document_only_for_whole_document_reads(
         self, _name: str, select: str, clause: str, expected: set[str]
     ) -> None:
@@ -652,6 +653,7 @@ class TestLazyJoins(BaseTest):
         )
         assert [(json.loads(document)["amount"], value) for document, value in result.results] == [("7", 8.0)]
 
+    @as_app_query()
     def test_wrapped_events_join_reads_each_alias_from_its_own_source(self) -> None:
         PropertyDefinition.objects.create(team=self.team, name="amount", property_type="Numeric")
         person_id = UUID("00000000-0000-4000-8000-000000000001")

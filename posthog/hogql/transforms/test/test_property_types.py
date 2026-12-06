@@ -37,6 +37,9 @@ from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
+from posthog.hogql.database.models import TableNode
+from posthog.hogql.database.schema.events_with_flag_calls import EVENTS_WITH_FLAG_CALLS_TABLE, EventsWithFlagCallsTable
+from posthog.hogql.errors import QueryError
 from posthog.hogql.escape_sql import escape_hogql_string
 from posthog.hogql.functions.clickhouse.json import JSON_FUNCTIONS
 from posthog.hogql.functions.udfs import JSON_DROP_KEYS_CLICKHOUSE_NAME
@@ -54,12 +57,19 @@ from posthog.hogql.property_planner import (
 )
 from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.resolver import resolve_types
-from posthog.hogql.test.utils import json_dynamic_read_sql, native_stored_document, pretty_print_in_tests
+from posthog.hogql.test.utils import (
+    QUERY_API_ROUTE,
+    as_app_query,
+    json_dynamic_read_sql,
+    native_stored_document,
+    pretty_print_in_tests,
+)
 from posthog.hogql.transforms.property_types import PropertySwapper, build_property_swapper
 from posthog.hogql.type_system import ComparisonCompatibility
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.events_json import EVENTS_JSON_DATA_TABLE, TEMPORARY_PROPERTIES_JSON_TYPE
+from posthog.clickhouse.query_tagging import AccessMethod, Feature, Product, tags_context
 from posthog.errors import ExposedCHQueryError
 from posthog.models import Team
 from posthog.models.event.sql import EVENTS_DATA_TABLE, EVENTS_PROPERTIES_JSON_TYPE, PERSON_PROPERTIES_JSON_TYPE
@@ -511,6 +521,7 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
             ),
         ]
     )
+    @as_app_query()
     def test_feature_flag_property_compatibility_uses_the_schema_backed_map(
         self,
         _name: str,
@@ -618,6 +629,7 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
             ("person_blob", "poe.properties", PropertyDefinition.Type.PERSON, True),
         ]
     )
+    @as_app_query()
     def test_quarantine_cannot_bypass_property_restrictions(
         self, _name: str, expression: str, property_type: int, blob: bool
     ) -> None:
@@ -637,6 +649,150 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
         unrestricted = self._print_select(f"SELECT {expression} FROM events")
         assert "JSONDropKeys" not in unrestricted, unrestricted
         assert "events.properties" in unrestricted or "events.person_properties" in unrestricted, unrestricted
+
+    @parameterized.expand(
+        [
+            ("bare_document", "SELECT count() FROM events WHERE properties ILIKE '%pricing%'"),
+            ("document_text", "SELECT count() FROM events WHERE toString(properties) ILIKE '%pricing%'"),
+            (
+                "position_search",
+                "SELECT count() FROM events WHERE positionCaseInsensitive(toString(properties), 'pricing') > 0",
+            ),
+            ("serialized_document", "SELECT count() FROM events WHERE toJSONString(properties) LIKE '%pricing%'"),
+            ("person_document", "SELECT count() FROM events WHERE toString(poe.properties) ILIKE '%pricing%'"),
+            (
+                "having",
+                "SELECT event FROM events GROUP BY event HAVING any(toString(properties)) ILIKE '%pricing%'",
+            ),
+            (
+                "conditional_aggregate",
+                "SELECT countIf(match(toString(properties), 'pricing')) FROM events",
+            ),
+            ("aggregate_of_document_text", "SELECT max(length(toString(properties))) FROM events"),
+            ("selected_document_text", "SELECT toString(properties) FROM events"),
+            ("aggregated_document", "SELECT argMax(properties, timestamp) FROM events"),
+            ("aggregated_document_in_tuple", "SELECT groupArray((uuid, properties)) FROM events"),
+            ("document_keys", "SELECT count() FROM events WHERE has(JSONExtractKeys(properties), 'plan')"),
+            ("keys_and_values", "SELECT JSONExtractKeysAndValues(properties, 'String') FROM events"),
+            ("computed_key", "SELECT JSONExtractString(properties, event) FROM events"),
+            ("json_path_function", "SELECT JSON_VALUE(properties, '$.plan') FROM events"),
+            ("alias_reference", "SELECT properties AS p FROM events WHERE p ILIKE '%pricing%'"),
+            (
+                "document_in_filter_tuple",
+                "SELECT uuid FROM events WHERE (uuid, properties) IN (SELECT uuid, properties FROM events)",
+            ),
+            ("sort_key", "SELECT uuid FROM events ORDER BY properties"),
+            ("sort_by_column_number", "SELECT properties FROM events ORDER BY 1"),
+            ("limit_by_column_number", "SELECT properties FROM events LIMIT 1 BY 1"),
+            ("sort_by_tuple_alias", "SELECT (properties, uuid) AS pair FROM events ORDER BY pair"),
+            ("distinct", "SELECT DISTINCT properties FROM events"),
+            ("union_distinct", "SELECT properties FROM events UNION DISTINCT SELECT properties FROM events"),
+            (
+                "calculation_around_subquery",
+                "SELECT JSONExtractKeys(properties) FROM (SELECT properties FROM events LIMIT 10)",
+            ),
+            (
+                "filter_around_cte",
+                "WITH recent AS (SELECT uuid, properties FROM events) "
+                "SELECT uuid FROM recent WHERE toString(properties) ILIKE '%pricing%'",
+            ),
+            (
+                "calculation_around_union",
+                "SELECT toString(document) FROM (SELECT event AS document FROM events "
+                "UNION ALL SELECT properties FROM events)",
+            ),
+            (
+                "calculation_on_tuple_from_subquery",
+                "SELECT toString(pair) FROM (SELECT (uuid, properties) AS pair FROM events)",
+            ),
+        ]
+    )
+    def test_native_events_table_rejects_whole_document_calculations(self, _name: str, select: str) -> None:
+        with pytest.raises(QueryError, match="Can't filter, sort or calculate on the whole properties column"):
+            self._print_select(select, use_new_events_schema=True)
+
+        legacy = self._print_select(select, use_new_events_schema=False)
+        assert "properties" in legacy, legacy
+
+    def test_native_events_table_rejects_a_whole_document_calculation_on_events_read_with_flag_calls(self) -> None:
+        context = self._context(use_new_events_schema=True)
+        database = context.database
+        assert database is not None
+        database._flag_calls_union_enabled = True
+        union_table = EventsWithFlagCallsTable()
+        union_table.fields = database.get_table("events").fields
+        database.tables.children["posthog"].children[EVENTS_WITH_FLAG_CALLS_TABLE] = TableNode(
+            name=EVENTS_WITH_FLAG_CALLS_TABLE, table=union_table, hidden=True
+        )
+        select = parse_select(
+            "SELECT count() FROM events WHERE event IN ('signup', '$feature_flag_called') "
+            "AND toString(properties) ILIKE '%pricing%'"
+        )
+
+        with (
+            patch("posthog.hogql.printer.utils.build_property_swapper"),
+            pytest.raises(QueryError, match="Can't filter, sort or calculate on the whole properties column"),
+        ):
+            prepare_and_print_ast(select, context, "clickhouse")
+
+    @parameterized.expand(
+        [
+            ("person_in_the_app", {"route_id": QUERY_API_ROUTE}, True),
+            ("shared_link", {"route_id": QUERY_API_ROUTE, "access_method": AccessMethod.SHARING_TOKEN}, True),
+            ("alert_check", {"feature": Feature.ALERTING}, True),
+            ("dashboard_cache_refresh", {"feature": Feature.CACHE_WARMUP}, True),
+            ("view_build", {"feature": Feature.DATA_MODELING}, True),
+            ("subscription_image", {"export_format": "image/png"}, True),
+            ("data_export", {"export_format": "text/csv"}, False),
+            ("personal_api_key", {"route_id": QUERY_API_ROUTE, "access_method": AccessMethod.PERSONAL_API_KEY}, False),
+            (
+                "endpoint_call",
+                {"route_id": QUERY_API_ROUTE, "access_method": AccessMethod.PROJECT_SECRET_API_KEY},
+                False,
+            ),
+            ("oauth_token", {"route_id": QUERY_API_ROUTE, "access_method": AccessMethod.OAUTH}, False),
+            ("posthog_ai_in_the_app", {"route_id": QUERY_API_ROUTE, "product": Product.MAX_AI}, False),
+        ]
+    )
+    def test_native_events_table_exempts_whole_document_calculations_by_origin(
+        self, _name: str, tags: dict[str, Any], exempt: bool
+    ) -> None:
+        select = "SELECT toString(properties) FROM events"
+        with tags_context(**tags):
+            if exempt:
+                assert "events.properties" in self._print_select(select, use_new_events_schema=True)
+            else:
+                with pytest.raises(QueryError, match="Can't filter, sort or calculate on the whole properties column"):
+                    self._print_select(select, use_new_events_schema=True)
+
+    @parameterized.expand(
+        [
+            ("select_list", "SELECT properties FROM events WHERE event = 'signup'"),
+            ("document_in_tuple", "SELECT tuple(uuid, properties) FROM events"),
+            ("document_through_subquery", "SELECT properties FROM (SELECT event, properties FROM events) LIMIT 10"),
+            ("document_through_union_all", "SELECT properties FROM events UNION ALL SELECT properties FROM events"),
+            ("key_read", "SELECT count() FROM events WHERE properties.plan = 'free'"),
+            ("json_function", "SELECT count() FROM events WHERE JSONExtractString(properties, 'plan') = 'free'"),
+            (
+                "key_function_after_grouping",
+                "SELECT JSONHas(properties, 'plan') AS has_plan, count() FROM events GROUP BY has_plan",
+            ),
+            (
+                "key_function_of_document_text_after_grouping",
+                "SELECT JSONExtractString(toString(properties), '$feature/beta') AS beta, count() FROM events GROUP BY beta",
+            ),
+            ("aggregated_key_read", "SELECT countIf(properties.plan = 'free') FROM events"),
+            ("key_function_on_aliased_document", "SELECT JSONHas(properties AS p, 'plan'), p FROM events"),
+            (
+                "computed_key_below_a_named_key",
+                "SELECT JSONExtractString(properties, 'address', concat('ci', 'ty')) FROM events",
+            ),
+        ]
+    )
+    def test_native_events_table_keeps_key_reads_and_selected_documents(self, _name: str, select: str) -> None:
+        printed = self._print_select(select, use_new_events_schema=True)
+
+        assert "events.properties" in printed, printed
 
 
 @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True)
@@ -1159,6 +1315,7 @@ class TestNewEventsSchemaArraySubcolumnsClickhouse(_NewEventsSchemaArraySubcolum
             ("person", "poe.properties", PropertyDefinition.Type.PERSON),
         ]
     )
+    @as_app_query()
     def test_nested_restrictions_mask_parent_and_computed_key_reads(
         self, _name: str, field: str, property_type: int
     ) -> None:
@@ -2376,6 +2533,7 @@ _RUNTIME_JSON_KEY_SELECT = (
     reason="requires both event tables created by the new-schema CI variant (#63448)",
 )
 class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
+    @as_app_query()
     def test_feature_flag_interfaces_work_across_event_schemas(self) -> None:
         native_uuid = _create_event(
             team=self.team,
@@ -2553,6 +2711,7 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
         )
         assert inactive.results == [("[]", 1, 1)]
 
+    @as_app_query()
     def test_sdk_flag_properties_read_the_same_on_both_schemas(self) -> None:
         sdk_uuid = _create_event(
             team=self.team,
@@ -2729,6 +2888,7 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
         # A comparison of `$feature/a.b` sees the flag exactly when its read does.
         assert native_restricted[4] == (native_restricted[3] == "dotted")
 
+    @as_app_query()
     def test_moved_mutation_properties_read_the_same_on_both_schemas(self) -> None:
         event_uuid = _create_event(
             team=self.team,
@@ -2891,6 +3051,7 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
             )
             assert restricted.results == [expected], restricted_name
 
+    @as_app_query()
     def test_computed_feature_flag_key_fails_on_the_native_table(self) -> None:
         _create_event(
             team=self.team,
@@ -2954,6 +3115,20 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
                 ],
             ),
             (
+                "computed_key_below_a_named_key",
+                "SELECT JSONExtractString(properties, '$set', concat('em', 'ail'))",
+                None,
+                None,
+                [("user@example.com",), ("",), ("",)],
+            ),
+            (
+                "computed_key_below_a_restricted_named_key",
+                "SELECT JSONExtractString(properties, '$set', concat('em', 'ail'))",
+                "$set",
+                None,
+                [("",), ("",), ("",)],
+            ),
+            (
                 "moved_key_read_as_a_deeper_key",
                 "SELECT JSONExtractString(properties, 'by_tier', JSONExtractString(properties, '$set_once', 'tier'))",
                 None,
@@ -2992,6 +3167,7 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
             ),
         ]
     )
+    @as_app_query()
     def test_query_shapes_read_the_same_on_both_schemas(
         self,
         _name: str,
