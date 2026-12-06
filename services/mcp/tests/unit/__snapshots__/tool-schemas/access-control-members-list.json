@@ -8,7 +8,7 @@
             "type": "number"
         },
         "member_id": {
-            "description": "Optional. Narrow the result to one member, by organization membership id.",
+            "description": "Filter by organization membership ID.",
             "type": "string"
         }
     },

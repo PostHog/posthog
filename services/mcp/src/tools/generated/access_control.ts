@@ -442,7 +442,7 @@ const AccessControlMembersListSchema = () => {
                 .describe('Project id. If omitted, uses the active project.')
                 .optional(),
             member_id: OrganizationsProjectsAccessControlMembersRetrieveQueryParams.shape['member_id'].describe(
-                'Optional. Narrow the result to one member, by organization membership id.'
+                'Filter by organization membership ID.'
             ),
         })
 }
@@ -479,7 +479,7 @@ const accessControlMembersList = (): ToolBase<
         } as typeof result
         return withAgentNote(
             await withPostHogUrl(context, filtered, '/settings/environment-access-control'),
-            'For a question about one object, for example a dashboard or a table, call access-control-member-objects-list; for a person or event property, access-control-member-properties-list. Rules a role sets on objects or properties are only on the role-objects and role-properties tools. Level bounds per tool are on access-control-defaults-get.\n'
+            "For permissions on individual objects, use access-control-member-objects-list. For person or event properties, use access-control-member-properties-list. These tools return the member's own rules; check the corresponding role and default tools for rules inherited from those sources. Use access-control-defaults-get to find the allowed permission levels.\n"
         )
     },
 })
@@ -736,6 +736,60 @@ const accessControlRolesList = (): ToolBase<
     },
 })
 
+const AccessControlServiceAccountsListSchema = () => {
+    const OrganizationsProjectsAccessControlServiceAccountsRetrieveParams =
+        orvalSchemas.OrganizationsProjectsAccessControlServiceAccountsRetrieveParams()
+    const OrganizationsProjectsAccessControlServiceAccountsRetrieveQueryParams =
+        orvalSchemas.OrganizationsProjectsAccessControlServiceAccountsRetrieveQueryParams()
+    return OrganizationsProjectsAccessControlServiceAccountsRetrieveParams.omit({ organization_id: true })
+        .extend(OrganizationsProjectsAccessControlServiceAccountsRetrieveQueryParams.shape)
+        .extend({
+            id: OrganizationsProjectsAccessControlServiceAccountsRetrieveParams.shape['id']
+                .describe('Project id. If omitted, uses the active project.')
+                .optional(),
+            member_id: OrganizationsProjectsAccessControlServiceAccountsRetrieveQueryParams.shape['member_id'].describe(
+                'Filter by organization membership ID.'
+            ),
+        })
+}
+
+const accessControlServiceAccountsList = (): ToolBase<
+    ReturnType<typeof AccessControlServiceAccountsListSchema>,
+    WithAgentNote<WithPostHogUrl<Schemas.AccessControlServiceAccountsResponse>>
+> => ({
+    name: 'access-control-service-accounts-list',
+    schema: AccessControlServiceAccountsListSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof AccessControlServiceAccountsListSchema>>) => {
+        const orgId = await context.stateManager.getOrgID()
+        const id = params.id ?? (await context.stateManager.getProjectId())
+        if (!id) {
+            throw new Error('id is required. Provide it explicitly or set an active project first.')
+        }
+        const result = await context.api.request<Schemas.AccessControlServiceAccountsResponse>({
+            method: 'GET',
+            path: `/api/organizations/${encodeURIComponent(String(orgId))}/projects/${encodeURIComponent(String(id))}/access_control_service_accounts/`,
+            query: {
+                member_id: params.member_id,
+            },
+        })
+        const filtered = {
+            ...result,
+            results: (result.results ?? []).map((item: any) =>
+                omitResponseFields(item, [
+                    'project.minimum',
+                    'project.maximum',
+                    'resources.*.minimum',
+                    'resources.*.maximum',
+                ])
+            ),
+        } as typeof result
+        return withAgentNote(
+            await withPostHogUrl(context, filtered, '/settings/environment-access-control'),
+            "For permissions on individual objects, use access-control-member-objects-list. For person or event properties, use access-control-member-properties-list. These tools return the service account's own rules; check the corresponding role and default tools for rules inherited from those sources. Use access-control-defaults-get to find the allowed permission levels.\n"
+        )
+    },
+})
+
 export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'access-control-default-objects-list': accessControlDefaultObjectsList,
     'access-control-default-properties-list': accessControlDefaultPropertiesList,
@@ -752,4 +806,5 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'access-control-role-rule-set-prepare': accessControlRoleRuleSetPrepare,
     'access-control-role-rule-set-execute': accessControlRoleRuleSetExecute,
     'access-control-roles-list': accessControlRolesList,
+    'access-control-service-accounts-list': accessControlServiceAccountsList,
 }

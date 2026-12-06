@@ -3,7 +3,7 @@ name: checking-member-access
 metadata:
   audience: customer
 description: >
-  Explains what a member or a role can do in a PostHog project, using the access control MCP tools.
+  Explains what a member, service account, or role can do in a PostHog project, using the access control MCP tools.
   Use when the user asks what someone can see or edit, who can edit dashboards or feature flags, why a
   member can or cannot open a dashboard, notebook or table, what a role grants, which properties are hidden
   from someone, or how the project's default access is set. Covers what each level means, how the stored
@@ -13,18 +13,33 @@ description: >
 
 # Checking member access
 
-Use this skill to answer "what can this person do here?" from the access control tools. The tools return
-the enforced level and where it comes from. This skill is for reading them correctly.
+Use this skill to answer "what can this person or service account do here?" from the access control tools.
+The tools return the enforced level and where it comes from. This skill is for reading them correctly.
 
 ## When to use this skill
 
 - "What can this member do in this project?" / "Can this member edit feature flags?"
+- "Can this service account manage feature flags?" / "What can our Terraform automation access?"
 - "Who can edit dashboards?" / "Who has no access to experiments?"
 - "Why can't this member open this dashboard?" / "Which tables is this role restricted from?"
 - "Which properties are hidden from the support role?"
 - "What does the `analyst` role grant?" / "What is the default access in this project?"
 
 Access rules can also be changed with MCP write tools. Read the current rule first, explain the change, then use the prepare/execute flow and call execute only after the user confirms.
+
+## Service accounts
+
+Service accounts give automations their own identity and permissions, for example AI agents, CI jobs,
+Terraform, and automation scripts. Their project and product permissions resolve the same way as members',
+including assigned rules, roles, and defaults.
+
+Use `access-control-service-accounts-list` to list service accounts and inspect their project and product
+access. Use `access-control-members-list` for human members; it excludes service accounts.
+For rules on individual objects or person and event properties, both account types use
+`access-control-member-objects-list` and `access-control-member-properties-list`. The
+`access-control-member-rule-set-prepare` and `access-control-member-rule-set-execute` tools also work
+for both account types. Pass the account's `organization_membership_id`
+as `member_id`, not its user UUID.
 
 ## Plan availability
 
@@ -38,14 +53,14 @@ Access rules can also be changed with MCP write tools. Read the current rule fir
   role-based access control needs the Enterprise plan, with the same link. On other plans a member's
   roles never change the enforced level.
 - The tools do not say which plan the organization is on. A `source_subject` of `role` anywhere in a
-  `members-list` result proves that role rules are enforced. Without that, ask the user whether the organization
-  is on Enterprise before walking roles in step 4 of the workflow.
+  `members-list` or `service-accounts-list` result proves that role rules are enforced. Without that, ask
+  the user whether the organization is on Enterprise before walking roles in step 4 of the workflow.
 
 ## How access resolves
 
 - **Scopes.** The project itself, then each tool (`dashboard`, `insight`, `feature_flag`, `notebook`,
   `experiment`, `warehouse_objects`, and so on), then single objects inside a tool, then person and event
-  properties. The tool names are the keys of `resources` in a members-list entry.
+  properties. The tool names are the keys of `resources` in a members-list or service-accounts-list entry.
 - **Project levels.** `none` blocks access to the project and its resources. `member` can view and edit the
   resources their other rules permit. `admin` can also edit project settings, manage the project's access rules,
   and delete the project.
@@ -56,7 +71,7 @@ Access rules can also be changed with MCP write tools. Read the current rule fir
   property is `read_write` unless a rule exists.
 - **Bounds.** `minimum` and `maximum` per tool, on `defaults-get`, are the levels a rule can set. A tool
   with `minimum` `viewer` can never be set to `none`.
-- **Subjects.** A rule belongs to one member, one role, or everyone in the project (the default).
+- **Subjects.** A rule belongs to one member or service account, one role, or everyone in the project (the default).
 - **Organization admins and owners** have full access to everything in every project. No rule applies to
   them. `organization_level` is a number: 1 member, 8 admin, 15 owner.
 - **Creators** have full access to the objects they created, and only those. A member with `viewer` on
@@ -68,33 +83,36 @@ Access rules can also be changed with MCP write tools. Read the current rule fir
 
 ## Available tools
 
-| Tool                                                                                                  | Returns                                                                                          |
-| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `posthog:access-control-members-list`                                                                 | Every member's enforced access to the project and to each tool. `member_id` narrows to a member. |
-| `posthog:access-control-roles-list`                                                                   | The same per role. `role_id` narrows to a role.                                                  |
-| `posthog:access-control-defaults-get`                                                                 | The project baseline, and which tools accept rules on single objects.                            |
-| `posthog:access-control-default-rule-set-prepare` / `posthog:access-control-default-rule-set-execute` | Set or clear a default rule for a scope.                                                         |
-| `posthog:access-control-member-rule-set-prepare` / `posthog:access-control-member-rule-set-execute`   | Set or clear one member's rule for a scope.                                                      |
-| `posthog:access-control-role-rule-set-prepare` / `posthog:access-control-role-rule-set-execute`       | Set or clear one role's rule for a scope.                                                        |
-| `posthog:access-control-member-objects-list`                                                          | The object rules set for a member: every object with a rule for that member.                     |
-| `posthog:access-control-member-properties-list`                                                       | The property rules set for a member.                                                             |
-| `posthog:access-control-role-objects-list`                                                            | The object rules set for a role.                                                                 |
-| `posthog:access-control-role-properties-list`                                                         | The property rules set for a role.                                                               |
-| `posthog:access-control-default-objects-list`                                                         | The object rules that apply to everyone in the project.                                          |
-| `posthog:access-control-default-properties-list`                                                      | The property rules that apply to everyone in the project.                                        |
-| `posthog:org-members-list`                                                                            | Membership ids, names and organization levels. No project access details.                        |
-| `posthog:roles-list`, `posthog:role-members-list`                                                     | Role names by id, and who is in a role.                                                          |
+| Tool                                                                                                  | Returns                                                                           |
+| ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `posthog:access-control-members-list`                                                                 | Human members' project and product access. `member_id` narrows to one member.     |
+| `posthog:access-control-service-accounts-list`                                                        | Service accounts' project and product access. `member_id` narrows to one account. |
+| `posthog:access-control-roles-list`                                                                   | The same per role. `role_id` narrows to a role.                                   |
+| `posthog:access-control-defaults-get`                                                                 | The project baseline, and which tools accept rules on single objects.             |
+| `posthog:access-control-default-rule-set-prepare` / `posthog:access-control-default-rule-set-execute` | Set or clear a default rule for a scope.                                          |
+| `posthog:access-control-member-rule-set-prepare` / `posthog:access-control-member-rule-set-execute`   | Set or clear one member's rule for a scope.                                       |
+| `posthog:access-control-role-rule-set-prepare` / `posthog:access-control-role-rule-set-execute`       | Set or clear one role's rule for a scope.                                         |
+| `posthog:access-control-member-objects-list`                                                          | The object rules set for a member: every object with a rule for that member.      |
+| `posthog:access-control-member-properties-list`                                                       | The property rules set for a member.                                              |
+| `posthog:access-control-role-objects-list`                                                            | The object rules set for a role.                                                  |
+| `posthog:access-control-role-properties-list`                                                         | The property rules set for a role.                                                |
+| `posthog:access-control-default-objects-list`                                                         | The object rules that apply to everyone in the project.                           |
+| `posthog:access-control-default-properties-list`                                                      | The property rules that apply to everyone in the project.                         |
+| `posthog:org-members-list`                                                                            | Membership ids, names and organization levels. No project access details.         |
+| `posthog:roles-list`, `posthog:role-members-list`                                                     | Role names by id, and who is in a role.                                           |
 
 All access control tools take an optional project id and default to the active project.
 
 ## Workflow
 
-1. **Find the subject id.** `member_id` is the organization membership id: the `id` from
-   `org-members-list`, or `organization_membership_id` from `members-list`. It is not the user id and not
-   the user uuid. `role_id` is the `id` from `roles-list`.
-2. **Tool-level questions need one call.** "Can this member view dashboards?" or "What access to feature
-   flags does this member have?" is `members-list` with `member_id`. `effective_access_level` for that tool
-   is the complete answer. It already includes the member's roles, the project default and the bypasses.
+1. **Find the subject id.** `member_id` is the organization membership id. For a human member, use
+   `id` from `org-members-list` or `organization_membership_id` from `access-control-members-list`.
+   For a service account, use `organization_membership_id` from `access-control-service-accounts-list`.
+   It is not the user id or UUID. `role_id` is the `id` from `roles-list`.
+2. **Tool-level questions need one call.** Use `access-control-members-list` for a human member or
+   `access-control-service-accounts-list` for a service account, with `member_id` to select the account.
+   `effective_access_level` for the requested product is the complete answer. It already includes the
+   account's roles, the project default and the bypasses.
 3. **Explain the level from `inherited_access`.** See the table below. Only mention the stored
    `access_level` when it differs from the enforced level.
 4. **Object questions need the object and its rules.** "Can this member open dashboard 42?" cannot be
@@ -110,10 +128,10 @@ All access control tools take an optional project id and default to the active p
    4. No rule on the object: the tool-level answer from step 2 applies.
 5. **More than one rule on the object.** The object tools return the stored rules, not the level the member ends up with. Apply the precedence above to get it.
    Property questions work like step 4 with the properties tools, minus the creator check, since properties have no creator.
-6. **"Who can ..." questions** are `members-list` without `member_id`, filtered on
-   `resources.<tool>.effective_access_level`. The response is every member times every tool and has no
-   pagination. For a large organization, ask which people the user cares about first, or answer per
-   member.
+6. **"Who can ..." questions** use `members-list` for humans and `service-accounts-list` for
+   automations, without `member_id`. Query both when the question includes both account types, then
+   filter on `resources.<tool>.effective_access_level`. These lists have no pagination. For a large
+   organization, ask which accounts the user cares about first, or answer per account.
 
 ## Reading one entry
 
@@ -141,12 +159,12 @@ How to phrase the answer:
 
 - An empty object or property list means no rules of that kind, not no access. The tool-level entry
   still applies.
-- A project default of `none` does not remove explicit member or role grants. Check the members and roles
-  lists to find those grants. Organization admins and owners always bypass project rules.
-- A member missing from `members-list` is not proof of no access. A caller who is not an organization
-  admin, in an organization where members cannot see each other, only sees members with project-scoped
-  access.
-- `can_edit` on the members and roles lists describes the caller, not the subject: whether the person
+- A project default of `none` does not remove explicit member or role grants. Check the members, service accounts,
+  and roles lists to find those grants. Organization admins and owners always bypass project rules.
+- An account missing from its corresponding list is not proof of no access. A caller who is not an organization
+  admin, in an organization where members cannot see each other, only sees accounts with project-scoped
+  access. Both lists exclude inactive accounts.
+- `can_edit` on the members, service accounts, and roles lists describes the caller, not the subject: whether the person
   running the tool may change rules.
 - `available_project_levels` and `available_resource_levels` are the vocabulary, lowest first. Use them
   to compare levels instead of assuming an order.

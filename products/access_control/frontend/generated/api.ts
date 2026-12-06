@@ -19,6 +19,7 @@ import type {
     AccessControlRoleRuleRequestApi,
     AccessControlRolesResponseApi,
     AccessControlRuleRequestApi,
+    AccessControlServiceAccountsResponseApi,
     AccessControlStoredRuleApi,
     MemberProjectAccessResponseApi,
     MembersProjectAccessRetrieveParams,
@@ -28,6 +29,7 @@ import type {
     OrganizationsProjectsAccessControlRoleObjectsRetrieveParams,
     OrganizationsProjectsAccessControlRolePropertiesRetrieveParams,
     OrganizationsProjectsAccessControlRolesRetrieveParams,
+    OrganizationsProjectsAccessControlServiceAccountsRetrieveParams,
     PropertyAccessControlRuleApi,
     PropertyAccessControlStateApi,
     PropertyAccessControlUpdateApi,
@@ -324,7 +326,7 @@ export const getOrganizationsProjectsAccessControlMembersRetrieveUrl = (
 }
 
 /**
- * Every organization member's access in this project. For the project and for each resource type, the response gives the member's own rule and the level that is enforced. It also says where the enforced level comes from: the member's rule, a role's rule, the project default, or full access as an organization admin. Pass `member_id` for one member.
+ * List members and their project and product permissions. Excludes service accounts. Includes assigned permissions, effective access levels, and inherited access.
  */
 export const organizationsProjectsAccessControlMembersRetrieve = async (
     organizationId: string,
@@ -472,6 +474,44 @@ export const organizationsProjectsAccessControlRolesRetrieve = async (
 ): Promise<AccessControlRolesResponseApi> => {
     return apiMutator<AccessControlRolesResponseApi>(
         getOrganizationsProjectsAccessControlRolesRetrieveUrl(organizationId, id, params),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
+}
+
+export const getOrganizationsProjectsAccessControlServiceAccountsRetrieveUrl = (
+    organizationId: string,
+    id: number,
+    params?: OrganizationsProjectsAccessControlServiceAccountsRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/organizations/${organizationId}/projects/${id}/access_control_service_accounts/?${stringifiedParams}`
+        : `/api/organizations/${organizationId}/projects/${id}/access_control_service_accounts/`
+}
+
+/**
+ * List service accounts and their project and product permissions. Includes assigned permissions, effective access levels, and inherited access.
+ */
+export const organizationsProjectsAccessControlServiceAccountsRetrieve = async (
+    organizationId: string,
+    id: number,
+    params?: OrganizationsProjectsAccessControlServiceAccountsRetrieveParams,
+    options?: RequestInit
+): Promise<AccessControlServiceAccountsResponseApi> => {
+    return apiMutator<AccessControlServiceAccountsResponseApi>(
+        getOrganizationsProjectsAccessControlServiceAccountsRetrieveUrl(organizationId, id, params),
         {
             ...options,
             method: 'GET',

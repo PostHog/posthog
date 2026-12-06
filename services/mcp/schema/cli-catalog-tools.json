@@ -252,7 +252,7 @@
                 "kind": "list",
                 "baseUrl": "/settings/environment-access-control"
             },
-            "agentNote": "For a question about one object, for example a dashboard or a table, call access-control-member-objects-list; for a person or event property, access-control-member-properties-list. Rules a role sets on objects or properties are only on the role-objects and role-properties tools. Level bounds per tool are on access-control-defaults-get.\n",
+            "agentNote": "For permissions on individual objects, use access-control-member-objects-list. For person or event properties, use access-control-member-properties-list. These tools return the member's own rules; check the corresponding role and default tools for rules inherited from those sources. Use access-control-defaults-get to find the allowed permission levels.\n",
             "informational": null,
             "textInclude": []
         },
@@ -395,6 +395,56 @@
                 "baseUrl": "/settings/environment-access-control"
             },
             "agentNote": "A member's enforced level already includes their roles, so for a person use access-control-members-list. For a role's rules on one object or property, call access-control-role-objects-list or access-control-role-properties-list. A member's roles are `role_ids` on access-control-members-list, and role-members-list gives who is in a role.\n",
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "access-control-service-accounts-list": {
+        "name": "access-control-service-accounts-list",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/organizations/{organization_id}/projects/{id}/access_control_service_accounts/",
+            "pathParams": ["id"],
+            "fallbacks": [
+                {
+                    "param": "id",
+                    "scope": "projectId"
+                }
+            ],
+            "query": [
+                {
+                    "param": "member_id",
+                    "key": "member_id",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": true,
+            "filter": {
+                "kind": "omit",
+                "fields": ["project.minimum", "project.maximum", "resources.*.minimum", "resources.*.maximum"],
+                "expandable": []
+            },
+            "stripNulls": false,
+            "enrich": {
+                "kind": "list",
+                "baseUrl": "/settings/environment-access-control"
+            },
+            "agentNote": "For permissions on individual objects, use access-control-member-objects-list. For person or event properties, use access-control-member-properties-list. These tools return the service account's own rules; check the corresponding role and default tools for rules inherited from those sources. Use access-control-defaults-get to find the allowed permission levels.\n",
             "informational": null,
             "textInclude": []
         },
