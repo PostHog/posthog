@@ -2457,10 +2457,18 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
                 NotebookNodeRun.Status.RUNNING,
             ),
             ("heartbeat_does_not_revive", "heartbeat", NotebookNodeRun.Status.DONE, False, NotebookNodeRun.Status.DONE),
+            (
+                "heartbeat_of_a_refused_run_does_not_count",
+                "heartbeat",
+                NotebookNodeRun.Status.RUNNING,
+                True,
+                NotebookNodeRun.Status.FAILED,
+                True,
+            ),
         ]
     )
     def test_a_data_plane_request_resets_the_run_watchdog_clock(
-        self, _name, endpoint, initial_status, expect_expired, expected_status
+        self, _name, endpoint, initial_status, expect_expired, expected_status, user_removed=False
     ):
         with time_machine.travel("2026-07-01T00:00:00Z", tick=False), team_scope(self.team.id):
             run = NotebookNodeRun.objects.create(
@@ -2469,7 +2477,11 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
                 node_id="n1",
                 node_type=NotebookNodeRun.NodeType.PYTHON,
                 status=initial_status,
+                user=self.user if user_removed else None,
             )
+        if user_removed:
+            self.organization_membership.delete()
+            self.client.logout()
         token = mint_data_plane_token(self.notebook.short_id, self.team.id, self.user.id, str(run.id))
         if endpoint == "query":
             self.assertEqual(self._post({"query": "select 1"}, token=token).status_code, 202)

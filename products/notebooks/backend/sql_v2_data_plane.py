@@ -109,6 +109,11 @@ def record_sandbox_heartbeat(token: str) -> bool:
     # A cell that computes without reading data makes no data-plane fetches, so without this
     # its only sign of life would be the final callback, and the watchdog would fail it first.
     if claims.run_id:
+        try:
+            run_credential_denied_scopes(claims.team_id, claims.run_id)
+        except PermissionDenied:
+            # Not counted as a sign of life, so the watchdog fails the run and its slots expire.
+            return True
         touch_run_progress(claims.team_id, claims.notebook_short_id, claims.run_id)
     return True
 
