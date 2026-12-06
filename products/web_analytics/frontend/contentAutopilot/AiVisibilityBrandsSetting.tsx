@@ -33,6 +33,7 @@ import { TagsCombobox } from 'lib/components/Scenes/TagsCombobox'
 import type { BrandKindEnumApi, BrandStatusEnumApi } from 'products/web_analytics/frontend/generated/api.schemas'
 
 import { AiVisibilityBanner } from './AiVisibilityBanner'
+import { AiVisibilityBrandNameInput } from './AiVisibilityBrandNameInput'
 import { BRANDS_PAGE_SIZE, aiVisibilityBrandsLogic } from './aiVisibilityBrandsLogic'
 
 const KIND_OPTIONS: { value: BrandKindEnumApi; label: string }[] = [
@@ -46,12 +47,14 @@ const STATUS_OPTIONS: { value: BrandStatusEnumApi; label: string }[] = [
     { value: 'confirmed', label: 'Confirmed' },
     { value: 'ignored', label: 'Ignored' },
 ]
+const NAME_TOOLTIP = 'The name AI answers use, such as Datadog. Rankings count an answer that uses it.'
 const ALIASES_TOOLTIP = 'Names an answer can use for this brand. Rankings count an answer that uses any of them.'
 
 /** Reviews the brand catalog the daily runs fill from cited sites. Confirmed competitors drive the Rankings tab. */
 export const AiVisibilityBrandsSetting = (): JSX.Element => {
     const { brands, brandsLoading, brandsError, status, search, page, updatingIds } = useValues(aiVisibilityBrandsLogic)
-    const { setStatus, setSearch, setPage, labelBrand, updateBrand, loadBrands } = useActions(aiVisibilityBrandsLogic)
+    const { setStatus, setSearch, setPage, labelBrand, renameBrand, updateBrand, loadBrands } =
+        useActions(aiVisibilityBrandsLogic)
 
     const emptyText =
         status === 'suggested'
@@ -106,7 +109,17 @@ export const AiVisibilityBrandsSetting = (): JSX.Element => {
             <Table fullWidth>
                 <TableHeader>
                     <TableRow>
-                        <TableHead>Brand</TableHead>
+                        <TableHead>
+                            <span className="inline-flex items-center gap-1">
+                                Brand
+                                <Tooltip>
+                                    <TooltipTrigger delay={0} render={<span aria-label="About the brand name" />}>
+                                        <IconInfo />
+                                    </TooltipTrigger>
+                                    <TooltipContent className="max-w-80">{NAME_TOOLTIP}</TooltipContent>
+                                </Tooltip>
+                            </span>
+                        </TableHead>
                         <TableHead>What it is</TableHead>
                         <TableHead expand>
                             <span className="inline-flex items-center gap-1">
@@ -141,10 +154,13 @@ export const AiVisibilityBrandsSetting = (): JSX.Element => {
                             return (
                                 <TableRow key={brand.id}>
                                     <TableCell>
-                                        <div className="flex flex-col">
-                                            <Text size="xs" render={<span className="font-semibold" />}>
-                                                {brand.name}
-                                            </Text>
+                                        <div className="flex flex-col gap-1">
+                                            <AiVisibilityBrandNameInput
+                                                name={brand.name}
+                                                domain={brand.domain}
+                                                disabledReason={updating ? 'Saving…' : undefined}
+                                                onRename={(name) => renameBrand(brand.id, name)}
+                                            />
                                             <Text size="xs" variant="muted" render={<span />}>
                                                 {brand.domain}
                                             </Text>

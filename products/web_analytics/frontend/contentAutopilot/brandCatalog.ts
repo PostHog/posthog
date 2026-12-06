@@ -13,6 +13,16 @@ export const bareDomain = (value: string): string =>
 
 export const looksLikeDomain = (value: string): boolean => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(bareDomain(value))
 
+/** The name to save when a person edits a brand's name, or null to keep the current one. The API refuses a name
+ *  answers can't be searched for: one character, or no letter or digit. */
+export const brandNameToSave = (current: string, draft: string): string | null => {
+    const name = draft.trim()
+    if (name === current || name.length < 2 || !/[\p{L}\p{N}]/u.test(name)) {
+        return null
+    }
+    return name
+}
+
 export const saveBrand = async (
     teamId: string,
     domain: string,
