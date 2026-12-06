@@ -138,7 +138,7 @@ jobs:
                   uv --no-config pip install --python "$RUNNER_TEMP/script-tests-venv/bin/python" --quiet pytest parameterized defusedxml==0.7.1 coverage==7.16.1 opentelemetry-sdk==1.33.1 opentelemetry-exporter-otlp-proto-http==1.33.1 pyyaml==6.0.3 jsonschema==4.24.0 numpy==2.3.5 ./packages/owners-yaml
                   echo "$RUNNER_TEMP/script-tests-venv/bin" >> "$GITHUB_PATH"
 
-            # `-c /dev/null` skips the repo pytest.ini (its --reuse-db addopt needs
+            # `-c /dev/null` skips the repo pytest.ini (its --reuse-db option needs
             # pytest-django, which we don't install here). `--noconftest` skips the
             # root conftest.py, whose autouse fixtures import the posthog package
             # (and thus Django) — not installed in this lightweight job. The tools/

@@ -378,7 +378,7 @@ export const BillingProduct = ({ product }: { product: BillingProductV2Type }): 
                                 <div className="py-8">
                                     {!billing?.has_active_subscription && (
                                         <p className="ml-0">
-                                            Every product subsciption comes with free platform features such as{' '}
+                                            Every product subscription comes with free platform features such as{' '}
                                             <b>Multiple projects, Integrations, Apps, and more</b>. Subscribe to one of
                                             the products above to get instant access.
                                         </p>

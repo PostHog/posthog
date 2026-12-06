@@ -1351,7 +1351,7 @@ export class ApiClient {
 
                 /**
                  * let's get the experiment exposure details to get the full
-                 * picture of the resutls.
+                 * picture of the results.
                  */
                 const experimentExposure = await this.experiments({ projectId }).getExposures({
                     experimentId,

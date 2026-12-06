@@ -1647,7 +1647,7 @@ function buildConfirmedActionFactories(args: {
     // runtime checks the value and refuses with a structured tool-call
     // result + metric counter. A literal would raise a generic zod parse
     // error before our guard runs, losing the metric and the
-    // user-targetted refusal text.
+    // user-targeted refusal text.
     const executeSchemaDecl = `const ${executeSchemaName} = z.strictObject({
     confirmation_hash: z.string().describe('The confirmation_hash returned by the matching -prepare tool. Pass it back verbatim.'),
     confirmation: z.string().describe('The literal string "confirm", typed by the user in chat. Required to proceed.'),

@@ -230,7 +230,7 @@ The Kafka partition key for most events is `<token>:<distinct_id>`:
   }
 ```
 
-(Cookieless events use a placeholder distinct ID, which is replaced later with a privacy-preserving hash. The placeholder is not suitable as a partioning key, as it is always the same value for every cookieless event, so IP address is used)
+(Cookieless events use a placeholder distinct ID, which is replaced later with a privacy-preserving hash. The placeholder is not suitable as a partitioning key, as it is always the same value for every cookieless event, so IP address is used)
 
 **Implications**:
 

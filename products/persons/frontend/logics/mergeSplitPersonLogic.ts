@@ -130,7 +130,7 @@ export const mergeSplitPersonLogic = kea<mergeSplitPersonLogicType>([
                     )
                     if (splitAction.success) {
                         lemonToast.success(
-                            'Person succesfully split. This may take up to a couple of minutes to complete.'
+                            'Person successfully split. This may take up to a couple of minutes to complete.'
                         )
                         posthog.capture('split person started', { merge_count: values.person.distinct_ids.length })
                         actions.setSplitMergeModalShown(false)

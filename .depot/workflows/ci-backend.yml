@@ -4966,7 +4966,7 @@ jobs:
                     echo "Patch files empty or missing - no snapshot changes"
                   fi
 
-            # Use GitHub app token so Actions run after commiting updated snapshots
+            # Use GitHub app token so Actions run after committing updated snapshots
             - name: Get app token
               if: steps.check-patches.outputs.has-patches == 'true'
               id: app-token
