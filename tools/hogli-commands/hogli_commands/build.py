@@ -33,6 +33,8 @@ TRIGGERS: dict[str, tuple[str, ...]] = {
         "services/mcp/schema/tool-definitions.json",
         "services/mcp/src/templates/sections/*",
         "products/*/mcp/instructions/*",
+        "products/*/mcp/tools/*",
+        "products/*/mcp/guidance/*",
         # The generator formats its output, so lint/format scope decides the bytes
         # that land in the generated trees — a config-only edit silently invalidates them.
         ".oxfmtrc.json",

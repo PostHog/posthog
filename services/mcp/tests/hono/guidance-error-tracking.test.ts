@@ -1,13 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { GuidanceEngine, type GuidanceCall } from '@/hono/guidance/engine'
+import type { ResolvedState } from '@/hono/request-state-resolver'
+
 import {
     MCP_GUIDANCE_ERROR_TRACKING_EMPTY_FILTERS_FLAG,
     MCP_GUIDANCE_ERROR_TRACKING_EMPTY_RANGE_FLAG,
     MCP_GUIDANCE_ERROR_TRACKING_EMPTY_SETUP_FLAG,
     MCP_GUIDANCE_ERROR_TRACKING_SQL_ISSUES_FLAG,
-} from '@/hono/guidance/rules/error-tracking'
-import type { ResolvedState } from '@/hono/request-state-resolver'
+} from 'products/error_tracking/mcp/guidance/error-tracking'
 
 import { makeToolExecutorState } from '../shared/test-utils'
 import { makeGuidanceRedis } from './helpers/guidance-redis-stubs'

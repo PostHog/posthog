@@ -1,5 +1,5 @@
-import { emptyResultRule } from '../empty-result-rule'
-import type { GuidanceRule } from '../rule-schema'
+import { emptyResultRule } from '@/hono/guidance/empty-result-rule'
+import type { GuidanceRule } from '@/hono/guidance/rule-schema'
 
 const NO_SPANS = [
     'PostHog holds no trace spans for this project, in any service or date range.',

@@ -3,7 +3,6 @@ import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-sc
 import type { Tool as McpTool } from '@modelcontextprotocol/sdk/types.js'
 
 import { compactPropertyFilterSchema } from '@/hono/property-filter-schema'
-import { hasScopes } from '@/lib/api'
 import { mergeToolFactories } from '@/tools/mergeToolFactories'
 import {
     type ToolDefinition,
@@ -24,11 +23,6 @@ interface PreBuiltTool {
     renderedNote?: ToolBase<ZodObjectAny>['renderedNote']
     infoFieldDescriptions?: ToolBase<ZodObjectAny>['infoFieldDescriptions']
     definition: ToolDefinition | undefined
-}
-
-export interface ToolCatalogFilterOptions extends ToolFilterOptions {
-    scopes?: string[]
-    excludeTools?: string[]
 }
 
 export type { PreBuiltTool }
@@ -260,9 +254,8 @@ export class ToolCatalog {
         return this._entriesByName.get(name)
     }
 
-    getFilteredTools(options: ToolCatalogFilterOptions): Tool<ZodObjectAny>[] {
-        const { scopes = [], excludeTools = [], ...filterOptions } = options
-        const allowedToolNames = getToolsForFeatures(filterOptions).filter((name) => !excludeTools.includes(name))
+    getFilteredTools(options: ToolFilterOptions): Tool<ZodObjectAny>[] {
+        const allowedToolNames = getToolsForFeatures({ ...options, scopes: options.scopes ?? [] })
 
         const tools: Tool<ZodObjectAny>[] = []
 
@@ -273,10 +266,6 @@ export class ToolCatalog {
             }
             const definition = preBuilt.definition
             if (!definition) {
-                continue
-            }
-
-            if (!hasScopes(scopes, definition.required_scopes ?? [])) {
                 continue
             }
 

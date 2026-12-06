@@ -41,6 +41,8 @@ export function honoEsbuildOptions(opts: HonoEsbuildOptions = {}): BuildOptions 
         outfile: opts.outfile ?? honoOutfile,
         sourcemap: opts.sourcemap ?? true,
         external: [],
+        // Product modules sit under products/, whose own tsconfig has no `@/*` alias.
+        tsconfig: resolve(process.cwd(), 'tsconfig.json'),
         plugins: [cfWorkersStub, ...(opts.extraPlugins ?? [])],
         loader: { '.html': 'text', '.md': 'text', '.yaml': 'text', '.json': 'json' },
         define: { 'process.env.NODE_ENV': opts.dev ? '"development"' : '"production"' },

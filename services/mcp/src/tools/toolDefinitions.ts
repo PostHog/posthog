@@ -38,6 +38,8 @@ export const ToolDefinitionSchema = z
         superseded_by: z.array(z.string()).optional(),
         /** Extra guidance appended to the successor message, for a redirect a bare tool name cannot carry. */
         redirect_hint: z.string().optional(),
+        /** The query wrappers a combined query tool runs, so the catalog filters can judge it by them. */
+        combines: z.array(z.string()).optional(),
         /**
          * The Django endpoints the handler calls, as `METHOD /path` with OpenAPI path templates.
          * A narrowed scout run is refused a non-GET call when no tool it holds lists the endpoint.
@@ -204,6 +206,10 @@ export interface ToolFilterOptions {
     availableFeatures?: string[] | undefined
     /** Whether the API this MCP talks to is PostHog Cloud. Off-cloud is never entitlement-gated. */
     isCloud?: boolean | undefined
+    /** A server-derived ceiling from {@link getHeldTools}: no tool outside it passes, `always_available` included. */
+    heldTools?: ReadonlySet<string> | undefined
+    /** The API key's scopes. When set, a tool that needs a scope outside them does not pass. */
+    scopes?: string[] | undefined
 }
 
 /**
@@ -226,6 +232,53 @@ export function getRequiredFeatureFlags(definitions?: ToolDefinitions): string[]
 
 function normalizeFeatureName(name: string): string {
     return name.replace(/-/g, '_')
+}
+
+/** A combined tool runs only what its wrappers run, so an allowlist that admits every one of them admits it. */
+function allowlistAdmits(
+    name: string,
+    definition: ToolDefinition,
+    definitions: ToolDefinitions,
+    admits: (name: string, definition: ToolDefinition) => boolean
+): boolean {
+    if (admits(name, definition)) {
+        return true
+    }
+    const combines = definition.combines ?? []
+    return (
+        combines.length > 0 &&
+        combines.every((wrapper) => definitions[wrapper] !== undefined && admits(wrapper, definitions[wrapper]))
+    )
+}
+
+export function getHeldTools(allowedTools: readonly string[], definitions?: ToolDefinitions): Set<string> {
+    const toolDefinitions = definitions ? { ...getToolDefinitions(), ...definitions } : getToolDefinitions()
+    const allowed = new Set(allowedTools)
+    const held = new Set(allowedTools)
+    for (const [name, definition] of Object.entries(toolDefinitions)) {
+        if (allowlistAdmits(name, definition, toolDefinitions, (tool) => allowed.has(tool))) {
+            held.add(name)
+        }
+    }
+    return held
+}
+
+/** Hiding a wrapper for a combined tool the caller cannot see would take its query kind away. */
+function hiddenOnlyForMissingReplacement(
+    name: string,
+    definition: ToolDefinition,
+    definitions: ToolDefinitions,
+    featureFlags: EvaluatedFlags | undefined,
+    survivors: ReadonlySet<string>
+): boolean {
+    const flag = definition.hidden_when_flag_on
+    if (!flag || !toolPassesFlagGate({ ...definition, hidden_when_flag_on: undefined }, featureFlags)) {
+        return false
+    }
+    const replacements = Object.entries(definitions)
+        .filter(([, candidate]) => candidate.feature_flag === flag && candidate.combines?.includes(name))
+        .map(([candidate]) => candidate)
+    return replacements.length > 0 && !replacements.some((candidate) => survivors.has(candidate))
 }
 
 /**
@@ -300,8 +353,19 @@ function callsOrganizationRoute(definition: ToolDefinition): boolean {
  * drops what the flags hide, {@link getFlagGatedTools} keeps exactly that set.
  */
 function filterToolEntries(options: ToolFilterOptions | undefined, applyFlagGate: boolean): [string, ToolDefinition][] {
-    const { features, tools, readOnly, aiConsentGiven, featureFlags, scopedTeams, availableFeatures, isCloud } =
-        options || {}
+    const {
+        features,
+        tools,
+        readOnly,
+        aiConsentGiven,
+        featureFlags,
+        scopedTeams,
+        availableFeatures,
+        isCloud,
+        heldTools,
+        excludeTools,
+        scopes,
+    } = options || {}
     const toolDefinitions = options?.definitions
         ? { ...getToolDefinitions(), ...options.definitions }
         : getToolDefinitions()
@@ -319,16 +383,29 @@ function filterToolEntries(options: ToolFilterOptions | undefined, applyFlagGate
         const normalizedFeatures = hasFeatures ? new Set(features.map(normalizeFeatureName)) : null
         const allowedTools = hasTools ? new Set(tools) : null
 
-        entries = entries.filter(([toolName, definition]) => {
-            if (definition.always_available) {
-                return true
-            }
-            const matchesFeature = normalizedFeatures
-                ? definition.feature && normalizedFeatures.has(normalizeFeatureName(definition.feature))
-                : false
-            const matchesTool = allowedTools ? allowedTools.has(toolName) : false
-            return matchesFeature || matchesTool
-        })
+        const admits = (toolName: string, definition: ToolDefinition): boolean =>
+            Boolean(normalizedFeatures?.has(normalizeFeatureName(definition.feature))) ||
+            Boolean(allowedTools?.has(toolName))
+        entries = entries.filter(
+            ([toolName, definition]) =>
+                definition.always_available || allowlistAdmits(toolName, definition, toolDefinitions, admits)
+        )
+    }
+
+    if (heldTools) {
+        entries = entries.filter(([toolName]) => heldTools.has(toolName))
+    }
+
+    if (excludeTools?.length) {
+        entries = entries.filter(
+            ([toolName, definition]) =>
+                !excludeTools.includes(toolName) &&
+                !(definition.combines ?? []).some((member) => excludeTools.includes(member))
+        )
+    }
+
+    if (scopes) {
+        entries = entries.filter(([_, definition]) => hasScopes(scopes, definition.required_scopes ?? []))
     }
 
     // In read-only mode, only expose tools annotated as read-only
@@ -341,11 +418,6 @@ function filterToolEntries(options: ToolFilterOptions | undefined, applyFlagGate
         entries = entries.filter(([_, definition]) => !definition.requires_ai_consent)
     }
 
-    // Filter by feature flags — see {@link toolPassesFlagGate} for the predicate.
-    if (applyFlagGate) {
-        entries = entries.filter(([_, definition]) => toolPassesFlagGate(definition, featureFlags))
-    }
-
     // Filter by billing entitlement — see {@link toolPassesEntitlementGate}.
     entries = entries.filter(([_, definition]) => toolPassesEntitlementGate(definition, availableFeatures, isCloud))
 
@@ -356,6 +428,18 @@ function filterToolEntries(options: ToolFilterOptions | undefined, applyFlagGate
             ([_, definition]) =>
                 !(definition.required_scopes ?? []).some((scope) => scope.startsWith('organization')) &&
                 !callsOrganizationRoute(definition)
+        )
+    }
+
+    // The flag gate runs last, because whether a wrapper's replacement survives depends on every other filter.
+    if (applyFlagGate) {
+        const survivors = new Set(
+            entries.filter(([_, definition]) => toolPassesFlagGate(definition, featureFlags)).map(([name]) => name)
+        )
+        entries = entries.filter(
+            ([name, definition]) =>
+                survivors.has(name) ||
+                hiddenOnlyForMissingReplacement(name, definition, toolDefinitions, featureFlags, survivors)
         )
     }
 
@@ -384,11 +468,11 @@ export interface FlagGatedTool {
  * leaves them out: the hint would advertise a staff surface to a customer.
  */
 export function getFlagGatedTools(options?: ToolFilterOptions): FlagGatedTool[] {
-    const excluded = new Set(options?.excludeTools ?? [])
+    const active = new Set(getToolsForFeatures(options))
     const gated: FlagGatedTool[] = []
 
     for (const [name, definition] of filterToolEntries(options, false)) {
-        if (excluded.has(name) || toolPassesFlagGate(definition, options?.featureFlags)) {
+        if (active.has(name)) {
             continue
         }
         if (isStaffOnlyTool(definition.required_scopes ?? [])) {
@@ -423,13 +507,9 @@ export interface ScopeGatedTool {
  */
 export function getScopeGatedTools(scopes: string[], options?: ToolFilterOptions): ScopeGatedTool[] {
     const toolDefinitions = getToolDefinitions()
-    const excluded = new Set(options?.excludeTools ?? [])
     const gated: ScopeGatedTool[] = []
 
     for (const name of getToolsForFeatures(options)) {
-        if (excluded.has(name)) {
-            continue
-        }
         const definition = toolDefinitions[name]
         const required = definition?.required_scopes ?? []
         if (!definition || required.length === 0 || hasScopes(scopes, required)) {

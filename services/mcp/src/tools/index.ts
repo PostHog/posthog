@@ -17,8 +17,8 @@ import featureFlagGetDefinitionByKey from './featureFlags/getDefinitionByKey'
 import submitFeedback from './feedback/submit'
 // Generated tools (from definitions/*.yaml)
 import { GENERATED_TOOL_MAP } from './generated'
-import explainChart from './insights/explainChart'
-import explainChartSave from './insights/explainChartSave'
+// Handwritten tools in products/*/mcp/tools/
+import { PRODUCT_TOOL_MAP } from './generated/product-tools'
 // Insights
 import queryInsight from './insights/query'
 import insightTrustCheck from './insights/trustCheck'
@@ -99,8 +99,6 @@ export const TOOL_MAP: Record<string, () => ToolBase<ZodObjectAny>> = {
     // Insights
     'insight-query': queryInsight,
     'insight-trust-check': insightTrustCheck,
-    'explain-chart': explainChart,
-    'explain-chart-save': explainChartSave,
 
     // Links (utility — canonical app URLs so the model never hand-builds/mis-slugs entity links)
     'generate-app-url': generateAppUrl,
@@ -158,6 +156,8 @@ export const TOOL_MAP: Record<string, () => ToolBase<ZodObjectAny>> = {
 
     // Skills — deprecated llma-skill-* aliases forwarding to the renamed skill-* tools.
     ...SKILL_DEPRECATED_ALIASES,
+
+    ...PRODUCT_TOOL_MAP,
 }
 
 /** Build one tool by name, from the hand-written and generated registries alike. */
