@@ -675,6 +675,16 @@ def _post_state_buttons_followup(
         )
 
 
+def _should_use_personal_dm_card(report: SignalReport, route: _ChannelRoute) -> bool:
+    if not route.is_direct_message or route.is_team_channel:
+        return False
+    from products.signals.backend.personal_slack_notifications import (  # noqa: PLC0415 - avoids circular import with personal_slack_notifications
+        use_personal_slack_card_for_users,
+    )
+
+    return use_personal_slack_card_for_users(route.users, report.team.organization_id)
+
+
 def _deliver_route_notification(
     report: SignalReport,
     route: _ChannelRoute,
@@ -704,6 +714,31 @@ def _deliver_route_notification(
             logger.warning("Skipping signals inbox-item Slack DM to an ineligible member", extra=log_context)
             _capture_notification_delivered(report, route, trigger=trigger, delivered=False)
             return False
+        if _should_use_personal_dm_card(report, route):
+            if not assignment_side_effects_allowed(team_id=report.team_id, report_id=str(report.id)):
+                return False
+            from products.signals.backend.personal_slack_notifications import (  # noqa: PLC0415 - avoids circular import with personal_slack_notifications
+                deliver_personal_slack_card,
+            )
+            from products.signals.backend.report_access import (  # noqa: PLC0415 - avoids circular import on startup
+                may_read_reports,
+            )
+
+            eligible_user_ids = [user.id for user in route.users if may_read_reports(user=user, team=report.team)]
+            if not eligible_user_ids:
+                _capture_notification_delivered(report, route, trigger=trigger, delivered=False)
+                return False
+            delivered = deliver_personal_slack_card(
+                report=report,
+                integration=route.integration,
+                slack=slack,
+                slack_user_id=channel_id,
+                recipient_user_ids=eligible_user_ids,
+                priority=priority,
+                offer_implementation=offer_implementation,
+            )
+            _capture_notification_delivered(report, route, trigger=trigger, delivered=delivered)
+            return delivered
         if route.is_direct_message:
             reviewer_labels: list[str] = []
         else:

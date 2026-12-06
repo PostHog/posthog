@@ -16,9 +16,9 @@ REPORT_STATE_FOLLOWUP_TEXT = "Nothing to build? Close this report out from here.
 REPORT_STATE_WITH_REVIEWERS_FOLLOWUP_TEXT = "Nothing to build, or not yours? Act on this report from here."
 
 
-def report_state_followup_blocks(
+def report_state_buttons(
     *, integration_id: int, report_id: str, team_id: int, offer_remove_reviewer: bool = False
-) -> list[dict[str, Any]]:
+) -> list[dict[str, str | dict[str, str | bool]]]:
     """The value carries the report and its project so the click needs no lookup before the access checks.
 
     The integration lets the cross-region interactivity router claim the click. Remove me is offered
@@ -31,19 +31,30 @@ def report_state_followup_blocks(
     ]
     if offer_remove_reviewer:
         buttons.append((SIGNALS_REMOVE_REVIEWER_ACTION_ID, "Remove me"))
+    return [
+        {
+            "type": "button",
+            "action_id": action_id,
+            "text": {"type": "plain_text", "text": label, "emoji": True},
+            "value": value,
+        }
+        for action_id, label in buttons
+    ]
+
+
+def report_state_followup_blocks(
+    *, integration_id: int, report_id: str, team_id: int, offer_remove_reviewer: bool = False
+) -> list[dict[str, Any]]:
     text = REPORT_STATE_WITH_REVIEWERS_FOLLOWUP_TEXT if offer_remove_reviewer else REPORT_STATE_FOLLOWUP_TEXT
     return [
         {"type": "section", "text": {"type": "mrkdwn", "text": text}},
         {
             "type": "actions",
-            "elements": [
-                {
-                    "type": "button",
-                    "action_id": action_id,
-                    "text": {"type": "plain_text", "text": label, "emoji": True},
-                    "value": value,
-                }
-                for action_id, label in buttons
-            ],
+            "elements": report_state_buttons(
+                integration_id=integration_id,
+                report_id=report_id,
+                team_id=team_id,
+                offer_remove_reviewer=offer_remove_reviewer,
+            ),
         },
     ]
