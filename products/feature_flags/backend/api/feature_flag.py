@@ -4645,7 +4645,10 @@ class FeatureFlagTestEvaluationRequestSerializer(serializers.Serializer):
 class FeatureFlagConditionPropertyAnalysisSerializer(serializers.Serializer):
     key = serializers.CharField(help_text="Property key")
     operator = serializers.CharField(help_text="Comparison operator")
-    value = serializers.JSONField(help_text="Expected property value")
+    value = serializers.JSONField(
+        allow_null=True,
+        help_text="Expected property value. Null for operators that take no value, such as `is_set` and `is_not_set`.",
+    )
     type = serializers.CharField(help_text="Property type (person, group, etc.)")
     actual_value = serializers.JSONField(
         allow_null=True,
