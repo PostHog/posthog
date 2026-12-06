@@ -12,11 +12,11 @@ import uuid
 from collections import defaultdict
 from typing import Any
 
-from django.db import connection
 from django.db.models import Q
 
 from posthog.dataclasses import frozen
 from posthog.models.scoping.manager import resolve_effective_team_id
+from posthog.models.utils import execute_with_timeout
 
 from products.aeo.backend import catalog
 from products.aeo.backend.brand import brand_names
@@ -97,6 +97,11 @@ _PROMPT_BRANDS_SQL = f"""
 """
 
 
+# Caps each coverage statement, so a project with a long citation history can't hold a worker and a connection
+# for a whole request timeout. The reads use the window indexes and finish far below it.
+COVERAGE_STATEMENT_TIMEOUT_MS = 10_000
+
+
 @frozen
 class TrackedBrands:
     own_domain: str | None
@@ -115,7 +120,8 @@ def tracked_brands(team_id: int, window: CheckWindow, scope: CheckScope) -> Trac
     ids = dict(AEOBrand.objects.for_team(team_id).filter(domain__in=named).values_list("domain", "id"))
     return TrackedBrands(
         own_domain=registrable_domain(own_domains[0].lower()) if own_domains else None,
-        own_name=", ".join(brand_names(own_domains)),
+        # The name of the domain the mention shows, so the label stays one name however many own domains there are.
+        own_name=brand_names(own_domains[:1])[0] if own_domains else "",
         competitors={ids[domain]: (domain, name) for domain, name in named.items() if domain in ids},
     )
 
@@ -185,7 +191,7 @@ def brand_filter(team_id: int, window: CheckWindow, *, scope: CheckScope, domain
 
 def _matching(sql: str, params: dict[str, Any]) -> Q:
     # Run once here, so the page and the count do not each run it again.
-    with connection.cursor() as cursor:
+    with execute_with_timeout(COVERAGE_STATEMENT_TIMEOUT_MS) as cursor:
         cursor.execute(sql, params)
         return Q(pk__in=[row[0] for row in cursor.fetchall()])
 
@@ -205,7 +211,7 @@ def brand_coverage(
     if not prompt_ids:
         return {}
     params = _params(team_id, window, engine=scope.engine, brand_ids=list(tracked.competitors), prompt_ids=prompt_ids)
-    with connection.cursor() as cursor:
+    with execute_with_timeout(COVERAGE_STATEMENT_TIMEOUT_MS) as cursor:
         cursor.execute(_PROMPT_TOTALS_SQL, params)
         totals = cursor.fetchall()
         cursor.execute(_PROMPT_BRANDS_SQL, params)

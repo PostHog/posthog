@@ -577,6 +577,12 @@ def _window(
     )
 
 
+def validate_date_range(timezone_name: str, date_from: str | None, date_to: str | None) -> None:
+    """Raises InvalidDateRangeError for a range the reads would refuse, so a caller can reject it before spending
+    a request budget on it."""
+    _window(timezone_name, date_from, date_to)
+
+
 MAX_OVERVIEW_DOMAINS = 20
 MAX_OVERVIEW_SEARCHES = 20
 MAX_SEARCH_PROMPTS = 5
