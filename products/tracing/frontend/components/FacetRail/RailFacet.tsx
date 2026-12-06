@@ -40,7 +40,7 @@ export function RailFacet({ facet, id = TRACING_SCENE_VIEWER_ID, hidden }: RailF
     }
 
     const { source } = facet
-    // Selection: the service facet reads the dedicated serviceNames field (include-only);
+    // Selection: the service facet reads its inclusions from the dedicated serviceNames field;
     // everything else reads its property filters out of the group, both polarities.
     const { included: selected, excluded } = facetSelection(filters.filterGroup, serviceNames, source)
     // Drop the empty-value bucket (spans missing the attribute): it renders as a blank, label-less row
