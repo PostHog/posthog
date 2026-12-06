@@ -407,7 +407,17 @@ function InsightCardInternal(
                     />
                 )
             }
-            return <InsightErrorState />
+            return (
+                <InsightErrorState
+                    queryId={queryId}
+                    retryAfterTimestamp={capacityRetryAt}
+                    retryLoading={loading || !!loadingQueued}
+                    query={insight.query}
+                    excludeActions={sharedView}
+                    placement={placement}
+                    onRetry={sharedView || !refresh ? undefined : refreshAfterCooldown}
+                />
+            )
         }
 
         // Below the failure branch on purpose: a tile whose query is known to have failed must show

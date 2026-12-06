@@ -72,7 +72,12 @@ import {
     sanitizeDashboard,
     tileGroupProperties,
 } from 'scenes/dashboard/dashboardEvents'
-import { BREAKPOINTS, dashboardToSaveableTemplate, getDashboardTileDisplayName } from 'scenes/dashboard/dashboardUtils'
+import {
+    BREAKPOINTS,
+    dashboardToSaveableTemplate,
+    getDashboardTileDisplayName,
+    getTileApiError,
+} from 'scenes/dashboard/dashboardUtils'
 import { liveDashboardIds } from 'scenes/dashboard/liveDashboardIds'
 import { dataThemeLogic } from 'scenes/dataThemeLogic'
 import { MaxContextInput, createMaxContextHelpers } from 'scenes/max/maxTypes'
@@ -6313,7 +6318,12 @@ export const dashboardLogic = kea<dashboardLogicType>([
                                 })
                                 if ('error' in result || !result.insight) {
                                     streamedTiles.add(tile.id)
-                                    actions.setRefreshError(tile.insight.short_id)
+                                    const tileError =
+                                        'error' in result ? (result.error as DashboardTile['error']) : null
+                                    actions.setRefreshError(
+                                        tile.insight.short_id,
+                                        tileError ? getTileApiError(tileError) : undefined
+                                    )
                                     settleTile(tile, 'errored')
                                     return
                                 }
