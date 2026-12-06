@@ -141,6 +141,8 @@ from products.cdp.backend.presentation.serializers import (
     liquid_template_errors,
     reject_new_non_email_senders,
     require_viewer_access_to_added_actions,
+    strip_compiled_input_keys,
+    strip_compiled_keys,
 )
 from products.cohorts.backend.facade.api import get_cohort_ref
 from products.messaging.backend.facade.categories import MessageCategoryMissing, get_category
@@ -788,13 +790,60 @@ def _validate_push_action(inputs: Any) -> None:
         raise serializers.ValidationError({"inputs": {"title": "Add a notification title."}})
 
 
-def _strip_client_compiled_filter_keys(filters: Any) -> None:
-    # A lenient draft keeps its raw filters when they fail validation, and a test invocation forwards them to the
-    # CDP worker, which runs any bytecode it finds. Only server compilation may write these keys, so a filter
-    # without them fails closed in the worker.
-    if isinstance(filters, dict):
-        for key in ("bytecode", "bytecode_error", "bytecode_contract", "transpiled"):
-            filters.pop(key, None)
+def _strip_client_compiled_code(config: Any) -> None:
+    # Every place a step can hold compiled code, whatever its type. Validation compiles it again where the step
+    # needs it, while a lenient draft keeps raw values and some trigger types aren't validated at all.
+    if not isinstance(config, dict):
+        return
+    strip_compiled_keys(config.get("filters"))
+    strip_compiled_keys(config.get("delay_until"))
+    strip_compiled_input_keys(config.get("inputs"))
+    entries = [config.get("condition")]
+    for key in ("conditions", "events"):
+        if isinstance(config.get(key), list):
+            entries.extend(config[key])
+    goal = config.get("goal")
+    strip_compiled_keys(goal)
+    if isinstance(goal, dict) and isinstance(goal.get("events"), list):
+        entries.extend(goal["events"])
+    for entry in entries:
+        if isinstance(entry, dict):
+            strip_compiled_keys(entry.get("filters"))
+
+
+def _strip_client_compiled_proposal_code(content: dict[str, Any]) -> None:
+    # Only a proposal that changes steps is validated, and only along the leaves it patches, so compiled code sent
+    # anywhere else would be staged as sent.
+    for step in content.get("actions") or []:
+        if isinstance(step, dict):
+            _strip_client_compiled_code(step.get("config"))
+    conversion = content.get("conversion")
+    strip_compiled_keys(conversion)
+    if isinstance(conversion, dict) and isinstance(conversion.get("events"), list):
+        for entry in conversion["events"]:
+            if isinstance(entry, dict):
+                strip_compiled_keys(entry.get("filters"))
+    strip_compiled_keys(content.get("trigger_masking"))
+
+
+def _compile_passing_inputs(
+    input_schema: list[dict[str, Any]] | None, inputs: Any, errors: Any, context: dict[str, Any]
+) -> Any:
+    """Compile the inputs of a lenient draft step that pass on their own, so a test of the draft still runs their
+    templates. The failing inputs stay as sent, without compiled code."""
+    failing = errors.get("inputs") if isinstance(errors, dict) else None
+    if not isinstance(inputs, dict) or not isinstance(failing, dict) or not input_schema:
+        return inputs
+    serializer = HogFlowConfigFunctionInputsSerializer(
+        data={
+            "inputs_schema": [schema for schema in input_schema if schema.get("key") in inputs.keys() - failing.keys()],
+            "inputs": inputs,
+        },
+        context=context,
+    )
+    if not serializer.is_valid():
+        return inputs
+    return {**inputs, **serializer.validated_data["inputs"]}
 
 
 def _strip_replay_vision_code(inputs: Any) -> None:
@@ -1546,17 +1595,13 @@ def _compile_conversion(conversion: dict[str, Any], context: dict[str, Any], str
     conversion["events"] = conversion_events
     for event_config in conversion_events:
         event_filters = event_config.get("filters")
+        # A draft keeps invalid filters raw, and conversion isn't revalidated on a status-only activation.
+        strip_compiled_keys(event_filters)
         if event_filters is not None:
             event_serializer = HogFunctionFiltersSerializer(data=event_filters, context=context)
             if not strict:
                 if event_serializer.is_valid():
                     event_config["filters"] = event_serializer.validated_data
-                elif isinstance(event_filters, dict):
-                    # Draft with invalid filters: never keep client-supplied bytecode.
-                    # Conversion isn't revalidated on a status-only activation, so stored
-                    # bytecode would activate unvalidated and the matcher would execute it.
-                    # Strip it so the filter fails closed (no bytecode = never matches).
-                    event_filters.pop("bytecode", None)
             else:
                 event_serializer.is_valid(raise_exception=True)
                 event_config["filters"] = event_serializer.validated_data
@@ -2515,6 +2560,13 @@ class HogFlowActionSerializer(serializers.Serializer):
         return self.context["_sandbox_adoption_enabled"]
 
     def validate(self, data: dict[str, Any]) -> dict[str, Any]:
+        config = data.get("config")
+        # Every reader of a step expects inputs keyed by name, so another shape can't be stored or sent to a test run.
+        if isinstance(config, dict) and config.get("inputs") is not None and not isinstance(config["inputs"], dict):
+            raise serializers.ValidationError(
+                {"config": {"inputs": "Step inputs must be an object keyed by input name."}}
+            )
+        _strip_client_compiled_code(config)
         is_draft = self.context.get("is_draft")
         # Drafts from the web builder stay lenient (incomplete graphs save fine); programmatic callers
         # (MCP/API) get full validation even on drafts so a broken or unsupported config fails at create
@@ -2583,8 +2635,6 @@ class HogFlowActionSerializer(serializers.Serializer):
                     if not strict:
                         if serializer.is_valid():
                             data["config"]["filters"] = serializer.validated_data
-                        else:
-                            _strip_client_compiled_filter_keys(filters)
                     else:
                         serializer.is_valid(raise_exception=True)
                         # The builder refuses this; the API and MCP paths did not. Stored without a
@@ -2698,8 +2748,6 @@ class HogFlowActionSerializer(serializers.Serializer):
                 if is_draft:
                     if serializer.is_valid():
                         data["config"]["filters"] = serializer.validated_data
-                    else:
-                        _strip_client_compiled_filter_keys(filters)
                 else:
                     serializer.is_valid(raise_exception=True)
                     data["config"]["filters"] = serializer.validated_data
@@ -2849,6 +2897,9 @@ class HogFlowActionSerializer(serializers.Serializer):
                             {schema["key"] for schema in (input_schema or []) if schema.get("secret")},
                             (self.context.get("existing_encrypted_inputs") or {}).get(data.get("id")) or {},
                         )
+                        data["config"]["inputs"] = _compile_passing_inputs(
+                            input_schema, inputs, function_config_serializer.errors, function_inputs_context
+                        )
                 else:
                     function_config_serializer.is_valid(raise_exception=True)
                     data["config"]["inputs"] = function_config_serializer.validated_data["inputs"]
@@ -2916,8 +2967,6 @@ class HogFlowActionSerializer(serializers.Serializer):
         if conditions:
             for condition in conditions:
                 filters = condition.get("filters")
-                # Stripped up front: a lenient draft keeps event filters here without validating them.
-                _strip_client_compiled_filter_keys(filters)
                 if filters is None:
                     # A conditional_branch condition without a 'filters' wrapper (e.g. a bare {properties: [...]})
                     # has nothing to compile, so it silently becomes always-false and the branch never matches.
@@ -2998,8 +3047,6 @@ class HogFlowActionSerializer(serializers.Serializer):
                     if not strict:
                         if serializer.is_valid():
                             event_config["filters"] = serializer.validated_data
-                        else:
-                            _strip_client_compiled_filter_keys(filters)
                     else:
                         serializer.is_valid(raise_exception=True)
                         event_config["filters"] = serializer.validated_data
@@ -3064,9 +3111,6 @@ class HogFlowActionSerializer(serializers.Serializer):
         if not isinstance(delay_until, dict):
             raise serializers.ValidationError({"config": "delay_until must be an object with an 'expression'."})
 
-        # Client bytecode is dropped on every path, strict or not, as the executor runs whatever it finds.
-        stored = {k: v for k, v in delay_until.items() if k not in ("bytecode", "bytecode_error")}
-        data["config"]["delay_until"] = stored
         # Checked before the half-configured draft return, because a stored value is exempt from this check later.
         _reject_over_cap_duration(data, "max_delay_duration", self.context)
 
@@ -3115,7 +3159,7 @@ class HogFlowActionSerializer(serializers.Serializer):
         # Compiled here rather than trusted from the client. Compiling also surfaces a broken expression
         # at save time instead of at the first run that reaches it.
         try:
-            stored["bytecode"] = create_bytecode(
+            delay_until["bytecode"] = create_bytecode(
                 parse_expr(expression), context=HogQLContext(team_id=self.context["get_team"]().id)
             ).bytecode
         except Exception as e:
@@ -4654,7 +4698,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             raise serializers.ValidationError("A code send key's workflow is made by its first send.")
         return value
 
-    def validate(self, data):
+    def validate(self, data: dict[str, Any]) -> dict[str, Any]:
         instance = cast(Optional[WorkflowEditState], self.instance)
         is_draft = self.context.get("is_draft")
 
@@ -7504,7 +7548,7 @@ class HogFlowViewSet(
         methods=["POST"], request=WorkflowProposalCreateSerializer, responses={201: WorkflowProposalSerializer}
     )
     @action(detail=True, methods=["GET", "POST"], filter_backends=[])
-    def proposals(self, request: Request, *args, **kwargs):
+    def proposals(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Agent-authored changes to this workflow, awaiting a human's decision.
 
         Creating one stages nothing: a proposal only reaches the workflow's draft once a human
@@ -7555,6 +7599,7 @@ class HogFlowViewSet(
         live_content = snapshot_flow_content(instance)
         # Proposal content is stored in plaintext like a revision snapshot, so secrets are stripped.
         content = strip_proposal_secrets(dict(params["content"]), live_content)
+        _strip_client_compiled_proposal_code(content)
 
         if "actions" in content or "edges" in content:
             merged = merge_proposal_content(live_content, content)
