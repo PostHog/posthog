@@ -27,6 +27,7 @@ from posthog.models.scoping import team_scope
 from posthog.models.scoping.manager import TeamScopeError
 from posthog.sync import database_sync_to_async
 from posthog.test.cascade_delete import delete_skipping_empty_tables
+from posthog.utils import get_instance_region
 
 from products.signals.backend.constants import SYSTEM_SCOUT_NAMES
 from products.signals.backend.models import (
@@ -80,6 +81,8 @@ from products.signals.backend.scout_harness.team_limits import (
     parse_background_lanes,
     resolve_max_enabled_scouts,
     resolve_sync_seed_inputs,
+    withheld_release_arms,
+    withheld_release_bucket,
     withheld_skills_for_team,
 )
 from products.signals.backend.temporal.agentic.scout_coordinator import (
@@ -1147,7 +1150,14 @@ class TestBackgroundEnrollment:
             self._record_run(team, config, at + timedelta(minutes=1))
         return dispatched
 
-    def _record_run(self, team: Team, config: SignalScoutConfig, at: datetime, metadata: dict | None = None) -> None:
+    def _record_run(
+        self,
+        team: Team,
+        config: SignalScoutConfig,
+        at: datetime,
+        metadata: dict | None = None,
+        total_spend: Decimal | None = None,
+    ) -> None:
         with time_machine.travel(at, tick=False):
             task = Task.objects.create(
                 team=team,
@@ -1162,7 +1172,37 @@ class TestBackgroundEnrollment:
                 skill_name=_GENERAL,
                 skill_version=1,
                 metadata=metadata or {},
+                total_spend=total_spend,
             )
+
+    def test_a_background_scout_at_its_spend_limit_is_skipped_before_the_lane_budget(self):
+        at = datetime(2026, 3, 2, tzinfo=UTC)
+        with time_machine.travel(at, tick=False):
+            limited_team, other_team = self._team(), self._team()
+            # Never run, so the lane budget would admit it first if it stayed on the due list.
+            limited = self._weekly_background_config(
+                limited_team, spend_limit_usd=Decimal("5.00"), spend_limit_window="week"
+            )
+            self._weekly_background_config(other_team, last_run_at=at - timedelta(days=8))
+        self._record_run(limited_team, limited, at - timedelta(days=1), total_spend=Decimal(500))
+        background = _background(
+            {limited_team.id, other_team.id}, budget=BackgroundBudget(max_runs_per_day=10, max_runs_per_tick=1)
+        )
+
+        with (
+            time_machine.travel(at, tick=False),
+            patch("products.signals.backend.scout_harness.spend_limits.scout_spend_limit_enabled", return_value=True),
+            patch("products.signals.backend.temporal.agentic.scout_coordinator.posthoganalytics.capture") as capture,
+        ):
+            planned = _collect_planned_runs(_NO_ENROLLMENT, background_lanes=_lanes(background))
+
+        assert planned == [PlannedRun(team_id=other_team.id, skill_name=_GENERAL)]
+        (limited_project,) = [
+            c.kwargs["properties"]
+            for c in capture.call_args_list
+            if c.kwargs["event"] == CAPACITY_TICK_EVENT and c.kwargs["properties"]["project_id"] == limited_team.id
+        ]
+        assert (limited_project["due"], limited_project["skipped_spend_limit"]) == (0, 1)
 
     @parameterized.expand(
         [
@@ -2700,6 +2740,100 @@ async def test_team_override_releases_withheld_scout(ateam):
     )()
     assert config.enabled is True
     assert {p.skill_name for p in planned if p.team_id == ateam.id} == {"signals-scout-error-tracking"}
+
+
+_RELEASE_FLAG = "signals-scout-dreaming-release"
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
+@pytest.mark.parametrize("runs_another_scout", [True, False])
+async def test_withheld_release_experiment_exposes_each_project_once(ateam, runs_another_scout):
+    if runs_another_scout:
+        await database_sync_to_async(_create_skill)(ateam, "signals-scout-general")
+    await database_sync_to_async(_create_skill)(ateam, _DREAMING)
+
+    def _payload(*_a, **_k):
+        return {
+            "guaranteed_team_ids": [int(t) for t in _FLAGGED_TEAM_IDS],
+            "default_team_config": {
+                "withheld_skills": [_DREAMING],
+                "withheld_release_rollout": {_DREAMING: 50},
+                "withheld_release_experiments": {_DREAMING: _RELEASE_FLAG},
+            },
+        }
+
+    sent: list[dict] = []
+    with (
+        patch(_PAYLOAD_PATH, side_effect=_payload),
+        patch(
+            "products.signals.backend.scout_harness.withheld_release_exposure.ph_background_capture",
+            return_value=lambda **kwargs: sent.append(kwargs),
+        ),
+    ):
+        await _run_activity()
+        await _run_activity()
+
+    exposures = [e for e in sent if e["distinct_id"] == str(ateam.uuid)]
+    if not runs_another_scout:
+        assert exposures == []
+        return
+    bucket = withheld_release_bucket(ateam.id, _DREAMING)
+    variant = "test" if bucket < 50 else "control"
+    assert len(exposures) == 1
+    assert exposures[0]["event"] == "$experiment_exposure"
+    assert exposures[0]["groups"]["project"] == str(ateam.uuid)
+    assert exposures[0]["properties"] == {
+        "$feature_flag": _RELEASE_FLAG,
+        "$feature_flag_response": variant,
+        f"$feature/{_RELEASE_FLAG}": variant,
+        "skill_name": _DREAMING,
+        "rollout_bucket": bucket,
+        "rollout_percent": 50,
+        "region": get_instance_region(),
+    }
+
+
+_EXPERIMENT_CFG = {
+    "withheld_skills": [_DREAMING, "signals-scout-error-tracking"],
+    "withheld_release_rollout": {_DREAMING: 50, "signals-scout-error-tracking": 50},
+    "withheld_release_experiments": {_DREAMING: _RELEASE_FLAG},
+}
+
+
+@pytest.mark.parametrize(
+    "team_configs,default_cfg,expected",
+    [
+        # team 7 buckets: 75 for dreaming, 17 for error tracking; only dreaming has an experiment
+        ({}, _EXPERIMENT_CFG, [(_DREAMING, "control", 75)]),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_rollout": {_DREAMING: 76}}, [(_DREAMING, "test", 75)]),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_rollout": {_DREAMING: 75}}, [(_DREAMING, "control", 75)]),
+        (
+            {},
+            {
+                **_EXPERIMENT_CFG,
+                "withheld_release_experiments": {_DREAMING: _RELEASE_FLAG, "signals-scout-error-tracking": "et"},
+            },
+            [(_DREAMING, "control", 75), ("signals-scout-error-tracking", "test", 17)],
+        ),
+        # a release with one arm is no experiment
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_rollout": {_DREAMING: 0}}, []),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_rollout": {_DREAMING: 100}}, []),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_rollout": {}}, []),
+        # a team's own list is a choice, not an assignment, in either direction
+        ({7: {"withheld_skills": []}}, _EXPERIMENT_CFG, []),
+        ({7: {"withheld_skills": [_DREAMING]}}, _EXPERIMENT_CFG, []),
+        # not withheld by the fleet, or no usable experiment entry
+        ({}, {**_EXPERIMENT_CFG, "withheld_skills": ["signals-scout-error-tracking"]}, []),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": {}}, []),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": {_DREAMING: ""}}, []),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": {_DREAMING: 1}}, []),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": [_DREAMING]}, []),
+    ],
+)
+def test_withheld_release_arms(team_configs, default_cfg, expected):
+    arms = withheld_release_arms(7, team_configs, default_cfg)
+    assert [(a.skill_name, a.variant, a.bucket) for a in arms] == expected
 
 
 # ── Per-team daily run budget (max_runs_per_day) ──────────────────────────────────

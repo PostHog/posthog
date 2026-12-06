@@ -121,7 +121,7 @@ export const ContentAutopilotBrandCitedSites = ({
                     title: 'Type',
                     key: 'relation',
                     tooltip:
-                        'Owned is the brand’s own site. Competitor is your site or a competitor other than this brand.',
+                        "Owned is the brand's own site. Competitor is your site or a competitor other than this brand.",
                     render: (_, site) => {
                         const tag = RELATION_TAGS[site.relation]
                         return (

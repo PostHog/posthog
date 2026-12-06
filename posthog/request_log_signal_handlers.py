@@ -11,6 +11,9 @@ _STARTED_AT_ATTR = "_structlog_started_at"
 REQUEST_CREDENTIAL_RESOLVER_ATTR = "_activity_credential_resolver"
 
 CREDENTIAL_QUERY_PARAMS = frozenset({"personal_api_key", "token", "access_token", "api_key"})
+# AI visibility reads take a project's unpublished keywords, brands, domains and URLs as plain query params,
+# under more names than a list would keep up with, so every value on those routes is redacted.
+AI_VISIBILITY_PATH_MARKER = "/aeo_"
 _REDACTED = "<redacted>"
 
 
@@ -18,10 +21,11 @@ def redact_credential_query_params(request_line: str) -> str:
     path, separator, query = request_line.partition("?")
     if not separator:
         return request_line
+    redact_every_value = AI_VISIBILITY_PATH_MARKER in path
     params = query.split("&")
     for index, param in enumerate(params):
         name, has_value, _ = param.partition("=")
-        if has_value and unquote_plus(name).lower() in CREDENTIAL_QUERY_PARAMS:
+        if has_value and (redact_every_value or unquote_plus(name).lower() in CREDENTIAL_QUERY_PARAMS):
             params[index] = f"{name}={_REDACTED}"
     return f"{path}?{'&'.join(params)}"
 
