@@ -11158,6 +11158,12 @@ class TestCohortRealtimeSwitch(APIBaseTest):
 
 
 class TestCohortPopulationModeValidation(SimpleTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        patcher = patch("posthog.api.cohort.restricts_any_property", return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def _make_context(self, request: Any | None = None, team: Any | None = None) -> dict[str, Any]:
         if request is None:
             request = MagicMock(
