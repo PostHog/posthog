@@ -2,9 +2,14 @@ from collections.abc import Callable
 from typing import Any
 from uuid import UUID
 
+from products.messaging.backend import email_document
 from products.messaging.backend.facade.contracts import (
+    EmailDocumentError,
+    EmailDocumentRenderError,
     EmailTemplateContent,
     EmailTemplateSummary,
+    InvalidEmailDocument,
+    RenderedEmailDocument,
     UnlayerNotConfiguredError,
     UnlayerRenderError,
 )
@@ -12,22 +17,29 @@ from products.messaging.backend.remote_config import (
     PUSH_APP_ID_CONFIG_KEYS,
     build_push_config as build_push_app_ids,
 )
-from products.messaging.backend.services import design_operations, design_validation, message_templates
+from products.messaging.backend.services import design_operations, design_validation, email_documents, message_templates
 from products.messaging.backend.unlayer import render_design_html as render_unlayer_design
 
 __all__ = [
+    "EmailDocumentError",
+    "EmailDocumentRenderError",
     "EmailTemplateContent",
     "EmailTemplateSummary",
+    "InvalidEmailDocument",
+    "RenderedEmailDocument",
     "UnlayerNotConfiguredError",
     "UnlayerRenderError",
     "apply_design_operations",
     "build_push_config",
+    "edit_document_email",
     "find_template_ids_containing",
     "find_template_team_ids_containing",
     "get_template_email_content",
     "is_push_integration_kind",
     "list_email_templates",
     "render_design_html",
+    "render_document_email",
+    "render_email_document",
     "rewrite_template_content",
     "validate_design",
 ]
@@ -54,6 +66,27 @@ def validate_design(design: dict) -> list[str]:
 def render_design_html(design: dict[str, Any]) -> str:
     """Raises UnlayerNotConfiguredError or UnlayerRenderError."""
     return render_unlayer_design(design)
+
+
+def render_email_document(doc: dict[str, Any]) -> RenderedEmailDocument:
+    """Render an email editor document as the editor saves it. Raises InvalidEmailDocument or EmailDocumentRenderError."""
+    return email_document.render_email_document(doc)
+
+
+def render_document_email(email: dict[str, Any], previous_email: dict[str, Any] | None, *, error_key: str) -> bool:
+    """Fill in an email's html, text and design from its editor document when it was saved without html.
+
+    Updates `email` in place and returns whether it did. Raises a DRF ValidationError keyed on `error_key`.
+    """
+    return email_documents.render_document_email(email, previous_email, error_key=error_key)
+
+
+def edit_document_email(email: dict[str, Any], operations: list[dict[str, Any]]) -> RenderedEmailDocument | None:
+    """The email after document operations on its current editor document, or None for old-editor operations.
+
+    Raises a DRF ValidationError keyed on `operations`, or EmailDocumentRenderError when the renderer itself fails.
+    """
+    return email_documents.edit_document_email(email, operations)
 
 
 def get_template_email_content(team_id: int, template_id: UUID) -> dict | None:

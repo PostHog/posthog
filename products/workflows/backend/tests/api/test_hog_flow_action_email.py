@@ -9,7 +9,11 @@ from parameterized import parameterized
 from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_TEMPLATES
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
 from products.messaging.backend.facade.api import UnlayerRenderError
-from products.messaging.backend.facade.testing import create_message_template_for_test
+from products.messaging.backend.facade.testing import (
+    EMAIL_DOCUMENT_RENDERER,
+    create_message_template_for_test,
+    fake_render_email_document,
+)
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 
@@ -17,6 +21,13 @@ webhook_template = MOCK_NODE_TEMPLATES[0]
 
 RENDER_PATH = "products.workflows.backend.services.hog_flow_email_design.render_design_html"
 RENDERED_HTML = "<html>rendered</html>"
+AGENT_DOC = {
+    "type": "doc",
+    "content": [
+        {"type": "paragraph", "content": [{"type": "text", "text": "Hi"}]},
+        {"type": "emailButton", "attrs": {"href": "https://example.com"}, "content": [{"type": "text", "text": "Go"}]},
+    ],
+}
 
 
 def _email_function_template() -> dict:
@@ -182,6 +193,54 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
         assert "emailDocument" not in email["design"]
         assert email["subject"] == "Old subject"
         mock_render.assert_called_once()
+
+    @patch(EMAIL_DOCUMENT_RENDERER, side_effect=fake_render_email_document)
+    def test_document_written_by_an_agent_saves_rendered_and_takes_document_operations(self, _renderer):
+        action = _email_action()
+        value = action["config"]["inputs"]["email"]["value"]
+        del value["html"], value["text"]
+        value["design"] = {"emailDocument": {"doc": AGENT_DOC}}
+        create = self.client.post(
+            f"/api/projects/{self.team.id}/hog_flows",
+            {
+                "name": "Agent flow",
+                "status": "draft",
+                "actions": [_trigger_action(), action],
+                "edges": [{"from": "trigger_node", "to": "email_1", "type": "continue"}],
+            },
+        )
+        assert create.status_code == 201, create.json()
+        flow_id = create.json()["id"]
+        stored = _stored_email_value(HogFlow.objects.get(pk=flow_id))
+        rendered = fake_render_email_document(AGENT_DOC)
+        assert (stored["html"], stored["text"], stored["design"]) == (rendered.html, rendered.text, rendered.design)
+
+        response = self._patch_email(flow_id, {"operations": [{"op": "remove_node", "path": [0]}]})
+
+        assert response.status_code == 200, response.json()
+        edited = _stored_email_value(HogFlow.objects.get(pk=flow_id))
+        expected = fake_render_email_document({**AGENT_DOC, "content": AGENT_DOC["content"][1:]})
+        assert (edited["html"], edited["text"], edited["design"]) == (expected.html, expected.text, expected.design)
+
+    @patch(EMAIL_DOCUMENT_RENDERER, side_effect=fake_render_email_document)
+    def test_plain_text_email_saved_by_the_editor_stays_plain_text(self, _renderer):
+        action = _email_action()
+        value = action["config"]["inputs"]["email"]["value"]
+        value["html"] = ""
+        value["design"] = fake_render_email_document(AGENT_DOC).design
+        create = self.client.post(
+            f"/api/projects/{self.team.id}/hog_flows",
+            {
+                "name": "Plain text flow",
+                "status": "draft",
+                "actions": [_trigger_action(), action],
+                "edges": [{"from": "trigger_node", "to": "email_1", "type": "continue"}],
+            },
+        )
+
+        assert create.status_code == 201, create.json()
+        stored = _stored_email_value(HogFlow.objects.get(pk=create.json()["id"]))
+        assert (stored["html"], stored["text"]) == ("", "Hello")
 
     @patch(RENDER_PATH, return_value=RENDERED_HTML)
     def test_email_patch_merges_fields_without_rerendering(self, mock_render):
