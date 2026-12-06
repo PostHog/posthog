@@ -242,7 +242,7 @@ describe('CdpDeadLetterService', () => {
 
     const runIds = (messages: Message[]): string[] => messages.map((source) => parseJSON(source.value!.toString()).uuid)
 
-    it.each<{ name: string; batches: IntakeBatch[]; error: string }>([
+    it.each<{ name: string; batches: IntakeBatch[]; error: string; ratio?: number }>([
         {
             name: 'three batches of one in a row',
             batches: repeat(3, { size: 1, unparseable: 1 }),
@@ -279,9 +279,15 @@ describe('CdpDeadLetterService', () => {
             ],
             error: 'Refusing to dead-letter 1 of 1 messages and 3 of the last 3 (0 process, 0 lookup, 1 parse)',
         },
-    ])('fails the batch when intake messages cannot parse across $name', async ({ batches, error }) => {
+        {
+            name: 'batches of one that reach a ratio a float product would overshoot',
+            batches: [{ size: 18, unparseable: 0 }, ...repeat(7, { size: 1, unparseable: 1 })],
+            error: 'Refusing to dead-letter 1 of 1 messages and 7 of the last 25 (0 process, 0 lookup, 1 parse)',
+            ratio: 0.28,
+        },
+    ])('fails the batch when intake messages cannot parse across $name', async ({ batches, error, ratio = 0.1 }) => {
         const service = new CdpDeadLetterService(
-            { CDP_DLQ_ENABLED: true, CDP_DLQ_BATCH_FAIL_RATIO: 0.1 },
+            { CDP_DLQ_ENABLED: true, CDP_DLQ_BATCH_FAIL_RATIO: ratio },
             intakeOptions()
         )
         const runs = unparseableRuns(batches)
@@ -379,6 +385,20 @@ describe('CdpDeadLetterService', () => {
         await service.produceForBatch(single)
 
         expect(parkedRuns()).toEqual(['event-37', 'event-38', 'event-39', 'event-40'])
+    })
+
+    it('fails a small batch when the events that threw at the end of the batch before count toward the ratio', async () => {
+        const service = createService()
+        const [long, single] = [batchOf(40), [message('event-40', 40)]]
+        long.slice(-2).forEach((source) => recordFailure(service, 'process', source))
+        await service.produceForBatch(long)
+
+        recordFailure(service, 'lookup', single[0])
+
+        await expect(service.produceForBatch(single)).rejects.toThrow(
+            'Refusing to dead-letter 1 of 1 messages and 3 of the last 30 (0 process, 1 lookup)'
+        )
+        expect(parkedRuns()).toEqual(['event-38', 'event-39'])
     })
 
     it('counts events, not failures, when two pipelines both throw on the same event', async () => {
