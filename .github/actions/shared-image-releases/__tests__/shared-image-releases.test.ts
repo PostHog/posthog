@@ -29,7 +29,7 @@ describe('shared-image publication bindings and fingerprints', () => {
         shared_image_channels: {
           env?: Record<string, string>
           'timeout-minutes'?: number
-          steps: {uses?: string; env?: Record<string, string>; 'timeout-minutes'?: number; with?: Record<string, string>}[]
+          steps: {id?: string; uses?: string; env?: Record<string, string>; 'timeout-minutes'?: number; with?: Record<string, string | number | boolean>}[]
         }
       }
     }
@@ -71,27 +71,38 @@ describe('shared-image publication bindings and fingerprints', () => {
 
     const budgetInput = 'shared-image-budgets'
     const budget = publish?.with?.[budgetInput]
-    if (publish === undefined || budget === undefined) throw new Error(`Missing ${budgetInput} in shared_image_channels`)
-    const {maxChannels, concurrency, fetchMs, comparisonMs, registryMs, copySeconds, readbackSeconds, channelMs, totalMs} = JSON.parse(budget) as Record<string, number>
-    const channelCount = Object.keys(bindings).length
-    expect(channelCount).toBeLessThanOrEqual(maxChannels)
+    if (publish === undefined || typeof budget !== 'string') throw new Error(`Missing ${budgetInput} in shared_image_channels`)
+    const {fetchMs, comparisonMs, registryMs, copySeconds, readbackSeconds, concurrency, channelMs, totalMs} = JSON.parse(budget) as Record<string, number>
+    if (!Number.isSafeInteger(concurrency) || concurrency <= 0) {
+      throw new Error(`In ${workflowPath} ${budgetInput} concurrency ${concurrency} must be a positive integer: set concurrency to a positive integer in shared_image_channels`)
+    }
     const channelRegistryMs = channelRegistryBudgetMs({registryMs, copySeconds, readbackSeconds})
     if (!(channelRegistryMs <= channelMs)) {
       throw new Error(`Channel registry work (assuming one inventory page, with copy attempts ${copyAttemptSeconds(copySeconds).join('/')}s) can take ${channelRegistryMs} ms, ` +
-        `above channelMs ${channelMs}: in ${workflowPath} lower registryMs, copySeconds or readbackSeconds, or raise channelMs and totalMs with it`)
+        `above channelMs ${channelMs}: in ${workflowPath} lower registryMs, copySeconds or readbackSeconds, or raise channelMs`)
     }
-    const worstCaseMs = fetchMs + 2 * comparisonMs + Math.ceil(channelCount / concurrency) * channelMs
-    if (!(worstCaseMs <= totalMs)) {
-      throw new Error(`${channelCount} channels that all publish can take ${worstCaseMs} ms (fetchMs + 2 x comparisonMs + ceil(channels / concurrency) x channelMs), ` +
-        `above totalMs ${totalMs}: in ${workflowPath} raise totalMs to at least ${worstCaseMs} and the publish step and job timeout-minutes with it`)
+    const singleChannelTotalMs = fetchMs + 2 * comparisonMs + channelMs
+    if (!(singleChannelTotalMs <= totalMs)) {
+      throw new Error(`One channel at its full limit can take ${singleChannelTotalMs} ms (fetchMs + 2 x comparisonMs + channelMs), ` +
+        `above totalMs ${totalMs}: in ${workflowPath} lower fetchMs, comparisonMs or channelMs, or raise totalMs and the publish step and job timeout-minutes with it`)
     }
     const stepMinutes = publish['timeout-minutes'] ?? 0
     if (!(stepMinutes * 60000 > totalMs)) {
       throw new Error(`In ${workflowPath} the publish step timeout-minutes ${stepMinutes} (${stepMinutes * 60000} ms) must exceed totalMs ${totalMs}`)
     }
     const stepsMinutes = job.steps.reduce((sum, step) => sum + (step['timeout-minutes'] ?? 0), 0)
-    if ((job['timeout-minutes'] ?? 0) <= stepsMinutes) {
+    const jobMinutes = job['timeout-minutes'] ?? 0
+    if (!(jobMinutes > stepsMinutes)) {
       throw new Error(`In ${workflowPath} the shared_image_channels timeout-minutes ${job['timeout-minutes']} must exceed the sum of its steps' timeout-minutes, ${stepsMinutes}`)
+    }
+    const CONFIGURE_AWS_CREDENTIALS_DEFAULT_ROLE_DURATION_SECONDS = 3600
+    const credentials = job.steps.find(step => step.id === 'shared-image-credentials')
+    if (!credentials?.uses?.startsWith('aws-actions/configure-aws-credentials@')) {
+      throw new Error(`Missing aws-actions/configure-aws-credentials step shared-image-credentials in ${workflowPath} shared_image_channels`)
+    }
+    const roleDurationSeconds = Number(credentials.with?.['role-duration-seconds'] ?? CONFIGURE_AWS_CREDENTIALS_DEFAULT_ROLE_DURATION_SECONDS)
+    if (!(jobMinutes * 60 < roleDurationSeconds)) {
+      throw new Error(`In ${workflowPath} the shared_image_channels timeout-minutes ${jobMinutes} (${jobMinutes * 60} s) must stay below the assumed role session of ${roleDurationSeconds} s`)
     }
   })
 
