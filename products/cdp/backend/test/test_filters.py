@@ -1353,3 +1353,48 @@ class TestCohortInlining(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
             "or replace the cohort with inline person property filters. "
             "Update your filters at: SETTINGS_URL#internal-user-filtering"
         )
+
+    def test_variable_reference_in_filter_compiles_when_allowed(self):
+        filters = {
+            "events": [{"id": "survey sent", "type": "events"}],
+            "properties": [
+                {"key": "$survey_id", "type": "event", "value": "{variables.csat_survey_id}", "operator": "exact"}
+            ],
+        }
+
+        compiled = compile_filters_bytecode(dict(filters), self.team, allow_variable_references=True)
+        assert (
+            execute_bytecode(
+                compiled["bytecode"],
+                {
+                    "event": "survey sent",
+                    "properties": {"$survey_id": "survey-1"},
+                    "variables": {"csat_survey_id": "survey-1"},
+                },
+            ).result
+            is True
+        )
+        assert (
+            execute_bytecode(
+                compiled["bytecode"],
+                {
+                    "event": "survey sent",
+                    "properties": {"$survey_id": "survey-2"},
+                    "variables": {"csat_survey_id": "survey-1"},
+                },
+            ).result
+            is False
+        )
+
+        literal = compile_filters_bytecode(dict(filters), self.team, allow_variable_references=False)
+        assert (
+            execute_bytecode(
+                literal["bytecode"],
+                {
+                    "event": "survey sent",
+                    "properties": {"$survey_id": "survey-1"},
+                    "variables": {"csat_survey_id": "survey-1"},
+                },
+            ).result
+            is False
+        )

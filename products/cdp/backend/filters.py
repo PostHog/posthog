@@ -1,3 +1,4 @@
+import re
 import json
 from collections.abc import Iterator, Mapping
 from pathlib import Path
@@ -693,12 +694,27 @@ def _resolve_warehouse_columns(
     )
 
 
+_VARIABLE_REFERENCE_RE = re.compile(r"^\{variables\.([A-Za-z_][A-Za-z0-9_]*)\}$")
+
+
+class _ResolveVariableReferences(CloningVisitor):
+    """Rewrite exact `{variables.<key>}` string constants into `variables.<key>` field lookups."""
+
+    def visit_constant(self, node: ast.Constant) -> ast.Expr:
+        if isinstance(node.value, str):
+            match = _VARIABLE_REFERENCE_RE.fullmatch(node.value)
+            if match:
+                return ast.Field(chain=["variables", match.group(1)])
+        return super().visit_constant(node)
+
+
 def compile_filters_bytecode(
     filters: Optional[dict],
     team: Team,
     actions: Optional[dict[int, Action]] = None,
     cohort_membership_supported: bool = False,
     allowed_cohort_ids: Optional[set[int]] = None,
+    allow_variable_references: bool = False,
 ) -> dict:
     filters = filters or {}
     try:
@@ -706,6 +722,8 @@ def compile_filters_bytecode(
         if SelectFinder.has_select(expr):
             raise Exception("Select queries are not allowed in filters")
 
+        if allow_variable_references:
+            expr = _ResolveVariableReferences().visit(expr)
         expr = _LowerConstantMembership().visit(expr)
         compiled = _compile_against_runtime(expr, team, cohort_membership_supported, allowed_cohort_ids)
         if compiled.unknown_roots and filters.get("source") in DATA_WAREHOUSE_SOURCES:

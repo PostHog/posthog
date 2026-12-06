@@ -66,6 +66,16 @@ export function getSurveyResponsePropertyKeys(
         .filter(Boolean) as { key: string; buttonLabel: string; question: string }[]
 }
 
+const VARIABLE_REFERENCE_REGEX = /^\{variables\.([A-Za-z_][A-Za-z0-9_]*)\}$/
+
+export function getSurveyVariableName(value: string | null | undefined): string | null {
+    if (!value) {
+        return null
+    }
+    const match = value.match(VARIABLE_REFERENCE_REGEX)
+    return match ? match[1] : null
+}
+
 const MANAGED_PROPERTY_KEYS = new Set(['$survey_id', '$survey_completed'])
 
 export function getUserProperties(config: EventTriggerConfig): any[] {
@@ -93,8 +103,10 @@ function StepTriggerConfigurationSurvey({ node }: { node: any }): JSX.Element {
     const { setWorkflowActionConfig } = useActions(workflowLogic)
     const config = node.data.config as EventTriggerConfig
     const selectedSurveyId = getSelectedSurveyId(config)
+    const variableName = getSurveyVariableName(selectedSurveyId)
+    const hasSpecificSurvey = !!selectedSurveyId && selectedSurveyId !== 'any' && !variableName
     const triggerLogic = surveyTriggerLogic({
-        selectedSurveyId: selectedSurveyId === 'any' ? null : selectedSurveyId,
+        selectedSurveyId: hasSpecificSurvey ? selectedSurveyId : null,
     })
     const {
         allSurveys,
@@ -128,11 +140,12 @@ function StepTriggerConfigurationSurvey({ node }: { node: any }): JSX.Element {
         })
     }
 
-    const hasSpecificSurvey = !!selectedSurveyId && selectedSurveyId !== 'any'
     const selectedSurvey = hasSpecificSurvey ? (surveysById[selectedSurveyId] ?? null) : null
     const selectedSurveyMissing = hasSpecificSurvey && selectedSurveys[selectedSurveyId] === null
-    const selectedSurveyLabel =
-        selectedSurvey?.name ?? (hasSpecificSurvey ? (selectedSurveyMissing ? 'Survey not found' : 'Loading...') : null)
+    const selectedSurveyLabel = variableName
+        ? `From variable: ${variableName}`
+        : (selectedSurvey?.name ??
+          (hasSpecificSurvey ? (selectedSurveyMissing ? 'Survey not found' : 'Loading...') : null))
 
     const surveyOptions = [
         ...(selectedSurveyId && selectedSurveyLabel
