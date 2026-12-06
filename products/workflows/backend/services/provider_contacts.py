@@ -33,6 +33,7 @@ from products.workflows.backend.facade.contracts import (
     ContactsPartMissing,
     PeopleImportInvalid,
     ProviderContactsResult,
+    StagedContact,
 )
 from products.workflows.backend.services.people_import import (
     MAX_PEOPLE_IMPORT_ROWS,
@@ -238,6 +239,14 @@ def import_contact_chunk(
             )
         time.sleep(delay)
         delay = min(delay * 2, WAIT_MAX_DELAY_SECONDS)
+
+
+def read_staged_contacts(storage_prefix: str, chunk: int) -> list[StagedContact]:
+    """The people of one part `stage_provider_contacts` stored. Raises ContactsPartMissing when the part is gone."""
+    return [
+        StagedContact(distinct_id=person["distinct_id"], properties=person["properties"])
+        for person in _read_chunk(_chunk_key(storage_prefix, chunk))
+    ]
 
 
 def _send(team: Team, people: list[StagedPerson], key: str) -> None:

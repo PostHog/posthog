@@ -35,8 +35,10 @@ from products.messaging.backend.provider_imports.contacts import (
     new_people_step,
     save_contact_lists,
 )
+from products.messaging.backend.provider_imports.customerio_push_devices import read_customerio_devices
 from products.messaging.backend.provider_imports.customerio_transactional import TRANSACTIONAL_STEP, fetch_transactional
 from products.messaging.backend.provider_imports.emails import exact_email
+from products.messaging.backend.provider_imports.push_devices import fetch_push_devices, push_devices_step
 from products.messaging.backend.services import customerio_config
 from products.messaging.backend.services.customerio_client import CustomerIOAPIError, CustomerIOClient
 from products.messaging.backend.services.customerio_exports import (
@@ -141,6 +143,7 @@ class CustomerIOImportProvider(ImportProvider):
             counts_as_events=True,
         ),
         new_people_step("Customer.io"),
+        push_devices_step("Customer.io"),
         TRANSACTIONAL_STEP,
     )
 
@@ -191,6 +194,15 @@ class CustomerIOImportProvider(ImportProvider):
                     yield from _fetch_contacts(self._connect(context), context, checkpoint)
                 case "new_people":
                     yield ImportPage(processed=0, save=new_people_page)
+                case "push_devices":
+                    client = self._connect(context).client
+                    assert client is not None
+                    yield from fetch_push_devices(
+                        context,
+                        checkpoint,
+                        provider_label=self.label,
+                        read_devices=partial(read_customerio_devices, client),
+                    )
                 case "transactional":
                     service = self._connect(context)
                     assert service.client is not None

@@ -118,6 +118,21 @@ class ImportCredentials:
 
 
 @frozen
+class PeopleImportPlan:
+    """A list of contacts a page stored, which the run's workflow sends part by part once the step completes."""
+
+    cohort_id: int
+    storage_prefix: str
+    chunks: int
+    # False for a list whose people another list of the same page sends, so it only sets its cohort.
+    send_events: bool
+    # Set by the runner. The workflow checks this person can still edit persons before each write.
+    created_by_id: int | None = None
+    provider: str = ""
+    step: str = ""
+
+
+@frozen
 class ImportContext:
     team_id: int
     created_by_id: int | None
@@ -133,6 +148,8 @@ class ImportContext:
     images: TemplateImages = field(default_factory=TemplateImages)
     # Category id by imported category key, from this team's earlier imports from the same tool, newest first.
     category_matches: Mapping[str, str] = field(default_factory=dict, repr=False)
+    # The contact lists each earlier step of this run stored, by step. They stay stored until the run ends.
+    people_imports: Mapping[str, tuple[PeopleImportPlan, ...]] = field(default_factory=dict)
 
 
 ImportItemStatus = Literal["created", "skipped", "failed", "listed"]
@@ -147,21 +164,6 @@ class ImportItem:
     # A path in the app, for example the draft the step created.
     url: str | None = None
     notes: tuple[str, ...] = ()
-
-
-@frozen
-class PeopleImportPlan:
-    """A list of contacts a page stored, which the run's workflow sends part by part once the step completes."""
-
-    cohort_id: int
-    storage_prefix: str
-    chunks: int
-    # False for a list whose people another list of the same page sends, so it only sets its cohort.
-    send_events: bool
-    # Set by the runner. The workflow checks this person can still edit persons before each write.
-    created_by_id: int | None = None
-    provider: str = ""
-    step: str = ""
 
 
 @frozen

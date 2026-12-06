@@ -11,6 +11,8 @@ from django.utils import timezone
 import requests
 from parameterized import parameterized
 
+from posthog.api.capture import CaptureInternalResult
+from posthog.api.integration_push_tokens import _TokenCipher, device_subscription_key
 from posthog.models.integration import Integration
 
 from products.access_control.backend.facade.testing import set_member_property_access
@@ -31,7 +33,7 @@ from products.messaging.backend.provider_imports.base import (
     ImportTooLarge,
 )
 from products.messaging.backend.services import customerio_exports
-from products.messaging.backend.tests.customerio_fake_server import KEY, NO_EXPORT_KEY, FakeCustomerIO, person
+from products.messaging.backend.tests.customerio_fake_server import KEY, NO_EXPORT_KEY, FakeCustomerIO, device, person
 from products.messaging.backend.tests.people_import_recorder import PeopleImportRecorder
 from products.workflows.backend.facade.models import HogFlow
 
@@ -489,6 +491,145 @@ class TestCustomerIOContacts(ClickhouseTestMixin, _CustomerIOTestCase):
 
         assert run.progress["contacts"]["status"] == "completed"
         assert not Cohort.objects.filter(team=self.team).exists()
+
+
+APNS_TOKEN = "ab" * 32
+OTHER_APP_TOKEN = "cd" * 32
+FCM_TOKEN = "fcm-1:APA91b-fake-registration-token"
+
+
+class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        PeopleImportRecorder(self)
+        self.captured: list[dict[str, Any]] = []
+        self.enterContext(
+            patch("posthog.api.integration_push_tokens.capture_batch_internal", side_effect=self._capture)
+        )
+        for name in ("REQUEST_INTERVAL_SECONDS", "RATE_LIMIT_BACKOFF_SECONDS"):
+            self.enterContext(patch(f"products.messaging.backend.provider_imports.customerio_push_devices.{name}", 0))
+
+    def _capture(self, *, events: list[dict[str, Any]], **_: Any) -> CaptureInternalResult:
+        self.captured.extend(events)
+        return CaptureInternalResult(status_code=200, ok=[event["event_uuid"] for event in events])
+
+    def _run(self) -> ProviderImportRun:
+        run = self._start([*CONTACT_RUN, "push_devices"])
+        with self.captureOnCommitCallbacks(execute=True):
+            for step in run.steps:
+                if step == "push_devices":
+                    # Ingestion creates the new people before the run's workflow starts the next step.
+                    for distinct_id in (
+                        "new@example.com",
+                        "noid@example.com",
+                        "blank@example.com",
+                        "push-off-new@example.com",
+                    ):
+                        _create_person(team=self.team, distinct_ids=[distinct_id])
+                    flush_persons_and_events()
+                runs.run_step(self.team.id, run.id, step, attempt=1)
+        runs.finish_run(self.team.id, run.id)
+        run.refresh_from_db()
+        return run
+
+    def _stored(self) -> dict[str, set[tuple[str, str]]]:
+        """By distinct ID, each stored subscription's key and decrypted token."""
+        stored: dict[str, set[tuple[str, str]]] = {}
+        for event in self.captured:
+            for key, value in event["properties"]["$set"].items():
+                stored.setdefault(event["distinct_id"], set()).add((key, _TokenCipher().decrypt(value)))
+        return stored
+
+    def test_devices_of_imported_people_reach_the_channel_of_their_app(self) -> None:
+        Integration.objects.create(team=self.team, kind="apns", config={"bundle_id": "com.example.app"})
+        Integration.objects.create(team=self.team, kind="firebase", config={"project_id": "example-project"})
+        _create_person(team=self.team, distinct_ids=["app-id"], properties={"email": "ada@example.com"})
+        _create_person(
+            team=self.team, distinct_ids=["left-id", "left-old-id"], properties={"email": "left@example.com"}
+        )
+        _create_person(team=self.team, distinct_ids=["push-off-id"], properties={"email": "push-off@example.com"})
+        flush_persons_and_events()
+        push_off = {"cio_subscription_preferences": json.dumps({"channels": {"push": False}})}
+        self.workspace.people = [
+            person(
+                1,
+                "ada@example.com",
+                devices=[
+                    device(APNS_TOKEN, app_identifier="com.example.app"),
+                    device("fid-1", "android", token_type="fid"),
+                    device(OTHER_APP_TOKEN, app_identifier="com.other.app"),
+                ],
+            ),
+            person(2, "new@example.com", devices=[device(FCM_TOKEN, "android", token_type="token")]),
+            {"cio_id": "c3", "email": "noid@example.com", "devices": [device(FCM_TOKEN + "-2")]},
+            # Contacts sent them, but ingestion never created them.
+            person(4, "lost@example.com", devices=[device(FCM_TOKEN + "-4")]),
+            person(5, "nodevice@example.com"),
+            person(6, "left@example.com", unsubscribed=True, devices=[device(FCM_TOKEN + "-6")]),
+            person(7, "quiet@example.com", devices=[device(FCM_TOKEN + "-7", push_enabled="false")]),
+            person(8, "blank@example.com", cio_subscription_preferences=" ", devices=[device(FCM_TOKEN + "-8")]),
+            person(9, "push-off@example.com", **push_off, devices=[device(FCM_TOKEN + "-9")]),
+            # Their PostHog ID is their email, so an opt-out from push alone would stop marketing email too.
+            person(10, "push-off-new@example.com", **push_off, devices=[device(FCM_TOKEN + "-10")]),
+        ]
+        self.customerio.failures = [(r"POST /customers/attributes", 429, {})]
+
+        run = self._run()
+
+        progress = run.progress["push_devices"]
+        assert progress["status"] == "completed", progress
+        stored = self._stored()
+        # Contacts matches the person by email and may pick either of their IDs.
+        left = stored.pop("left-id", set()) | stored.pop("left-old-id", set())
+        assert left == {(device_subscription_key("example-project", FCM_TOKEN + "-6"), FCM_TOKEN + "-6")}
+        assert stored == {
+            "app-id": {(device_subscription_key("com.example.app", APNS_TOKEN), APNS_TOKEN)},
+            "new@example.com": {(device_subscription_key("example-project", FCM_TOKEN), FCM_TOKEN)},
+            "noid@example.com": {(device_subscription_key("example-project", FCM_TOKEN + "-2"), FCM_TOKEN + "-2")},
+            "blank@example.com": {(device_subscription_key("example-project", FCM_TOKEN + "-8"), FCM_TOKEN + "-8")},
+            "push-off-id": {(device_subscription_key("example-project", FCM_TOKEN + "-9"), FCM_TOKEN + "-9")},
+        }
+        assert progress["counts"] == {
+            "imported": 6,
+            "people_checked": 10,
+            "fid": 1,
+            "other_app": 1,
+            "no_person": 1,
+            "disabled": 1,
+            "marketing_opt_outs": 2,
+            "push_off_email_id": 1,
+        }
+        assert "com.other.app" in " ".join(progress["warnings"])
+        preferences = self._preferences()
+        assert {
+            identifier: preferences.get(identifier)
+            for identifier in ("left-id", "left-old-id", "push-off-id", "push-off-new@example.com")
+        } == {
+            "left-id": {"$all": "OPTED_OUT"},
+            "left-old-id": {"$all": "OPTED_OUT"},
+            "push-off-id": {"$all": "OPTED_OUT"},
+            "push-off-new@example.com": None,
+        }
+
+        stored = self._stored()
+        self.captured.clear()
+
+        rerun = self._run()
+
+        assert self._stored() == stored
+        assert "marketing_opt_outs" not in rerun.progress["push_devices"]["counts"]
+        assert self._preferences() == preferences
+
+    def test_without_a_push_channel_the_step_is_skipped_and_asks_for_one(self) -> None:
+        self.workspace.people = [person(1, devices=[device(APNS_TOKEN)])]
+
+        run = self._run()
+
+        progress = run.progress["push_devices"]
+        assert (progress["status"], progress["skipped"]) == ("completed", True)
+        assert "Apple push key" in progress["warnings"][0]
+        assert not [path for _, path, _ in self.customerio.requests if "/customers/attributes" in path]
+        assert not self.captured
 
 
 TRANSACTIONAL_MESSAGES = [
