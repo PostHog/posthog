@@ -695,9 +695,9 @@ Re-audited 2026-11-19 against: <https://amplitude.com/docs/apis/analytics/dashbo
 - [x] `Experiments (GET https://experiment.amplitude.com/api/1/experiments)` — experiment definitions, state and variants, to join against exposure events (medium). Added as `experiments` (archived included), full refresh, with the new optional Management API key field.
 - [x] `Feature flags (GET https://experiment.amplitude.com/api/1/flags)` — flag definitions and rollout state (medium). Added as `flags` (archived included), full refresh, with the Management API key.
 - [x] `Experiment deployments (GET https://experiment.amplitude.com/api/1/deployments)` — deployment keys that experiments and flags are attached to (low). Added as `deployments`, full refresh, with the Management API key. The deployment `key` itself is not synced.
-- [ ] `Holdout groups (GET https://experiment.amplitude.com/api/1/holdouts)` — holdout group configuration for experiments (low)
-- [ ] `Active and new user counts (GET /api/2/users)` — Amplitude-computed daily active and new users, matching its dashboards (low)
-- [ ] `Average session length (GET /api/2/sessions/average)` — vendor-computed session length per day (low)
+- [x] `Holdout groups (GET https://experiment.amplitude.com/api/1/holdouts)` — holdout group configuration for experiments (low). Added as `holdouts`, full refresh, with the Management API key.
+- [x] `Active and new user counts (GET /api/2/users)` — Amplitude-computed daily active and new users, matching its dashboards (low). Added as `user_counts`: one request per `m` (`active`, `new`), daily, one row per date and metric over the last 90 days.
+- [x] `Average session length (GET /api/2/sessions/average)` — vendor-computed session length per day (low). Added as `average_session_length`: one row per date over the last 90 days.
 
 Note (2026-11-19): Read the Dashboard REST page as .md plus the Experiment Management, lookup table and SCIM pages. Taxonomy, retention, composition and LTV are built. The Experiment Management API lives on a different host and needs a separate Management API key, so it is a new credential for the source. SCIM users and groups need an Enterprise plan. Per-user activity and search, real-time, event segmentation and funnels were excluded as per-request queries with no stable grain, or derivable from the synced events.
 
