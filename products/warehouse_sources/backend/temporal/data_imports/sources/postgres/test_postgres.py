@@ -2196,6 +2196,17 @@ class TestPostgresSourceNonRetryableErrors:
         non_retryable = source.get_non_retryable_errors()
         assert not any(pattern in error_msg for pattern in non_retryable)
 
+        # The timeout is the customer's own setting. Without the retryable entry,
+        # `_handle_import_error` logs it with `aexception` and error tracking reports every attempt.
+        assert error_message_matches(error_msg, source.get_retryable_errors())
+        message = next(
+            friendly
+            for pattern, friendly in source.get_retry_exhausted_errors().items()
+            if error_message_matches(error_msg, [pattern])
+        )
+        assert "incremental replication" in message
+        assert "still enabled" in message
+
     def test_pk_uniqueness_probe_timeout_is_non_retryable_and_points_at_primary_key(self, source):
         # A statement_timeout in the fallback `id` uniqueness probe used to surface the generic
         # "index your incremental field" message, which won't fix this full-table GROUP BY. The
