@@ -10,6 +10,7 @@ from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
 from posthog.models import Organization, OrganizationMembership, PersonalAPIKey, Team, User
+from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.file_system.file_system_shortcut import FileSystemShortcut
 from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.models.user import UserType
@@ -80,6 +81,12 @@ class TestServiceAccountAPI(APIBaseTest):
         assert list(account.organization_memberships.values_list("organization_id", "level")) == [
             (self.organization.id, OrganizationMembership.Level.MEMBER)
         ]
+        created = ActivityLog.objects.get(
+            scope="OrganizationMembership", activity="created", detail__context__user_id=str(account.id)
+        )
+        assert created.user == self.user
+        assert created.detail is not None
+        assert created.detail["context"]["user_type"] == "service_account"
         second = self.client.post(self.url, {"name": "Deploy bot"})
         assert second.status_code == 201
         assert second.json()["user"]["email"] != account.email
@@ -337,6 +344,11 @@ class TestServiceAccountAPI(APIBaseTest):
         assert key.scoped_organizations == [str(self.organization.id)]
         assert key.scoped_teams == ([self.team.id] if restricted else [])
         assert key.expires_at is not None
+        created = ActivityLog.objects.get(scope="PersonalAPIKey", activity="created", item_id=str(key.id))
+        assert created.user == self.user
+        assert created.detail is not None
+        assert created.detail["context"]["user_type"] == "service_account"
+        assert created.detail["context"]["user_name"] == "Deploy"
         listed = self.client.get(url).json()
         assert listed == [{k: v for k, v in data.items() if k != "value"}]
         assert data["value"] not in str(listed)
