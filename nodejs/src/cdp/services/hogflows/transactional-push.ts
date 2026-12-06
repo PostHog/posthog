@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from 'crypto'
+import { createHmac, timingSafeEqual } from 'crypto'
 import { Counter } from 'prom-client'
 import { z } from 'zod'
 
@@ -27,19 +27,33 @@ export const expiresBeforeItsUseRecord = (claims: Record<string, unknown>, nowMs
     typeof claims.exp === 'number' &&
     (claims.exp + CLOCK_TOLERANCE_SECONDS) * 1000 <= nowMs + TOKEN_USE_TTL_SECONDS * 1000
 
-export const isTokenForPerson = (claims: Record<string, unknown>, distinctId: string): boolean =>
-    claims.distinct_id_sha256 === createHash('sha256').update(distinctId).digest('hex')
+// Mirrors TRANSACTIONAL_PUSH_MAC_PURPOSES in posthog/plugins/plugin_server_api.py.
+type TokenMacPurpose = 'body' | 'person'
 
-// Mirrors TRANSACTIONAL_PUSH_BODY_MAC_PURPOSE in posthog/plugins/plugin_server_api.py.
-const BODY_MAC_PURPOSE = 'posthog:workflows:send_transactional_push:body'
-
-// Keyed, because anyone holding a token reads its claims and could guess a short login code in the body from a plain
-// hash. The key is derived from each push signing key, so it signs nothing else and rotates with them.
-export const transactionalPushBodyMacs = (commaSeparatedKeys: string, rawBody: string): string[] =>
+// Keyed, because anyone holding a token reads its claims and could guess a short login code or a distinct ID from a
+// plain hash. Each key is derived from a push signing key, so it signs nothing else and rotates with them.
+export const transactionalPushMacs = (commaSeparatedKeys: string, purpose: TokenMacPurpose, value: string): string[] =>
     parseJwtKeys(commaSeparatedKeys).map((key) => {
-        const bodyKey = createHmac('sha256', key).update(BODY_MAC_PURPOSE).digest()
-        return createHmac('sha256', bodyKey).update(rawBody).digest('hex')
+        const purposeKey = createHmac('sha256', key)
+            .update(`posthog:workflows:send_transactional_push:${purpose}`)
+            .digest()
+        return createHmac('sha256', purposeKey).update(value).digest('hex')
     })
+
+const claimMatches = (
+    claimed: unknown,
+    commaSeparatedKeys: string,
+    purpose: TokenMacPurpose,
+    value: string | undefined
+): boolean =>
+    typeof value === 'string' &&
+    typeof claimed === 'string' &&
+    transactionalPushMacs(commaSeparatedKeys, purpose, value).some(
+        (mac) => mac.length === claimed.length && timingSafeEqual(Buffer.from(mac), Buffer.from(claimed))
+    )
+
+export const isTokenForPerson = (claims: Record<string, unknown>, distinctId: string, commaSeparatedKeys: string) =>
+    claimMatches(claims.person_mac, commaSeparatedKeys, 'person', distinctId)
 
 // Django signs a MAC of the exact body it sends, so someone holding a token can't change the message before Django
 // uses it.
@@ -47,15 +61,7 @@ export const isTokenForBody = (
     claims: Record<string, unknown>,
     rawBody: string | undefined,
     commaSeparatedKeys: string
-): boolean => {
-    const claimed = claims.body_mac
-    if (typeof rawBody !== 'string' || typeof claimed !== 'string') {
-        return false
-    }
-    return transactionalPushBodyMacs(commaSeparatedKeys, rawBody).some(
-        (mac) => mac.length === claimed.length && timingSafeEqual(Buffer.from(mac), Buffer.from(claimed))
-    )
-}
+) => claimMatches(claims.body_mac, commaSeparatedKeys, 'body', rawBody)
 
 // Django mints a new token for every request, a retry included, so a token used twice was copied.
 export const useTransactionalPushToken = async (redis: RedisV2, jti: string): Promise<'first_use' | 'used'> => {
