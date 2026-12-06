@@ -1,4 +1,8 @@
+import { generateKeyPairSync } from 'crypto'
+import jwt from 'jsonwebtoken'
 import { gzipSync } from 'zlib'
+
+import { encodeDeviceBinding } from '~/cdp/utils/push-subscription-utils'
 
 import { CaptureBillingLimitError } from './push-capture'
 import { PushSubscriptionsService } from './push-subscriptions.service'
@@ -50,7 +54,8 @@ describe('PushSubscriptionsService', () => {
             postgres,
             { encrypt: (value: string) => `enc:${value}` } as any,
             capture,
-            'secret'
+            'secret',
+            'binding-key'
         )
     })
 
@@ -78,6 +83,7 @@ describe('PushSubscriptionsService', () => {
             { encrypt: (value: string) => `enc:${value}` } as any,
             direct,
             'secret',
+            'binding-key',
             mirror
         )
 
@@ -145,6 +151,7 @@ describe('PushSubscriptionsService', () => {
         expect(result.status).toEqual(200)
         expect(capturedProperties().$unset).toEqual([
             '$device_push_subscription_my-firebase-project:03204de92e11fc8c',
+            '$device_push_binding_my-firebase-project:03204de92e11fc8c',
             '$device_push_subscription_my-firebase-project',
         ])
     })
@@ -416,7 +423,7 @@ describe('PushSubscriptionsService', () => {
             ]
         })
 
-        it('stores an unverified registration in optional mode and records the outcome', async () => {
+        it('stores an unverified registration in optional mode, without the transactional binding', async () => {
             const result = await service.handle(request(valid))
 
             expect(result.status).toEqual(200)
@@ -425,6 +432,33 @@ describe('PushSubscriptionsService', () => {
                 operation: 'register',
                 outcome: 'unverified',
             })
+            expect(Object.keys(capturedProperties().$set)).toEqual([
+                '$device_push_subscription_my-firebase-project:03204de92e11fc8c',
+            ])
+        })
+
+        it('binds a verified registration to the project, app and distinct id', async () => {
+            const { publicKey, privateKey } = generateKeyPairSync('ec', {
+                namedCurve: 'P-256',
+                publicKeyEncoding: { type: 'spki', format: 'pem' },
+                privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+            })
+            integrationRows[0].config.push_identity_public_keys = [publicKey]
+            const identityToken = jwt.sign(
+                { sub: 'user-1', app_id: 'my-firebase-project', aud: 'posthog:push_identity' },
+                privateKey,
+                { algorithm: 'ES256', expiresIn: 300 }
+            )
+
+            const result = await service.handle(request({ ...valid, identity_token: identityToken }))
+
+            expect(result.identityVerification).toMatchObject({ outcome: 'verified' })
+            expect(capturedProperties().$set['$device_push_binding_my-firebase-project:03204de92e11fc8c']).toEqual(
+                encodeDeviceBinding(
+                    { teamId: 7, appIdentifier: 'my-firebase-project', distinctId: 'user-1', token: 'device-1' },
+                    'binding-key'
+                )
+            )
         })
 
         it('records the outcome for an unregister too', async () => {

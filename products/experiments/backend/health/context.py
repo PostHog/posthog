@@ -1260,7 +1260,7 @@ def _has_property_definition(property_type: ExposurePropertyType, key: str) -> b
     return not (
         key in _PROPERTIES_WITHOUT_DEFINITION[property_type]
         or key.startswith("$virt")
-        or (property_type == "person" and key.startswith("$device_push_subscription_"))
+        or (property_type == "person" and key.startswith(("$device_push_subscription_", "$device_push_binding_")))
         or "\x00" in key
         or len(key.encode()) > _MAX_EVENT_DEFINITION_NAME_BYTES
     )

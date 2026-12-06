@@ -2,7 +2,12 @@ import { createHmac } from 'crypto'
 import { LRUCache } from 'lru-cache'
 
 import { EncryptedFields } from '~/cdp/utils/encryption-utils'
-import { DEVICE_SUBSCRIPTION_PREFIX, deviceSubscriptionKey } from '~/cdp/utils/push-subscription-utils'
+import {
+    DEVICE_SUBSCRIPTION_PREFIX,
+    deviceBindingKey,
+    deviceSubscriptionKey,
+    encodeDeviceBinding,
+} from '~/cdp/utils/push-subscription-utils'
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 
 import { verifyPushIdentityToken } from './identity-token'
@@ -90,6 +95,7 @@ export class PushSubscriptionsService {
         private encryptedFields: EncryptedFields,
         private capture: Pick<PushCaptureService, 'capture'>,
         private secretKey: string,
+        private deviceBindingKeys: string,
         private mirroredCapture: Pick<PushCaptureService, 'capture'> = capture
     ) {
         this.invalidTokens = new LRUCache({ max: INVALID_TOKEN_CACHE_SIZE, ttl: INVALID_TOKEN_CACHE_TTL_MS })
@@ -243,13 +249,28 @@ export class PushSubscriptionsService {
         }
 
         const propertyKey = deviceSubscriptionKey(appId, deviceToken)
-        // $unset of an absent property is a no-op, so DELETE is idempotent. Logout also clears the
-        // app-wide key: a device cannot tell whether that key holds its own token, and leaving it
-        // would keep a logged-out device receiving notifications.
-        const properties =
-            request.method === 'POST'
-                ? { $set: { [propertyKey]: this.encryptedFields.encrypt(deviceToken) } }
-                : { $unset: [propertyKey, `${DEVICE_SUBSCRIPTION_PREFIX}${appId}`] }
+        const bindingKey = deviceBindingKey(appId, deviceToken)
+        let properties: Record<string, any>
+        if (request.method === 'POST') {
+            const set: Record<string, string> = { [propertyKey]: this.encryptedFields.encrypt(deviceToken) }
+            // Only a device whose owner proved who they are can receive transactional pushes.
+            const binding =
+                identityVerification?.outcome === 'verified'
+                    ? encodeDeviceBinding(
+                          { teamId: team.id, appIdentifier: appId, distinctId, token: deviceToken },
+                          this.deviceBindingKeys
+                      )
+                    : undefined
+            if (binding) {
+                set[bindingKey] = binding
+            }
+            properties = { $set: set }
+        } else {
+            // $unset of an absent property is a no-op, so DELETE is idempotent. Logout also clears the
+            // app-wide key: a device cannot tell whether that key holds its own token, and leaving it
+            // would keep a logged-out device receiving notifications.
+            properties = { $unset: [propertyKey, bindingKey, `${DEVICE_SUBSCRIPTION_PREFIX}${appId}`] }
+        }
 
         try {
             // An SDK told the registration was stored stops re-sending it, so a capture that did

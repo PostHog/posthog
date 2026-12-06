@@ -1,9 +1,10 @@
 import { Server, createServer } from 'http'
 
 import { EncryptedFields } from '~/cdp/utils/encryption-utils'
+import { hasJwtKeys } from '~/cdp/utils/jwt-utils'
 import { defaultConfig, overrideConfigWithEnv } from '~/common/config/config'
 import { PostgresRouter, PostgresRouterConfig } from '~/common/utils/db/postgres'
-import { isProdEnv, isTestEnv } from '~/common/utils/env-utils'
+import { isDevEnv, isProdEnv, isTestEnv } from '~/common/utils/env-utils'
 import { GeoIPServiceComponent } from '~/common/utils/geoip'
 import { logger } from '~/common/utils/logger'
 import { capIdleConnections } from '~/messaging/push-subscriptions/idle-connections'
@@ -33,6 +34,8 @@ export type PushApiConfig = {
     BLOCKED_GEOIP_REGIONS: string
     /** Comma-separated keys the managed reverse proxy signs the client IP with, the same as Django's. */
     MANAGED_PROXY_SIGNING_KEYS: string
+    /** The same keys as the CDP service's and Django's, which verify the device bindings this service signs. */
+    WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET: string
 }
 
 export function getDefaultPushApiConfig(): PushApiConfig {
@@ -43,6 +46,9 @@ export function getDefaultPushApiConfig(): PushApiConfig {
         PUSH_API_DRY_RUN: false,
         BLOCKED_GEOIP_REGIONS: '',
         MANAGED_PROXY_SIGNING_KEYS: '',
+        // Dev/test default must match Django's (posthog/settings/data_stores.py).
+        WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET:
+            isTestEnv() || isDevEnv() ? 'local-dev-workflows-transactional-push-jwt' : '',
     }
 }
 
@@ -105,6 +111,10 @@ export class PushApiServer implements NodeServer {
         this.postgres = new PostgresRouter(this.config, this.config.PLUGIN_SERVER_MODE ?? undefined)
         logger.info('👍', 'Postgres Router ready')
 
+        if (!hasJwtKeys(this.config.WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET)) {
+            logger.warn('push-api has no transactional push key, so no device will be verified for transactional push')
+        }
+
         if (this.config.PUSH_API_DRY_RUN) {
             logger.warn('push-api is in dry-run mode: mirrored registrations are answered but not stored')
         }
@@ -116,6 +126,7 @@ export class PushApiServer implements NodeServer {
             new EncryptedFields(this.config.ENCRYPTION_SALT_KEYS),
             capture,
             this.config.SECRET_KEY,
+            this.config.WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET,
             this.config.PUSH_API_DRY_RUN ? new DryRunPushCaptureService() : capture
         )
 

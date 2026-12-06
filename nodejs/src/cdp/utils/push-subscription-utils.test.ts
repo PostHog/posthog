@@ -1,9 +1,15 @@
+import { createHash } from 'crypto'
+
 import { EncryptedFields } from './encryption-utils'
 import {
+    DeviceBinding,
     MAX_DEVICE_TOKENS_PER_APP,
+    deviceBindingKey,
     deviceSubscriptionKey,
+    encodeDeviceBinding,
     getDevicePushSubscriptionToken,
     getDevicePushSubscriptions,
+    getVerifiedDevicePushSubscriptions,
 } from './push-subscription-utils'
 
 describe('getDevicePushSubscriptionToken', () => {
@@ -148,5 +154,113 @@ describe('getDevicePushSubscriptions', () => {
         expect(deviceSubscriptionKey('my-project', 'device-token-abc123')).toBe(
             '$device_push_subscription_my-project:7d8d408df65cffa5'
         )
+    })
+})
+
+describe('getVerifiedDevicePushSubscriptions', () => {
+    const encryptedFields = new EncryptedFields('01234567890123456789012345678901')
+    const recipient = { teamId: 7, appIdentifier: 'my-project', distinctId: 'user-1' }
+    const bindingKeys = 'local-dev-workflows-transactional-push-jwt'
+    const device = (token: string, binding: Partial<DeviceBinding> | null = {}): Record<string, string> => ({
+        [deviceSubscriptionKey('my-project', token)]: encryptedFields.encrypt(token),
+        ...(binding
+            ? {
+                  [deviceBindingKey('my-project', token)]: encodeDeviceBinding(
+                      { ...recipient, token, ...binding },
+                      bindingKeys
+                  )!,
+              }
+            : {}),
+    })
+    const verifiedTokens = (properties: Record<string, any>, keys = bindingKeys): string[] =>
+        getVerifiedDevicePushSubscriptions(properties, recipient, encryptedFields, keys).map((s) => s.token)
+
+    it('returns a device bound to this project, app and distinct id', () => {
+        expect(verifiedTokens(device('good-token'))).toEqual(['good-token'])
+    })
+
+    it.each([
+        ['an unverified registration', null],
+        ['a binding copied from another project', { teamId: 8 }],
+        ['a binding for another app', { appIdentifier: 'other-project' }],
+        ['a binding that arrived through a profile merge', { distinctId: 'attacker' }],
+        ['a binding made for a different token', { token: 'other-token' }],
+    ])('skips %s', (_name, binding) => {
+        expect(verifiedTokens({ ...device('good-token'), ...device('bad-token', binding) })).toEqual(['good-token'])
+    })
+
+    const bindingJson = JSON.stringify({
+        v: 1,
+        team_id: 7,
+        app_id: 'my-project',
+        distinct_id: 'user-1',
+        token_sha256: createHash('sha256').update('a-bad-token').digest('hex'),
+    })
+    it.each([
+        ['set as plain text', bindingJson],
+        // Anyone can have a device token encrypted by registering it, so that key must not make a binding.
+        ['encrypted with the device token key', encryptedFields.encrypt(bindingJson)],
+        ['of the right length with a multibyte character', `v1.${'a'.repeat(63)}é`],
+        ['that is not a string', 42],
+    ])('skips a binding %s', (_name, forged) => {
+        const properties = {
+            ...device('a-bad-token', null),
+            [deviceBindingKey('my-project', 'a-bad-token')]: forged,
+            ...device('good-token'),
+        }
+
+        expect(verifiedTokens(properties)).toEqual(['good-token'])
+    })
+
+    it.each([
+        // Django's importer tests check the same values, so the two stay in step.
+        ['user-1', 'v1.4e420367e60507a341a7be189844d5de503e9d3f741c651164d58536048db9f9'],
+        ['usér-🚀', 'v1.2c32f21be0ff66026c73206e0ddb065c39592d92ca67b81e86cec8a400f2e88b'],
+    ])('signs a binding for %s the same way as Django', (distinctId, expected) => {
+        expect(
+            encodeDeviceBinding({ teamId: 7, appIdentifier: 'my-app', distinctId, token: 'a1b2c3d4' }, bindingKeys)
+        ).toEqual(expected)
+    })
+
+    it.each([
+        ['accepts a binding signed with an older key', `new-key,${bindingKeys}`, ['good-token']],
+        ['rejects a binding signed with a removed key', 'new-key', []],
+        ['verifies nothing when no key is configured', '', []],
+    ])('%s', (_name, keys, expected) => {
+        expect(verifiedTokens(device('good-token'), keys)).toEqual(expected)
+    })
+
+    it('makes no binding when no key is configured', () => {
+        expect(encodeDeviceBinding({ ...recipient, token: 'good-token' }, ' , ')).toBeUndefined()
+    })
+
+    it('skips a device token copied under another device key', () => {
+        const properties = device('good-token')
+        properties[deviceSubscriptionKey('my-project', 'other-token')] =
+            properties[deviceSubscriptionKey('my-project', 'good-token')]
+
+        expect(verifiedTokens(properties)).toEqual(['good-token'])
+    })
+
+    it('never reads the app-wide key, which has no binding', () => {
+        expect(verifiedTokens({ '$device_push_subscription_my-project': encryptedFields.encrypt('legacy') })).toEqual(
+            []
+        )
+    })
+
+    it('does not let unverified devices crowd a verified one out of the cap', () => {
+        const unverified = Array.from({ length: MAX_DEVICE_TOKENS_PER_APP + 5 }, (_, i) => device(`a-${i}`, null))
+
+        expect(verifiedTokens(Object.assign({}, ...unverified, device('zz-verified')))).toEqual(['zz-verified'])
+    })
+
+    it('leaves the reader workflows use unchanged', () => {
+        const properties = { ...device('good-token'), ...device('unverified', null) }
+
+        expect(
+            getDevicePushSubscriptions(properties, 'my-project', encryptedFields)
+                .map((s) => s.token)
+                .sort()
+        ).toEqual(['good-token', 'unverified'])
     })
 })

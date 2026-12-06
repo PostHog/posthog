@@ -80,10 +80,11 @@ pub const SKIP_PROPERTIES: [&str; 9] = [
 pub const SKIP_EVENT_PROPERTY_PREFIXES: [&str; 2] = ["$feature/", "$feature_enrollment/"];
 
 // Person property prefixes that should NOT generate PropertyDefinition rows. A push
-// subscription is stored under one person property per device, and the key embeds a hash of
+// subscription and its binding are stored under one person property per device, and the key embeds a hash of
 // the device token, so every registered device would otherwise add a definition that only
 // names one device and clutters the property picker.
-pub const SKIP_PERSON_PROPERTY_DEFINITION_PREFIXES: [&str; 1] = ["$device_push_subscription_"];
+pub const SKIP_PERSON_PROPERTY_DEFINITION_PREFIXES: [&str; 2] =
+    ["$device_push_subscription_", "$device_push_binding_"];
 
 // "timestamp" is deliberately absent: any key that contains it already contains "time".
 const DATETIME_PROPERTY_NAME_KEYWORDS: [&str; 6] =

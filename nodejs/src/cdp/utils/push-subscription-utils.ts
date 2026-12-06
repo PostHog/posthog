@@ -1,12 +1,22 @@
-import { createHash } from 'crypto'
+import { createHash, createHmac, timingSafeEqual } from 'crypto'
 
 import { template as nativePushTemplate } from '../templates/_destinations/push/push.template'
 import type { HogFunctionInvocationGlobals } from '../types'
 import { EncryptedFields } from './encryption-utils'
+import { parseJwtKeys } from './jwt-utils'
 
 export const NATIVE_PUSH_TEMPLATE_ID = nativePushTemplate.id
 
 export const DEVICE_SUBSCRIPTION_PREFIX = '$device_push_subscription_'
+
+export const DEVICE_BINDING_PREFIX = '$device_push_binding_'
+
+const DEVICE_BINDING_VERSION = 1
+
+// Mirrors DEVICE_BINDING_MAC_PURPOSE in posthog/api/integration_push_tokens.py.
+const DEVICE_BINDING_MAC_PURPOSE = 'posthog:workflows:push_device_binding'
+
+const DEVICE_BINDING_PATTERN = new RegExp(`^v${DEVICE_BINDING_VERSION}\\.[0-9a-f]{64}$`)
 
 /** Upper bound on devices addressed for one person and app in a single send. */
 export const MAX_DEVICE_TOKENS_PER_APP = 20
@@ -45,12 +55,107 @@ export function runDistinctIdMatching(
     return runDistinctIds.find((id) => id === input) ?? runDistinctIds.find((id) => id === input.trim())
 }
 
+function tokenDigest(token: string): string {
+    return createHash('sha256').update(token).digest('hex')
+}
+
 /** Person property key holding one device's push token. */
 export function deviceSubscriptionKey(appIdentifier: string, token: string): string {
-    return `${DEVICE_SUBSCRIPTION_PREFIX}${appIdentifier}:${createHash('sha256')
-        .update(token)
-        .digest('hex')
-        .slice(0, 16)}`
+    return `${DEVICE_SUBSCRIPTION_PREFIX}${appIdentifier}:${tokenDigest(token).slice(0, 16)}`
+}
+
+/** Person property key holding the proof that one device was registered by its verified owner. */
+export function deviceBindingKey(appIdentifier: string, token: string): string {
+    return `${DEVICE_BINDING_PREFIX}${appIdentifier}:${tokenDigest(token).slice(0, 16)}`
+}
+
+export interface DeviceBinding {
+    teamId: number
+    appIdentifier: string
+    distinctId: string
+    token: string
+}
+
+function deviceBindingMacs(binding: DeviceBinding, commaSeparatedKeys: string): string[] {
+    const fields = JSON.stringify([
+        binding.teamId,
+        binding.appIdentifier,
+        binding.distinctId,
+        tokenDigest(binding.token),
+    ])
+    return parseJwtKeys(commaSeparatedKeys).map((key) => {
+        const purposeKey = createHmac('sha256', key).update(DEVICE_BINDING_MAC_PURPOSE).digest()
+        return `v${DEVICE_BINDING_VERSION}.${createHmac('sha256', purposeKey).update(fields).digest('hex')}`
+    })
+}
+
+/**
+ * Signed with a key only PostHog holds, so a plain `$set` can copy a binding but cannot make one. The project, app
+ * and distinct ID it signs stop a copied binding from working anywhere else, including on a profile it reached
+ * through a merge. Returns undefined when no key is configured, so the device is never verified.
+ */
+export function encodeDeviceBinding(binding: DeviceBinding, commaSeparatedKeys: string): string | undefined {
+    return deviceBindingMacs(binding, commaSeparatedKeys)[0]
+}
+
+function bindingMatches(value: unknown, expected: DeviceBinding, commaSeparatedKeys: string): boolean {
+    // Also keeps a multibyte value of the right length out of timingSafeEqual, which throws on a byte-length mismatch.
+    if (typeof value !== 'string' || !DEVICE_BINDING_PATTERN.test(value)) {
+        return false
+    }
+    // Every key, so a binding written before a key rotation still counts.
+    return deviceBindingMacs(expected, commaSeparatedKeys).some(
+        (mac) => mac.length === value.length && timingSafeEqual(Buffer.from(mac), Buffer.from(value))
+    )
+}
+
+/**
+ * The devices that were registered for this exact distinct ID in this project and app by their verified
+ * owner. A transactional push can carry a sign-in code, so it reaches only these, never a device that a
+ * public registration, a profile merge or a copied property put on the person.
+ */
+export function getVerifiedDevicePushSubscriptions(
+    personProperties: Record<string, any> | undefined,
+    recipient: { teamId: number; appIdentifier: string; distinctId: string },
+    encryptedFields: EncryptedFields,
+    bindingKeys: string
+): DeviceSubscription[] {
+    if (!personProperties) {
+        return []
+    }
+    const devicePrefix = `${DEVICE_SUBSCRIPTION_PREFIX}${recipient.appIdentifier}:`
+    const subscriptions: DeviceSubscription[] = []
+    const seen = new Set<string>()
+
+    // The cap applies after the check, so unverified devices cannot crowd out a verified one.
+    for (const propertyKey of Object.keys(personProperties).sort()) {
+        if (!propertyKey.startsWith(devicePrefix)) {
+            continue
+        }
+        const value = personProperties[propertyKey]
+        if (!value || typeof value !== 'string') {
+            continue
+        }
+        let token: string | undefined
+        try {
+            token = encryptedFields.decrypt(value)
+        } catch {
+            continue
+        }
+        if (!token || seen.has(token) || deviceSubscriptionKey(recipient.appIdentifier, token) !== propertyKey) {
+            continue
+        }
+        const binding = personProperties[deviceBindingKey(recipient.appIdentifier, token)]
+        if (!bindingMatches(binding, { ...recipient, token }, bindingKeys)) {
+            continue
+        }
+        seen.add(token)
+        subscriptions.push({ propertyKeys: [propertyKey], token })
+        if (subscriptions.length >= MAX_DEVICE_TOKENS_PER_APP) {
+            break
+        }
+    }
+    return subscriptions
 }
 
 /**

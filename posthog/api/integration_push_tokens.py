@@ -1,8 +1,11 @@
 import re
+import hmac
+import json
 import uuid
 import hashlib
 from datetime import datetime
 
+from django.conf import settings
 from django.db import models
 
 from rest_framework import serializers
@@ -14,6 +17,10 @@ from posthog.integrations import IntegrationRecord
 from posthog.models.person.util import get_person_uuids_and_matched_distinct_ids
 
 DEVICE_SUBSCRIPTION_PREFIX = "$device_push_subscription_"
+DEVICE_BINDING_PREFIX = "$device_push_binding_"
+DEVICE_BINDING_VERSION = 1
+# Mirrors DEVICE_BINDING_MAC_PURPOSE in nodejs/src/cdp/utils/push-subscription-utils.ts.
+DEVICE_BINDING_MAC_PURPOSE = "posthog:workflows:push_device_binding"
 MAX_SUBSCRIPTIONS_PER_REQUEST = 1000
 # Capture rejects a longer distinct ID, and it counts bytes, not characters.
 MAX_DISTINCT_ID_BYTES = 200
@@ -145,6 +152,26 @@ def device_subscription_key(app_id: str, device_token: str) -> str:
     return f"{DEVICE_SUBSCRIPTION_PREFIX}{app_id}:{digest}"
 
 
+def device_binding_key(app_id: str, device_token: str) -> str:
+    digest = hashlib.sha256(device_token.encode("utf-8")).hexdigest()[:16]
+    return f"{DEVICE_BINDING_PREFIX}{app_id}:{digest}"
+
+
+def encode_device_binding(team_id: int, app_id: str, distinct_id: str, device_token: str) -> str | None:
+    """Read by getVerifiedDevicePushSubscriptions in the Node push sender, which builds the same MAC. A device imported
+    by a project member counts as verified, so transactional pushes reach it. None when no key is configured."""
+    keys = settings.WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRETS
+    if not keys:
+        return None
+    fields = json.dumps(
+        [team_id, app_id, distinct_id, hashlib.sha256(device_token.encode("utf-8")).hexdigest()],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    purpose_key = hmac.new(keys[0].encode(), DEVICE_BINDING_MAC_PURPOSE.encode(), hashlib.sha256).digest()
+    return f"v{DEVICE_BINDING_VERSION}.{hmac.new(purpose_key, fields.encode(), hashlib.sha256).hexdigest()}"
+
+
 def token_mismatch(kind: str, device_token: str) -> str | None:
     """Says why a token cannot work on this kind of channel. Rejects only shapes that cannot fit."""
     if _EXPO_TOKEN.match(device_token):
@@ -223,13 +250,17 @@ def import_push_tokens(
         # A retried batch reuses its event IDs, so its copies can be deduplicated.
         event_uuid = str(uuid.uuid5(import_id, f"{distinct_id}\n{device_token}") if import_id else uuid.uuid4())
         row_by_uuid[event_uuid] = row
+        # Encrypted, because the sender ignores a token it cannot decrypt as forged.
+        properties = {device_subscription_key(app_id, device_token): cipher.encrypt(device_token)}
+        binding = encode_device_binding(integration.team_id, app_id, distinct_id, device_token)
+        if binding:
+            properties[device_binding_key(app_id, device_token)] = binding
         events.append(
             {
                 "event": "$set",
                 "distinct_id": distinct_id,
                 "event_uuid": event_uuid,
-                # Encrypted, because the sender ignores a token it cannot decrypt as forged.
-                "properties": {"$set": {device_subscription_key(app_id, device_token): cipher.encrypt(device_token)}},
+                "properties": {"$set": properties},
                 "options": {"process_person_profile": True},
                 # A retried batch reuses its timestamp too, because deduplication compares it with the event ID.
                 **({"timestamp": timestamp} if timestamp else {}),

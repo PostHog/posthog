@@ -962,6 +962,7 @@ fn test_push_subscription_person_properties_skip_property_definition(#[case] ope
         operation: {
             "$device_push_subscription_my-app": "encrypted-token",
             "$device_push_subscription_my-app:0123456789abcdef": "encrypted-token",
+            "$device_push_binding_my-app:0123456789abcdef": "v1.signature",
             "email": "test@example.com"
         }
     });
