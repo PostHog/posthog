@@ -2077,6 +2077,7 @@
                         name: "properties"
                         table_type: <recursion ...>
                       }
+                      from_map: False
                       joined_subquery_json_text: False
                     }
                   }
@@ -3157,6 +3158,7 @@
                     name: "properties"
                     table_type: <recursion ...>
                   }
+                  from_map: False
                   joined_subquery_json_text: False
                 }
               }
@@ -8469,6 +8471,7 @@
                           name: "properties"
                           table_type: <recursion ...>
                         }
+                        from_map: False
                         joined_subquery_json_text: False
                       }
                     }
@@ -9125,6 +9128,7 @@
                               name: "properties"
                               table_type: <recursion ...>
                             }
+                            from_map: False
                             joined_subquery_json_text: False
                           }
                         }
@@ -10436,6 +10440,7 @@
                     name: "properties"
                     table_type: <recursion ...>
                   }
+                  from_map: False
                   joined_subquery_json_text: False
                 }
               }
@@ -12158,6 +12163,7 @@
                     name: "properties"
                     table_type: <recursion ...>
                   }
+                  from_map: False
                   joined_subquery_json_text: False
                 }
               }
