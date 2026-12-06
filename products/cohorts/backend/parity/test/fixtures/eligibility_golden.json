@@ -1,5 +1,5 @@
 {
-  "_comment": "Golden vectors mirroring the Rust unit tests in leaf_classifier.rs, eligibility.rs, and pick_state.rs. expected_window_days: number of days, 'inf' for absolute explicit ranges, null for no kept behavioral leaf.",
+  "_comment": "Golden vectors for the eligibility class of rust/cohort-core and its Python mirror in parity/eligibility.py. test_eligibility.py and rust/cohort-core/tests/eligibility_golden.rs both run every case. expected_window_days: number of days, 'inf' for absolute explicit ranges, null for no kept behavioral leaf.",
   "cases": [
     {
       "name": "performed_event_daily_window_is_single_leaf",
@@ -146,6 +146,11 @@
     {
       "name": "unknown_leaf_type_is_dropped",
       "filters": {"properties": {"type": "AND", "values": [{"type": "event", "key": "$pageview", "conditionHash": "0123456789abcdef", "bytecode": ["_H", 1, 32, "$pageview", 32, "event", 1, 1, 11]}]}},
+      "expected": "excluded_has_dropped_leaf"
+    },
+    {
+      "name": "person_metadata_leaf_is_dropped_even_with_bytecode",
+      "filters": {"properties": {"type": "AND", "values": [{"type": "person_metadata", "key": "created_at", "operator": "is_date_after", "value": "-30d", "conditionHash": "0123456789abcdef", "bytecode": ["_H", 1, 32, "$pageview", 32, "event", 1, 1, 11]}]}},
       "expected": "excluded_has_dropped_leaf"
     },
     {
