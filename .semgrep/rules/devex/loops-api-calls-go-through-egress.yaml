@@ -1,0 +1,30 @@
+rules:
+    - id: loops-api-calls-go-through-egress
+      message: |
+          Outbound Loops API calls must go through the recorded egress transport,
+          `posthog.egress.loops.loops_request`, so every call is recorded. See `posthog/egress/loops/README.md`.
+
+          The Loops data warehouse source keeps its own client and is outside this rule. Suppress a legitimate
+          exception with `# nosemgrep: loops-api-calls-go-through-egress -- <reason>`.
+      languages: [python]
+      severity: ERROR
+      patterns:
+          - pattern-either:
+                - pattern: requests.$METHOD($URL, ...)
+                - pattern: requests.request($M, $URL, ...)
+                - pattern: requests.Session().$METHOD($URL, ...)
+                - pattern: httpx.$METHOD($URL, ...)
+          - metavariable-regex:
+                metavariable: $URL
+                regex: .*app\.loops\.so/api.*
+      paths:
+          include:
+              - common/**/*.py
+              - ee/**/*.py
+              - posthog/**/*.py
+              - products/**/*.py
+          exclude:
+              - posthog/egress/**
+              - products/warehouse_sources/**
+              - '**/test/**'
+              - '**/tests/**'
