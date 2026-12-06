@@ -36,6 +36,127 @@ export const BillingActivateAuthorizeStatusCreateBody = /* @__PURE__ */ zod.obje
     payment_intent_id: zod.string().nullish().describe('Stripe payment intent created for this organization.'),
 })
 
+/**
+ * Open a checkout for AI credit. Billing creates one PaymentIntent on the card on file for the amount plus tax, and leaves it unconfirmed. Stripe charges the card only when the page confirms it with Stripe.js.
+ */
+export const billingAiCreditsCheckoutCreateBodyAmountUsdRegExp = new RegExp('^-?\\d{0,10}(?:\\.\\d{0,2})?$')
+
+export const BillingAiCreditsCheckoutCreateBody = /* @__PURE__ */ zod.object({
+    organization_id: zod.uuid().describe('Organization selected when this payment flow started.'),
+    amount_usd: zod
+        .stringFormat('decimal', billingAiCreditsCheckoutCreateBodyAmountUsdRegExp)
+        .describe('The AI credit to buy, in USD, such as \"50.00\". At least $20.00 and at most $25,000.00.'),
+})
+
+/**
+ * Change the amount of an open checkout, and save the automatic reload choice that billing turns on when the payment succeeds. The page calls this when the amount changes, and again with `total_usd` right before it confirms the payment.
+ */
+export const billingAiCreditsCheckoutPartialUpdateBodyAmountUsdRegExp = new RegExp('^-?\\d{0,10}(?:\\.\\d{0,2})?$')
+export const billingAiCreditsCheckoutPartialUpdateBodyTotalUsdRegExp = new RegExp('^-?\\d{0,10}(?:\\.\\d{0,2})?$')
+export const billingAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneLowBalanceThresholdUsdRegExp = new RegExp(
+    '^-?\\d{0,10}(?:\\.\\d{0,2})?$'
+)
+export const billingAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneTargetUsdRegExp = new RegExp(
+    '^-?\\d{0,10}(?:\\.\\d{0,2})?$'
+)
+export const billingAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneMonthlyReloadLimitUsdRegExp = new RegExp(
+    '^-?\\d{0,10}(?:\\.\\d{0,2})?$'
+)
+export const billingAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneConsentTextMax = 2000
+
+export const BillingAiCreditsCheckoutPartialUpdateBody = /* @__PURE__ */ zod.object({
+    organization_id: zod.uuid().optional().describe('Organization selected when this payment flow started.'),
+    amount_usd: zod
+        .stringFormat('decimal', billingAiCreditsCheckoutPartialUpdateBodyAmountUsdRegExp)
+        .optional()
+        .describe('The AI credit to buy, in USD, such as \"50.00\". At least $20.00 and at most $25,000.00.'),
+    total_usd: zod
+        .stringFormat('decimal', billingAiCreditsCheckoutPartialUpdateBodyTotalUsdRegExp)
+        .nullish()
+        .describe(
+            'The total, tax included, that the page shows. Send it right before you confirm the payment. When billing works out another total, it changes the checkout and answers 409 with the new total. Leave it out while the person changes the amount.'
+        ),
+    automatic_reload: zod
+        .union([
+            zod.object({
+                enabled: zod.boolean().optional().describe('Turn automatic reload on or off.'),
+                low_balance_threshold_usd: zod
+                    .stringFormat(
+                        'decimal',
+                        billingAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneLowBalanceThresholdUsdRegExp
+                    )
+                    .nullish()
+                    .describe(
+                        'Reload when the AI balance drops below this many USD, such as \"20.00\". Pass null for no threshold.'
+                    ),
+                target_usd: zod
+                    .stringFormat('decimal', billingAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneTargetUsdRegExp)
+                    .nullish()
+                    .describe(
+                        'The AI balance in USD that a reload brings the organization up to. At least $20.00 more than the low-balance amount, and at most $25,000.00.'
+                    ),
+                monthly_reload_limit_usd: zod
+                    .stringFormat(
+                        'decimal',
+                        billingAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneMonthlyReloadLimitUsdRegExp
+                    )
+                    .nullish()
+                    .describe(
+                        'The most credit that automatic reloads buy in a billing period, in USD, before tax. At least $20.00. Pass null for no limit.'
+                    ),
+                consent_text: zod
+                    .string()
+                    .max(billingAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneConsentTextMax)
+                    .optional()
+                    .describe('The exact words the person agreed to. Turning automatic reload on needs them.'),
+            }),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            "The automatic reload that billing turns on when this payment succeeds, with the words the person agreed to. Send the person's current choice with each change. Null means no automatic reload with this payment."
+        ),
+})
+
+export const billingAiCreditsSettingsAutomaticReloadPartialUpdateBodyLowBalanceThresholdUsdRegExp = new RegExp(
+    '^-?\\d{0,10}(?:\\.\\d{0,2})?$'
+)
+export const billingAiCreditsSettingsAutomaticReloadPartialUpdateBodyTargetUsdRegExp = new RegExp(
+    '^-?\\d{0,10}(?:\\.\\d{0,2})?$'
+)
+export const billingAiCreditsSettingsAutomaticReloadPartialUpdateBodyMonthlyReloadLimitUsdRegExp = new RegExp(
+    '^-?\\d{0,10}(?:\\.\\d{0,2})?$'
+)
+export const billingAiCreditsSettingsAutomaticReloadPartialUpdateBodyConsentTextMax = 2000
+
+export const BillingAiCreditsSettingsAutomaticReloadPartialUpdateBody = /* @__PURE__ */ zod.object({
+    organization_id: zod.uuid().optional().describe('Organization selected when this payment flow started.'),
+    enabled: zod.boolean().optional().describe('Turn automatic reload on or off.'),
+    low_balance_threshold_usd: zod
+        .stringFormat('decimal', billingAiCreditsSettingsAutomaticReloadPartialUpdateBodyLowBalanceThresholdUsdRegExp)
+        .nullish()
+        .describe(
+            'Reload when the AI balance drops below this many USD, such as \"20.00\". Pass null for no threshold.'
+        ),
+    target_usd: zod
+        .stringFormat('decimal', billingAiCreditsSettingsAutomaticReloadPartialUpdateBodyTargetUsdRegExp)
+        .nullish()
+        .describe(
+            'The AI balance in USD that a reload brings the organization up to. At least $20.00 more than the low-balance amount, and at most $25,000.00.'
+        ),
+    monthly_reload_limit_usd: zod
+        .stringFormat('decimal', billingAiCreditsSettingsAutomaticReloadPartialUpdateBodyMonthlyReloadLimitUsdRegExp)
+        .nullish()
+        .describe(
+            'The most credit that automatic reloads buy in a billing period, in USD, before tax. At least $20.00. Pass null for no limit.'
+        ),
+    consent_text: zod
+        .string()
+        .max(billingAiCreditsSettingsAutomaticReloadPartialUpdateBodyConsentTextMax)
+        .optional()
+        .describe('The exact words the person agreed to. Turning automatic reload on needs them.'),
+})
+
 export const BillingCouponsClaimCreateBody = /* @__PURE__ */ zod.object({
     code: zod
         .string()
@@ -141,6 +262,143 @@ export const BillingOrganizationActivateAuthorizeCreateBody = /* @__PURE__ */ zo
 export const BillingOrganizationActivateAuthorizeStatusCreateBody = /* @__PURE__ */ zod.object({
     organization_id: zod.uuid().describe('Organization selected when this payment flow started.'),
     payment_intent_id: zod.string().nullish().describe('Stripe payment intent created for this organization.'),
+})
+
+/**
+ * Open a checkout for AI credit. Billing creates one PaymentIntent on the card on file for the amount plus tax, and leaves it unconfirmed. Stripe charges the card only when the page confirms it with Stripe.js.
+ */
+export const billingOrganizationAiCreditsCheckoutCreateBodyAmountUsdRegExp = new RegExp('^-?\\d{0,10}(?:\\.\\d{0,2})?$')
+
+export const BillingOrganizationAiCreditsCheckoutCreateBody = /* @__PURE__ */ zod.object({
+    organization_id: zod.uuid().describe('Organization selected when this payment flow started.'),
+    amount_usd: zod
+        .stringFormat('decimal', billingOrganizationAiCreditsCheckoutCreateBodyAmountUsdRegExp)
+        .describe('The AI credit to buy, in USD, such as \"50.00\". At least $20.00 and at most $25,000.00.'),
+})
+
+/**
+ * Change the amount of an open checkout, and save the automatic reload choice that billing turns on when the payment succeeds. The page calls this when the amount changes, and again with `total_usd` right before it confirms the payment.
+ */
+export const billingOrganizationAiCreditsCheckoutPartialUpdateBodyAmountUsdRegExp = new RegExp(
+    '^-?\\d{0,10}(?:\\.\\d{0,2})?$'
+)
+export const billingOrganizationAiCreditsCheckoutPartialUpdateBodyTotalUsdRegExp = new RegExp(
+    '^-?\\d{0,10}(?:\\.\\d{0,2})?$'
+)
+export const billingOrganizationAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneLowBalanceThresholdUsdRegExp =
+    new RegExp('^-?\\d{0,10}(?:\\.\\d{0,2})?$')
+export const billingOrganizationAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneTargetUsdRegExp = new RegExp(
+    '^-?\\d{0,10}(?:\\.\\d{0,2})?$'
+)
+export const billingOrganizationAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneMonthlyReloadLimitUsdRegExp =
+    new RegExp('^-?\\d{0,10}(?:\\.\\d{0,2})?$')
+export const billingOrganizationAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneConsentTextMax = 2000
+
+export const BillingOrganizationAiCreditsCheckoutPartialUpdateBody = /* @__PURE__ */ zod.object({
+    organization_id: zod.uuid().optional().describe('Organization selected when this payment flow started.'),
+    amount_usd: zod
+        .stringFormat('decimal', billingOrganizationAiCreditsCheckoutPartialUpdateBodyAmountUsdRegExp)
+        .optional()
+        .describe('The AI credit to buy, in USD, such as \"50.00\". At least $20.00 and at most $25,000.00.'),
+    total_usd: zod
+        .stringFormat('decimal', billingOrganizationAiCreditsCheckoutPartialUpdateBodyTotalUsdRegExp)
+        .nullish()
+        .describe(
+            'The total, tax included, that the page shows. Send it right before you confirm the payment. When billing works out another total, it changes the checkout and answers 409 with the new total. Leave it out while the person changes the amount.'
+        ),
+    automatic_reload: zod
+        .union([
+            zod.object({
+                enabled: zod.boolean().optional().describe('Turn automatic reload on or off.'),
+                low_balance_threshold_usd: zod
+                    .stringFormat(
+                        'decimal',
+                        billingOrganizationAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneLowBalanceThresholdUsdRegExp
+                    )
+                    .nullish()
+                    .describe(
+                        'Reload when the AI balance drops below this many USD, such as \"20.00\". Pass null for no threshold.'
+                    ),
+                target_usd: zod
+                    .stringFormat(
+                        'decimal',
+                        billingOrganizationAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneTargetUsdRegExp
+                    )
+                    .nullish()
+                    .describe(
+                        'The AI balance in USD that a reload brings the organization up to. At least $20.00 more than the low-balance amount, and at most $25,000.00.'
+                    ),
+                monthly_reload_limit_usd: zod
+                    .stringFormat(
+                        'decimal',
+                        billingOrganizationAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneMonthlyReloadLimitUsdRegExp
+                    )
+                    .nullish()
+                    .describe(
+                        'The most credit that automatic reloads buy in a billing period, in USD, before tax. At least $20.00. Pass null for no limit.'
+                    ),
+                consent_text: zod
+                    .string()
+                    .max(billingOrganizationAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneConsentTextMax)
+                    .optional()
+                    .describe('The exact words the person agreed to. Turning automatic reload on needs them.'),
+            }),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            "The automatic reload that billing turns on when this payment succeeds, with the words the person agreed to. Send the person's current choice with each change. Null means no automatic reload with this payment."
+        ),
+})
+
+/**
+ * The billing API at /api/organizations/:organization_id/billing/, which names the organization instead of
+ * following the user's current project.
+ *
+ * It shares that prefix with OrganizationBillingViewSet, which serves usage, spend and their exports at the same
+ * paths in its own shapes, so this viewset leaves those reads to it.
+ */
+export const billingOrganizationAiCreditsSettingsAutomaticReloadPartialUpdateBodyLowBalanceThresholdUsdRegExp =
+    new RegExp('^-?\\d{0,10}(?:\\.\\d{0,2})?$')
+export const billingOrganizationAiCreditsSettingsAutomaticReloadPartialUpdateBodyTargetUsdRegExp = new RegExp(
+    '^-?\\d{0,10}(?:\\.\\d{0,2})?$'
+)
+export const billingOrganizationAiCreditsSettingsAutomaticReloadPartialUpdateBodyMonthlyReloadLimitUsdRegExp =
+    new RegExp('^-?\\d{0,10}(?:\\.\\d{0,2})?$')
+export const billingOrganizationAiCreditsSettingsAutomaticReloadPartialUpdateBodyConsentTextMax = 2000
+
+export const BillingOrganizationAiCreditsSettingsAutomaticReloadPartialUpdateBody = /* @__PURE__ */ zod.object({
+    organization_id: zod.uuid().optional().describe('Organization selected when this payment flow started.'),
+    enabled: zod.boolean().optional().describe('Turn automatic reload on or off.'),
+    low_balance_threshold_usd: zod
+        .stringFormat(
+            'decimal',
+            billingOrganizationAiCreditsSettingsAutomaticReloadPartialUpdateBodyLowBalanceThresholdUsdRegExp
+        )
+        .nullish()
+        .describe(
+            'Reload when the AI balance drops below this many USD, such as \"20.00\". Pass null for no threshold.'
+        ),
+    target_usd: zod
+        .stringFormat('decimal', billingOrganizationAiCreditsSettingsAutomaticReloadPartialUpdateBodyTargetUsdRegExp)
+        .nullish()
+        .describe(
+            'The AI balance in USD that a reload brings the organization up to. At least $20.00 more than the low-balance amount, and at most $25,000.00.'
+        ),
+    monthly_reload_limit_usd: zod
+        .stringFormat(
+            'decimal',
+            billingOrganizationAiCreditsSettingsAutomaticReloadPartialUpdateBodyMonthlyReloadLimitUsdRegExp
+        )
+        .nullish()
+        .describe(
+            'The most credit that automatic reloads buy in a billing period, in USD, before tax. At least $20.00. Pass null for no limit.'
+        ),
+    consent_text: zod
+        .string()
+        .max(billingOrganizationAiCreditsSettingsAutomaticReloadPartialUpdateBodyConsentTextMax)
+        .optional()
+        .describe('The exact words the person agreed to. Turning automatic reload on needs them.'),
 })
 
 export const billingAlertsCreateBodyNameMax = 160
