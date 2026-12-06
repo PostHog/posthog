@@ -15,6 +15,7 @@ from typing import Any
 from django.db import transaction
 
 from posthog.integrations import IntegrationManager
+from posthog.models.team import Team
 
 from products.messaging.backend.facade.contracts import TransactionalEmailError
 from products.messaging.backend.models.message_template import MessageTemplate
@@ -33,6 +34,7 @@ from products.messaging.backend.services.imported_data import code_email_keys
 from products.messaging.backend.services.message_templates import create_template, with_editor_design
 from products.workflows.backend.facade.api import pick_default_email_sender
 from products.workflows.backend.facade.contracts import ImportOptions, SnippetRoom, TranslatedTransactionalEmail
+from products.workflows.backend.facade.transactional_emails import transactional_test_sender_available
 from products.workflows.backend.facade.workflow_imports import (
     transactional_import_options,
     translate_transactional_email,
@@ -57,12 +59,14 @@ TRANSACTIONAL_STEP = ImportStepSpec(
     label="Transactional messages",
     description=(
         "Copies each transactional message into a PostHog template and makes it transactional, so your app can send "
-        "it through PostHog. Each translation gets its own template. Needs a verified email sender in PostHog. "
-        "Messages you already imported stay as they are."
+        "it through PostHog. Each translation gets its own template. Needs a verified email sender in PostHog, or "
+        "uses the PostHog test sender until you verify one where it's available. Messages you already imported stay "
+        "as they are."
     ),
     count_labels=(
         ("created", "New transactional templates"),
         ("needs_review", "New transactional templates to review"),
+        ("on_test_sender", "New transactional templates on the PostHog test sender, until you verify a domain"),
         ("already_present", "Already in PostHog, left as they are"),
         ("empty", "Messages with no content in Customer.io"),
         ("failed", "Messages that couldn't be made transactional"),
@@ -79,9 +83,15 @@ def fetch_transactional(
     client: CustomerIOClient, context: ImportContext, checkpoint: StepCheckpoint | None
 ) -> Iterator[ImportPage]:
     messages = sorted(client.get_transactional_messages(), key=lambda message: int(message.get("id") or 0))
+    on_test_sender = False
     if messages and not _verified_senders(context.team_id):
-        yield ImportPage(processed=0, save=lambda: SavedPage(imported=0, warnings=(NO_SENDER_MESSAGE,), skipped=True))
-        return
+        # Without the PostHog test sender, an imported template couldn't send, so the step imports nothing.
+        on_test_sender = transactional_test_sender_available(Team.objects.get(id=context.team_id), sensitive=False)
+        if not on_test_sender:
+            yield ImportPage(
+                processed=0, save=lambda: SavedPage(imported=0, warnings=(NO_SENDER_MESSAGE,), skipped=True)
+            )
+            return
     options = transactional_import_options(context.team_id, deadline=time.monotonic() + LOOKUP_SECONDS)
     if options is None:
         raise ImportProviderUnavailable(
@@ -97,7 +107,7 @@ def fetch_transactional(
         next_offset = offset + MESSAGES_PER_PAGE
         yield ImportPage(
             processed=len(page),
-            save=partial(_save_messages, context, with_contents, options),
+            save=partial(_save_messages, context, with_contents, options, on_test_sender),
             checkpoint={"offset": next_offset} if next_offset < len(messages) else None,
         )
 
@@ -106,6 +116,7 @@ def _save_messages(
     context: ImportContext,
     with_contents: list[tuple[dict[str, Any], list[dict[str, Any]]]],
     options: ImportOptions,
+    on_test_sender: bool = False,
 ) -> SavedPage:
     fallback_sender = pick_default_email_sender(context.team_id, _verified_senders(context.team_id))
     keys = [key for message, contents in with_contents for key, _ in _keyed(message, contents)]
@@ -145,9 +156,15 @@ def _save_messages(
             # Two language codes can turn into one key, such as `pt.BR` and `pt-BR`.
             taken.add(key)
             translated = translate_transactional_email({**content, "name": name}, options, room)
-            item, count_key = _import_one(context, message, content, key, name, translated, fallback_sender, languages)
+            # A sender verified while the step runs takes over the rest of the messages.
+            uses_test_sender = on_test_sender and (translated.from_integration_id or fallback_sender) is None
+            item, count_key = _import_one(
+                context, message, content, key, name, translated, fallback_sender, languages, uses_test_sender
+            )
             items.append(item)
             counts[count_key] += 1
+            if uses_test_sender and count_key != "failed":
+                counts["on_test_sender"] += 1
     return SavedPage(imported=counts["created"] + counts["needs_review"], counts=dict(counts), items=tuple(items))
 
 
@@ -160,9 +177,20 @@ def _import_one(
     translated: TranslatedTransactionalEmail,
     fallback_sender: int | None,
     languages: list[str],
+    on_test_sender: bool = False,
 ) -> tuple[ImportItem, str]:
     sender_id = translated.from_integration_id or fallback_sender
-    if sender_id is None:
+    sensitive = bool(message.get("hide_message_body"))
+    if sender_id is None and on_test_sender and sensitive:
+        return ImportItem(
+            label=name,
+            status="failed",
+            notes=(
+                "Customer.io hides this message's body, and the PostHog test sender keeps a copy of each email it "
+                "sends. Nothing was imported. Verify a sending domain, then import again.",
+            ),
+        ), "failed"
+    if sender_id is None and not on_test_sender:
         return ImportItem(
             label=name,
             status="failed",
@@ -172,12 +200,24 @@ def _import_one(
                 "sender, then import again.",
             ),
         ), "failed"
-    notes = (*translated.notes, *_message_notes(message, content, languages))
+    translated_notes = translated.notes
+    if sender_id is None and translated.from_email:
+        # The test sender note says what happens with this address, so the note asking to add it as a sender goes.
+        unknown_sender = (
+            f"Customer.io sends this email from {translated.from_email}, which is not a PostHog email sender"
+        )
+        translated_notes = tuple(note for note in translated_notes if not note.startswith(unknown_sender))
+    notes = (*translated_notes, *_message_notes(message, content, languages))
     email: dict[str, Any] = {
         "subject": translated.subject,
         "preheader": translated.preheader,
         "html": translated.html,
-        "from": {"integrationId": sender_id, "email": "", "name": translated.from_name},
+        # On the test sender the template keeps Customer.io's address, so it moves to a sender for it once verified.
+        "from": (
+            {"integrationId": sender_id, "email": "", "name": translated.from_name}
+            if sender_id is not None
+            else {"email": translated.from_email, "name": translated.from_name}
+        ),
         "replyTo": translated.reply_to,
     }
     if translated.text:
@@ -199,7 +239,7 @@ def _import_one(
                     ),
                     "type": "email",
                     "content": {"templating": "liquid", "email": with_editor_design(email)},
-                    "sensitive": bool(message.get("hide_message_body")),
+                    "sensitive": sensitive,
                     "click_tracking_enabled": False if message.get("link_tracking") is False else None,
                     "tags": [IMPORT_TAG],
                 },
@@ -209,13 +249,23 @@ def _import_one(
             )
     except TransactionalEmailError as e:
         return ImportItem(label=name, status="failed", notes=(f"{e} Nothing was imported for it.", *notes)), "failed"
+    test_sender_notes = (_test_sender_note(translated.from_email),) if sender_id is None else ()
     item = ImportItem(
         label=name,
         status="created",
         url=f"/workflows/library/templates/{template.id}",
-        notes=(*notes, send_instructions(message, template.id, translated)),
+        notes=(*test_sender_notes, *notes, send_instructions(message, template.id, translated)),
     )
     return item, "needs_review" if notes else "created"
+
+
+def _test_sender_note(from_email: str) -> str:
+    domain = from_email.rpartition("@")[2]
+    moves = f"Once you verify {domain}" if domain else "Once you verify a sending domain"
+    return (
+        "This template sends from the PostHog test sender, so it only reaches members of your organization. "
+        f"{moves}, it moves there on its own."
+    )
 
 
 def send_instructions(message: dict[str, Any], template_id: Any, translated: TranslatedTransactionalEmail) -> str:

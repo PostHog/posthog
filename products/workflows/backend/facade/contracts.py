@@ -1343,6 +1343,9 @@ class TranslatedTransactionalEmail:
     variables: tuple[str, ...]
     # The Customer.io profile attributes it read, which the send now passes in `message_data.customer`.
     customer_attributes: tuple[str, ...]
+    # The message's from address, empty when Customer.io picks it with Liquid or names none. A template on the
+    # PostHog test sender keeps it, and moves to a sender for it once one is verified.
+    from_email: str = ""
 
 
 @frozen

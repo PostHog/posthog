@@ -22,10 +22,12 @@ import { LemonField } from 'lib/lemon-ui/LemonField'
 
 import type { ImportProviderOptionApi, ProviderImportRunApi } from 'products/messaging/frontend/generated/api.schemas'
 
+import { sandboxSenderLogic } from '../Channels/sandboxSenderLogic'
 import { ImportedDomainDnsRecords } from './ImportedDomainDnsRecords'
 import { DOMAIN_SETUP_STEP } from './importedDomainRecords'
 import { ImportedDomainsDnsActions } from './ImportedDomainsDnsActions'
 import { ImportNextActions, ImportSetupNextStep } from './ImportNextActions'
+import { ImportTestSenderNextStep } from './ImportTestSenderNextStep'
 import { joinWithAnd, providerImportLogic } from './providerImportLogic'
 import { ProviderImportRunProgress } from './ProviderImportRunProgress'
 
@@ -42,6 +44,7 @@ function ImportStepPicker({ provider }: { provider: ImportProviderOptionApi }): 
     const { selectedImportSteps, unmetStepNeeds } = useValues(providerImportLogic)
     const { toggleImportStep } = useActions(providerImportLogic)
     const { integrations } = useValues(integrationsLogic)
+    const { canAdoptSandbox, sandboxStatusLoading } = useValues(sandboxSenderLogic)
     // Unknown until the integrations load, so the warning doesn't flash for a project that has a sender.
     const hasVerifiedSender =
         integrations === null ||
@@ -95,13 +98,14 @@ function ImportStepPicker({ provider }: { provider: ImportProviderOptionApi }): 
                                 Also select {joinWithAnd(unmet)}, or this step can't run.
                             </div>
                         )}
-                        {step.key === 'transactional' && !hasVerifiedSender && (
+                        {step.key === 'transactional' && !hasVerifiedSender && !sandboxStatusLoading && (
                             <div
                                 className="text-xs text-warning ml-6"
                                 data-attr={`${provider.key}-import-step-${step.key}-no-sender`}
                             >
-                                PostHog has no verified email sender, so transactional messages won't be imported. Add
-                                and verify a sending domain first.
+                                {canAdoptSandbox
+                                    ? 'PostHog has no verified email sender, so transactional messages use the PostHog test sender. It only reaches members of your organization until you verify a domain.'
+                                    : "PostHog has no verified email sender, so transactional messages won't be imported. Add and verify a sending domain first."}
                             </div>
                         )}
                     </div>
@@ -211,6 +215,7 @@ function ImportRunResult({
                 </LemonBanner>
             )}
             <ImportNextActions provider={provider} setupNextStep={setupNextStep} />
+            <ImportTestSenderNextStep run={run} provider={provider} />
             {!provider.retains_credentials && (
                 <div className="text-sm text-secondary" data-attr={`${provider.key}-import-key-deleted`}>
                     PostHog deleted your {keyNoun(provider)} when the import ended.
