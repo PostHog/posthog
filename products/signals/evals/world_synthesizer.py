@@ -367,7 +367,7 @@ def _visit(spec: WorldSpec, anchor: datetime, days_ago: int, value: str, index: 
     errored = family == ("silent_failure", "error_tracking") and planted and rng.random() < spec.magnitude
     converted = not errored and rng.random() < conversion
     # A slow conversion makes the newest cohort look like a drop until it matures.
-    delay_s = rng.randrange(3600, 40 * 3600) if "immature_cohort" in spec.confounders else rng.randrange(60, 2700)
+    delay_s = rng.randrange(3600, 40 * 3600) if "immature_cohort" in spec.confounders else rng.randrange(60, 1500)
     outcome_at = started_at + timedelta(seconds=delay_s)
     lost = rng.random() < spec.magnitude if spec.finding == "tracking_gap" and planted else False
     slower = 1 + spec.magnitude if spec.finding == "performance_regression" and planted else 1.0
@@ -402,37 +402,39 @@ def _events(spec: WorldSpec, visit: _Visit) -> list[WorldEvent]:
             properties={**visit.properties, "$current_url": f"{site}{path}", "$pathname": path, **(extra or {})},
         )
 
+    def page_load(at: datetime, path: str, lcp_ms: float, extra: dict[str, JsonValue]) -> list[WorldEvent]:
+        vitals = {**extra, "$web_vitals_LCP_value": round(lcp_ms, 1)}
+        return [event("$pageview", at, path, extra), event("$web_vitals", at + timedelta(seconds=5), path, vitals)]
+
     events: list[WorldEvent] = []
     if visit.pageview:
-        events.append(event("$pageview", visit.started_at - timedelta(seconds=30), journey.path))
-        events.append(
-            event(
-                "$web_vitals",
-                visit.started_at - timedelta(seconds=25),
-                journey.path,
-                {"$web_vitals_LCP_value": round(visit.lcp_ms, 1)},
-            )
-        )
+        events.extend(page_load(visit.started_at - timedelta(seconds=30), journey.path, visit.lcp_ms, {}))
     if visit.entry:
         events.append(event(journey.entry_event, visit.started_at, journey.path))
+    arrival = visit.outcome_at or visit.exception_at
+    session: dict[str, JsonValue] = {}
+    if arrival is not None and (arrival - visit.started_at).total_seconds() > SESSION_TIMEOUT_S:
+        # PostHog starts a new session after 30 minutes of inactivity. One session id across a longer gap
+        # is a defect that only the generator has, and a scout reports it.
+        session = {"$session_id": str(uuid5(NAMESPACE_URL, f"session:{visit.distinct_id}:return"))}
+    if arrival is not None and visit.pageview and (session or journey.outcome_path != journey.path):
+        # The outcome page loads like any other page. Its speed is drawn apart from the visit's, so a planted
+        # slowdown stays on the page that the answer key names.
+        lcp_ms = Random(f"{visit.distinct_id}:outcome-page").lognormvariate(math.log(BASE_LCP_MS), 0.35)
+        events.extend(page_load(arrival - timedelta(seconds=20), journey.outcome_path, lcp_ms, session))
     if visit.outcome_at is not None:
         copies = 2 if visit.duplicate_outcome else 1
-        outcome: dict[str, JsonValue] = {"duration_ms": round(visit.duration_ms)}
-        if (visit.outcome_at - visit.started_at).total_seconds() > SESSION_TIMEOUT_S:
-            # PostHog starts a new session after 30 minutes of inactivity. One session id across a longer gap
-            # is a defect that only the generator has, and a scout reports it.
-            outcome["$session_id"] = str(uuid5(NAMESPACE_URL, f"session:{visit.distinct_id}:return"))
         events.extend(
             event(
                 journey.outcome_event,
                 visit.outcome_at + timedelta(milliseconds=DUPLICATE_GAP_MS * copy),
                 journey.outcome_path,
-                outcome,
+                {**session, "duration_ms": round(visit.duration_ms)},
             )
             for copy in range(copies)
         )
     if visit.exception_at is not None:
-        events.append(event("$exception", visit.exception_at, journey.outcome_path))
+        events.append(event("$exception", visit.exception_at, journey.outcome_path, session))
     return events
 
 
@@ -582,21 +584,30 @@ def _secret_in_url(spec: WorldSpec, anchor: datetime) -> _Subject:
             leaked = _defect(spec, rng, days_ago)
             query = "?step=confirm" + (f"&{param}={rng.getrandbits(160):040x}" if leaked else "")
             samples.append((days_ago, float(leaked)))
-            lcp_ms = round(rng.lognormvariate(math.log(BASE_LCP_MS), 0.35), 1)
-            # Every other pageview has web vitals. A page without them reads as a tracking gap.
-            steps: list[tuple[str, datetime, dict[str, JsonValue]]] = [
-                ("$pageview", at, {}),
-                ("$web_vitals", at + timedelta(seconds=5), {"$web_vitals_LCP_value": lcp_ms}),
-            ]
+            # The visitor loads the page like any other page and has used the product before it. A page with
+            # no web vitals, or a visitor with no other event, is a defect that only the generator has.
+            before = rng.choice(pack.activities)
+            here = f"{pack.site}{path}{query}"
+            steps: list[tuple[str, datetime, str, str, dict[str, JsonValue]]] = []
+            for load_at, url, pathname in (
+                (at - timedelta(seconds=rng.randrange(120, 900)), f"{pack.site}{before.path}", before.path),
+                (at, here, path),
+            ):
+                lcp_ms = round(rng.lognormvariate(math.log(BASE_LCP_MS), 0.35), 1)
+                steps.append(("$pageview", load_at, url, pathname, {}))
+                steps.append(
+                    ("$web_vitals", load_at + timedelta(seconds=5), url, pathname, {"$web_vitals_LCP_value": lcp_ms})
+                )
+            steps.append((before.event, steps[0][1] + timedelta(seconds=30), steps[0][2], before.path, {}))
             events.extend(
                 WorldEvent(
                     event=name,
                     distinct_id=str(uuid5(NAMESPACE_URL, identity)),
                     person_id=str(uuid5(NAMESPACE_URL, f"person:{identity}")),
                     timestamp=timestamp,
-                    properties={**properties, "$current_url": f"{pack.site}{path}{query}", "$pathname": path, **extra},
+                    properties={**properties, "$current_url": url, "$pathname": pathname, **extra},
                 )
-                for name, timestamp, extra in steps
+                for name, timestamp, url, pathname, extra in steps
             )
     return _Subject(
         events=tuple(events),
@@ -757,18 +768,25 @@ def _broken_session(spec: WorldSpec, anchor: datetime) -> _Subject:
     failures = 0
     events: list[WorldEvent] = []
 
-    def event(name: str, at: datetime, path: str) -> WorldEvent:
+    def event(name: str, at: datetime, path: str, extra: dict[str, JsonValue] | None = None) -> WorldEvent:
         return WorldEvent(
             event=name,
             distinct_id=distinct_id,
             person_id=str(uuid5(NAMESPACE_URL, f"person:{identity}")),
             timestamp=at,
-            properties={**properties, "$current_url": f"{site}{path}", "$pathname": path},
+            properties={**properties, "$current_url": f"{site}{path}", "$pathname": path, **(extra or {})},
         )
 
+    def page_load(at: datetime, path: str) -> list[WorldEvent]:
+        lcp_ms = round(Random(f"{identity}:{path}").lognormvariate(math.log(BASE_LCP_MS), 0.35), 1)
+        vitals: dict[str, JsonValue] = {"$web_vitals_LCP_value": lcp_ms}
+        return [event("$pageview", at, path), event("$web_vitals", at + timedelta(seconds=5), path, vitals)]
+
     if not spec.quiet:
-        events.append(event("$pageview", started_at - timedelta(seconds=30), journey.path))
+        events.extend(page_load(started_at - timedelta(seconds=30), journey.path))
         events.append(event(journey.entry_event, started_at, journey.path))
+        if journey.outcome_path != journey.path:
+            events.extend(page_load(started_at + timedelta(seconds=15), journey.outcome_path))
         for attempt in range(SESSION_ATTEMPTS):
             at = started_at + timedelta(seconds=40 + attempt * 25 + rng.randrange(10))
             if rng.random() < spec.magnitude:
