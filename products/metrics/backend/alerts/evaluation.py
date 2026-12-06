@@ -10,7 +10,8 @@ interval, ending at the same instant. Each group's earlier breaches come from th
 alert fires once the condition has held for the window, as `for:` does in Prometheus. A step where a
 group has no breaching series counts as clear, because Prometheus resets a pending alert whose series
 stops matching. A group missing now keeps its earlier breaches, so it is judged like a group that
-cleared now.
+cleared now. Each group also reports the earlier steps it had no series in at all, which an alert that
+treats missing data as breaching counts as breaches.
 
 Both queries send the check interval as the step. Snuffle sizes a MetricsQL rollup that names no window,
 such as `increase(x)`, from the step, so the same alert measures the same value whatever its window.
@@ -57,7 +58,7 @@ from products.alerts_platform.backend.facade.contracts import (
     SourceBatchEvaluation,
     SourceKind,
 )
-from products.alerts_platform.backend.facade.enums import PlatformAlertState
+from products.alerts_platform.backend.facade.enums import OnMissingData, PlatformAlertState
 from products.alerts_platform.backend.facade.fair_share_pool import (
     FairSharePool,
     release_token,
@@ -180,6 +181,8 @@ class _Observed:
     unknown: frozenset[str]
     # For each earlier check, newest first, the groups that had a breaching series.
     prior: list[frozenset[str]]
+    # For each earlier check, newest first, the groups that had any series. Empty unless the alert is Breaching.
+    present: list[frozenset[str]]
     duration_ms: int
 
 
@@ -373,8 +376,10 @@ def _observe(team: Team, read: _Read, timeout_seconds: float) -> _Observed:
     )
     duration_ms = int((time.monotonic() - started_at) * 1000)
     prior = _breaching_keys(read.check, read.config.condition, steps[1:])
-    observations, unknown = _observations(read.check, read.config.condition, steps[0], prior=prior)
-    return _Observed(observations=observations, unknown=unknown, prior=prior, duration_ms=duration_ms)
+    # Only Breaching counts the steps a group was missing from, so other alerts skip the second pass.
+    present = _present_keys(read.check, steps[1:]) if read.check.on_missing_data == OnMissingData.BREACHING else []
+    observations, unknown = _observations(read.check, read.config.condition, steps[0], prior=prior, present=present)
+    return _Observed(observations=observations, unknown=unknown, prior=prior, present=present, duration_ms=duration_ms)
 
 
 def _decide(
@@ -393,7 +398,7 @@ def _decide(
     if observed is None:
         logger.error("Failed to evaluate a metrics alert", check_id=str(check.id), exc_info=started.error)
         return _failed(check, _UNEXPECTED_ERROR, transient=True, now=now, muted=muted)
-    observations, unknown, prior = observed.observations, observed.unknown, observed.prior
+    observations, unknown, prior, present = observed.observations, observed.unknown, observed.prior, observed.present
     decision = decide_groups(
         check,
         observations,
@@ -401,7 +406,7 @@ def _decide(
         policy=POLICY,
         now=now,
         muted=muted,
-        absent=lambda key: _absent(check, key, unknown=unknown, now=now, reach=reach, prior=prior),
+        absent=lambda key: _absent(check, key, unknown=unknown, now=now, reach=reach, prior=prior, present=present),
     )
     for verdict in decision.verdicts:
         safe_record(increment_checks, SOURCE.value, verdict.outcome.notification.value)
@@ -523,6 +528,7 @@ def _absent(
     now: datetime,
     reach: IngestionReach,
     prior: Sequence[frozenset[str]] = (),
+    present: Sequence[frozenset[str]] = (),
 ) -> GroupObservation | None:
     """A missing group's verdict, as the module docstring explains. None holds its state."""
     if key in unknown:
@@ -534,7 +540,10 @@ def _absent(
     if reach.checkpoint is None and not held_long_enough:
         return None
     return GroupObservation(
-        grouping_key=key, current_breached=False, prior_breached=tuple(key in step for step in prior)
+        grouping_key=key,
+        current_breached=False,
+        prior_breached=tuple(key in step for step in prior),
+        prior_missing=tuple(key not in step for step in present),
     )
 
 
@@ -544,6 +553,7 @@ def _observations(
     samples: Sequence[_Sample],
     *,
     prior: Sequence[frozenset[str]] = (),
+    present: Sequence[frozenset[str]] = (),
 ) -> tuple[list[GroupObservation], frozenset[str]]:
     """One observation per sample, leaving out the groups held without a verdict, and those groups' keys.
 
@@ -552,19 +562,25 @@ def _observations(
     """
     observations: list[GroupObservation] = []
     unknown: set[str] = set()
+    # Series of one group share its history, so an ungrouped alert with many series builds it once.
+    histories: dict[str, tuple[tuple[bool, ...], tuple[bool, ...]]] = {}
     for sample in samples:
         key, labels = _group_of(check, sample)
         breached = _breached(condition, sample.value)
         if breached is None:
             unknown.add(key)
             continue
+        if key not in histories:
+            histories[key] = (tuple(key in step for step in prior), tuple(key not in step for step in present))
+        prior_breached, prior_missing = histories[key]
         observations.append(
             GroupObservation(
                 grouping_key=key,
                 current_breached=breached,
-                prior_breached=tuple(key in step for step in prior),
+                prior_breached=prior_breached,
                 value=sample.value,
                 labels=labels,
+                prior_missing=prior_missing,
             )
         )
     breaching = {observation.grouping_key for observation in observations if observation.current_breached}
@@ -596,6 +612,14 @@ def _breaching_keys(
         )
         for step in steps
     ]
+
+
+def _present_keys(check: PlatformAlertCheckInput, steps: Sequence[Sequence[_Sample]]) -> list[frozenset[str]]:
+    """For each earlier step, newest first, the groups that had any series, with a number or not."""
+    # The single group's key is always empty, so skip copying every series' labels at every step.
+    if check.grouping.mode == GroupingMode.SINGLE:
+        return [frozenset({""}) if step else frozenset() for step in steps]
+    return [frozenset(_group_of(check, sample)[0] for sample in step) for step in steps]
 
 
 def _group_of(check: PlatformAlertCheckInput, sample: _Sample) -> tuple[str, dict[str, str]]:
