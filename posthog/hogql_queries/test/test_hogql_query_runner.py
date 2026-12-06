@@ -15,6 +15,8 @@ from unittest.mock import MagicMock, patch
 if TYPE_CHECKING:
     from unittest.mock import _patch
 
+from django.test import override_settings
+
 from parameterized import parameterized
 from pydantic import ValidationError
 
@@ -903,3 +905,41 @@ class TestHogQLQueryRunnerApiSqlFreshness(BaseTest):
             freshness = self._built_freshness(query)
         assert isinstance(freshness, SqlFreshness)
         assert freshness.window.value == expected_window
+
+
+class TestHogQLQueryRunnerSessionTableVersion(BaseTest):
+    @parameterized.expand(
+        [
+            ("sql_api_warehouse_flag", "sessions-v3-sql-api-warehouse", SessionTableVersion.V3),
+            ("range_aware_rollout_only", "sessions-v3-rollout", SessionTableVersion.AUTO),
+        ]
+    )
+    def test_sql_reads_v3_only_under_the_sql_api_warehouse_flag(
+        self, _name: str, flag_on: str, expected: SessionTableVersion
+    ) -> None:
+        self.team.created_at = datetime(2026, 10, 15, tzinfo=UTC)
+        self.team.save()
+
+        with (
+            patch("posthog.hogql.modifiers.is_cloud", return_value=True),
+            patch(
+                "posthog.ph_client.feature_enabled_or_false",
+                side_effect=lambda key, *args, **kwargs: key == flag_on,
+            ) as flag,
+            override_settings(CLOUD_DEPLOYMENT="US"),
+        ):
+            runner = HogQLQueryRunner(
+                query=HogQLQuery(
+                    query="SELECT count() FROM sessions",
+                    filters=HogQLFilters(dateRange=DateRange(date_from="-7d")),
+                ),
+                team=self.team,
+            )
+
+        assert runner.modifiers.sessionTableVersion == expected
+        # The flag is rolled out by project, so it is asked for the project group only.
+        groups = [
+            call.kwargs["groups"] for call in flag.call_args_list if call.args[0] == "sessions-v3-sql-api-warehouse"
+        ]
+        assert groups
+        assert all(group == {"project": str(self.team.id)} for group in groups)

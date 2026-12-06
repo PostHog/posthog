@@ -133,6 +133,84 @@ class TestModifiers(BaseTest):
                     ("region_without_coverage", "EU", None, datetime(2026, 11, 20, tzinfo=UTC), "auto"),
                 ]
             ],
+            *[
+                (
+                    name,
+                    datetime(2024, 1, 1, tzinfo=UTC),
+                    False,
+                    region,
+                    True,
+                    team_version,
+                    None,
+                    expected,
+                    team_created_at,
+                    rollout_on,
+                    reads_from,
+                    sql_api_warehouse_on,
+                )
+                for name, region, team_created_at, team_version, rollout_on, sql_api_warehouse_on, reads_from, expected in [
+                    (
+                        "sql_api_warehouse_project_from_the_coverage",
+                        "US",
+                        datetime(2026, 10, 1, tzinfo=UTC),
+                        None,
+                        False,
+                        True,
+                        None,
+                        "v3",
+                    ),
+                    (
+                        "sql_api_warehouse_project_before_the_coverage",
+                        "US",
+                        datetime(2026, 9, 30, tzinfo=UTC),
+                        None,
+                        True,
+                        True,
+                        None,
+                        "auto",
+                    ),
+                    (
+                        "sql_api_warehouse_team_pins_v2",
+                        "US",
+                        datetime(2026, 10, 15, tzinfo=UTC),
+                        "v2",
+                        False,
+                        True,
+                        None,
+                        "v2",
+                    ),
+                    (
+                        "sql_api_warehouse_region_without_coverage",
+                        "EU",
+                        datetime(2026, 10, 15, tzinfo=UTC),
+                        None,
+                        False,
+                        True,
+                        None,
+                        "auto",
+                    ),
+                    (
+                        "rollout_without_sql_api_warehouse_range_unknown",
+                        "US",
+                        datetime(2026, 10, 15, tzinfo=UTC),
+                        None,
+                        True,
+                        False,
+                        None,
+                        "auto",
+                    ),
+                    (
+                        "rollout_without_sql_api_warehouse_range_known",
+                        "US",
+                        datetime(2026, 10, 15, tzinfo=UTC),
+                        None,
+                        True,
+                        False,
+                        datetime(2026, 10, 20, tzinfo=UTC),
+                        "v3",
+                    ),
+                ]
+            ],
         ]
     )
     def test_auto_session_table_version_resolution(
@@ -148,6 +226,7 @@ class TestModifiers(BaseTest):
         team_created_at: datetime = datetime(2026, 12, 1, tzinfo=UTC),
         rollout_on: bool = False,
         reads_from: datetime | None = None,
+        sql_api_warehouse_on: bool = False,
     ) -> None:
         self.organization.created_at = org_created_at
         self.organization.save()
@@ -164,6 +243,7 @@ class TestModifiers(BaseTest):
                 side_effect=lambda key, *args, **kwargs: {
                     "sessions-v3-new-orgs": flag_on,
                     "sessions-v3-rollout": rollout_on,
+                    "sessions-v3-sql-api-warehouse": sql_api_warehouse_on,
                 }.get(key, False),
             ),
             override_settings(CLOUD_DEPLOYMENT=region),

@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
 SESSIONS_V3_NEW_ORGS_FLAG = "sessions-v3-new-orgs"
 SESSIONS_V3_ROLLOUT_FLAG = "sessions-v3-rollout"
+SESSIONS_V3_SQL_API_WAREHOUSE_FLAG = "sessions-v3-sql-api-warehouse"
 
 # A session can start up to a day before its events, so a read that starts within a day of the coverage start may
 # need a session that v3 does not hold.
@@ -223,35 +224,62 @@ def resolve_session_table_version(
 ) -> SessionTableVersion:
     """The sessions table a query reads when it leaves the version to the default.
 
-    ``reads_from`` is the earliest time the query reads, or None when the caller does not know it.
+    ``reads_from`` is the earliest time the query reads, or None when the caller does not know it, as for HogQL SQL
+    and warehouse builds.
     """
     if version not in (None, SessionTableVersion.AUTO):
         return version
     coverage_start = _sessions_v3_coverage_start()
-    if coverage_start is None or not _sessions_v3_enabled_for(team):
+    if coverage_start is None:
+        return SessionTableVersion.AUTO
+    if _sessions_v3_is_project_default(team, coverage_start):
+        return SessionTableVersion.V3
+    if reads_from is None or not _organization_flag_enabled(SESSIONS_V3_ROLLOUT_FLAG, team):
         return SessionTableVersion.AUTO
     # raw_sessions_v3 is complete only from the coverage start. A project created before it can have older
     # sessions, so it reads v3 only when the query provably starts inside the coverage.
-    if team.created_at < coverage_start and (
-        reads_from is None or reads_from < coverage_start + SESSIONS_V3_COVERAGE_MARGIN
-    ):
+    if team.created_at < coverage_start and reads_from < coverage_start + SESSIONS_V3_COVERAGE_MARGIN:
         return SessionTableVersion.AUTO
     return SessionTableVersion.V3
 
 
 def sessions_v3_needs_read_start(team: "Team") -> bool:
-    """Whether resolve_session_table_version would read v3 for this team, given a read start inside the coverage."""
+    """Whether the read start can decide the version: resolve_session_table_version reads v3 for this team only
+    when it gets one."""
     coverage_start = _sessions_v3_coverage_start()
-    return coverage_start is not None and team.created_at < coverage_start and _sessions_v3_enabled_for(team)
+    return (
+        coverage_start is not None
+        and not _sessions_v3_is_project_default(team, coverage_start)
+        and _organization_flag_enabled(SESSIONS_V3_ROLLOUT_FLAG, team)
+    )
 
 
 def sessions_v3_is_team_default(team: "Team") -> bool:
     stored = team.modifiers.get("sessionTableVersion") if isinstance(team.modifiers, dict) else None
+    coverage_start = _sessions_v3_coverage_start()
     return (
         stored in (None, SessionTableVersion.AUTO.value)
-        and _sessions_v3_coverage_start() is not None
-        and _sessions_v3_enabled_for(team)
+        and coverage_start is not None
+        and (
+            _sessions_v3_is_project_default(team, coverage_start)
+            or _organization_flag_enabled(SESSIONS_V3_ROLLOUT_FLAG, team)
+        )
     )
+
+
+def _sessions_v3_is_project_default(team: "Team", coverage_start: datetime) -> bool:
+    # v3 is the default for every read, whatever its range, only for a project created on or after the coverage
+    # start, because such a project has no sessions older than the coverage. Imported history with older timestamps
+    # is the exception: raw_sessions_v3 holds it only when it was ingested after the v3 pipeline started. The
+    # new-organizations flag uses the organization's creation date, so that every project of an organization reads
+    # the same table.
+    if team.created_at < coverage_start:
+        return False
+    if team.organization.created_at >= max(coverage_start, SESSIONS_V3_NEW_ORGS_CUTOFF) and _organization_flag_enabled(
+        SESSIONS_V3_NEW_ORGS_FLAG, team
+    ):
+        return True
+    return _project_flag_enabled(SESSIONS_V3_SQL_API_WAREHOUSE_FLAG, team)
 
 
 def _sessions_v3_coverage_start() -> datetime | None:
@@ -263,19 +291,6 @@ def _sessions_v3_coverage_start() -> datetime | None:
     )
 
     return SESSIONS_V3_COVERAGE_START_BY_REGION.get((settings.CLOUD_DEPLOYMENT or "").upper())
-
-
-def _sessions_v3_enabled_for(team: "Team") -> bool:
-    # The new-organizations flag uses the organization's creation date, so that every project of an organization
-    # reads the same table. The rollout flag moves any organization.
-    coverage_start = _sessions_v3_coverage_start()
-    if coverage_start is None:
-        return False
-    if _organization_flag_enabled(SESSIONS_V3_ROLLOUT_FLAG, team):
-        return True
-    return team.organization.created_at >= max(
-        coverage_start, SESSIONS_V3_NEW_ORGS_CUTOFF
-    ) and _organization_flag_enabled(SESSIONS_V3_NEW_ORGS_FLAG, team)
 
 
 def _organization_flag_enabled(flag: str, team: "Team") -> bool:
@@ -291,6 +306,21 @@ def _organization_flag_enabled(flag: str, team: "Team") -> bool:
             "organization": {"id": str(team.organization_id)},
             "project": {"id": str(team.id)},
         },
+        only_evaluate_locally=True,
+        send_feature_flag_events=False,
+    )
+
+
+def _project_flag_enabled(flag: str, team: "Team") -> bool:
+    from posthog.ph_client import (
+        feature_enabled_or_false,  # noqa: PLC0415 -- keeps the analytics client off django.setup's import path
+    )
+
+    return feature_enabled_or_false(
+        flag,
+        str(team.uuid),
+        groups={"project": str(team.id)},
+        group_properties={"project": {"id": str(team.id)}},
         only_evaluate_locally=True,
         send_feature_flag_events=False,
     )
