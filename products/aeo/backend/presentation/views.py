@@ -31,6 +31,8 @@ from posthog.rate_limit import (
     AEOHeadToHeadPromptsSustainedRateThrottle,
     AEOLastRunBurstRateThrottle,
     AEOLastRunSustainedRateThrottle,
+    AEOMoversBurstRateThrottle,
+    AEOMoversSustainedRateThrottle,
     AEOPromptSuggestionsBurstRateThrottle,
     AEOPromptSuggestionsSustainedRateThrottle,
     AEORankingsBurstRateThrottle,
@@ -41,6 +43,8 @@ from posthog.rate_limit import (
     AEOTopicBrandPromptsSustainedRateThrottle,
     AEOTopicRelabelBurstRateThrottle,
     AEOTopicRelabelSustainedRateThrottle,
+    BurstRateThrottle,
+    SustainedRateThrottle,
 )
 
 from products.aeo.backend.facade.api import (
@@ -2369,7 +2373,18 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         responses={200: OpenApiResponse(response=AEOPromptSetMoversSerializer)},
         tags=["web_analytics"],
     )
-    @action(detail=False, methods=["get"], pagination_class=None)
+    @action(
+        detail=False,
+        methods=["get"],
+        pagination_class=None,
+        # Action-level throttles replace the defaults, so the shared per-key limits are listed too.
+        throttle_classes=[
+            BurstRateThrottle,
+            SustainedRateThrottle,
+            AEOMoversBurstRateThrottle,
+            AEOMoversSustainedRateThrottle,
+        ],
+    )
     def movers(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         with date_range_errors():
             movers = get_prompt_set_movers(
