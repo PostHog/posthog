@@ -365,8 +365,10 @@ export class PostHogRefusalError extends PostHogApiError {
     }
 }
 
-// DRF's own throttle code, and the code some endpoints send for an upstream rate limit.
-const GENERIC_THROTTLE_CODES = new Set(['throttled', 'rate_limited'])
+// The scout run gates in `products/signals/backend/scout_harness/run_gates.py` whose limit a short wait does not clear.
+// A 429 code that is not listed here stays a rate limit, because other endpoints send a code with a limit that
+// refills, for example `agent_run_rate_limited` and `workflow_cooldown`, and a retry is correct for those.
+const REFUSAL_CODES = new Set(['scout_spend_limit_reached', 'daily_run_budget', 'daily_report_limit', 'quota_limited'])
 
 /** A refusal sends no Retry-After, because waiting does not clear a spent budget. A 429 with one stays a rate limit. */
 export function getApiRefusalCode(status: number, body: string, retryAfterSeconds: number | null): string | undefined {
@@ -374,7 +376,7 @@ export function getApiRefusalCode(status: number, body: string, retryAfterSecond
         return undefined
     }
     const { code } = parseApiErrorIdentifiers(body)
-    return code && !GENERIC_THROTTLE_CODES.has(code) ? code : undefined
+    return code && REFUSAL_CODES.has(code) ? code : undefined
 }
 
 /** True for an error raised by a request deadline, as opposed to a cancellation or a network fault. */
