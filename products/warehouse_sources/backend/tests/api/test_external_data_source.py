@@ -4662,8 +4662,11 @@ class TestExternalDataSource(APIBaseTest):
             ("database_schema_with_another_spelling", "stripe"),
         ]
     )
-    @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry.get_source")
-    def test_a_paused_source_type_is_refused_before_the_source_is_reached(self, _name, submitted_type, mock_get_source):
+    @patch.object(StripeSource, "get_schemas")
+    @patch.object(StripeSource, "validate_credentials")
+    def test_a_paused_source_type_is_refused_before_the_source_is_reached(
+        self, _name, submitted_type, mock_validate_credentials, mock_get_schemas
+    ):
         source = self._create_external_data_source()
         if submitted_type is None:
             url = f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/refresh_schemas/"
@@ -4682,7 +4685,8 @@ class TestExternalDataSource(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["detail"] == SOURCE_TYPE_PAUSED_MESSAGE
-        mock_get_source.assert_not_called()
+        mock_validate_credentials.assert_not_called()
+        mock_get_schemas.assert_not_called()
 
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry.get_source")
     def test_system_managed_source_rejects_schema_refresh(self, mock_get_source):
