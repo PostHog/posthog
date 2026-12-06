@@ -38,7 +38,7 @@ from posthog.temporal.common.utils import close_db_connections
 from posthog.token_bucket import BucketDecision, BucketUnavailable, Budget, consume, peek
 
 from products.aeo.backend import aspect_model, sentiment_shadow
-from products.aeo.backend.brand import brand_names, brand_pattern, brand_regex
+from products.aeo.backend.brand import brand_names, brand_pattern
 from products.aeo.backend.catalog import own_domains
 from products.aeo.backend.check_brands import MAX_STORED_MENTIONS
 from products.aeo.backend.engines import own_domains_key
@@ -154,22 +154,23 @@ def _answer_queue(inputs: AEOBrandSentimentInputs) -> _AnswerQueue:
     leave the window before anyone reads them.
 
     Only answers that name the brand count toward the cap: an answer without a mention stays NULL
-    forever, so letting it fill the slice would starve newer answers that can be scored.
+    forever, so letting it fill the slice would starve newer answers that can be scored. It reads the stored
+    `names_brand`, not the answer text, because every pass of a backlog chain runs this query again. A check
+    recorded before that column existed waits for the own-citation reconcile to fill it.
 
     Two concurrent runs can both pick up the same backlog row. The writes are idempotent (the same
     text scores the same), so that only costs a duplicate classification, and no transaction is
     held across the model call that a row lock could ride on."""
     target_domains = own_domains(inputs.team_id)
     key = own_domains_key(target_domains)
-    regex = brand_regex(target_domains)
-    if regex is None:
+    if not brand_names(target_domains):
         return _AnswerQueue(check_ids=[], own_domains_key=key, target_domains=target_domains)
     # A check with another key waits for the own-citation reconcile, which clears what it scored before.
     unscored = AEOCitationCheck.objects.for_team(inputs.team_id).filter(
         Q(brand_sentiment_labeler__isnull=True) | ~Q(brand_sentiment_labeler=SENTIMENT_LABELER),
         check_failed=False,
         own_domains_key=key,
-        answer_text__iregex=regex,
+        names_brand=True,
     )
     run_ids: list[uuid.UUID] = []
     backlog = unscored

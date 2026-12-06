@@ -23,7 +23,8 @@ from posthog.temporal.ai_observability.sentiment.tests.test_model import bake
 from posthog.token_bucket import Budget, TEST_reset_scripts
 
 from products.aeo.backend import aspect_model, sentiment_shadow
-from products.aeo.backend.brand import brand_pattern
+from products.aeo.backend.brand import brand_pattern, names_brand
+from products.aeo.backend.catalog import own_domains
 from products.aeo.backend.engines import CitationCheck, own_domains_key
 from products.aeo.backend.facade.contracts import BrandKind, BrandSource, BrandStatus, CheckMode
 from products.aeo.backend.models import AEOBrand, AEOCheckBrand, AEOCitationCheck, AEOPrompt
@@ -61,6 +62,8 @@ def _team() -> Team:
 
 def _check(team: Team, prompt: AEOPrompt, run_id: uuid.UUID, answer_text: str | None, **fields) -> AEOCitationCheck:
     fields.setdefault("own_domains_key", _CURRENT_KEY)
+    if not fields.get("check_failed"):
+        fields.setdefault("names_brand", names_brand(answer_text, own_domains(team.pk)))
     with team_scope(team.pk):
         return AEOCitationCheck.objects.create(
             team=team,
@@ -102,6 +105,8 @@ def _seed_run(team: Team) -> tuple[uuid.UUID, dict[str, AEOCitationCheck]]:
         "too_old": _check(team, prompt, uuid.uuid4(), "Example long ago."),
         # Waits for the own-citation reconcile, which re-keys it.
         "stale_key": _check(team, prompt, run_id, "Example is stale.", own_domains_key=own_domains_key(["old.com"])),
+        # Recorded before `names_brand` existed, so it waits for the own-citation reconcile to fill it.
+        "unflagged": _check(team, prompt, uuid.uuid4(), "Example before the flag.", names_brand=None),
     }
 
 
@@ -203,6 +208,7 @@ async def test_activity_scores_the_runs_answers_then_the_recent_unscored_backlog
         "no_brand_backlog": (None, None),
         "too_old": (None, None),
         "stale_key": (None, None),
+        "unflagged": (None, None),
     }
 
 
@@ -505,8 +511,7 @@ async def test_passes_share_one_inference_budget_that_the_runs_own_answers_do_no
     def unscored() -> set[str | None]:
         return set(
             AEOCitationCheck.objects.for_team(team.id)
-            .filter(brand_sentiment_labeler__isnull=True, own_domains_key=_CURRENT_KEY, check_failed=False)
-            .exclude(answer_text__startswith="Rival")
+            .filter(brand_sentiment_labeler__isnull=True, own_domains_key=_CURRENT_KEY, names_brand=True)
             .values_list("answer_text", flat=True)
         )
 
