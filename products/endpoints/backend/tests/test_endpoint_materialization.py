@@ -26,6 +26,7 @@ from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.team.team_revenue_analytics_config import TeamRevenueAnalyticsConfig
 from posthog.sync import database_sync_to_async
 
+from products.access_control.backend.facade.testing import hide_event_property_from_member, set_member_property_access
 from products.data_modeling.backend.facade.api import (
     UnsatisfiableFrequencyError,
     clamp_dag_targets_to_plan_floor,
@@ -126,6 +127,39 @@ class TestEndpointMaterialization(ClickhouseTestMixin, APIBaseTest):
             call for call in mock_capture.call_args_list if call.kwargs.get("event") in {"view created", "view updated"}
         ]
         self.assertEqual(view_events, [])
+
+    @parameterized.expand(
+        [
+            ("team_rule", "materialize", status.HTTP_200_OK),
+            ("own_rule", "materialize", status.HTTP_403_FORBIDDEN),
+            ("own_rule", "describe_a_materialized_endpoint", status.HTTP_200_OK),
+        ]
+    )
+    def test_enable_materialization_follows_property_access(self, rule: str, change: str, expected: int) -> None:
+        set_member_property_access(
+            team=self.team,
+            membership=self.organization_membership,
+            access="restricted" if rule == "team_rule" else "granted",
+        )
+        endpoint = create_endpoint_with_version(
+            name="property_rules_endpoint",
+            team=self.team,
+            query=self.sample_hogql_query,
+            created_by=self.user,
+            is_active=True,
+        )
+        url = f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/"
+        if change == "describe_a_materialized_endpoint":
+            self.client.patch(url, {"is_materialized": True}, format="json")
+        if rule == "own_rule":
+            hide_event_property_from_member(team=self.team, membership=self.organization_membership, name="member_note")
+
+        body = {"is_materialized": True} if change == "materialize" else {"description": "Weekly numbers"}
+        response = self.client.patch(url, body, format="json")
+
+        self.assertEqual(response.status_code, expected, response.json())
+        version = endpoint.versions.get()
+        self.assertEqual(version.saved_query is not None, expected == status.HTTP_200_OK)
 
     def test_enable_materialization_drops_the_cached_throttle_snapshot(self):
         endpoint = create_endpoint_with_version(

@@ -13,8 +13,11 @@ from posthog.hogql.database.database import Database
 from posthog.hogql.errors import ExposedHogQLError, ResolutionError, TableAccessDeniedError
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_ast_for_printing
+from posthog.hogql.property_access_types import RestrictedProperty
 
 from posthog.models import User
+
+from products.access_control.backend.facade import api as access_control_api
 
 
 def assert_user_can_read_sql(sql: str, team_id: int, user: User, database: Database | None = None) -> None:
@@ -38,3 +41,22 @@ def assert_user_can_read_sql(sql: str, team_id: int, user: User, database: Datab
         # A query that no longer resolves, such as one reading a renamed column, can't be safely
         # published either, but the user is not denied anything, so it is a bad request.
         raise exceptions.ValidationError(str(err))
+
+    _assert_only_default_property_rules(team_id, context.restricted_properties)
+
+
+def assert_materializing_keeps_property_rules(team_id: int, user: User) -> None:
+    """Raise PermissionDenied when `user` has a property hidden that the team's default rules leave visible."""
+    _assert_only_default_property_rules(
+        team_id, access_control_api.get_restricted_properties_with_group_type_index_for_team(user=user, team_id=team_id)
+    )
+
+
+def _assert_only_default_property_rules(team_id: int, restricted: set[RestrictedProperty] | None) -> None:
+    # A materialized copy runs without the user and keeps only the team's default property rules.
+    if restricted and not restricted.issubset(
+        access_control_api.get_restricted_properties_with_group_type_index_for_team(user=None, team_id=team_id)
+    ):
+        raise exceptions.PermissionDenied(
+            "Your property access permissions do not allow materializing queries. Ask a project administrator for help."
+        )
