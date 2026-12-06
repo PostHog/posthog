@@ -29,6 +29,8 @@ import { getPasskeyErrorMessage, isWebAuthnCancellation } from 'scenes/settings/
 import { RegistrationBeginResponse } from 'scenes/settings/user/passkeySettingsLogic'
 import { urls } from 'scenes/urls'
 
+import { signupPasswordCheckCreate } from '~/generated/core/api'
+
 import type { FeatureFlagsSet } from '../../../lib/logic/featureFlagLogic'
 import type { PreflightStatus } from '../../../types'
 
@@ -142,6 +144,9 @@ export interface signupLogicActions {
     }
     registerPasskey: () => {
         value: true
+    }
+    rejectSignupPassword: (detail: string | null) => {
+        detail: string | null
     }
     resendPendingInvite: (email: string) => {
         email: string
@@ -353,6 +358,22 @@ export function signupGenericError(e: unknown): { code?: string; detail?: string
     return { code: error.code, detail: error.detail }
 }
 
+async function signupPasswordRejection(password: string): Promise<ApiError | null> {
+    try {
+        await signupPasswordCheckCreate({ password })
+        return null
+    } catch (e) {
+        if (e instanceof ApiError && e.status === 400 && e.attr === 'password') {
+            return e
+        }
+        posthog.captureException(e, {
+            extra: { source: 'signup_password_check', status: e instanceof ApiError ? e.status : undefined },
+        })
+        // Any other failure leaves the password to the signup request, which validates it again
+        return null
+    }
+}
+
 export const signupLogic = kea<signupLogicType>([
     path(['scenes', 'authentication', 'auth', 'signupLogic']),
     loaders({
@@ -390,6 +411,7 @@ export const signupLogic = kea<signupLogicType>([
         resendPendingInvite: (email: string) => ({ email }),
         setPendingInviteResent: (resent: boolean) => ({ resent }),
         setPendingInviteResending: (resending: boolean) => ({ resending }),
+        rejectSignupPassword: (detail: string | null) => ({ detail }),
     })),
     reducers(() => ({
         panel: [
@@ -523,7 +545,24 @@ export const signupLogic = kea<signupLogicType>([
             preSubmit: () => {
                 actions.setSignupPanelAuthManualErrors({})
             },
-            submit: async () => {
+            submit: async ({ password }, breakpoint) => {
+                if (!values.passkeyRegistered && password) {
+                    const submittedEmail = values.signupEmail
+                    const rejection = await signupPasswordRejection(password)
+                    breakpoint()
+                    const formChanged =
+                        values.signupEmail !== submittedEmail ||
+                        values.signupPanelAuth.password !== password ||
+                        values.panel !== 1 ||
+                        values.passkeyRegistered
+                    if (formChanged) {
+                        return
+                    }
+                    if (rejection) {
+                        actions.rejectSignupPassword(rejection.detail)
+                        throw rejection
+                    }
+                }
                 actions.setPanel(2)
             },
         },
@@ -631,18 +670,14 @@ export const signupLogic = kea<signupLogicType>([
                         return
                     }
 
-                    // The strength meter fails open while its zxcvbn chunk is loading, so a password it
-                    // never scored can reach the server and be refused there. Send the user back to the
-                    // password step.
+                    // The strength meter and the password step's check both fail open, so the server can
+                    // still refuse a password here
                     if (error.attr === 'password') {
                         // The session lost the passkey, so a submit without a password would fail the same way
                         if (values.passkeyRegistered) {
                             actions.setPasskeyRegistered(false)
                         }
-                        actions.setSignupPanelAuthManualErrors({
-                            password: String(error.detail || 'Please choose a stronger password'),
-                        })
-                        actions.setPanel(1)
+                        actions.rejectSignupPassword(error.detail ?? null)
                         return
                     }
 
@@ -747,6 +782,10 @@ export const signupLogic = kea<signupLogicType>([
             actions.setPasskeyRegistered(false)
             actions.setPasskeyError(null)
             actions.resetSignupPanelAuth()
+        },
+        rejectSignupPassword: ({ detail }) => {
+            actions.setSignupPanelAuthManualErrors({ password: String(detail || 'Please choose a stronger password') })
+            actions.setPanel(1)
         },
         setPasskeyRegistered: ({ registered }) => {
             if (registered) {

@@ -19,6 +19,9 @@ export type AuthAccountPath = 'login' | 'signup'
 /** `verify_email` is its own scene, so this page never shows it. */
 export type AuthPageStep = Exclude<AuthStep, 'verify_email'>
 
+// Django's EmailValidator accepts these endings, including localhost and punycode TLDs that `requireTLD` refuses
+const BACKEND_EMAIL_ENDING = /(?:@localhost|\.(?:[a-z-]{2,63}|xn--[a-z0-9]{1,59}))$/i
+
 /** Whether a person without an account may create one with email and password on this page. */
 export function canSignUpWithEmail(precheck: PrecheckResponseType, preflight: PreflightStatus | null): boolean {
     // A self-hosted instance that cannot create organizations refuses every signup, so new people
@@ -144,6 +147,9 @@ export interface authLogicActions {
     continueWithEmail: () => {
         value: true
     }
+    rejectEmailFormat: () => {
+        value: true
+    }
     setAwaitingPrecheckFor: (email: string | null) => {
         email: string | null
     }
@@ -222,6 +228,7 @@ export const authLogic = kea<authLogicType>([
         continueWithEmail: true,
         submitEmailStep: true,
         setEmailValidationError: (error: string | null) => ({ error }),
+        rejectEmailFormat: true,
         setAwaitingPrecheckFor: (email: string | null) => ({ email }),
         chooseAccountPath: (accountPath: AuthAccountPath, accountExists: boolean | null) => ({
             accountPath,
@@ -259,6 +266,7 @@ export const authLogic = kea<authLogicType>([
             null as string | null,
             {
                 setEmailValidationError: (_, { error }) => error,
+                rejectEmailFormat: () => 'Please use a valid email address',
             },
         ],
     }),
@@ -342,9 +350,8 @@ export const authLogic = kea<authLogicType>([
                 actions.setEmailValidationError('Please enter your email to continue')
                 return
             }
-            // No `requireTLD`: the backend accepts internationalized TLDs such as `xn--p1ai`
-            if (!isEmail(email)) {
-                actions.setEmailValidationError('Please use a valid email address')
+            if (!isEmail(email) || !BACKEND_EMAIL_ENDING.test(email)) {
+                actions.rejectEmailFormat()
                 return
             }
             if (email !== values.login.email) {
@@ -362,6 +369,10 @@ export const authLogic = kea<authLogicType>([
                 return
             }
             actions.setAwaitingPrecheckFor(null)
+            if (precheckResponse.emailError) {
+                actions.setEmailValidationError(precheckResponse.emailError)
+                return
+            }
             actions.chooseAccountPath(
                 accountPathFor(precheckResponse, values.preflight),
                 precheckResponse.precheckFailed ? null : (precheckResponse.account_exists ?? null)

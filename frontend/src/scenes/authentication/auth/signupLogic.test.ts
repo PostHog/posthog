@@ -1,5 +1,6 @@
 import { setPendingOAuthConnectionCookie } from 'scenes/authentication/shared/pendingOAuthConnection.mock'
 
+import { waitFor } from '@testing-library/react'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import { HttpResponse } from 'msw'
@@ -254,6 +255,7 @@ describe('signupLogic — retrying a panel after a failed submit', () => {
 describe('signupLogic — name handling', () => {
     let logic: ReturnType<typeof signupLogic.build>
     let signupRequestBody: Record<string, any> | null
+    let captureException: jest.SpiedFunction<typeof posthog.captureException>
 
     const advanceToOnboardingPanel = async (): Promise<void> => {
         logic.actions.precheckSignupEmail('test@example.com')
@@ -278,6 +280,7 @@ describe('signupLogic — name handling', () => {
                 },
             },
         })
+        captureException = jest.spyOn(posthog, 'captureException').mockImplementation()
         initKeaTests()
         router.actions.push('/signup')
         logic = signupLogic()
@@ -287,6 +290,7 @@ describe('signupLogic — name handling', () => {
     afterEach(() => {
         logic.unmount()
         posthog.persistence = undefined
+        captureException.mockRestore()
     })
 
     it('trims and splits the name before building the signup payload', async () => {
@@ -466,6 +470,110 @@ describe('signupLogic — name handling', () => {
             expect(logic.values.signupPanelAuthManualErrors.password).toBeUndefined()
         }
     )
+
+    it.each([
+        {
+            name: 'keeps a password the server rejects on the password step',
+            response: (): [number, Record<string, any>] => [
+                400,
+                {
+                    type: 'validation_error',
+                    code: 'password_compromised',
+                    detail: 'This password appeared in a known data breach. Choose a different password.',
+                    attr: 'password',
+                },
+            ],
+            expectedPanel: 1,
+            expectedError: 'This password appeared in a known data breach. Choose a different password.',
+            expectedExceptions: [],
+        },
+        {
+            name: 'moves on when the server accepts the password',
+            response: (): [number] => [204],
+            expectedPanel: 2,
+            expectedError: undefined,
+            expectedExceptions: [],
+        },
+        {
+            name: 'moves on when the password check fails on the server',
+            response: (): [number, Record<string, any>] => [500, { detail: 'Internal server error' }],
+            expectedPanel: 2,
+            expectedError: undefined,
+            expectedExceptions: [{ source: 'signup_password_check', status: 500 }],
+        },
+        {
+            name: 'moves on when the password check is throttled',
+            response: (): [number, Record<string, any>] => [
+                429,
+                { type: 'throttled_error', code: 'throttled', detail: 'Request was throttled.', attr: null },
+            ],
+            expectedPanel: 2,
+            expectedError: undefined,
+            expectedExceptions: [{ source: 'signup_password_check', status: 429 }],
+        },
+        {
+            name: 'moves on when the password check gets no response',
+            response: () => HttpResponse.error(),
+            expectedPanel: 2,
+            expectedError: undefined,
+            expectedExceptions: [{ source: 'signup_password_check', status: undefined }],
+        },
+    ])('$name', async ({ response, expectedPanel, expectedError, expectedExceptions }) => {
+        useMocks({ post: { '/api/signup/password_check/': response } })
+
+        logic.actions.precheckSignupEmail('test@example.com')
+        await expectLogic(logic).toFinishAllListeners()
+        logic.actions.setSignupPanelAuthValue('password', 'Str0ng-Test-Pass!')
+        logic.actions.submitSignupPanelAuth()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.panel).toBe(expectedPanel)
+        expect(logic.values.signupPanelAuthErrors.password).toBe(expectedError)
+        expect(captureException.mock.calls.map(([, properties]) => properties?.extra)).toEqual(expectedExceptions)
+    })
+
+    it.each<[string, [number] | [number, Record<string, any>]]>([
+        ['accepts', [204]],
+        [
+            'rejects',
+            [
+                400,
+                {
+                    type: 'validation_error',
+                    code: 'password_compromised',
+                    detail: 'This password appeared in a known data breach. Choose a different password.',
+                    attr: 'password',
+                },
+            ],
+        ],
+    ])('ignores a password check that %s the password after the email changed', async (_name, answer) => {
+        let answerCheck: (response: [number] | [number, Record<string, any>]) => void = () => {}
+        let checkRequested = false
+        useMocks({
+            post: {
+                '/api/signup/password_check/': () => {
+                    checkRequested = true
+                    return new Promise((resolve) => {
+                        answerCheck = resolve
+                    })
+                },
+            },
+        })
+        logic.actions.precheckSignupEmail('first@example.com')
+        await expectLogic(logic).toFinishAllListeners()
+        logic.actions.setSignupPanelAuthValue('password', 'Str0ng-Test-Pass!')
+        logic.actions.submitSignupPanelAuth()
+        await waitFor(() => expect(checkRequested).toBe(true))
+
+        logic.actions.setPanel(0)
+        logic.actions.precheckSignupEmail('second@example.com')
+        await waitFor(() => expect(logic.values.panel).toBe(1))
+        answerCheck(answer)
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.panel).toBe(1)
+        expect(logic.values.signupPanelAuthManualErrors.password).toBeUndefined()
+    })
 
     it.each([
         {
