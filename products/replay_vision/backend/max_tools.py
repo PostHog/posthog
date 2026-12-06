@@ -1411,15 +1411,23 @@ def _scope_for(
     if experiment_id is None:
         return None
     scope: dict[str, Any] = {"kind": "experiment", "experiment_id": experiment_id}
-    if variants:
-        scope["variants"] = list(dict.fromkeys(variants))
-        scope["variants_source"] = VariantsSource.USER.value
-        return scope
     if not is_experiment_accessible(access, team.id, experiment_id):
         # Same answer as an id that does not exist, which is the serializer's own for a denied one.
+        if variants:
+            scope["variants"] = list(dict.fromkeys(variants))
+            scope["variants_source"] = VariantsSource.USER.value
         return scope
     targetable = targetable_experiments(team, experiment_ids=[experiment_id])
     every = next((list(e.variants) for e in targetable if e.id == experiment_id), [])
+    if variants:
+        named = list(dict.fromkeys(variants))
+        scope["variants"] = named
+        # Naming every arm means the same as naming none, so it stores the same source and the
+        # launch receiver extends both. The editor already reads a full set this way, and leaving
+        # the two apart made the same request behave differently depending on where it came from.
+        watches_every = bool(every) and not set(every) - set(named)
+        scope["variants_source"] = VariantsSource.ALL_AT_CREATION.value if watches_every else VariantsSource.USER.value
+        return scope
     if not every:
         # Never launched, group-aggregated, or no variants. Left to the serializer this draws its
         # variant refusal, and obeying that stores a subset the launch receiver never extends.

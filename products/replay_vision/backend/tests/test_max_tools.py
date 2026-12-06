@@ -1168,6 +1168,7 @@ class TestCreateReplayVisionScannerTool(BaseTest):
             ("classifier", "classifier", ["abandoned cart"], None),
             ("the retired experiment type", "experiment", None, "summarizer"),
             ("a picked subset", "monitor", None, ["control"]),
+            ("every arm named outright", "monitor", None, ["control", "test"]),
         ]
     )
     @pytest.mark.django_db
@@ -1202,7 +1203,10 @@ class TestCreateReplayVisionScannerTool(BaseTest):
         assert scope["experiment_id"] == experiment.id
         if variants:
             assert scope["variants"] == variants
-            assert scope["variants_source"] == "user"
+            # Naming every arm means the same as naming none, and only `all_at_creation` is
+            # extended when the experiment gains an arm on relaunch.
+            every = sorted(variants) == ["control", "test"]
+            assert scope["variants_source"] == ("all_at_creation" if every else "user")
         else:
             assert scope["variants"] == ["control", "test"]
             assert scope["variants_source"] == "all_at_creation"
