@@ -1,8 +1,11 @@
+import json
+
 from posthog.test.base import BaseTest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
+import httpx
 from parameterized import parameterized
 
 from posthog.models import Organization, User
@@ -157,3 +160,98 @@ class TestBillingConsumerBillingActivity(BaseTest):
         # process_message leaves the message for SQS to redeliver instead of dropping the audit.
         with self.assertRaises(Exception):
             self._build_consumer()._process_billing_activity(self._message())
+
+
+ORG_ID = "0190b3a1-1111-7000-8000-000000000001"
+GATEWAY_REQUEST = "posthog.llm.gateway_internal_client.httpx.request"
+
+
+def _envelope(message_type: str = "ai_reload_outcome", **fields: object) -> dict:
+    body = {"type": message_type, "version": 1, "audience": "ai-gateway-us", "organization_id": ORG_ID, **fields}
+    return {
+        "body": json.dumps(body),
+        "signed_at": "2026-11-23T18:04:05Z",
+        "key_id": "billing-us-1",
+        "signature": "5f0c1e",
+    }
+
+
+def _deliver(body: dict) -> MagicMock:
+    with patch("ee.sqs.SQSConsumer.boto3"):
+        consumer = BillingConsumer(queue_url="http://example/queue", region_name="us-east-1")
+    with patch.object(consumer, "delete_message", return_value=True) as mock_delete:
+        consumer.process_message({"Body": json.dumps(body), "MessageId": "msg-1", "ReceiptHandle": "receipt-1"})
+    return mock_delete
+
+
+@override_settings(AI_GATEWAY_INTERNAL_URL="http://gw", AI_GATEWAY_INTERNAL_TOKEN="tok")
+class TestBillingConsumerAIGatewayMessage(SimpleTestCase):
+    def test_relays_the_envelope_to_the_gateway_and_deletes_the_message(self):
+        envelope = _envelope(reload_key="low-balance-1", result="charged", amount_micros=20_000_000)
+        with patch(GATEWAY_REQUEST, return_value=httpx.Response(200, json={})) as mock_post:
+            mock_delete = _deliver({"type": "ai_gateway_message", "envelope": envelope})
+
+        assert mock_post.call_args.args == ("PUT", f"http://gw/internal/accounts/{ORG_ID}/reloads/low-balance-1")
+        assert mock_post.call_args.kwargs["json"] == envelope
+        mock_delete.assert_called_once_with("receipt-1")
+
+    @parameterized.expand(
+        [
+            ("bad_body", 400),
+            ("reload_key_with_another_outcome", 409),
+            ("unknown_key", 401),
+            ("unavailable", 503),
+            ("accepted_but_not_a_200", 202),
+        ]
+    )
+    @patch(f"{CONSUMER}.capture_exception")
+    def test_any_answer_but_a_200_is_captured_once_and_left_on_the_queue(self, _name, status, mock_capture):
+        envelope = _envelope(reload_key="low-balance-1", result="charged")
+        with patch(GATEWAY_REQUEST, return_value=httpx.Response(status, json={"error": "no"})) as mock_post:
+            mock_delete = _deliver({"type": "ai_gateway_message", "envelope": envelope})
+
+        mock_post.assert_called_once()
+        mock_capture.assert_called_once()
+        mock_delete.assert_not_called()
+
+    @parameterized.expand(
+        [
+            ("unreadable_envelope", {"body": "not json", "signed_at": "x", "key_id": "x", "signature": "x"}),
+            ("type_without_a_route", _envelope("ai_reload_requested")),
+        ]
+    )
+    @patch(f"{CONSUMER}.capture_exception")
+    def test_a_malformed_message_is_captured_once_and_left_on_the_queue(self, _name, envelope, mock_capture):
+        with patch(GATEWAY_REQUEST) as mock_post:
+            mock_delete = _deliver({"type": "ai_gateway_message", "envelope": envelope})
+
+        mock_post.assert_not_called()
+        mock_capture.assert_called_once()
+        mock_delete.assert_not_called()
+
+
+class TestBillingConsumerUnhandledMessage(SimpleTestCase):
+    def _build_consumer(self) -> BillingConsumer:
+        with patch("ee.sqs.SQSConsumer.boto3"):
+            return BillingConsumer(queue_url="http://example/queue", region_name="us-east-1")
+
+    @parameterized.expand(
+        [
+            ("invalid_json", "not json", {}),
+            ("invalid_gzip", "bm90IGd6aXA=", {"content_encoding": {"StringValue": "gzip"}}),
+            ("unknown_type", json.dumps({"type": "invoice_created"}), {}),
+        ]
+    )
+    @patch(f"{CONSUMER}.capture_exception")
+    def test_a_message_it_cannot_handle_is_captured_with_its_message_id_and_left_on_the_queue(
+        self, _name, raw_body, attributes, mock_capture
+    ):
+        consumer = self._build_consumer()
+        with patch.object(consumer, "delete_message", return_value=True) as mock_delete:
+            consumer.process_message(
+                {"Body": raw_body, "MessageAttributes": attributes, "MessageId": "msg-1", "ReceiptHandle": "receipt-1"}
+            )
+
+        contexts = [call.args[1] for call in mock_capture.call_args_list if len(call.args) > 1]
+        self.assertIn("msg-1", [context.get("message_id") for context in contexts])
+        mock_delete.assert_not_called()
