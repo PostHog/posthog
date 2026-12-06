@@ -1,3 +1,4 @@
+import asyncio
 import datetime as dt
 
 import pytest
@@ -160,7 +161,7 @@ def test_s3_endpoint_url_self_hosted_uses_configured_endpoint_not_localhost() ->
         assert _get_s3_endpoint_url() == OBJECT_STORAGE_ENDPOINT
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="function")
 async def test_s3_client_ignores_proxy_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("http_proxy", "https_proxy", "no_proxy", "NO_PROXY"):
         monkeypatch.delenv(name, raising=False)
@@ -174,8 +175,20 @@ async def test_s3_client_ignores_proxy_environment(monkeypatch: pytest.MonkeyPat
         BATCH_EXPORT_OBJECT_STORAGE_ENDPOINT=AWS_OBJECT_STORAGE_ENDPOINT,
     ):
         async with get_s3_client() as s3_client:
-            proxy_config = s3_client._endpoint.http_session._proxy_config
+            proxy_config = s3_client._endpoint.http_session._proxy_config  # type: ignore[attr-defined]
             assert proxy_config.proxy_url_for(AWS_OBJECT_STORAGE_ENDPOINT) is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_concurrent_borrowers_share_one_s3_client() -> None:
+    async def borrow() -> object:
+        async with get_s3_client() as s3_client:
+            return s3_client
+
+    first, second = await asyncio.gather(borrow(), borrow())
+    third = await borrow()
+
+    assert first is second is third
 
 
 @pytest.mark.parametrize(

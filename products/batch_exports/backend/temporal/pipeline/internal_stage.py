@@ -5,6 +5,8 @@ import socket
 import typing
 import asyncio
 import datetime as dt
+import contextvars
+import collections.abc
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 
@@ -29,6 +31,7 @@ from products.batch_exports.backend.events_table import (
 from products.batch_exports.backend.temporal.utils import make_retryable_with_exponential_backoff
 
 if typing.TYPE_CHECKING:
+    from types_aiobotocore_s3.client import S3Client
     from types_aiobotocore_s3.type_defs import ObjectIdentifierTypeDef
 
 from structlog.contextvars import bind_contextvars
@@ -259,29 +262,63 @@ class AIOHTTPSession(BaseAIOHTTPSession):
         self._connector_args["socket_factory"] = socket_factory  # type: ignore[attr-defined]
 
 
-@asynccontextmanager
-async def get_s3_client():
-    """Async context manager for creating and managing an S3 client."""
+_CLIENTS: dict[
+    asyncio.AbstractEventLoop, "asyncio.Task[tuple[collections.abc.AsyncGenerator[S3Client], S3Client]]"
+] = {}
+
+
+async def _open_s3_client(loop: asyncio.AbstractEventLoop) -> collections.abc.AsyncGenerator["S3Client"]:
     credentials = _get_s3_credentials()
-    session = aioboto3.Session()
-    async with session.client(
-        "s3",
-        aws_access_key_id=credentials.access_key_id if credentials else None,
-        aws_secret_access_key=credentials.secret_access_key if credentials else None,
-        endpoint_url=_get_s3_endpoint_url(),
-        region_name=settings.BATCH_EXPORT_OBJECT_STORAGE_REGION,
-        # aiobotocore defaults keepalive_timeout to 12 seconds, which can be low for
-        # slower batch exports.
-        config=AioConfig(
-            connect_timeout=60,
-            read_timeout=300,
-            connector_args={"keepalive_timeout": 30},
-            http_session_cls=AIOHTTPSession,
-            # connect directly to our internal stage without any egress proxy
-            proxies={},
-        ),
-    ) as s3_client:
-        yield s3_client
+    try:
+        async with aioboto3.Session().client(
+            "s3",
+            aws_access_key_id=credentials.access_key_id if credentials else None,
+            aws_secret_access_key=credentials.secret_access_key if credentials else None,
+            endpoint_url=_get_s3_endpoint_url(),
+            region_name=settings.BATCH_EXPORT_OBJECT_STORAGE_REGION,
+            # aiobotocore defaults keepalive_timeout to 12 seconds, which can be low for
+            # slower batch exports.
+            config=AioConfig(
+                connect_timeout=60,
+                read_timeout=300,
+                # All activities on the worker share this client. A limit of 0 removes the pool limit,
+                # so one activity that holds connections open cannot block the requests of other activities.
+                # The producer limits the concurrent reads of each activity.
+                max_pool_connections=0,
+                connector_args={"keepalive_timeout": 30},
+                http_session_cls=AIOHTTPSession,
+                # connect directly to our internal stage without any egress proxy
+                proxies={},
+            ),
+        ) as s3_client:
+            yield s3_client
+    finally:
+        _CLIENTS.pop(loop, None)
+
+
+async def _start_s3_client(
+    loop: asyncio.AbstractEventLoop,
+) -> tuple[collections.abc.AsyncGenerator["S3Client"], "S3Client"]:
+    # The caller keeps the generator, because the client closes when the generator is closed. The loop
+    # closes open generators when it shuts down.
+    owner = _open_s3_client(loop)
+    return owner, await anext(owner)
+
+
+@asynccontextmanager
+async def get_s3_client() -> collections.abc.AsyncIterator["S3Client"]:
+    """Borrow the internal stage S3 client of the running event loop.
+
+    The client stays open after the context exits, so callers must close each response body they open.
+    """
+    loop = asyncio.get_running_loop()
+    opening = _CLIENTS.get(loop)
+    if opening is None:
+        # An empty context stops the task from keeping the first activity's context (logger bindings,
+        # the Temporal activity context) alive for the life of the worker.
+        opening = _CLIENTS[loop] = asyncio.create_task(_start_s3_client(loop), context=contextvars.Context())
+    _, s3_client = await asyncio.shield(opening)
+    yield s3_client
 
 
 async def _delete_all_from_bucket_with_prefix(bucket_name: str, key_prefix: str):
