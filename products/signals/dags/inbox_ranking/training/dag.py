@@ -118,6 +118,7 @@ from products.signals.dags.inbox_ranking.training.promotion import (
     auto_promotion_candidate,
     decide_promotion,
     gate_passes,
+    recipe_start,
     recipe_switch_order,
     recipe_switch_refusal,
     skip_rates,
@@ -277,10 +278,10 @@ def served_pointer(
     auto: bool,
 ) -> dict[str, Any]:
     """The `served.json` record. `recipe_since` is when the pointer last changed `model_name`, which
-    the automatic recipe switch's cooldown reads. A pointer written before the field existed gives
-    its `promoted_at` instead, which is never earlier than the recipe's start."""
+    the automatic recipe switch's cooldown reads. It is null while the recipe has served since before
+    the pointer recorded that moment (`recipe_start`)."""
     if previous is not None and previous.get("model_name") == metadata["model_name"]:
-        recipe_since = previous.get("recipe_since") or previous.get("promoted_at")
+        recipe_since = recipe_start(previous)
     else:
         recipe_since = promoted_at.isoformat()
     return {
