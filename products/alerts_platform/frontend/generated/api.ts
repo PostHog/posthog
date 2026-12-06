@@ -495,7 +495,7 @@ export const getPlatformAlertsFacetsRetrieveUrl = (projectId: string) => {
 }
 
 /**
- * How many alerts are of each source kind, as `source_kind` filters on it. The counts cover every alert the caller can read, and no filter narrows them.
+ * How many alerts are of each source kind and in each status, as `source_kind` and `status` filter on them. The counts cover every alert the caller can read, and no filter narrows them.
  * @summary Count alerts for each filter value
  */
 export const platformAlertsFacetsRetrieve = async (

@@ -30,6 +30,11 @@
                 "error_tracking"
             ],
             "type": "string"
+        },
+        "status": {
+            "description": "Only alerts in this status: `disabled` when turned off, `not_checked` before a check returns a group, otherwise the most urgent state among the alert's groups, from `broken`, `errored`, `firing`, `snoozed` to `not_firing`. Use `firing` to find the alerts that are firing now.\n\n* `broken` - Broken\n* `errored` - Errored\n* `firing` - Firing\n* `snoozed` - Snoozed\n* `not_firing` - Not firing\n* `not_checked` - Not checked yet\n* `disabled` - Disabled",
+            "enum": ["broken", "errored", "firing", "snoozed", "not_firing", "not_checked", "disabled"],
+            "type": "string"
         }
     },
     "type": "object"

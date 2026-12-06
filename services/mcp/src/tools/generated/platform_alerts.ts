@@ -148,9 +148,9 @@ const errorTrackingPlatformAlertsDestinationsList = (): ToolBase<
 
 const ErrorTrackingPlatformAlertsListSchema = () => {
     const PlatformAlertsListQueryParams = orvalSchemas.PlatformAlertsListQueryParams()
-    return PlatformAlertsListQueryParams.omit({ created_by: true, legacy_configuration_id: true }).extend({
-        source_kind: ErrorTrackingPlatformAlertSourceKindSchema,
-    })
+    return PlatformAlertsListQueryParams.omit({ created_by: true, legacy_configuration_id: true, status: true }).extend(
+        { source_kind: ErrorTrackingPlatformAlertSourceKindSchema }
+    )
 }
 
 const errorTrackingPlatformAlertsList = (): ToolBase<
