@@ -238,6 +238,9 @@ describe('CdpDeadLetterService', () => {
         return service.produceForBatch(messages)
     }
 
+    const on = (topic: string, from: number, size: number): Message[] =>
+        Array.from({ length: size }, (_, index) => ({ ...message(`${topic}-${from + index}`, from + index), topic }))
+
     const parkedRuns = (): string[] => produce.mock.calls.map(([, record]) => parseJSON(record.value.toString()).uuid)
 
     const runIds = (messages: Message[]): string[] => messages.map((source) => parseJSON(source.value!.toString()).uuid)
@@ -384,11 +387,6 @@ describe('CdpDeadLetterService', () => {
             { CDP_DLQ_ENABLED: true, CDP_DLQ_BATCH_FAIL_RATIO: 0.1 },
             intakeOptions()
         )
-        const on = (topic: string, from: number, size: number): Message[] =>
-            Array.from({ length: size }, (_, index) => ({
-                ...message(`${topic}-${from + index}`, from + index),
-                topic,
-            }))
         const [first, second, healthy, third] = [
             on('a', 0, 1),
             on('a', 1, 1),
@@ -408,16 +406,26 @@ describe('CdpDeadLetterService', () => {
         expect(parkedRuns()).toEqual(['a-0', 'a-1', 'a-32'])
     })
 
+    it('fails a fetch whose failing topic comes after a healthy one', async () => {
+        const service = new CdpDeadLetterService(
+            { CDP_DLQ_ENABLED: true, CDP_DLQ_BATCH_FAIL_RATIO: 0.1 },
+            intakeOptions()
+        )
+        const [first, second, mixed] = [on('b', 0, 1), on('b', 1, 1), [...on('a', 0, 1), ...on('b', 2, 1)]]
+        await produceIntakeBatch(service, { messages: first, failing: first })
+        await produceIntakeBatch(service, { messages: second, failing: second })
+
+        await expect(produceIntakeBatch(service, { messages: mixed, failing: mixed.slice(-1) })).rejects.toThrow(
+            'Refusing to dead-letter 1 of 2 messages and 3 of the last 3 (0 process, 0 lookup, 1 parse)'
+        )
+        expect(parkedRuns()).toEqual(['b-0', 'b-1'])
+    })
+
     it('parks a failure on one topic after a long batch that ended in failures on another', async () => {
         const service = new CdpDeadLetterService(
             { CDP_DLQ_ENABLED: true, CDP_DLQ_BATCH_FAIL_RATIO: 0.1 },
             intakeOptions()
         )
-        const on = (topic: string, from: number, size: number): Message[] =>
-            Array.from({ length: size }, (_, index) => ({
-                ...message(`${topic}-${from + index}`, from + index),
-                topic,
-            }))
         const [long, mixed] = [on('a', 0, 40), [...on('a', 40, 1), ...on('b', 0, 1)]]
 
         await produceIntakeBatch(service, { messages: long, failing: long.slice(-3) })
