@@ -5,7 +5,11 @@ from typing import cast
 from posthog.hogql import ast
 from posthog.hogql.base import _T_AST
 from posthog.hogql.context import HogQLContext
-from posthog.hogql.transforms.exported_properties import narrow_exported_properties
+from posthog.hogql.transforms.exported_properties import (
+    JSONFunctionKeyRead,
+    json_function_key_read,
+    narrow_exported_properties,
+)
 from posthog.hogql.visitor import TraversingVisitor
 
 from posthog.dataclasses import frozen
@@ -54,11 +58,13 @@ class ProjectionPushdownOptimizer(TraversingVisitor):
     alias reference) consumes a column's value is `exported_properties`' question, answered from the select itself.
     """
 
-    def __init__(self, context: HogQLContext | None = None):
+    def __init__(self, context: HogQLContext | None = None) -> None:
         super().__init__()
         self.context = context
         self.demands: dict[int, set[str]] = defaultdict(set)
         self.reads: dict[tuple[int, str], ColumnReads] = defaultdict(ColumnReads)
+        # The JSON function calls that read one key of a subquery column, by that column. Their keys are in `reads`.
+        self.json_function_reads: dict[tuple[int, str], dict[int, JSONFunctionKeyRead]] = defaultdict(dict)
         self.subquery_map: dict[int, SubqueryNode] = {}
         # The select columns that export a child column as it is, by the child column they export
         self.passthrough_parents: dict[tuple[int, str], dict[tuple[int, str], tuple[SubqueryNode, str]]] = defaultdict(
@@ -188,7 +194,7 @@ class ProjectionPushdownOptimizer(TraversingVisitor):
             self.union_of[id(query)] = node
             if strict:
                 self.strict_set_branches.add(id(query))
-        leaves = self._select_leaves(node)
+        leaves = self.select_leaves(node)
         if any(self.keeps_all_columns(leaf) for leaf in leaves):
             self.aligned_set_leaves.update(id(leaf) for leaf in leaves)
 
@@ -205,9 +211,9 @@ class ProjectionPushdownOptimizer(TraversingVisitor):
     def union_queries(self, node: ast.SelectSetQuery) -> list[SubqueryNode]:
         return [node.initial_select_query, *(set_node.select_query for set_node in node.subsequent_select_queries)]
 
-    def _select_leaves(self, node: SubqueryNode) -> list[ast.SelectQuery]:
+    def select_leaves(self, node: SubqueryNode) -> list[ast.SelectQuery]:
         if isinstance(node, ast.SelectSetQuery):
-            return [leaf for query in self.union_queries(node) for leaf in self._select_leaves(query)]
+            return [leaf for query in self.union_queries(node) for leaf in self.select_leaves(query)]
         return [node]
 
     def _select_names(self, node: SubqueryNode) -> list[str | None]:
@@ -495,6 +501,21 @@ class ProjectionPushdownOptimizer(TraversingVisitor):
             super().visit_alias(node)
         finally:
             self._alias_stack.pop()
+
+    def visit_call(self, node: ast.Call) -> None:
+        """A JSON function that reads one key of a subquery or CTE column (`json_function_key_read`) is a read of that
+        key, not of the column, so `exported_properties` can re-point it to the map."""
+        read = json_function_key_read(node)
+        child = self.child_for(read.field_type.table_type) if read is not None else None
+        if read is None or child is None:
+            super().visit_call(node)
+            return
+        column = (id(child), read.field_type.name)
+        self.demands[id(child)].add(read.field_type.name)
+        self.reads[column].keys.add(read.key)
+        self.json_function_reads[column][id(node)] = read
+        for arg in node.args[1:]:
+            self.visit(arg)
 
     def visit_field(self, node: ast.Field) -> ast.Field:
         """Record demand when field references subquery or CTE column"""
