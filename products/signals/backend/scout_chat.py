@@ -19,13 +19,12 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from posthog.api.mixins import validated_request
+from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication, SessionAuthentication
 from posthog.models.user import User
-from posthog.permissions import APIScopePermission
+from posthog.permissions import APIScopePermission, request_subject
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
@@ -407,14 +406,15 @@ class SignalScoutChatTaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet
             "to navigate to."
         ),
     )
-    def create(self, request, **kwargs):
+    def create(self, request: ValidatedRequest, **kwargs: object) -> Response:
         if self.team.organization.is_ai_data_processing_approved is not True:
             return Response(
                 {"error": "Enable AI data processing for this organization to start a scout chat."},
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        if limit_response := usage_limit_response(request.user, self.team_id):
+        user = cast(User, request.user)
+        if limit_response := usage_limit_response(user, self.team_id):
             return limit_response
 
         title, prompt = SCOUT_CHAT_TEMPLATES[request.validated_data["chat_type"]]
@@ -424,9 +424,11 @@ class SignalScoutChatTaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet
             canonical_team = self.team.parent_team or self.team
             # The batch is `signal_scout` data on the canonical project; a member whose access to
             # it is "none" must not read its evidence into a task of their own.
-            if not UserAccessControl(
-                user=cast(User, request.user), team=canonical_team, organization_id=self.organization_id
-            ).check_access_level_for_resource("signal_scout", "viewer"):
+            if not authorization.check(
+                resource=Resource(type=ResourceType.SIGNAL_SCOUT, project_id=canonical_team.id),
+                action=Action.VIEW,
+                subject=request_subject(request),
+            ):
                 raise exceptions.PermissionDenied("You don't have access to this project's scout suggestions.")
             record = find_suggestion(canonical_team.id, suggestion_id)
             if record is None:
@@ -435,7 +437,6 @@ class SignalScoutChatTaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet
             prompt = SCOUT_REFINE_SUGGESTION_PROMPT.format(suggestion=_suggestion_block(record))
         elif slack := request.validated_data.get("slack_channels"):
             canonical_team = self.team.parent_team or self.team
-            user = cast(User, request.user)
             # The same checks as the Slack scout form: only sources and tables the caller may view
             # reach the prompt, so the chat cannot read a channel the form would hide.
             if not authorization.check(
@@ -466,7 +467,7 @@ class SignalScoutChatTaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet
             title = _title_from_request(user_prompt) or title
             prompt = _author_prompt_from_request(user_prompt)
 
-        if not consume_daily_attempt("signals_scout_chat_attempts", request.user.id, SCOUT_CHAT_DAILY_ATTEMPT_CAP):
+        if not consume_daily_attempt("signals_scout_chat_attempts", user.pk, SCOUT_CHAT_DAILY_ATTEMPT_CAP):
             raise exceptions.Throttled(
                 wait=seconds_until_next_utc_day(), detail="You've reached today's limit for scout chats."
             )
@@ -478,7 +479,7 @@ class SignalScoutChatTaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet
             title=title,
             description=prompt,
             profile=CHAT,
-            user_id=request.user.id,
+            user_id=user.pk,
             repository=None,
             create_pr=False,
             mode="interactive",

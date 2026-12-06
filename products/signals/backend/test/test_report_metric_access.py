@@ -2,11 +2,12 @@ from types import SimpleNamespace
 from typing import cast
 
 from posthog.test.base import APIBaseTest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from parameterized import parameterized
 from rest_framework.request import Request
 
+from products.authorization.backend.facade.contracts import ObjectIds, Resource
 from products.signals.backend.report_metric_access import ReportMetricAccessPolicy
 from products.signals.backend.report_metric_query_access import query_filter_shape_allows_read
 
@@ -31,17 +32,15 @@ class TestReportMetricAccessPolicy(APIBaseTest):
 
         allowed = allowed or {}
         blocked = blocked or {}
-        access_control = Mock()
-        access_control.blocked_resource_ids_by_scope = {
-            resource: frozenset(str(resource_id) for resource_id in resource_ids)
-            for resource, resource_ids in blocked.items()
-        }
-        access_control.allowlisted_resource_ids_by_scope = {
-            resource: frozenset(str(resource_id) for resource_id in resource_ids)
-            for resource, resource_ids in allowed.items()
-        }
-        access_control.has_resource_access.side_effect = lambda resource: resource not in allowed
-        policy.__dict__["_user_access_control"] = access_control
+
+        def list_objects(*, resource: Resource, **kwargs: object) -> ObjectIds:
+            excluded = resource.type not in allowed
+            ids = (blocked if excluded else allowed).get(resource.type, set())
+            return ObjectIds(ids=frozenset(map(str, ids)), complete=True, excluded=excluded)
+
+        self.enterContext(
+            patch("products.signals.backend.report_metric_access.authorization.list_objects", side_effect=list_objects)
+        )
         policy.__dict__["_viewer_property_restrictions"] = frozenset()
         policy.__dict__["_materializer_property_restrictions"] = frozenset()
         return policy

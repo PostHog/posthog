@@ -2681,7 +2681,6 @@ facade-bypass	conftest.TestEnv	posthog.api.test.rust_integration.test_cohort_gen
 facade-bypass	conftest.TestEnv	posthog.api.test.rust_integration.test_flags	import	1
 facade-bypass	conftest.evaluate_flags	posthog.api.test.rust_integration.test_flags	import	1
 facade-bypass	ee.billing.dags.job_switchers.isinstance	ee.billing.dags.test_job_switchers	dotted-path	1
-facade-bypass	posthog.rbac.user_permissions.UserPermissions	products.signals.backend.facade.scout_access	import	1
 facade-bypass	products.access_control.backend.facade.contracts.PropertyAccessLevel	ee.hogai.tools.read_data.test.test_tool	import	1
 facade-bypass	products.access_control.backend.facade.contracts.PropertyAccessLevel	posthog.api.test.test_activity_log	import	1
 facade-bypass	products.access_control.backend.facade.contracts.PropertyAccessLevel	posthog.api.test.test_event	import	1
@@ -3140,7 +3139,6 @@ facade-no-drf	products.feature_flags.backend.facade.api	rest_framework.exception
 facade-no-drf	products.logs.backend.facade.retention_views	products.logs.backend.presentation.views.retention_api	1
 facade-no-drf	products.managed_warehouse.backend.facade.api	products.managed_warehouse.backend.presentation.views	1
 facade-no-drf	products.signals.backend.facade.api	products.skills.backend.api.skill_services	1
-facade-no-drf	products.signals.backend.facade.scout_access	?	1
 facade-no-drf	products.skills.backend.facade.api	products.skills.backend.api.skill_services	1
 facade-no-drf	products.tasks.backend.facade.api	products.tasks.backend.presentation.serializers	1
 facade-no-drf	products.tasks.backend.facade.api	rest_framework.exceptions	1
@@ -4074,7 +4072,6 @@ facade-signature	products.signals.backend.facade.onboarding	InboxOnboarding.comp
 facade-signature	products.signals.backend.facade.onboarding	InboxOnboarding.expose	return	typing.Any	1
 facade-signature	products.signals.backend.facade.onboarding	InboxOnboarding.save_draft	return	typing.Any	1
 facade-signature	products.signals.backend.facade.onboarding	InboxOnboarding.state	return	typing.Any	1
-facade-signature	products.signals.backend.facade.scout_access	has_canonical_team_access	param:user_permissions	posthog.rbac.user_permissions.UserPermissions	1
 facade-signature	products.signals.backend.facade.scout_reports	render_report_charts	return	typing.Any	1
 facade-signature	products.signals.backend.facade.source_configs	enabled_issue_filters	return	builtins.object	1
 facade-signature	products.signals.backend.facade.tool_policy	scout_tool_denial	param:data	typing.Any	1
@@ -6128,7 +6125,6 @@ prod-imports-test	products.cohorts.backend.models.cohort	posthog.test.base	1
 prod-imports-test	products.demo.backend.logic.legacy.data_generator	products.session_replay.backend.facade.testing	1
 prod-imports-test	products.experiments.backend.management.commands.generate_experiment_data	products.session_replay.backend.facade.testing	1
 prod-imports-test	products.marketing_analytics.backend.demo.warehouse	products.warehouse_sources.backend.test.utils	1
-prod-imports-test	products.signals.backend.facade.scout_access	?	1
 prod-imports-test	products.signals.backend.management.commands.emit_signals_from_llm	products.signals.eval.llm_gen.client	1
 prod-imports-test	products.signals.backend.management.commands.emit_signals_from_llm	products.signals.eval.llm_gen.prompts	1
 prod-imports-test	products.signals.backend.management.commands.emit_signals_from_llm	products.signals.eval.llm_gen.wrappers	1

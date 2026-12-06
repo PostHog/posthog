@@ -16,8 +16,10 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from posthog.models import User
 from posthog.temporal.common.client import async_connect
-from posthog.user_permissions import UserPermissions
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action
 from products.signals.backend.daily_limit import daily_report_limit_gate
 from products.signals.backend.models import SignalReport
 from products.signals.backend.supersession import pending_replacement
@@ -87,7 +89,9 @@ class Command(BaseCommand):
         if report.status not in self.researchable_statuses or report.signal_count < 1:
             raise CommandError("The report must be inactive and have at least one signal")
         user = User.objects.filter(id=user_id, is_active=True, organization__id=report.team.organization_id).first()
-        if user is None or UserPermissions(user=user, team=report.team).current_team.effective_membership_level is None:
+        if user is None or not authorization.check(
+            resource=Resource.project(report.team_id), action=Action.VIEW, subject=Subject(user_id=user.pk)
+        ):
             raise CommandError("The requested user cannot access the report's project")
         if task_run_usage_limited(user, team_id):
             raise CommandError("The requested user cannot start another task run")
