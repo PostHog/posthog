@@ -43,9 +43,7 @@ const BLOCK_LABELS: Record<string, string> = {
 }
 
 export function EmailBlockFields({ editor }: { editor: Editor }): JSX.Element | null {
-    const { pickImage, variableSyntax } = useEmailEditorContext()
-    // Show-only-when writes a Liquid condition, which a Hog template can't read.
-    const conditionsAllowed = variableSyntax === 'liquid'
+    const { pickImage } = useEmailEditorContext()
     const block = selectedBlock(editor)
     if (!block) {
         return null
@@ -410,7 +408,7 @@ export function EmailBlockFields({ editor }: { editor: Editor }): JSX.Element | 
                     {fields}
                 </>
             ) : null}
-            {conditionsAllowed && ownFields && !(sentAsWritten && !node.attrs.emailVisibility) ? (
+            {ownFields && !(sentAsWritten && !node.attrs.emailVisibility) ? (
                 <EmailVisibilityFields editor={editor} pos={pos} />
             ) : null}
             {columns ? (
@@ -422,7 +420,7 @@ export function EmailBlockFields({ editor }: { editor: Editor }): JSX.Element | 
                         pos={columns.pos}
                         columnIndex={columns.columnIndex}
                     />
-                    {conditionsAllowed ? <EmailVisibilityFields editor={editor} pos={columns.pos} /> : null}
+                    <EmailVisibilityFields editor={editor} pos={columns.pos} />
                 </>
             ) : null}
             {section ? (
