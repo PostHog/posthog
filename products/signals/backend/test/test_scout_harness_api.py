@@ -4248,21 +4248,52 @@ class TestScoutHarnessConfigAPI(APIBaseTest):
         assert config.run_interval_minutes == 60
         assert config.enabled_by_id == self.user.id
 
-    def test_partial_update_stores_mcp_gateway_server_ids_as_strings(self) -> None:
-        config = SignalScoutConfig.objects.create(team=self.team, skill_name="signals-scout-foo")
-        server_id = str(uuid4())
-
-        response = self.client.patch(
-            self._detail_url(str(config.id)),
-            data={"mcp_gateway_server_ids": [server_id]},
-            format="json",
+    @parameterized.expand(
+        [
+            ("team_share", [], ["shared"], status.HTTP_200_OK, ["shared"]),
+            ("only_me_share", [], ["only_me"], status.HTTP_400_BAD_REQUEST, []),
+            ("saved_id_resent_after_share_changed", ["only_me"], ["only_me"], status.HTTP_200_OK, ["only_me"]),
+            ("installation_id_on_team_share", [], ["installation"], status.HTTP_200_OK, ["shared"]),
+        ]
+    )
+    def test_partial_update_checks_mcp_gateway_servers_are_team_shared(
+        self,
+        _name: str,
+        saved: list[str],
+        requested: list[str],
+        expected_status: int,
+        expected_stored: list[str],
+    ) -> None:
+        ids = {key: str(uuid4()) for key in ("shared", "only_me", "installation")}
+        resolvable = {ids["shared"]: ids["shared"], ids["installation"]: ids["shared"]}
+        config = SignalScoutConfig.objects.create(
+            team=self.team, skill_name="signals-scout-foo", mcp_gateway_server_ids=[ids[key] for key in saved]
         )
 
-        assert response.status_code == status.HTTP_200_OK
-        assert response.json()["mcp_gateway_server_ids"] == [server_id]
+        with (
+            patch(
+                "products.signals.backend.scout_harness.serializers.mcp_store_facade.resolve_agent_gateway_server_ids",
+                side_effect=lambda team_id, *, agent_key, credential_owner_id, connector_ids: {
+                    connector_id: resolvable.get(connector_id) for connector_id in connector_ids
+                },
+            ),
+            patch(
+                "products.signals.backend.scout_harness.serializers.mcp_store_facade.gateway_server_names",
+                return_value={ids["only_me"]: "Linear"},
+            ),
+        ):
+            response = self.client.patch(
+                self._detail_url(str(config.id)),
+                data={"mcp_gateway_server_ids": [ids[key] for key in requested]},
+                format="json",
+            )
+
+        assert response.status_code == expected_status, response.json()
+        if expected_status == status.HTTP_400_BAD_REQUEST:
+            assert '"Linear"' in response.json()["detail"]
         config.refresh_from_db()
         # The JSON column must hold canonical strings, or the row save crashes on UUID instances.
-        assert config.mcp_gateway_server_ids == [server_id]
+        assert config.mcp_gateway_server_ids == [ids[key] for key in expected_stored]
 
     @parameterized.expand(
         [
