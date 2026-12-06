@@ -1,6 +1,7 @@
 <title>{{ page_title|default:"PostHog" }}</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta charset="utf-8">
+{% if slack_app_id %}<meta name="slack-app-id" content="{{ slack_app_id }}">{% endif %}
 {% if posthog_app_context.deferred %}
     {# Starts before anything else in the page, so the request runs while the JS downloads. #}
     {# The page's project path makes the fetch load the page's project, even when another tab has switched the saved one. #}
