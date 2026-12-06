@@ -21,7 +21,7 @@ The product is mostly a backend, and the UI is deliberately thin — it reads st
 | `autoresearchPipelineLogic.ts`  | Detail logic. Also maps the old `?tab=` keys to the four tabs, so saved links still open.                                                   |
 | `pipelineLifecycle.ts`          | The five lifecycle steps (question set to checked against reality) and which one is current.                                                |
 | `trainingScheduleLogic.ts`      | Setup tab training settings and their save, the project's limits and usage, the status line, and why the limits disable Train now.          |
-| `researchMode.ts`               | Research mode copy, the schedule line for each mode and backoff, who set the mode, and the agent's verdict on a run.                         |
+| `researchMode.ts`               | Research mode copy, the schedule line for each mode and backoff, who set the mode, and the agent's verdict on a run.                        |
 | `researchModeLogic.ts`          | Saves a person's research mode change from the Agent research tab or the needs-attention banner.                                            |
 | `agentSearch.ts`                | The agent's search across training runs: chart points, best score so far, change per experiment within a run, log groups and status brief.  |
 | `onlinePerformance.ts`          | Accuracy tab helpers over the `online_performance` endpoint: the stat tiles, the per-metric accuracy trend, predicted against actual.       |
