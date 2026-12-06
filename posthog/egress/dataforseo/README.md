@@ -24,7 +24,7 @@ The account's daily cost limit, set in the DataForSEO dashboard, is the hard sto
 ## Lanes and callers
 
 The default reserve ladder applies, and `dataforseo_request` defaults to `BATCH`.
-No caller exists yet. A caller passes its lane explicitly and is listed here.
+The AI visibility citation run (`products/aeo/backend/dataforseo.py`, source `aeo`) calls on `BATCH`, waits for `pace_seconds_dataforseo` before each call, and waits and retries a bounded number of times when the budget sheds a call.
 Nothing in this domain runs `CRITICAL`, because the keyword sent is a prompt a project wrote.
 
 ## Rate-limit headers
