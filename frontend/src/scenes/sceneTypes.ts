@@ -238,6 +238,7 @@ export enum Scene {
     Endpoint = 'Endpoint',
     Workflow = 'Workflow',
     Broadcasts = 'Broadcasts',
+    MessagingOverview = 'MessagingOverview',
     Transactional = 'Transactional',
     TransactionalEmailLogEntry = 'TransactionalEmailLogEntry',
     TransactionalCodeEmail = 'TransactionalCodeEmail',
@@ -484,6 +485,7 @@ export const sceneToAccessControlResourceType: Partial<
     // Workflows
     [Scene.Workflow]: AccessControlResourceType.Workflow,
     [Scene.Broadcasts]: AccessControlResourceType.Workflow,
+    [Scene.MessagingOverview]: AccessControlResourceType.Workflow,
     [Scene.Transactional]: AccessControlResourceType.Workflow,
     [Scene.TransactionalEmailLogEntry]: AccessControlResourceType.Workflow,
     [Scene.TransactionalCodeEmail]: AccessControlResourceType.Workflow,

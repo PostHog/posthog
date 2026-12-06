@@ -15,6 +15,13 @@ export const manifest: ProductManifest = {
             ),
     },
     scenes: {
+        MessagingOverview: {
+            import: () => import('./frontend/MessagingOverview/MessagingOverviewScene'),
+            name: 'Messaging',
+            iconType: 'broadcasts',
+            projectBased: true,
+            description: 'Everything you send to people, and how it lands',
+        },
         Workflows: {
             import: () => import('./frontend/WorkflowsScene'),
             name: 'Workflows',
@@ -77,6 +84,7 @@ export const manifest: ProductManifest = {
     },
     routes: {
         // URL: [Scene, SceneKey]
+        '/messaging': ['MessagingOverview', 'messagingOverview'],
         '/workflows': ['Workflows', 'workflows'],
         '/workflows/:tab': ['Workflows', 'workflows'],
         '/workflows/channels/email/:id': ['WorkflowsEmailDomain', 'workflowsEmailDomain'],
@@ -118,7 +126,6 @@ export const manifest: ProductManifest = {
     },
     // pinned: the paths of the product before it was renamed to Workflows. Bookmarks still open them.
     redirects: {
-        '/messaging': () => urls.workflows(),
         '/messaging/:tab': ({ tab }) => {
             if (tab === 'broadcasts') {
                 return urls.broadcasts()
@@ -131,6 +138,7 @@ export const manifest: ProductManifest = {
         '/messaging/broadcasts/:id': ({ id }) => urls.broadcast(id ?? ''),
     },
     urls: {
+        messaging: (): string => '/messaging',
         workflows: (tab?: WorkflowsSceneTab): string => `/workflows${tab ? `/${tab}` : ''}`,
         workflow: (id: string, tab: string): string => `/workflows/${id}/${tab}`,
         workflowNew: (): string => '/workflows/new/workflow',
