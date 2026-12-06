@@ -1,3 +1,5 @@
+import { DateTime } from 'luxon'
+
 import { HogFlow } from '~/cdp/schema/hogflow'
 import {
     cancelInactiveHogFlowResult,
@@ -206,4 +208,16 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
         const loadedInvocations = loadedOrSkipped.filter((item) => item !== undefined)
         return { loadedInvocations, canceledResults }
     }
+}
+
+export function routeBackToHogFlowQueue(
+    result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>
+): CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow> {
+    result.invocation.queue = 'hogflow'
+    result.invocation.queueParameters = null
+    result.invocation.queueScheduledAt = DateTime.now()
+    if (result.invocation.state?.currentAction) {
+        result.invocation.state.currentAction.routingOnlyReschedule = true
+    }
+    return result
 }
