@@ -25,6 +25,7 @@ import { HogFunctionManagerService } from './managers/hog-function-manager.servi
 import { HogFunctionMonitoringService } from './monitoring/hog-function-monitoring.service'
 import { HogMaskerService } from './monitoring/hog-masker.service'
 import { HogWatcherService, HogWatcherState, sameWatcherStates } from './monitoring/hog-watcher.service'
+import { OrganizationAdmission } from './organization-admission'
 import { CdpUsageReporterService } from './usage/cdp-usage-reporter.service'
 
 export interface HogFunctionInvocationPipelineConfig {
@@ -47,6 +48,7 @@ export interface HogFunctionInvocationPipelineDeps {
     valkeyShadow: CdpValkeyShadowPools
     /** Absent for consumers that have no dead-letter topic; their build failures stay metrics-only. */
     deadLetterService?: InvocationFailureSink
+    organizationAdmission: OrganizationAdmission
 }
 
 // The one rule for billing and the destinations quota, so an unbilled invocation (an alert notification) is never quota-dropped.
@@ -103,6 +105,11 @@ export class HogFunctionInvocationPipeline {
         invocations: CyclotronJobInvocationHogFunction[]
         release: (persisted?: CyclotronJobInvocation[]) => Promise<void>
     }> {
+        this.deps.organizationAdmission.count(
+            invocationGlobals,
+            (globals) => globals.project.id,
+            'hog_function_trigger'
+        )
         const teamsToLoad = [...new Set(invocationGlobals.map((x) => x.project.id))]
         const hogFunctionsByTeam = await this.deps.hogFunctionManager.getHogFunctionsForTeams(
             teamsToLoad,

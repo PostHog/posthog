@@ -17,7 +17,6 @@ import posthoganalytics
 from asgiref.sync import async_to_sync
 
 from posthog.dataclasses import frozen
-from posthog.exceptions_capture import capture_exception
 from posthog.utils import get_machine_id
 
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
@@ -49,6 +48,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.metrics import (
     DELTA_ROWS_WRITTEN_TOTAL,
+    DELTA_TABLE_FILE_COUNT,
     IDEMPOTENCY_HIT_TOTAL,
     PARQUET_READ_DURATION_SECONDS,
 )
@@ -68,7 +68,6 @@ from products.warehouse_sources_queue.backend.core.batch_consumer import Coalesc
 from . import (
     batch_set,
     batch_write,
-    cdc_rows,
     cursor_promotion,
     partial_loading,
     rebuild_compaction,
@@ -291,9 +290,6 @@ def _load_batches(
         else []
     )
 
-    # Resolution keeps one row per key, which can drop the batch's oldest change.
-    oldest_cdc_commit_time = cdc_rows.oldest_cdc_commit_time(pa_table) if export_signal.sync_type == "cdc" else None
-
     # Each transform rebinds `pa_table`, so only the rows before and after one transform are held.
     transform_inputs = row_transforms.TransformInputs(
         signal=export_signal, existing_table=existing_delta_table, is_scope_carrier=is_scope_carrier
@@ -312,7 +308,7 @@ def _load_batches(
     # The writer narrows this to `merge` for an upsert; an append stays `write` to its commit.
     report_phase("write")
     plan = batch_write.plan_write(export_signal, is_scope_carrier=is_scope_carrier)
-    with batch_write.measure_write(plan, batch.timer):
+    with batch_write.measure_write(plan, batch.timer, sync_type=export_signal.sync_type):
         if plan.dedupes:
             # Rebinds the batch, so the rows as read are freed before the upsert holds the deduplicated copy.
             pa_table = batch_write.dedupe_before_write(pa_table, export_signal.primary_keys or [])
@@ -320,7 +316,7 @@ def _load_batches(
             batch, pa_table, plan, existing_table=existing_delta_table, progress_callback=progress_callback
         )
 
-    DELTA_ROWS_WRITTEN_TOTAL.inc(source_rows)
+    DELTA_ROWS_WRITTEN_TOTAL.labels(sync_type=export_signal.sync_type).inc(source_rows)
 
     # Marked as soon as the commit lands, before post-load: the final row of a run carries its own
     # data now, so a post-load failure must send the retry down the post-load-only path rather
@@ -330,21 +326,8 @@ def _load_batches(
             mark_batch_as_processed(export_signal.team_id, export_signal.schema_id, run_uuid, index)
 
     after_write = _describe_written_table(batch, written, pa_table)
-
-    if export_signal.sync_type == "cdc":
-        # The batch is already committed, so a metric error must not fail its load.
-        try:
-            cdc_rows.record_cdc_load_metrics(
-                schema=schema,
-                cdc_write_mode=export_signal.cdc_write_mode,
-                rows=source_rows,
-                write_seconds=batch.timer.seconds("write"),
-                file_count=after_write.file_count,
-                oldest_commit_time=oldest_cdc_commit_time,
-            )
-        except Exception as e:
-            logger.warning("cdc_load_metrics_failed", external_data_schema_id=export_signal.schema_id, exc_info=True)
-            capture_exception(e)
+    if after_write.file_count is not None:
+        DELTA_TABLE_FILE_COUNT.labels(sync_type=export_signal.sync_type).observe(after_write.file_count)
 
     logger.debug(
         "batch_written_to_delta_lake",

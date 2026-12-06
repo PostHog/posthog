@@ -8,6 +8,7 @@ import { HogFlow } from '~/cdp/schema/hogflow'
 import { GroupReadRepository } from '~/common/groups/repositories/group-repository.interface'
 import { DependencyUnavailableError } from '~/common/utils/db/error'
 import { closeHub, createHub } from '~/common/utils/db/hub'
+import { PostgresUse } from '~/common/utils/db/postgres'
 import { waitForExpect } from '~/tests/helpers/expectations'
 
 import { createCdpConsumerDeps } from '../../../tests/helpers/cdp'
@@ -312,6 +313,61 @@ describe('CdpEventsConsumer', () => {
                     })
                 }
             })
+
+            it.each<[string, boolean | null, number]>([
+                ['off', false, 0],
+                ['shadow', false, 1],
+                ['shadow', true, 0],
+                ['shadow', null, 0],
+            ])(
+                'in %s mode, for an organization with is_active %s, creates every invocation and counts %s per trigger stage',
+                async (mode, isActive, counted) => {
+                    const hogFlow = await _insertHogFlow(
+                        hub.postgres,
+                        new FixtureHogFlowBuilder()
+                            .withTeamId(team.id)
+                            .withStatus('active')
+                            .withSimpleWorkflow()
+                            .build()
+                    )
+                    await hub.postgres.query(
+                        PostgresUse.COMMON_WRITE,
+                        'UPDATE posthog_organization SET is_active = $1 WHERE id = $2',
+                        [isActive, team.organization_id],
+                        'setOrganizationActive'
+                    )
+                    const deactivatedWorkCounts = async (): Promise<Record<string, number>> => {
+                        const values = (
+                            await register.getSingleMetric('cdp_deactivated_organization_work_total')?.get()
+                        )?.values
+                        const countOf = (stage: string): number =>
+                            values?.find((v) => v.labels.stage === stage)?.value ?? 0
+                        return {
+                            hog_function_trigger: countOf('hog_function_trigger'),
+                            hog_flow_trigger: countOf('hog_flow_trigger'),
+                        }
+                    }
+                    const countsBefore = await deactivatedWorkCounts()
+                    const jobQueue = createMockJobQueue()
+                    const consumer = new CdpEventsConsumer(
+                        { ...hub, CDP_DEACTIVATED_ORGANIZATIONS_MODE: mode },
+                        createCdpConsumerDeps(hub),
+                        { hogQueue: jobQueue, hogflowQueue: jobQueue }
+                    )
+
+                    const { invocations } = await consumer.processBatch([globals])
+                    await consumer.organizationAdmission.settled()
+
+                    expect(invocations.map((x) => x.functionId).sort()).toEqual(
+                        [fnFetchNoFilters.id, fnPrinterPageviewFilters.id, hogFlow.id].sort()
+                    )
+                    const countsAfter = await deactivatedWorkCounts()
+                    expect({
+                        hog_function_trigger: countsAfter.hog_function_trigger - countsBefore.hog_function_trigger,
+                        hog_flow_trigger: countsAfter.hog_flow_trigger - countsBefore.hog_flow_trigger,
+                    }).toEqual({ hog_function_trigger: counted, hog_flow_trigger: counted })
+                }
+            )
 
             it("should filter out functions that don't match the filter", async () => {
                 globals.event.properties.$current_url = 'https://nomatch.com'

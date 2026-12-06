@@ -540,6 +540,8 @@ def _disk_free_gb() -> float | None:
 
 
 def invocation_identity_properties() -> dict[str, Any]:
+    """Also read outside hogli's CLI, by the pre-commit hook's `hoglint_run` event in
+    .github/scripts/hoglint_shadow.py, so it must work without hogli's boot sequence."""
     agent = _detect_agent()
     return {
         "actor": _detect_actor(agent),
