@@ -3,8 +3,10 @@
 `training/promotion.py` grades a candidate only against the served model of its own `model_name`, on
 a holdout, so it cannot judge another recipe and never reads the online layer. This module does both.
 Every day it compares each challenger recipe the serving manifest names with the served recipe, on
-the reports both scored on their birth day, and records a verdict. It changes nothing about serving:
-no step reads the verdict yet.
+the reports both scored on their birth day, and records a verdict. It changes nothing about serving.
+The automatic promotion step of the serving publish reads the record, and switches to a recipe that
+passed only when the `inbox-ranking-auto-promotion` flag lists it (`recipe_switch_order` in
+`promotion.py`).
 
 - **Cohort.** The newborn rows of `inbox_ranking_served_scores` that both recipes scored, pooled
   across daily versions by `model_name`, without the internal team's reports. The evidence window
@@ -20,7 +22,6 @@ Pure functions over frames, so they are testable without S3. The asset at the bo
 telemetry plumbing.
 """
 
-import enum
 import datetime
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -34,7 +35,6 @@ from posthog.dataclasses import frozen
 
 from products.signals.backend.ranking.serving_manifest import CHALLENGER_ROLE, SERVED_ROLE
 from products.signals.dags.inbox_ranking.common import (
-    DATASET_VERSION,
     dataset_bucket,
     partition_object_key,
     read_parquet_if_exists,
@@ -50,6 +50,7 @@ from products.signals.dags.inbox_ranking.training.dag import (
     _read_json_if_exists,
     load_snapshots,
 )
+from products.signals.dags.inbox_ranking.training.gate_record import GateVerdict, online_gate_object_key
 from products.signals.dags.inbox_ranking.training.heads import HEADS, Head
 from products.signals.dags.inbox_ranking.training.telemetry import (
     TrainingEvent,
@@ -69,8 +70,6 @@ from products.signals.dags.inbox_ranking.training.unseen import (
 from products.signals.dags.inbox_ranking.training.within_team import group_aucs, summarize_groups, team_interval
 
 ONLINE_GATE_ASSET = "inbox_ranking_online_gate"
-ONLINE_GATE_TABLE = "inbox_ranking_online_gate"
-ONLINE_GATE_FILE = "gate.json"
 
 EVIDENCE_WINDOW_DAYS = 30
 # The outcome ages every head is read at, next to its own full horizon.
@@ -81,19 +80,13 @@ FIXED_AGES_DAYS = (1, 3, 7)
 READ_AGE_DAYS: Mapping[str, int] = {"open": 3, "action": 7, "fixed": 7}
 FALLBACK_AGE_DAYS = 3
 MIN_BIRTH_DAYS = 7
-MIN_GRADED_TEAMS = 300
+MIN_GRADED_TEAMS = 100
 MIN_POSITIVES = 500
 WIN_MIN_DELTA = 0.015
 FLAT_MIN_DELTA = -0.01
 FLAT_MIN_INTERVAL_LOW = -0.03
 ECE_MAX_EXCESS = 0.02
 STABLE_DAYS = 3
-
-
-class GateVerdict(enum.StrEnum):
-    PASS = "pass"
-    FAIL = "fail"
-    NOT_ENOUGH_EVIDENCE = "not_enough_evidence"
 
 
 def head_ages(head: Head) -> tuple[int, ...]:
@@ -464,10 +457,6 @@ def gate_record(
 
 def _plain_read(read: AgeRead) -> dict[str, object]:
     return {key: value.item() if isinstance(value, np.generic) else value for key, value in read.as_dict().items()}
-
-
-def online_gate_object_key(prefix: str, partition_key: str) -> str:
-    return f"{prefix}/{ONLINE_GATE_TABLE}/{DATASET_VERSION}/dt={partition_key}/{ONLINE_GATE_FILE}"
 
 
 def gate_events(*, run_id: str, served_model_name: str, gates: Sequence[ChallengerGate]) -> list[TrainingEvent]:

@@ -1,13 +1,13 @@
 import math
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import Any, Literal, TypeVar, cast
 
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound, PermissionDenied, Throttled, ValidationError
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, Throttled, ValidationError
 from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -31,6 +31,8 @@ from posthog.rate_limit import (
     AEOHeadToHeadPromptsSustainedRateThrottle,
     AEOLastRunBurstRateThrottle,
     AEOLastRunSustainedRateThrottle,
+    AEOMoversBurstRateThrottle,
+    AEOMoversSustainedRateThrottle,
     AEOPromptSuggestionsBurstRateThrottle,
     AEOPromptSuggestionsSustainedRateThrottle,
     AEORankingsBurstRateThrottle,
@@ -41,6 +43,8 @@ from posthog.rate_limit import (
     AEOTopicBrandPromptsSustainedRateThrottle,
     AEOTopicRelabelBurstRateThrottle,
     AEOTopicRelabelSustainedRateThrottle,
+    BurstRateThrottle,
+    SustainedRateThrottle,
 )
 
 from products.aeo.backend.facade.api import (
@@ -131,6 +135,7 @@ from products.aeo.backend.facade.contracts import (
     BrandUpdate,
     CheckFrequency,
     CompetitorCandidate,
+    CoverageReadRefused,
     EngineNotFoundError,
     EngineSetting,
     EngineSettingUpdate,
@@ -253,6 +258,27 @@ def date_to_field() -> serializers.CharField:
         max_length=32,
         help_text=f"Last day of the window, included. {DATE_FORMAT_HELP} Default today. A later day is read as today.",
     )
+
+
+class CoverageUnavailable(APIException):
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_detail = "Brand coverage can't be read right now. Try again in a few seconds."
+    default_code = "coverage_unavailable"
+
+    def __init__(self, wait: int) -> None:
+        super().__init__()
+        self.wait = wait
+
+
+@contextmanager
+def coverage_refusals() -> Iterator[None]:
+    """Turns a coverage read the facade refuses into a 429, or a retryable 503 when its limits can't be checked."""
+    try:
+        yield
+    except CoverageReadRefused as refused:
+        if refused.unavailable:
+            raise CoverageUnavailable(wait=refused.retry_after)
+        raise Throttled(wait=refused.retry_after)
 
 
 @contextmanager
@@ -2099,15 +2125,14 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
     def list(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         query = request.validated_query_data
         # Only the coverage reads aggregate the whole window, so a plain page keeps the default throttles.
+        admission: AbstractContextManager[None] = nullcontext()
         if query["coverage"] or query["brand"] or query["include_brand_coverage"]:
             # A range the reads refuse costs nothing, so it is rejected before it spends the project's budget.
             with date_range_errors():
                 validate_date_range(self.team.timezone, query["date_from"], query["date_to"])
-            wait = admit_coverage_read(self.team_id, cast(User, request.user).pk)
-            if wait is not None:
-                raise Throttled(wait=wait)
+            admission = admit_coverage_read(self.team_id, cast(User, request.user).pk)
         paginator = cast(PrecountedLimitOffsetPagination, self.paginator)
-        with date_range_errors():
+        with coverage_refusals(), admission, date_range_errors():
             prompts, count = list_prompts(
                 self.team_id,
                 limit=paginator.get_limit(request) or DEFAULT_PAGE_SIZE,
@@ -2462,7 +2487,18 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         responses={200: OpenApiResponse(response=AEOPromptSetMoversSerializer)},
         tags=["web_analytics"],
     )
-    @action(detail=False, methods=["get"], pagination_class=None)
+    @action(
+        detail=False,
+        methods=["get"],
+        pagination_class=None,
+        # Action-level throttles replace the defaults, so the shared per-key limits are listed too.
+        throttle_classes=[
+            BurstRateThrottle,
+            SustainedRateThrottle,
+            AEOMoversBurstRateThrottle,
+            AEOMoversSustainedRateThrottle,
+        ],
+    )
     def movers(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         with date_range_errors():
             movers = get_prompt_set_movers(

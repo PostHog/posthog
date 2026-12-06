@@ -94,6 +94,11 @@ from products.signals.backend.scout_harness.team_limits import (
     background_sample_bucket,
     parse_background_lanes,
     resolve_max_enabled_scouts,
+    withheld_release_arms,
+)
+from products.signals.backend.scout_harness.withheld_release_exposure import (
+    WithheldReleaseExposure,
+    capture_withheld_release_exposures,
 )
 from products.signals.backend.scout_harness.workflow_runs import (
     drain_pending_workflow_triggers,
@@ -676,6 +681,7 @@ def _collect_planned_runs(
     # anywhere runs no spend query.
     spend_limit_candidates: list[SignalScoutConfig] = []
     reconcile_by_team = operational_configs_needing_reconcile() if enrollment.wildcard else {}
+    release_exposures: list[WithheldReleaseExposure] = []
     for team, needs_seed in _participating_teams(enrollment, reconcile_team_ids=set(reconcile_by_team)):
         # Scouts held back from this team via the `withheld_skills` denylist (resolved most-
         # specific-first from this team's `team_configs` entry, then the fleet `default_team_config`):
@@ -741,9 +747,11 @@ def _collect_planned_runs(
         # Skip enabled configs whose skill was deleted or is no longer the
         # latest version: dispatching them would spawn a child workflow that fails fast in
         # load_skill_for_run on every tick.
+        enabled_skills: set[str] = set()
         for config in SignalScoutConfig.all_teams.filter(
             team_id=team.id, enabled=True, skill_name__in=live_skills
         ).exclude(managed_by=SignalScoutConfig.ManagedBy.BACKGROUND):
+            enabled_skills.add(config.skill_name)
             overdue_s = _overdue_seconds(config, now, team.timezone_info)
             if overdue_s is None:
                 continue
@@ -761,12 +769,23 @@ def _collect_planned_runs(
         paused_configs = paused_by_team.get(team.id, [])
         spend_limit_candidates.extend(config for config in paused_configs if has_spend_limit(config))
         due.extend(_collect_probe_runs(paused_configs, live_skills, now))
+        # A project counts in a release experiment only when it runs another scout, so the rule is
+        # the same in both arms: the released scout's own config exists only in the test arm.
+        release_exposures.extend(
+            WithheldReleaseExposure(team=team, arm=arm)
+            for arm in withheld_release_arms(team.id, team_configs, default_team_config)
+            if enabled_skills - {arm.skill_name}
+        )
 
     if skipped_without_consent:
         logger.info(
             "signals_scout coordinator: skipped teams without AI data processing consent",
             team_count=skipped_without_consent,
         )
+    try:
+        capture_withheld_release_exposures(release_exposures)
+    except Exception:
+        logger.exception("signals_scout coordinator: withheld release exposure capture failed; continuing")
 
     lane_ticks: list[_BackgroundLaneTick] = []
     for lane in background_lanes or ():

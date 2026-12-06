@@ -17,6 +17,7 @@ from django.utils import timezone
 
 import requests
 from parameterized import parameterized
+from redis.exceptions import RedisError
 from rest_framework import status
 
 from posthog.models.personal_api_key import PersonalAPIKey, hash_key_value
@@ -28,13 +29,15 @@ from posthog.rate_limit import (
     AEOHeadToHeadPromptsBurstRateThrottle,
     AEOKeywordReportBurstRateThrottle,
     AEOLastRunBurstRateThrottle,
+    AEOMoversBurstRateThrottle,
     AEORankingsBurstRateThrottle,
     AEOSearchDetailBurstRateThrottle,
     AEOTopicBrandPromptsBurstRateThrottle,
     AEOTopicRelabelBurstRateThrottle,
+    BurstRateThrottle,
 )
 from posthog.redis import TEST_clear_clients
-from posthog.token_bucket import Budget, TEST_reset_scripts
+from posthog.token_bucket import BucketUnavailable, Budget, TEST_reset_scripts
 
 from products.aeo.backend import brand, catalog, coverage_budget, prompt_coverage, run_stats
 from products.aeo.backend.check_brands import enrich_check_brands
@@ -50,7 +53,7 @@ from products.aeo.backend.facade.api import (
     get_prompt_set_overview,
     refresh_stored_results,
 )
-from products.aeo.backend.facade.contracts import BrandedSegment
+from products.aeo.backend.facade.contracts import BrandedSegment, CoverageReadRefused
 from products.aeo.backend.models import (
     AEOBrand,
     AEOCheckBrand,
@@ -828,12 +831,68 @@ class TestAEOPromptAPI(APIBaseTest):
 
     def test_concurrent_coverage_reads_cannot_both_take_the_last_token(self) -> None:
         self._fresh_coverage_buckets()
-        with patch.object(coverage_budget, "PROJECT_BUDGET", Budget(burst=1, per_hour=1)):
-            first = admit_coverage_read(self.team.pk, self.user.pk)
-            second = admit_coverage_read(self.team.pk, self._create_user("other@example.com").pk)
+        with (
+            patch.object(coverage_budget, "PROJECT_BUDGET", Budget(burst=1, per_hour=1)),
+            admit_coverage_read(self.team.pk, self.user.pk),
+            pytest.raises(CoverageReadRefused) as refused,
+        ):
+            with admit_coverage_read(self.team.pk, self._create_user("other@example.com").pk):
+                pass
 
-        assert first is None
-        assert second is not None and second > 0
+        assert refused.value.retry_after > 0 and not refused.value.unavailable
+
+    def test_coverage_reads_past_the_in_flight_limit_wait_without_spending_the_budget(self) -> None:
+        self._fresh_coverage_buckets()
+        query = {"include_brand_coverage": "true"}
+
+        with (
+            patch.object(coverage_budget, "MAX_IN_FLIGHT", 1),
+            patch.object(coverage_budget, "PROJECT_BUDGET", Budget(burst=3, per_hour=1)),
+        ):
+            with admit_coverage_read(self.team.pk, self._create_user("other@example.com").pk):
+                refused = self.client.get(self.url, query)
+            after = [self.client.get(self.url, query).status_code for _ in range(2)]
+
+        assert (refused.status_code, refused.headers["Retry-After"]) == (status.HTTP_429_TOO_MANY_REQUESTS, "2")
+        # The held read spent one token and the refused read gave its token back, so two are left for these.
+        assert after == [status.HTTP_200_OK, status.HTTP_200_OK]
+
+    @parameterized.expand(
+        [
+            ("reader_bucket", "consume", 0),
+            ("project_bucket", "consume", 1),
+            ("in_flight_slots", "get_client", None),
+        ]
+    )
+    def test_coverage_reads_are_refused_with_a_retry_when_redis_cannot_answer(
+        self, _name: str, target: str, failing_call: int | None
+    ) -> None:
+        self._fresh_coverage_buckets()
+        query = {"include_brand_coverage": "true"}
+        if target == "consume":
+            calls = iter(range(2))
+            real_consume = coverage_budget.consume
+            failure = patch.object(
+                coverage_budget,
+                "consume",
+                side_effect=lambda key, budget: (
+                    BucketUnavailable(error="down") if next(calls) == failing_call else real_consume(key, budget)
+                ),
+            )
+        else:
+            failure = patch.object(
+                coverage_budget, "get_client", return_value=MagicMock(eval=MagicMock(side_effect=RedisError))
+            )
+
+        with patch.object(coverage_budget, "PROJECT_BUDGET", Budget(burst=1, per_hour=1)):
+            with failure:
+                refused = self.client.get(self.url, query)
+                plain = self.client.get(self.url).status_code
+            recovered = self.client.get(self.url, query).status_code
+
+        assert (refused.status_code, refused.headers["Retry-After"]) == (status.HTTP_503_SERVICE_UNAVAILABLE, "5")
+        assert plain == status.HTTP_200_OK
+        assert recovered == status.HTTP_200_OK
 
     @parameterized.expand([("matching", "_MATCHING_PROMPTS_SQL"), ("totals", "_PROMPT_TOTALS_SQL")])
     def test_coverage_reads_each_brand_row_once(self, _name: str, statement: str) -> None:
@@ -2014,13 +2073,41 @@ class TestAEOPromptAPI(APIBaseTest):
         assert self.client.get(f"{self.url}topic_brand_prompts/", query).json()["name"] == "Acme Labs"
 
     @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
-    def test_rankings_are_throttled_for_the_session_authenticated_ui(self, _rate_limit_enabled: MagicMock) -> None:
+    def test_movers_keep_the_shared_personal_api_key_limit(self, _rate_limit_enabled: MagicMock) -> None:
+        cache.clear()
+        self.addCleanup(cache.clear)
+        value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            user=self.user, label="aeo read", secure_value=hash_key_value(value), scopes=["web_analytics:read"]
+        )
+        self.client.logout()
+
+        with patch.object(BurstRateThrottle, "rate", "2/minute"):
+            statuses = [
+                self.client.get(
+                    f"{self.url}movers/", {"topic": f"nonce {index}"}, headers={"authorization": f"Bearer {value}"}
+                ).status_code
+                for index in range(3)
+            ]
+
+        assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
+
+    @parameterized.expand(
+        [
+            ("rankings", "rankings/", AEORankingsBurstRateThrottle),
+            ("movers", "movers/", AEOMoversBurstRateThrottle),
+        ]
+    )
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    def test_report_reads_are_throttled_for_the_session_authenticated_ui(
+        self, _name: str, path: str, throttle: type, _rate_limit_enabled: MagicMock
+    ) -> None:
         cache.clear()
         self.addCleanup(cache.clear)
 
-        with patch.object(AEORankingsBurstRateThrottle, "rate", "2/minute"):
+        with patch.object(throttle, "rate", "2/minute"):
             statuses = [
-                self.client.get(f"{self.url}rankings/", {"topic": f"nonce {index}"}).status_code for index in range(3)
+                self.client.get(f"{self.url}{path}", {"topic": f"nonce {index}"}).status_code for index in range(3)
             ]
 
         assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
