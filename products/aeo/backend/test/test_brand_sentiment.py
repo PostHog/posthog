@@ -29,7 +29,7 @@ from products.aeo.backend.facade.contracts import BrandKind, BrandSource, BrandS
 from products.aeo.backend.models import AEOBrand, AEOCheckBrand, AEOCitationCheck, AEOPrompt
 from products.aeo.backend.runner import run_citation_checks
 from products.aeo.backend.seeding import PromptCandidate, upsert_prompts
-from products.aeo.backend.sentiment import SENTIMENT_LABELER, UNSCORABLE, brand_sentences
+from products.aeo.backend.sentiment import SENTIMENT_LABELER, UNSCORABLE, brand_sentences, mention_sentences
 from products.aeo.backend.sentiment_shadow import ShadowMention, _jev_labels
 from products.aeo.backend.temporal.brand_sentiment import (
     AEOBrandSentimentInputs,
@@ -103,6 +103,20 @@ def _seed_run(team: Team) -> tuple[uuid.UUID, dict[str, AEOCitationCheck]]:
         # Waits for the own-citation reconcile, which re-keys it.
         "stale_key": _check(team, prompt, run_id, "Example is stale.", own_domains_key=own_domains_key(["old.com"])),
     }
+
+
+def _add_rival_rows(team: Team, checks: list[AEOCitationCheck]) -> None:
+    with team_scope(team.pk):
+        AEOBrand.objects.create(
+            team=team,
+            name="Rival",
+            domain="rival.io",
+            kind=BrandKind.COMPETITOR,
+            status=BrandStatus.CONFIRMED,
+            source=BrandSource.MANUAL,
+        )
+    for check in checks:
+        store_what_the_runner_stores(check.id)
 
 
 def _age(check: AEOCitationCheck, days: int) -> None:
@@ -861,12 +875,13 @@ async def test_a_pass_without_a_run_scores_the_whole_recent_backlog(settings) ->
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
-async def test_a_pass_that_runs_out_of_time_keeps_the_scores_it_finished(settings) -> None:
+async def test_a_pass_that_runs_out_of_time_keeps_the_scores_it_finished_and_reads_no_further(settings) -> None:
     team = await sync_to_async(_team)()
     await sync_to_async(create_own_brand)(team, "example.com")
     _, checks = await sync_to_async(_seed_run)(team)
     await sync_to_async(_age)(checks["other_run"], 10)
     await sync_to_async(_age)(checks["too_old"], 31)
+    await sync_to_async(_add_rival_rows)(team, [checks["praise"], checks["no_brand"]])
     classify = MagicMock(
         side_effect=lambda texts, aspect: [_result(positive=0.6, neutral=0.3, negative=0.1) for _ in texts]
     )
@@ -874,12 +889,18 @@ async def test_a_pass_that_runs_out_of_time_keeps_the_scores_it_finished(setting
     with (
         _aspect_model(classify),
         patch(f"{_MODULE}.SCORING_BUDGET", dt.timedelta(0)),
+        patch(f"{_MODULE}.ANSWERS_PER_PAGE", 1),
+        patch(f"{_MODULE}.brand_sentences", wraps=brand_sentences) as parsed_answers,
+        patch(f"{_MODULE}.mention_sentences", wraps=mention_sentences) as parsed_brand_rows,
     ):
         result = await ActivityEnvironment().run(
             classify_aeo_brand_sentiment, AEOBrandSentimentInputs(team_id=team.id, run_id=None)
         )
 
     assert result == {"scored": 1, "answers": 1, "brands_scored": 0}
+    # Answers can be long, so the pass parses only the page it scored, not every answer it picked.
+    assert parsed_answers.call_count == 1
+    assert parsed_brand_rows.call_count == 0
 
     def labels() -> dict[str, str | None]:
         with team_scope(team.pk):
