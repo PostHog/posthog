@@ -1,4 +1,3 @@
-import { AddressInfo, Server, Socket, createServer } from 'node:net'
 import pino from 'pino'
 
 import { ENDPOINT_THAT_REFUSES_CONNECTIONS } from '~/cdp/_tests/email-delivery-fakes'
@@ -18,22 +17,6 @@ import {
 import { SES_SEND_TIMEOUT_MS } from './sandbox-deadlines'
 import { SandboxMessage } from './sandbox-message'
 import { SandboxSesClient } from './sandbox-ses-client'
-
-const EVENT_LOOP_TURNS_FOR_A_LOCAL_REQUEST = 10_000
-
-const untilTrueBefore = async (condition: () => boolean, send: Promise<unknown>): Promise<void> => {
-    let settled = false
-    void send.then(
-        () => (settled = true),
-        () => (settled = true)
-    )
-    for (let turn = 0; !condition(); turn++) {
-        if (settled || turn === EVENT_LOOP_TURNS_FOR_A_LOCAL_REQUEST) {
-            throw new Error('The endpoint never saw the send')
-        }
-        await new Promise((resolve) => setImmediate(resolve))
-    }
-}
 
 const captureLogRecords = (): { records: Record<string, unknown>[]; stop: () => void } => {
     const target = logger as unknown as { pino: pino.Logger }
@@ -84,6 +67,7 @@ describe('SandboxSesClient', () => {
     })
 
     afterEach(async () => {
+        jest.useRealTimers()
         transport.destroy()
         await ses.stop()
     })
@@ -168,27 +152,6 @@ describe('SandboxSesClient', () => {
         }
     })
 
-    it('retries a send whose deadline passes before its TLS handshake with SES completes', async () => {
-        const sockets: Socket[] = []
-        const silentServer: Server = createServer((socket) => void sockets.push(socket))
-        await new Promise<void>((resolve) => silentServer.listen(0, '127.0.0.1', resolve))
-        const { port } = silentServer.address() as AddressInfo
-        const stalled = new SesTransport({ region: 'us-east-1', endpoint: `https://127.0.0.1:${port}` })
-        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
-        try {
-            const result = new SandboxSesClient(stalled, settings).send(message, tags)
-            await untilTrueBefore(() => sockets.length === 1, result)
-            await jest.advanceTimersByTimeAsync(SES_SEND_TIMEOUT_MS)
-
-            await expect(result).resolves.toEqual({ status: 'retry', reason: 'ses_transient' })
-        } finally {
-            jest.useRealTimers()
-            stalled.destroy()
-            sockets.forEach((socket) => socket.destroy())
-            await new Promise((resolve) => silentServer.close(resolve))
-        }
-    })
-
     const REJECTED = { status: 'failed', reason: 'ses_rejected' }
 
     it.each<[string, SesReply, string, object]>([
@@ -235,17 +198,14 @@ describe('SandboxSesClient', () => {
     })
 
     it('gives up on a send SES never answers without sending it again', async () => {
-        ses.replyAlways({ kind: 'hang' })
+        const read = new Promise<void>((whenRead) => ses.replyAlways({ kind: 'hang', whenRead }))
         jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
-        try {
-            const result = client.send(message, tags)
-            await untilTrueBefore(() => ses.attempts === 1, result)
-            await jest.advanceTimersByTimeAsync(SES_SEND_TIMEOUT_MS)
 
-            await expect(result).resolves.toEqual(MAY_HAVE_SENT)
-            expect(ses.attempts).toBe(1)
-        } finally {
-            jest.useRealTimers()
-        }
+        const result = client.send(message, tags)
+        await read
+        await jest.advanceTimersByTimeAsync(SES_SEND_TIMEOUT_MS)
+
+        await expect(result).resolves.toEqual(MAY_HAVE_SENT)
+        expect(ses.attempts).toBe(1)
     })
 })

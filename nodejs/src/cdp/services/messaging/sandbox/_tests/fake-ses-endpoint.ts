@@ -25,7 +25,7 @@ export type DeliveredEmail = {
 export type SesReply =
     | { kind: 'error'; status: number; errorType: string; message?: string }
     | { kind: 'accept-without-id' }
-    | { kind: 'hang' }
+    | { kind: 'hang'; whenRead?: () => void }
     | { kind: 'deliver-without-reply' }
     | { kind: 'deliver-then-reset' }
     | { kind: 'drop' }
@@ -104,6 +104,7 @@ export class FakeSesEndpoint {
         this.attempts += 1
         const reply = this.replies.shift() ?? this.everyReply
         if (reply?.kind === 'hang') {
+            reply.whenRead?.()
             return
         }
         if (reply?.kind === 'deliver-without-reply') {
