@@ -17,7 +17,7 @@ import { AnyPropertyFilter, FilterLogicalOperator } from '~/types'
 import { errorTrackingEditAccessDisabledReason } from '../../../utils'
 import { QuillSortableRuleItem } from './QuillSortableRuleItem'
 import { rulesLogic } from './rulesLogic'
-import { ErrorTrackingRule, ErrorTrackingRuleType } from './types'
+import { ErrorTrackingRule, ErrorTrackingRuleSummary, ErrorTrackingRuleType } from './types'
 
 export interface QuillRuleListProps {
     ruleType: ErrorTrackingRuleType
@@ -27,6 +27,7 @@ export interface QuillRuleListProps {
     pageKeyPrefix: string
     description?: ReactNode
     renderCardHeaderExtra?: (rule: any) => ReactNode
+    summarizeRule?: (rule: any) => ErrorTrackingRuleSummary | null
     headerActions?: ReactNode
     onDeleteSelected: () => void
 }
@@ -39,6 +40,7 @@ export function QuillRuleList({
     pageKeyPrefix,
     description,
     renderCardHeaderExtra,
+    summarizeRule,
     headerActions,
     onDeleteSelected,
 }: QuillRuleListProps): JSX.Element {
@@ -154,7 +156,10 @@ export function QuillRuleList({
                     <div className="flex flex-col gap-2">
                         {displayRules.map((rule) => {
                             const disabled = !!rule.disabled_data
-                            const matchLabel = rule.filters.type === FilterLogicalOperator.And ? 'all' : 'any'
+                            const summary = summarizeRule?.(rule)
+                            const matchLabel =
+                                summary?.label ??
+                                `Match ${rule.filters.type === FilterLogicalOperator.And ? 'all' : 'any'}`
                             const filterValues = (rule.filters.values as AnyPropertyFilter[]) ?? []
 
                             const header = (
@@ -167,7 +172,7 @@ export function QuillRuleList({
                                             className="uppercase"
                                             render={<span className="m-0" />}
                                         >
-                                            Match {matchLabel}
+                                            {matchLabel}
                                         </Text>
                                         {renderCardHeaderExtra?.(rule)}
                                     </span>
@@ -242,7 +247,15 @@ export function QuillRuleList({
                                             </div>
                                         </CardHeader>
                                         <CardContent>
-                                            {filterValues.length > 0 ? (
+                                            {summary ? (
+                                                <Text
+                                                    size="xs"
+                                                    className="break-words"
+                                                    render={<span className="m-0" />}
+                                                >
+                                                    {summary.text}
+                                                </Text>
+                                            ) : filterValues.length > 0 ? (
                                                 <QuillSurfaceContext.Provider value={true}>
                                                     <PropertyFilters
                                                         editable={false}
