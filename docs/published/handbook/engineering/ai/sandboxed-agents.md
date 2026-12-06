@@ -422,6 +422,25 @@ await session.end()
 
 Sessions with the `scout_suggestions` origin hide the agent's `finish` tool so the caller can validate and save the result before closing the sandbox.
 
+### Research model tests
+
+The `signals-research-model-selection` flag assigns research models by team.
+Keep it disabled until the code is deployed and the test is ready.
+The server evaluates the flag with `signals-research-team-<team_id>` as the distinct ID and supplies the `team_id` person property for targeting.
+Use a multivariate flag with a payload for each variant. An empty object (`{}`) uses the existing research configuration for the control.
+A treatment payload must specify both the runtime adapter and model, for example:
+
+```json
+{"runtime_adapter": "codex", "model": "gpt-5.5", "reasoning_effort": "medium", "service_tier": "default"}
+```
+
+The optional `service_tier` selects the OpenAI queue. Use `flex` only when the test must include that queue.
+Explicit team overrides in `signals-pipeline-models` take priority over the test. A test variant takes priority over wildcard overrides.
+Keep `signals-pipeline-models` on at 100%. Other pipeline steps keep their existing configuration.
+Disabled flags, missing payloads, and invalid payloads use the existing research configuration.
+Compare model cost and latency in AI observability. The `signals_research_model_selected` log records the team, variant, model, runtime adapter, and service tier.
+Disable the test flag to return subsequent research sessions to the existing configuration. Active sessions keep their model.
+
 ### Reference implementation
 
 The scout rubric generator in `products/signals/backend/scout_harness/rubrics_runner.py` proposes editable criteria in a background session.

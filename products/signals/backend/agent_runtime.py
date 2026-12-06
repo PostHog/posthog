@@ -28,6 +28,7 @@ fields are taken as a set so a Codex runtime never pairs with a Claude model):
 
     team_configs[team_id].steps[step]
     → team_configs[team_id].steps["*"]
+    → research experiment variant (research only)
     → team_configs["*"].steps[step]
     → team_configs["*"].steps["*"]
     → step default (Codex for scout rubrics and repo selection; agent-server Claude runtime otherwise)
@@ -50,12 +51,16 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
+import structlog
 import posthoganalytics
 
 from posthog.exceptions_capture import capture_exception
 
 # Must stay 100%-on so the payload is served for the synthetic discovery distinct_id.
 SIGNALS_PIPELINE_MODELS_FLAG = "signals-pipeline-models"
+RESEARCH_MODEL_SELECTION_FLAG = "signals-research-model-selection"
+
+logger = structlog.get_logger(__name__)
 
 # Config is team-keyed in the payload, not per-user, so the read uses a fixed distinct_id.
 PIPELINE_MODELS_DISCOVERY_DISTINCT_ID = "internal_signals_pipeline_models_discovery"
@@ -155,41 +160,86 @@ def _parse_runtime(step_block: object) -> AgentRuntime:
     )
 
 
-def _resolve_from_payload(payload: dict | None, team_id: int, step: str) -> AgentRuntime:
-    """Resolve `(team_id, step)` against an already-read payload, most-specific-first.
-
-    Walks team layers (`team_id` then `*`) and, within each, step layers (`step` then `*`); the
-    first present step block wins and is parsed atomically. A present-but-malformed block parses to
-    the default (and stops the walk) — a deliberate config of that exact slot. Absent everywhere →
-    default."""
+def _team_step_override(payload: dict | None, team_key: str, step: str) -> object:
     if not isinstance(payload, dict):
-        return DEFAULT_RUNTIME
+        return None
     team_configs = payload.get("team_configs")
     if not isinstance(team_configs, dict):
-        return DEFAULT_RUNTIME
+        return None
+    team_block = team_configs.get(team_key)
+    if not isinstance(team_block, dict):
+        return None
+    steps = team_block.get("steps")
+    if not isinstance(steps, dict):
+        return None
+    for step_key in (step, WILDCARD):
+        step_block = steps.get(step_key)
+        if step_block is not None:
+            return step_block
+    return None
 
-    for team_key in (str(team_id), WILDCARD):
-        team_block = team_configs.get(team_key)
-        if not isinstance(team_block, dict):
-            continue
-        steps = team_block.get("steps")
-        if not isinstance(steps, dict):
-            continue
-        for step_key in (step, WILDCARD):
-            step_block = steps.get(step_key)
-            if step_block is not None:
-                return _parse_runtime(step_block)
-    return DEFAULT_RUNTIME
+
+def _research_experiment_runtime(team_id: int) -> AgentRuntime | None:
+    distinct_id = f"signals-research-team-{team_id}"
+    try:
+        variant = posthoganalytics.get_feature_flag(
+            RESEARCH_MODEL_SELECTION_FLAG,
+            distinct_id,
+            person_properties={"team_id": team_id},
+            send_feature_flag_events=False,
+        )
+        if not isinstance(variant, str) or not variant:
+            return None
+        payload = posthoganalytics.get_feature_flag_payload(
+            RESEARCH_MODEL_SELECTION_FLAG, distinct_id, match_value=variant
+        )
+        if isinstance(payload, str):
+            payload = json.loads(payload)
+        if not isinstance(payload, dict):
+            raise ValueError("Research model variant payload must be an object")
+        runtime = None
+        if payload:
+            if payload.get("runtime_adapter") not in ("claude", "codex"):
+                raise ValueError("Research model variant needs a supported runtime adapter")
+            if not isinstance(payload.get("model"), str) or not payload["model"].strip():
+                raise ValueError("Research model variant needs a model")
+            effort = payload.get("reasoning_effort")
+            if effort is not None and effort not in ("low", "medium", "high", "xhigh", "max"):
+                raise ValueError("Research model variant has an invalid reasoning effort")
+            tier = payload.get("service_tier")
+            if tier is not None and (not isinstance(tier, str) or tier not in KNOWN_SERVICE_TIERS):
+                raise ValueError("Research model variant has an invalid service tier")
+            runtime = _parse_runtime(payload)
+        logger.info(
+            "signals_research_model_selected",
+            team_id=team_id,
+            variant=variant,
+            model=runtime.model if runtime else None,
+            runtime_adapter=runtime.runtime_adapter if runtime else None,
+            service_tier=runtime.service_tier if runtime else None,
+            reasoning_effort=runtime.reasoning_effort if runtime else None,
+        )
+        return runtime
+    except Exception as error:
+        capture_exception(error)
+        return None
 
 
 def resolve_agent_runtime(team_id: int, step: str) -> AgentRuntime:
     """The runtime/model/effort override for `(team_id, step)`, or the default when unconfigured.
 
-    Reads the `signals-pipeline-models` payload once and resolves most-specific-first (see
-    `_resolve_from_payload`). Any failure — unreadable/malformed payload — falls back to the
-    step default; gating the runtime must never be able to fail an agentic run. Blocking network I/O
-    (the payload read), so async callers wrap this in `database_sync_to_async`."""
-    runtime = _resolve_from_payload(_read_flag_payload(), team_id, step)
+    Explicit team pins take priority over the research experiment. The experiment takes priority
+    over wildcard pins. Other steps use only pipeline pins. An unavailable or invalid experiment
+    keeps the pipeline configuration. Flag reads use blocking I/O, so async callers wrap this
+    function in `database_sync_to_async`."""
+    payload = _read_flag_payload()
+    team_override = _team_step_override(payload, str(team_id), step)
+    if team_override is not None:
+        runtime = _parse_runtime(team_override)
+    elif step == STEP_RESEARCH and (experiment_runtime := _research_experiment_runtime(team_id)) is not None:
+        runtime = experiment_runtime
+    else:
+        runtime = _parse_runtime(_team_step_override(payload, WILDCARD, step))
     if runtime == DEFAULT_RUNTIME:
         return _STEP_DEFAULT_RUNTIMES.get(step, DEFAULT_RUNTIME)
     return runtime
