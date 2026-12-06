@@ -2,6 +2,8 @@ import { MOCK_TEAM_ID } from 'lib/api.mock'
 
 import { router } from 'kea-router'
 
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
@@ -11,6 +13,7 @@ import { expectLogic } from '~/test/keaTestUtils'
 import { dataQualityOverviewLogic } from 'products/data_quality/frontend/overview/dataQualityOverviewLogic'
 
 import { metricsLogic } from '../metricsLogic'
+import { metricSuggestionsLogic } from '../metricSuggestionsLogic'
 import { catalogMetricsLogic } from './catalogMetricsLogic'
 
 const METRICS = [
@@ -29,6 +32,8 @@ const METRIC_CHECK = {
     last_status: 'passed',
 }
 
+const SUGGESTIONS_URL = '/api/projects/:team_id/data_catalog/metric_suggestions/'
+
 describe('catalogMetricsLogic', () => {
     let logic: ReturnType<typeof catalogMetricsLogic.build>
 
@@ -37,6 +42,7 @@ describe('catalogMetricsLogic', () => {
             get: {
                 '/api/projects/:team_id/data_catalog/metrics/': { results: METRICS, next: null },
                 '/api/projects/:team_id/data_quality_checks/': { results: [METRIC_CHECK] },
+                [SUGGESTIONS_URL]: { enabled: false, results: [] },
                 '/api/projects/:team_id/data_quality_checks/health/': [
                     {
                         subject_type: 'metric',
@@ -54,6 +60,7 @@ describe('catalogMetricsLogic', () => {
         void metricsLogic.values.allMetrics
         await expectLogic(metricsLogic).toFinishAllListeners()
         await expectLogic(dataQualityOverviewLogic).toFinishAllListeners()
+        await expectLogic(metricSuggestionsLogic).toFinishAllListeners()
     })
 
     it('lists proposed metrics first and narrows to the metrics that have checks', () => {
@@ -109,5 +116,26 @@ describe('catalogMetricsLogic', () => {
 
         metricsLogic.actions.setFilters({ search: 'trial' })
         expect(logic.values.pages).toEqual({ all: 1, proposed: 1, approved: 1 })
+    })
+
+    it.each([
+        ['the usage flag is on', true, { enabled: false, results: [] }, true],
+        ['only proposed metrics are on for the person', false, { enabled: true, results: [] }, true],
+        ['neither is on', false, { enabled: false, results: [] }, false],
+        ['the suggestions did not load', false, [500], false],
+    ])('splits the metrics into short lists when %s', async (_, usageFlag, suggestions, expected) => {
+        useMocks({ get: { [SUGGESTIONS_URL]: suggestions } })
+        initKeaTests()
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.DATA_CATALOG_USAGE], {
+            [FEATURE_FLAGS.DATA_CATALOG_USAGE]: usageFlag,
+        })
+        const freshLogic = catalogMetricsLogic()
+        freshLogic.mount()
+
+        // Without the usage flag, the layout waits for the answer, so that the page does not switch layouts.
+        expect(freshLogic.values.layered).toBe(usageFlag ? true : null)
+
+        await expectLogic(metricSuggestionsLogic).toFinishAllListeners()
+        expect(freshLogic.values.layered).toBe(expected)
     })
 })
