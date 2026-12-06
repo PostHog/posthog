@@ -180,6 +180,7 @@ describe('push template preview', () => {
         [`https:/${'x'.repeat(300)}@example.net/a`, '[host "example.net"]'],
         [`https:/${'x'.repeat(300)}@example.net/{{ variables.id }}`, '[where it leads is decided when it is sent]'],
         ['https:example.net{{ variables.id }}', '[where it leads is decided when it is sent]'],
+        ['https://\t/trusted.example{{ ".invalid" }}/', '[where it leads is decided when it is sent]'],
     ])('says where the data value %s leads', async (url, expected) => {
         template!.content.push.data = { url }
 
