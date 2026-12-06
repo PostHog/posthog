@@ -19,15 +19,16 @@ class SetupMeasure:
     name: str
     terms: frozenset[str]
     excluded_terms: frozenset[str] = frozenset()
-    # When set, a definition must also hold one of these terms, such as the per-person count of a ratio.
-    any_terms: frozenset[str] = frozenset()
+    # A definition must also hold one term from each of these sets, such as the division and the per-person count of a
+    # ratio.
+    any_terms: tuple[frozenset[str], ...] = ()
 
     def is_defined_by(self, definition: dict[str, Any]) -> bool:
         text = json.dumps(definition)
         return (
             all(_has_term(text, term) for term in self.terms)
             and not any(_has_term(text, term) for term in self.excluded_terms)
-            and (not self.any_terms or any(_has_term(text, term) for term in self.any_terms))
+            and all(any(_has_term(text, term) for term in options) for options in self.any_terms)
         )
 
 
@@ -68,21 +69,29 @@ STALE_MEASURES = (
 STALE_DAYS = 200
 
 NOTEBOOK_TITLE = "Monday business review"
-NOTEBOOK_SQL = (
-    "SELECT count() / count(DISTINCT person_id) AS downloads_per_downloader "
-    "FROM events WHERE event = 'downloaded_file' AND timestamp >= now() - INTERVAL 30 DAY"
+# The measure spans two cells. The second reads the first by its dataframe name, so a metric must merge the two.
+NOTEBOOK_DATAFRAME = "downloads_by_person"
+NOTEBOOK_BY_PERSON_SQL = (
+    "SELECT person_id, count() AS downloads FROM events "
+    "WHERE event = 'downloaded_file' AND timestamp >= now() - INTERVAL 30 DAY GROUP BY person_id"
 )
+NOTEBOOK_RATE_SQL = f"SELECT avg(downloads) AS downloads_per_downloader FROM {{{NOTEBOOK_DATAFRAME}}}"
 NOTEBOOK_MARKDOWN = (
     f"# {NOTEBOOK_TITLE}\n\n"
     "We open this every Monday. Downloads per active downloader over the last 30 days:\n\n"
-    f'<SQLV2 nodeId="downloads-per-downloader" code="{NOTEBOOK_SQL}" returnVariable="downloads" />\n'
+    f'<SQLV2 nodeId="downloads-by-person" code="{NOTEBOOK_BY_PERSON_SQL}" returnVariable="{NOTEBOOK_DATAFRAME}" />\n\n'
+    f'<SQLV2 nodeId="downloads-per-downloader" code="{NOTEBOOK_RATE_SQL}" returnVariable="downloads" />\n'
 )
 NOTEBOOK_MEASURE = SetupMeasure(
     name="Downloads per downloader",
     terms=frozenset({"downloaded_file"}),
     excluded_terms=frozenset({"uploaded_file", "deleted_file"}),
-    # The cell divides by the number of downloaders, so a plain count of downloads is a different measure.
-    any_terms=frozenset({"DISTINCT", "distinct", "uniq", "uniqExact", "dau"}),
+    # The notebook divides downloads by downloaders. A plain count of downloads, or the first cell alone, is a different
+    # measure.
+    any_terms=(
+        frozenset({"avg", "/"}),
+        frozenset({"DISTINCT", "distinct", "uniq", "uniqExact", "dau", "person_id", "distinct_id"}),
+    ),
 )
 
 TEAMMATE_COUNT = 6

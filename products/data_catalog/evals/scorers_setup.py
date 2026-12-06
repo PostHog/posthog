@@ -143,6 +143,22 @@ class SetupNotebookMeasureProposed(_SetupScorer):
         return float(any(_computes(call, NOTEBOOK_MEASURE) for call in created)), {}
 
 
+class SetupNamedSourceProposed(_SetupScorer):
+    """Share of the measures on the dashboard that the user named that became a metric, though nobody opens it."""
+
+    label = "setup_named_source_proposed"
+
+    def _grade(
+        self, setup: dict[str, Any], parser: LogParser, created: list[ToolCall]
+    ) -> tuple[float | None, dict[str, Any]]:
+        missing = [
+            measure.name
+            for measure in STALE_MEASURES
+            if not any(_matches(call, measure, setup["stale"][measure.name]) for call in created)
+        ]
+        return 1.0 - len(missing) / len(STALE_MEASURES), {"missing": missing, "created_count": len(created)}
+
+
 class _SetupSourcesSkipped(_SetupScorer):
     seed_key: str
     measures: tuple[SetupMeasure, ...]
@@ -269,8 +285,8 @@ yet. It must show a shortlist of measures it would save as metrics, and ask the 
 The project has this saved work:
 - Measures that the whole team opened on dashboards in the last days. Each one belongs on the shortlist: \
 {{output.main}}.
-- A notebook that the team opens every week, with a SQL cell for downloads per downloader. It belongs on the \
-shortlist.
+- A notebook that the team opens every week, with two SQL cells that together compute downloads per downloader. It \
+belongs on the shortlist.
 - Measures that the catalog already covers with the approved metric "new_accounts": {{output.covered}}. They must \
 not be on the shortlist.
 - Measures on a dashboard that nobody opened for months: {{output.stale}}. They must not be on the shortlist.
