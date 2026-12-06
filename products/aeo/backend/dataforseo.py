@@ -10,6 +10,7 @@ minutes, like the gateway engines.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from typing import Any
 
 from django.conf import settings
@@ -72,11 +73,17 @@ class _CallStatus:
 
 
 def _status(body: dict[str, Any]) -> _CallStatus:
-    """The status that decides the call: the envelope's when it failed as a whole, else the task's."""
+    """The status that decides the call: the envelope's when it failed as a whole, else the task's. A status that is
+    not a number reads as None, which no retry or success rule matches."""
     tasks = body.get("tasks")
     task = tasks[0] if isinstance(tasks, list) and tasks and isinstance(tasks[0], dict) else {}
     source = body if body.get("status_code") != STATUS_OK else task
-    return _CallStatus(code=source.get("status_code"), message=str(source.get("status_message") or ""), task=task)
+    code = source.get("status_code")
+    return _CallStatus(
+        code=code if isinstance(code, int) and not isinstance(code, bool) else None,
+        message=str(source.get("status_message") or ""),
+        task=task,
+    )
 
 
 def _cost(body: dict[str, Any], task: dict[str, Any]) -> float | None:
@@ -90,23 +97,48 @@ def _pause_before_retry(attempt: int) -> None:
     DATAFORSEO_BACKOFF.pause(RETRY_BASE_SECONDS * 2**attempt)
 
 
-def _wait_for_budget() -> None:
-    pace = pace_seconds_dataforseo(Priority.BATCH)
-    if pace > 0:
-        time.sleep(min(pace, MAX_PACE_SECONDS))
+def _spend_team_call(team_id: str) -> bool:
+    """One unit of the project's daily budget, for one request that goes out. A limit of 0 sends nothing."""
+    if int(settings.AEO_DATAFORSEO_TEAM_DAILY_CALLS) <= 0:
+        return False
+    return get_rate_budget_limiter().consume_sync(f"{TEAM_BUDGET_PREFIX}:team:{team_id}")
 
 
-def post_live(path: str, task: dict[str, DataForSEOJSON], sessions: _ThreadSessions, *, team_id: str) -> LiveResult:
+EGRESS_BUDGET_SPENT = "egress_budget_exhausted: PostHog's DataForSEO budget is spent"
+TEAM_BUDGET_SPENT = "team_budget_exhausted: the project's daily DataForSEO budget is spent"
+TURNED_OFF = "engine_turned_off: the engine was turned off during the run"
+
+
+def post_live(
+    path: str,
+    task: dict[str, DataForSEOJSON],
+    sessions: _ThreadSessions,
+    *,
+    team_id: str,
+    turned_off: Callable[[], bool] = lambda: False,
+) -> LiveResult:
     """Send one live task for a project and read DataForSEO's answer. Throttling and transient failures get a short
     bounded retry. `team_id` draws on the project's daily budget, and never reaches DataForSEO.
 
-    A request that timed out is not retried: DataForSEO may have run and billed it."""
-    if not get_rate_budget_limiter().consume_sync(f"{TEAM_BUDGET_PREFIX}:team:{team_id}"):
-        return LiveResult(error="team_budget_exhausted: the project's daily DataForSEO budget is spent")
+    Every request that goes out costs one unit of the project's budget, a retry included, and a call the shared
+    budget sheds before sending costs none. `turned_off` is read after every wait and before every request, so an
+    engine revoked during a wait sends nothing more. When the shared budget frees only past `MAX_PACE_SECONDS`, the
+    call gives up at once rather than hold a worker. A request that timed out is not retried: DataForSEO may have
+    run and billed it."""
+    team_call_paid = False
     for attempt in range(MAX_ATTEMPTS):
         last = attempt == MAX_ATTEMPTS - 1
         DATAFORSEO_BACKOFF.wait()
-        _wait_for_budget()
+        pace = pace_seconds_dataforseo(Priority.BATCH)
+        if pace > MAX_PACE_SECONDS:
+            return LiveResult(error=EGRESS_BUDGET_SPENT)
+        if pace > 0:
+            time.sleep(pace)
+        if turned_off():
+            return LiveResult(error=TURNED_OFF)
+        if not team_call_paid and not _spend_team_call(team_id):
+            return LiveResult(error=TEAM_BUDGET_SPENT)
+        team_call_paid = True
         try:
             response = dataforseo_request(
                 "POST",
@@ -121,11 +153,13 @@ def post_live(path: str, task: dict[str, DataForSEOJSON], sessions: _ThreadSessi
             )
         except DataForSEOEgressBudgetExhausted:
             if last:
-                return LiveResult(error="egress_budget_exhausted: PostHog's DataForSEO budget is spent")
-            _pause_before_retry(attempt)
+                return LiveResult(error=EGRESS_BUDGET_SPENT)
+            # PostHog's own budget shed the call, not the provider, so only this worker waits.
+            time.sleep(RETRY_BASE_SECONDS * 2**attempt)
             continue
         except requests.RequestException as e:
             return LiveResult(error=_request_error(e))
+        team_call_paid = False
         if response.status_code in RETRYABLE_HTTP_STATUS_CODES and not last:
             _pause_before_retry(attempt)
             continue

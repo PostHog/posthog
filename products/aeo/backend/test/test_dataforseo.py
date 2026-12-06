@@ -139,12 +139,56 @@ def test_post_live_retries_a_call_the_egress_budget_shed_then_gives_up() -> None
             side_effect=DataForSEOEgressBudgetExhausted("spent"),
         ) as request,
         patch("products.aeo.backend.dataforseo.DATAFORSEO_BACKOFF") as backoff,
+        patch("products.aeo.backend.dataforseo.time.sleep") as sleep,
     ):
         live = post_live(PATH, {"keyword": "q"}, _ThreadSessions(trust_env=False), team_id=str(uuid.uuid4()))
 
     assert request.call_count == 3
-    assert [call.args[0] for call in backoff.pause.call_args_list] == [10, 20]
+    # PostHog's own budget shed the call, so only this worker waits, and no other worker is held back.
+    assert [call.args[0] for call in sleep.call_args_list] == [10, 20]
+    backoff.pause.assert_not_called()
     assert live == LiveResult(error="egress_budget_exhausted: PostHog's DataForSEO budget is spent")
+
+
+def test_post_live_gives_up_at_once_when_the_shared_budget_frees_too_late() -> None:
+    with (
+        responses.RequestsMock() as dataforseo,
+        patch("products.aeo.backend.dataforseo.pace_seconds_dataforseo", return_value=3600.0),
+        patch("products.aeo.backend.dataforseo.time.sleep") as sleep,
+    ):
+        live = post_live(PATH, {"keyword": "q"}, _ThreadSessions(trust_env=False), team_id=str(uuid.uuid4()))
+
+        assert len(dataforseo.calls) == 0
+    sleep.assert_not_called()
+    assert live == LiveResult(error="egress_budget_exhausted: PostHog's DataForSEO budget is spent")
+
+
+def test_post_live_sends_nothing_once_the_engine_is_turned_off_during_a_wait() -> None:
+    turned_off = iter([False, True])
+    with responses.RequestsMock() as dataforseo:
+        dataforseo.add(responses.POST, URL, json=envelope(40209, "Too many simultaneous queries.", cost=0))
+
+        live = post_live(
+            PATH,
+            {"keyword": "q"},
+            _ThreadSessions(trust_env=False),
+            team_id=str(uuid.uuid4()),
+            turned_off=lambda: next(turned_off),
+        )
+
+        assert len(dataforseo.calls) == 1
+    assert live == LiveResult(error="engine_turned_off: the engine was turned off during the run")
+
+
+def test_post_live_reads_a_status_that_is_not_a_number_as_a_failed_call() -> None:
+    body = envelope(result=[RESULT])
+    body["tasks"][0]["status_code"] = [40209]
+    with responses.RequestsMock() as dataforseo:
+        dataforseo.add(responses.POST, URL, json=body)
+
+        live = post_live(PATH, {"keyword": "q"}, _ThreadSessions(trust_env=False), team_id=str(uuid.uuid4()))
+
+    assert live.result is None and live.error is not None and live.error.startswith("dataforseo_None")
 
 
 @override_settings(AEO_DATAFORSEO_TEAM_DAILY_CALLS=1)
@@ -161,3 +205,18 @@ def test_a_project_past_its_daily_dataforseo_budget_makes_no_call() -> None:
         assert len(dataforseo.calls) == 2
     assert first.error is None and other.error is None
     assert second == LiveResult(error="team_budget_exhausted: the project's daily DataForSEO budget is spent")
+
+
+@parameterized.expand([("one_call_a_day", 1, 1), ("no_calls_a_day", 0, 0)])
+def test_every_request_that_goes_out_costs_the_project_one_call(_name: str, daily_calls: int, sent: int) -> None:
+    with (
+        override_settings(AEO_DATAFORSEO_TEAM_DAILY_CALLS=daily_calls),
+        responses.RequestsMock(assert_all_requests_are_fired=False) as dataforseo,
+    ):
+        dataforseo.add(responses.POST, URL, json=envelope(40209, "Too many simultaneous queries.", cost=0))
+        dataforseo.add(responses.POST, URL, json=envelope(result=[RESULT]))
+
+        live = post_live(PATH, {"keyword": "q"}, _ThreadSessions(trust_env=False), team_id=str(uuid.uuid4()))
+
+        assert len(dataforseo.calls) == sent
+    assert live == LiveResult(error="team_budget_exhausted: the project's daily DataForSEO budget is spent")
