@@ -319,5 +319,4 @@ export type CyclotronV2CleanupResult = {
     poisoned: number
     poisonedIds: string[]
     depths: Map<string, number>
-    futureScheduled: Map<string, number>
 }
