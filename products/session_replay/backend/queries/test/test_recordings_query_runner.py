@@ -1,13 +1,36 @@
 import time_machine
-from posthog.test.base import APIBaseTest, ClickhouseTestMixin, snapshot_clickhouse_queries
+from posthog.test.base import (
+    APIBaseTest,
+    ClickhouseTestMixin,
+    _create_event,
+    _create_person,
+    flush_persons_and_events,
+    snapshot_clickhouse_queries,
+)
+from unittest.mock import patch
 
 from parameterized import parameterized
 
-from posthog.schema import RecordingsQuery, SessionRecordingType, SnapshotSource
+from posthog.schema import (
+    DashboardFilter,
+    PersonPropertyFilter,
+    PropertyOperator,
+    RecordingsQuery,
+    RecordingsQueryScope,
+    SessionRecordingType,
+    SnapshotSource,
+)
 
 from posthog.clickhouse.client import sync_execute
+from posthog.constants import AvailableFeature
+from posthog.models import OrganizationMembership, User
 
+from products.access_control.backend.facade.testing import create_access_control
+from products.access_control.backend.facade.user_access_control import UserAccessControlError
 from products.session_replay.backend.facade.testing import produce_replay_summary
+from products.session_replay.backend.models.session_recording import SessionRecording
+from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
+from products.session_replay.backend.models.session_recording_playlist_item import SessionRecordingPlaylistItem
 from products.session_replay.backend.queries.recordings_query_runner import RecordingsQueryRunner
 from products.session_replay.backend.sql.session_replay_event_sql import TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL
 
@@ -54,6 +77,168 @@ class TestRecordingsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         response = RecordingsQueryRunner(query=RecordingsQuery(), team=self.team).calculate()
 
         assert [recording.id for recording in response.results] == ["session-1"]
+
+    def test_dashboard_filters_apply_to_the_query(self):
+        self._produce_replay("recent")
+        self._produce_replay("old", first_timestamp="2020-12-20T12:00:00", last_timestamp="2020-12-20T12:10:00")
+        email_filter = PersonPropertyFilter(key="email", value=["ada@example.com"], operator=PropertyOperator.EXACT)
+
+        runner = RecordingsQueryRunner(query=RecordingsQuery(date_from="-30d"), team=self.team)
+        runner.apply_dashboard_filters(DashboardFilter(date_from="-3d"))
+        assert [recording.id for recording in runner.calculate().results] == ["recent"]
+
+        runner.apply_dashboard_filters(DashboardFilter(properties=[email_filter]))
+        assert runner.query.properties == [email_filter]
+
+    def test_a_dashboard_end_alone_keeps_the_query_start(self):
+        runner = RecordingsQueryRunner(query=RecordingsQuery(date_from="-3d"), team=self.team)
+        runner.apply_dashboard_filters(DashboardFilter(date_to="-1d"))
+
+        assert (runner.query.date_from, runner.query.date_to) == ("-3d", "-1d")
+
+    def test_names_each_recording_by_its_person_email(self):
+        self._produce_replay("with-email")
+        self._produce_replay("without-email", distinct_id="user2")
+        self._produce_replay("no-person", distinct_id="user3")
+        _create_person(team_id=self.team.pk, distinct_ids=["user1"], properties={"email": "ada@example.com"})
+        _create_person(team_id=self.team.pk, distinct_ids=["user2"], properties={"email": 42})
+
+        response = RecordingsQueryRunner(query=RecordingsQuery(), team=self.team).calculate()
+
+        assert {recording.id: recording.email for recording in response.results} == {
+            "with-email": "ada@example.com",
+            "without-email": None,
+            "no-person": None,
+        }
+
+    def test_leaves_emails_out_for_a_user_restricted_from_the_email_property(self):
+        self._produce_replay("with-email")
+        _create_person(team_id=self.team.pk, distinct_ids=["user1"], properties={"email": "ada@example.com"})
+        open_key = RecordingsQueryRunner(query=RecordingsQuery(), team=self.team, user=self.user).get_cache_key()
+
+        with patch(
+            "products.session_replay.backend.queries.recordings_query_runner.restricted_property_names",
+            return_value={"email"},
+        ):
+            runner = RecordingsQueryRunner(query=RecordingsQuery(), team=self.team, user=self.user)
+            assert [recording.email for recording in runner.calculate().results] == [None]
+            assert runner.get_cache_key() != open_key
+
+    def _scope(self, kind: str) -> RecordingsQueryScope:
+        if kind in ("saved_filter", "unreachable_saved_filter"):
+            saved = SessionRecordingPlaylist.objects.create(
+                team=self.team,
+                name="Recent",
+                type="filters",
+                filters={"date_from": "-3d"},
+                deleted=kind == "unreachable_saved_filter",
+            )
+            return RecordingsQueryScope(saved_filter=saved.short_id)
+        collection = SessionRecordingPlaylist.objects.create(team=self.team, name="Pinned", type="collection")
+        if kind == "collection":
+            SessionRecordingPlaylistItem.objects.create(
+                playlist=collection, recording=SessionRecording.objects.create(team=self.team, session_id="recent")
+            )
+        else:
+            collection.deleted = True
+            collection.save()
+        return RecordingsQueryScope(collection=collection.short_id)
+
+    @parameterized.expand(
+        [
+            ("saved_filter", ["recent"]),
+            ("collection", ["recent"]),
+            ("unreachable_collection", []),
+            ("unreachable_saved_filter", []),
+        ]
+    )
+    def test_scope_narrows_the_list(self, kind: str, expected: list[str]):
+        self._produce_replay("recent")
+        self._produce_replay("old", first_timestamp="2020-12-20T12:00:00", last_timestamp="2020-12-20T12:10:00")
+
+        # Unset for the saved filter, whose own range is what leaves the old recording out.
+        date_from = None if kind.endswith("saved_filter") else "-30d"
+        query = RecordingsQuery(date_from=date_from, scope=self._scope(kind))
+        response = RecordingsQueryRunner(query=query, team=self.team, user=self.user).calculate()
+
+        assert sorted(recording.id for recording in response.results) == expected
+
+    def test_dashboard_properties_narrow_a_match_any_saved_filter(self):
+        self._produce_replay("ada-session", distinct_id="ada")
+        self._produce_replay("grace-session", distinct_id="grace")
+        _create_person(team_id=self.team.pk, distinct_ids=["ada"], properties={"email": "ada@example.com"})
+        _create_person(team_id=self.team.pk, distinct_ids=["grace"], properties={"email": "grace@example.com"})
+        for person in ("ada", "grace"):
+            _create_event(
+                team=self.team,
+                event="$pageview",
+                distinct_id=person,
+                timestamp="2021-01-01T12:01:00",
+                properties={"$session_id": f"{person}-session"},
+            )
+        flush_persons_and_events()
+
+        def email_is(email: str) -> dict:
+            return {"type": "person", "key": "email", "value": [email], "operator": "exact"}
+
+        saved = SessionRecordingPlaylist.objects.create(
+            team=self.team,
+            type="filters",
+            filters={
+                "date_from": "-3d",
+                "filter_group": {
+                    "type": "OR",
+                    "values": [{"type": "OR", "values": [email_is("ada@example.com"), email_is("grace@example.com")]}],
+                },
+            },
+        )
+        runner = RecordingsQueryRunner(
+            query=RecordingsQuery(scope=RecordingsQueryScope(saved_filter=saved.short_id)),
+            team=self.team,
+            user=self.user,
+        )
+        runner.apply_dashboard_filters(
+            DashboardFilter(
+                date_from="-30d",
+                properties=[
+                    PersonPropertyFilter(key="email", value=["grace@example.com"], operator=PropertyOperator.EXACT)
+                ],
+            )
+        )
+
+        assert [recording.id for recording in runner.calculate().results] == ["grace-session"]
+
+    def test_a_scoped_query_is_cached_by_what_its_scope_resolves_to(self):
+        scope = self._scope("collection")
+        query = RecordingsQuery(scope=scope)
+        playlist = SessionRecordingPlaylist.objects.get(short_id=scope.collection)
+
+        def cache_key() -> str:
+            return RecordingsQueryRunner(query=query, team=self.team, user=self.user).get_cache_key()
+
+        before = cache_key()
+        SessionRecordingPlaylistItem.objects.create(
+            playlist=playlist, recording=SessionRecording.objects.create(team=self.team, session_id="newly-pinned")
+        )
+
+        assert cache_key() != before
+        assert RecordingsQueryRunner(query=query, team=self.team, user=None).get_cache_key() != cache_key()
+
+    def test_needs_replay_access(self):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        member = User.objects.create_and_join(self.organization, "member@posthog.com", "password")
+        OrganizationMembership.objects.filter(user=member).update(level=OrganizationMembership.Level.MEMBER)
+        create_access_control(team_id=self.team.pk, resource="session_recording", access_level="none")
+        runner = RecordingsQueryRunner(query=RecordingsQuery(), team=self.team)
+
+        with self.assertRaises(UserAccessControlError):
+            runner.validate_query_runner_access(member)
+        admin = User.objects.create_and_join(self.organization, "admin@posthog.com", "password")
+        OrganizationMembership.objects.filter(user=admin).update(level=OrganizationMembership.Level.ADMIN)
+        assert runner.validate_query_runner_access(admin)
 
     def test_result_field_mapping(self):
         self._produce_replay("session-1", first_url="https://posthog.com")

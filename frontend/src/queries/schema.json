@@ -58512,6 +58512,9 @@
                 "response": {
                     "$ref": "#/definitions/RecordingsQueryResponse"
                 },
+                "scope": {
+                    "$ref": "#/definitions/RecordingsQueryScope"
+                },
                 "session_ids": {
                     "items": {
                         "type": "string"
@@ -58642,6 +58645,21 @@
                 }
             },
             "required": ["has_next", "results"],
+            "type": "object"
+        },
+        "RecordingsQueryScope": {
+            "additionalProperties": false,
+            "description": "Narrows a recordings list to a saved filter or a collection, read each time the query runs.",
+            "properties": {
+                "collection": {
+                    "description": "Short id of a collection: only its pinned recordings.",
+                    "type": "string"
+                },
+                "saved_filter": {
+                    "description": "Short id of a saved filter: its filters, under this query's own order, limit and set fields.",
+                    "type": "string"
+                }
+            },
             "type": "object"
         },
         "RedditAdsDefaultSources": {
