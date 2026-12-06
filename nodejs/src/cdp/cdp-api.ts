@@ -410,7 +410,7 @@ export class CdpApi {
         )
         this.groupsManager = new GroupsManagerService(deps.teamManager, deps.groupRepository)
         this.emailBodySizing = new TransactionalEmailBodySizing(
-            config,
+            config.SITE_URL,
             services.hogFlowFunctionsService,
             this.groupsManager,
             services.personsManager
@@ -1607,7 +1607,7 @@ export class CdpApi {
                         {
                             shape: filesShape,
                             sizeMessageBodies: (invocation, emailStep, deadline) =>
-                                this.emailBodySizing.messageBodyBytes(hogFlow, invocation, emailStep, deadline),
+                                this.emailBodySizing.messageBodyBytes(invocation, emailStep, deadline),
                             deadline: verificationDeadline,
                         },
                         sender
