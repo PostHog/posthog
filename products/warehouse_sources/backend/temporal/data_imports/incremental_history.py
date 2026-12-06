@@ -39,6 +39,7 @@ from products.warehouse_sources.backend.temporal.data_imports.cdc.history_table 
     HISTORY_STAGING_SUFFIX,
     HistoryTableNameTakenError,
     incremental_history_naming,
+    pinned_history_naming,
     registered_stamped_history_table,
 )
 from products.warehouse_sources.backend.temporal.data_imports.cdc.load_resolution import SCD2_APPEND_MODE
@@ -206,6 +207,21 @@ def attach_history_lanes(
         source_response.lanes = [OutputLane(name=source_response.name), history_lane]
 
 
+def projected_history_resource_name(schema: ExternalDataSchema) -> str:
+    """The history table the `scd2` projection writes. Its naming is pinned on the schema before the first run."""
+    naming = pinned_history_naming(schema)
+    # The history writer names its columns `HISTORY_NAMING`; a legacy table keeps writing through lanes.
+    if naming != HISTORY_NAMING:
+        raise ValueError(f"{schema.name} writes a history table, but its history naming is {naming}")
+    return companion_resource_name(schema.name, naming)
+
+
+def stamp_history_versions(table: pa.Table, *, schema_name: str, cursor: str, tracked_since: datetime) -> pa.Table:
+    return stamp_history_batch(
+        table, schema_name=schema_name, cursor=cursor, naming=HISTORY_NAMING, tracked_since=tracked_since
+    )
+
+
 def stamp_history_batch(
     table: pa.Table, *, schema_name: str, cursor: str, naming: HistoryNaming, tracked_since: datetime
 ) -> pa.Table:
@@ -264,7 +280,7 @@ def stages_history(cdc_write_mode: str | None, sync_type: str | None) -> bool:
     return cdc_write_mode == SCD2_APPEND_MODE and sync_type != "cdc"
 
 
-def _staging_ref(table: DeltaTableRef) -> DeltaTableRef:
+def history_staging_ref(table: DeltaTableRef) -> DeltaTableRef:
     # The staging table sits in the schema's folder and is never registered, so no query sees it.
     return DeltaTableRef(
         resource_name=f"{table.resource_name}{HISTORY_STAGING_SUFFIX}", job=table.job, logger=table.logger
@@ -272,9 +288,15 @@ def _staging_ref(table: DeltaTableRef) -> DeltaTableRef:
 
 
 async def stage_history_batch(
-    table: DeltaTableRef, data: pa.Table, *, primary_keys: Sequence[str], run_uuid: str, batch_index: int
+    table: DeltaTableRef,
+    data: pa.Table,
+    *,
+    primary_keys: Sequence[str],
+    run_uuid: str,
+    batch_index: int,
+    order_columns: Sequence[str] = (),
 ) -> deltalake.DeltaTable:
-    staging = _staging_ref(table)
+    staging = history_staging_ref(table)
     await history_upsert.stage(
         staging,
         data,
@@ -282,6 +304,7 @@ async def stage_history_batch(
         naming=HISTORY_NAMING,
         run_uuid=run_uuid,
         batch_index=batch_index,
+        order_columns=order_columns,
     )
     staged = await staging.get_delta_table()
     if staged is None:
@@ -290,13 +313,19 @@ async def stage_history_batch(
 
 
 async def finalize_history_lane(
-    table: DeltaTableRef, primary_keys: Sequence[str], *, run_uuid: str, batch_index: int
+    table: DeltaTableRef,
+    primary_keys: Sequence[str],
+    *,
+    run_uuid: str,
+    batch_index: int,
+    order_columns: Sequence[str] = (),
 ) -> HistoryFinalizeResult | None:
     """Write the run's staged rows as versions, at the run's final batch. None when the lane staged nothing."""
     return await history_upsert.finalize(
         table,
-        _staging_ref(table),
+        history_staging_ref(table),
         key_columns=primary_keys,
         naming=HISTORY_NAMING,
         commit_metadata={"run_uuid": run_uuid, "batch_index": str(batch_index)},
+        order_columns=order_columns,
     )
