@@ -87,7 +87,7 @@ class TestHooksAPI(ClickhouseTestMixin, APILicensedTest):
         # Signatures depend on the team id, so the snapshot leaves them out.
         inputs = {
             key: {k: v for k, v in value.items() if k != "bytecode_sig"} if isinstance(value, dict) else value
-            for key, value in hog_function.inputs.items()
+            for key, value in (hog_function.inputs or {}).items()
         }
         assert (hog_function.hog, inputs) == self.snapshot
 
