@@ -45,6 +45,7 @@ from products.aeo.backend.runner import (
     revoke_closed_engines,
     run_citation_checks,
     run_period_day,
+    seconds_until_gate_check,
     select_prompts,
 )
 from products.aeo.backend.seeding import PromptCandidate, upsert_prompts
@@ -389,6 +390,42 @@ def test_a_run_revokes_an_engine_its_gate_closed_on(
         revoke_closed_engines(team, [flagged_engine])
 
     assert flagged_engine.revoked is revoked
+
+
+def test_a_run_revokes_every_engine_when_its_gate_cannot_be_read(
+    team: Team, flagged_engine: _FlaggedStubEngine
+) -> None:
+    with patch("products.aeo.backend.runner.list_engine_settings", side_effect=Exception("database down")):
+        revoke_closed_engines(team, [flagged_engine])
+
+    assert flagged_engine.revoked is True
+
+
+def test_a_flagged_engine_a_run_cannot_revoke_never_runs(team: Team) -> None:
+    engine = _StubEngine()
+    spec = EngineSpec(
+        engine="unrevocable-engine",
+        mode=CheckMode.WEB_SEARCH,
+        default_enabled=True,
+        build=lambda: engine,
+        is_configured=lambda: True,
+        feature_flag=FLAG,
+    )
+    upsert_prompts(team, [PromptCandidate(text="q?", source="imported")])
+    with (
+        patch("products.aeo.backend.engine_settings.ENGINE_SPECS", (spec,)),
+        patch.dict("products.aeo.backend.engine_settings.ENGINE_SPECS_BY_ID", {spec.engine: spec}),
+        _in_flag(True),
+    ):
+        run_citation_checks(team)
+
+    assert engine.calls == 0
+
+
+@pytest.mark.parametrize("elapsed, wait", [(0, 30), (29, 1), (30, 0), (45, 0)])
+def test_a_run_never_waits_past_the_next_gate_check(elapsed: float, wait: float) -> None:
+    with patch("products.aeo.backend.runner.time.monotonic", return_value=1000 + elapsed):
+        assert seconds_until_gate_check(1000) == wait
 
 
 class _BlockingEngine(_StubEngine):

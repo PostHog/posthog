@@ -2,8 +2,8 @@
 
 A project only has rows for the engines someone changed; every other engine runs with its default
 from `ENGINE_SPECS`. An engine this deployment cannot run (no API key, or a gate that is off) never
-runs, whatever its setting says. An engine behind a feature flag the project is not in is not listed
-at all, so it can neither be turned on nor run.
+runs, whatever its setting says. An engine limited to some projects is not listed for any other
+project, so there it can neither be turned on nor run.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.team import Team
 from posthog.ph_client import feature_enabled_or_false
 
-from products.aeo.backend.engines import ENGINE_SPECS, ENGINE_SPECS_BY_ID, CitationEngine, EngineSpec
+from products.aeo.backend.engines import ENGINE_SPECS, ENGINE_SPECS_BY_ID, CitationEngine, EngineSpec, RevocableEngine
 from products.aeo.backend.facade.contracts import (
     CheckFrequency,
     EngineNotFoundError,
@@ -37,8 +37,8 @@ class EngineSchedule:
 
 
 def _flag_enabled(team_id: int, flag: str) -> bool:
-    """Evaluated per project and organization, like the run's own gate. Fails closed: an engine behind a flag
-    that cannot be read stays out, because it would make a paid call to a third party."""
+    """Evaluated per project and organization, like the run's own gate. Fails closed: when the answer cannot be
+    read the engine stays out, because it would make a paid call to a third party."""
     try:
         team = Team.objects.only("uuid", "organization_id").get(id=team_id)
         return feature_enabled_or_false(
@@ -82,8 +82,8 @@ def list_engine_settings(team_id: int) -> list[EngineSetting]:
 
 
 def update_engine_setting(team_id: int, engine: str, change: EngineSettingUpdate) -> EngineSetting:
-    """Raises EngineNotFoundError for an engine id this product does not know, or one behind a flag the project
-    is not in."""
+    """Raises EngineNotFoundError for an engine id this product does not know, or one limited to other
+    projects."""
     spec = ENGINE_SPECS_BY_ID.get(engine)
     if spec is None:
         raise EngineNotFoundError(engine)
@@ -106,12 +106,25 @@ def update_engine_setting(team_id: int, engine: str, change: EngineSettingUpdate
     )
 
 
+def _runnable(engine: str) -> CitationEngine | None:
+    """An engine limited to some projects runs only if a run can revoke it, so closing its gate stops the calls of a
+    run in progress."""
+    spec = ENGINE_SPECS_BY_ID[engine]
+    built = spec.build()
+    if spec.feature_flag is not None and not isinstance(built, RevocableEngine):
+        logger.error("aeo_flagged_engine_not_revocable", engine=engine)
+        return None
+    return built
+
+
 def engine_schedule(team_id: int) -> EngineSchedule:
     """The engines the project runs, split by frequency, among the ones this deployment can run."""
     enabled = [setting for setting in list_engine_settings(team_id) if setting.enabled and setting.available]
-    spread = [s for s in enabled if s.frequency in PERIOD_DAYS]
+    built = {s.engine: engine for s in enabled if (engine := _runnable(s.engine)) is not None}
+    runnable = [s for s in enabled if s.engine in built]
+    spread = [s for s in runnable if s.frequency in PERIOD_DAYS]
     return EngineSchedule(
-        daily=tuple(ENGINE_SPECS_BY_ID[s.engine].build() for s in enabled if s.frequency == CheckFrequency.DAILY),
-        weekly=tuple(ENGINE_SPECS_BY_ID[s.engine].build() for s in spread),
+        daily=tuple(built[s.engine] for s in runnable if s.frequency == CheckFrequency.DAILY),
+        weekly=tuple(built[s.engine] for s in spread),
         periods={s.engine: PERIOD_DAYS[s.frequency] for s in spread},
     )
