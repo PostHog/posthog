@@ -69,11 +69,15 @@ describe('PostHogPermissionError', () => {
 
 describe('formatPermissionErrorMessage', () => {
     it.each([
-        { label: 'one scope', scopes: { missingScope: 'user:read' }, fix: "add the 'user:read' scope." },
+        {
+            label: 'one scope',
+            scopes: { missingScope: 'user:read' },
+            fix: "add the 'user:read' scope to that credential.",
+        },
         {
             label: 'several scopes',
             scopes: { missingScopes: ['query:read', 'tracing:read'] },
-            fix: "add the 'query:read', 'tracing:read' scopes.",
+            fix: "add the 'query:read', 'tracing:read' scopes to that credential.",
         },
     ])('names every missing scope and points to remediation for $label', ({ scopes, fix }) => {
         const error = new PostHogPermissionError({
@@ -88,6 +92,7 @@ describe('formatPermissionErrorMessage', () => {
         expect(text).toContain(fix)
         expect(text).toContain('"MCP Server" scope preset adds every scope the MCP uses')
         expect(text).toContain('write access to each of them')
+        expect(text).toContain('For an OAuth connection, reconnect the MCP')
         expect(text).toContain('GET /api/users/@me/')
         expect(text).not.toContain('have access to this project')
     })
