@@ -168,10 +168,22 @@ AGENT = (21, 20, "claude", True)
     "table, expected",
     [
         ([SESSION], False),
+        ([(20, 1, '/bin/zsh -lic "$@"; exec "$0" -li /bin/zsh claude', True), (21, 20, "claude", True)], False),
+        ([SESSION, (22, 20, "bash bin/start", True)], True),
         ([SESSION, AGENT], False),
         ([SESSION, AGENT, (22, 21, "node /opt/mcp/server.js", True)], False),
         ([SESSION, AGENT, (22, 21, "/repo/tools/phrocs/dist/phrocs mcp", True)], False),
         ([(30, 1, "mutagen daemon run", True)], False),
+        ([(30, 1, "mutagen daemon run", True), (31, 30, "ssh -T devbox mutagen-agent synchronizer", True)], False),
+        (
+            [
+                SESSION,
+                AGENT,
+                (22, 21, "/bin/zsh -c source snapshot.sh && python manage.py runserver", True),
+                (23, 22, "python manage.py runserver", True),
+            ],
+            True,
+        ),
         ([SESSION, AGENT, (22, 21, "/repo/tools/phrocs/dist/phrocs", True)], True),
         (
             [
@@ -188,10 +200,14 @@ AGENT = (21, 20, "claude", True)
     ],
     ids=[
         "idle_shell",
+        "shell_wrapper_of_an_agent",
+        "script_in_a_shell",
         "agent_session",
         "mcp_server_of_an_agent",
         "phrocs_mcp_server_of_an_agent",
         "devbox_sync_daemon",
+        "devbox_sync_transport",
+        "command_run_by_an_agent",
         "dev_stack_started_by_an_agent",
         "dev_stack_worker_of_an_agent",
         "web_server_started_by_hand",
