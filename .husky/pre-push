@@ -1,6 +1,9 @@
 #!/bin/sh
 [ -f "$(dirname "$0")/_/husky.sh" ] && . "$(dirname "$0")/_/husky.sh"
 
+# Git passes the pushed refs on stdin. Two steps below read them, so read them once.
+push_refs=$(cat)
+
 protected_branch='master'
 current_branch=$(git branch --show-current)
 
@@ -87,7 +90,9 @@ then
                 fi
                 echo "pre-push: unrecognized 'trunk merge status' output for PR #$pr — queue guard skipped for it."
             done
-        done
+        done <<EOF
+$push_refs
+EOF
     fi
 fi
 
@@ -116,5 +121,49 @@ else
     echo "pre-push: ci:preflight SKIPPED — hogli is not on PATH and this checkout has no Python environment."
     echo "pre-push: activate the dev environment (flox activate) and run 'hogli ci:preflight --strict' before relying on CI."
 fi
+
+# Hoglint runs CI's own check on each pushed branch: `compare` judges the pushed commit against its
+# merge base with origin/master, so it also checks what the pre-commit hook leaves to it (findings
+# off the staged lines and owed removal records). Every outcome but a clean pass blocks the push,
+# including a Hoglint that cannot run, because a push that skipped the check would read as checked.
+# The checkout's flox venv comes first for the same reason as in the pre-commit hook.
+if [ -x .flox/cache/venv/bin/hoglint ]; then
+    hoglint_bin=.flox/cache/venv/bin/hoglint
+else
+    hoglint_bin="$(command -v hoglint 2>/dev/null || true)"
+fi
+checked_shas=''
+while read -r local_ref local_sha remote_ref remote_sha
+do
+    case "$remote_ref" in
+        refs/heads/*) ;;
+        *) continue ;;
+    esac
+    case "$local_sha" in
+        *[!0]*) ;;
+        *) continue ;;
+    esac
+    case " $checked_shas " in
+        *" $local_sha "*) continue ;;
+    esac
+    checked_shas="$checked_shas $local_sha"
+    if [ -z "$hoglint_bin" ]; then
+        echo "pre-push: hoglint could not run, so this push stops. Install the pinned hoglint with the dev dependencies (flox activate, or uv sync), then push again."
+        exit 1
+    fi
+    merge_base=$(git merge-base origin/master "$local_sha" 2>/dev/null || true)
+    if [ -z "$merge_base" ]; then
+        echo "pre-push: hoglint found no merge base of ${remote_ref#refs/heads/} with origin/master, so this push stops. Run 'git fetch origin master', then push again."
+        exit 1
+    fi
+    hoglint_status=0
+    "$hoglint_bin" compare --base "$merge_base" --head "$local_sha" </dev/null || hoglint_status=$?
+    if [ "$hoglint_status" -ne 0 ]; then
+        echo "pre-push: hoglint stopped the push of ${remote_ref#refs/heads/} (exit $hoglint_status). Fix what it lists above, commit, and push again."
+        exit 1
+    fi
+done <<EOF
+$push_refs
+EOF
 
 exit 0
