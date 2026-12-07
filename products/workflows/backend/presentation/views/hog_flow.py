@@ -5056,7 +5056,8 @@ class HogFlowActionEmailUpdateSerializer(serializers.Serializer):
             "where email and name are optional templated overrides resolved per invocation; the address must "
             "resolve to the selected sender's verified domain or the send fails. A PostHog test sender step (type "
             "email_sandbox) takes only subject, preheader, text and to. The design is edited via "
-            "operations, and html is always re-rendered from it."
+            "operations. In an email written as a document, a text set here is kept only when the document sets "
+            "attrs.ownPlainText to true; otherwise the next document edit writes it again from the document."
         ),
     )
     sender = serializers.ChoiceField(

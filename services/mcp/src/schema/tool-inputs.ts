@@ -1896,9 +1896,9 @@ export const WorkflowActionEmailPatchSchema = z
             .describe(
                 "Partial email fields deep-merged into the step's email (a null leaf deletes the key): subject, " +
                     'preheader, text, to, from, replyTo, cc, bcc. A PostHog test sender step (type email_sandbox) takes only ' +
-                    'subject, preheader, text and to. The design is edited via operations. A text you set here is ' +
-                    'kept only when the document sets attrs.ownPlainText to true; otherwise the next document edit ' +
-                    'writes it again from the document.'
+                    'subject, preheader, text and to. The design is edited via operations. In an email written as a ' +
+                    'document, a text set here is kept only when the document sets attrs.ownPlainText to true; ' +
+                    'otherwise the next document edit writes it again from the document.'
             ),
         base_updated_at: z
             .string()

@@ -73,7 +73,7 @@ Inline content is `text` nodes (`{"type": "text", "text": "Hi", "marks": [...]}`
 A `variable` renders Liquid output: `{"type": "variable", "attrs": {"expression": "person.properties.first_name", "fallback": "there"}}` renders `{{ person.properties.first_name | default: 'there' }}`.
 Liquid typed straight into text, such as `{{ unsubscribe_url }}` in a link's `href`, works too.
 
-Marks on text: `bold`, `italic`, `underline`, `strike`, `code`, `link` (`attrs`: `href`, `color`, `underline: false` to drop the underline), and `textStyle` (`attrs`: `color`, `fontSize` in px, `fontFamily`, `fontWeight`, `letterSpacing` as a CSS length such as `"1px"`).
+Marks on text: `bold`, `italic`, `underline`, `strike`, `code`, `link` (`attrs`: `href`, `color`, `underline: false` to drop the underline), and `textStyle` (`attrs`: `color`, `fontSize` as a number of px such as `16`, `fontFamily`, `fontWeight`, `letterSpacing` as a CSS length such as `"1px"`).
 
 ### Block style
 
