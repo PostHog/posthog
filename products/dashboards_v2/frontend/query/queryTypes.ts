@@ -35,6 +35,8 @@ export type QueryRequest = {
     /** Left out, the query runs on the range saved in it. */
     time?: TimeRange
     legend?: string
+    /** `table` keeps a SQL result as one frame of its own columns. Left out, its string columns split it into series. */
+    format?: 'table'
     /** The filters around the chart that have a value. Left out when none do. The runner applies the kinds it knows. */
     filters?: AppliedFilter[]
 }
