@@ -505,7 +505,7 @@ tools:
         description: >
             Get one run: status, review decision, commit, branch, PR, change summary, `gate` (what blocks the merge:
             `ci_job` or `commit_status`), `stale_approval_count` (approvals whose baseline another merge changed, which
-            keep a `commit_status` run red until the branch is updated), and the newer run that supersedes it, if any.
+            keep a `commit_status` run red until the branch is updated; `stale_approval_identifiers` names them), and the newer run that supersedes it, if any.
             `progress` counts the run's changes by where they stand (`approved`, `approved_on_earlier_commits`,
             `approved_via_mcp`, `rejected`, `needs_review`, `tolerated`), `head_run` is the newest run of the pull
             request, which finalize needs, and `can_finalize` says whether finalize without `approve_all` would pass

@@ -350,6 +350,14 @@ class RunSerializer(DataclassSerializer):
             "current `commit_status` pull request runs, and only on the single-run read: 0 elsewhere and in lists."
         ),
     )
+    stale_approval_identifiers = serializers.ListField(
+        child=serializers.CharField(),
+        read_only=True,
+        help_text=(
+            "The identifiers of the snapshots counted in `stale_approval_count`, sorted. Finalizing this run cannot "
+            "clear them: they need a new run after the branch is updated. Empty wherever `stale_approval_count` is 0."
+        ),
+    )
 
     class Meta:
         dataclass = Run

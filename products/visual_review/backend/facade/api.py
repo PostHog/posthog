@@ -398,7 +398,7 @@ def _to_run(
     run,
     user_basic_infos: dict[int, contracts.UserBasicInfo] | None = None,
     unresolved: int | None = None,
-    stale_approval_count: int = 0,
+    stale_approval_identifiers: list[str] | None = None,
     progress: review_decisions.RunProgress | None = None,
     head=None,
     can_finalize: bool = False,
@@ -434,7 +434,8 @@ def _to_run(
         # Present only when the queryset came from a trigram search (annotation absent otherwise).
         search_match_type=search_match_type_from_instance(run),
         gate=RunGate(run.gate),
-        stale_approval_count=stale_approval_count,
+        stale_approval_count=len(stale_approval_identifiers or []),
+        stale_approval_identifiers=stale_approval_identifiers or [],
         progress=_to_progress(progress) if progress is not None else None,
         head_run=_to_head_run(head) if head is not None else None,
         can_finalize=can_finalize,
@@ -842,7 +843,7 @@ def get_run(run_id: UUID, team_id: int | None = None) -> contracts.Run:
             if review_decisions.decides_by_pull_request(run)
             else gating.count_unresolved(run)
         ),
-        stale_approval_count=commit_status.stale_approval_count(run),
+        stale_approval_identifiers=commit_status.stale_approval_identifiers(run),
         progress=review.progress(),
         head=head,
         can_finalize=_can_finalize(run, head, review),

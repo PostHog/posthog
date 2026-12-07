@@ -105,13 +105,32 @@ export function rejectionBlocksFinalizeText(rejections: RejectionSummary, reject
         : `${rejectedCount} changes are rejected. Finalize works once they have new pictures or the rejections are undone.`
 }
 
+/** Why the check stays red when another merge changed the baseline of accepted snapshots. */
+export function staleApprovalsText(staleApprovalCount: number): string {
+    return staleApprovalCount === 1
+        ? 'Another merge changed the baseline of this snapshot after it was accepted, so the check stays red. Update the branch from the default branch, then review it on the new run.'
+        : `Another merge changed the baseline of these ${staleApprovalCount} snapshots after they were accepted, so the check stays red. Update the branch from the default branch, then review them on the new run.`
+}
+
+function staleApprovalsBlockFinalizeText(staleApprovalCount: number): string {
+    const snapshots = staleApprovalCount === 1 ? '1 accepted snapshot' : `${staleApprovalCount} accepted snapshots`
+    return `Another merge changed the baseline of ${snapshots}. Update the branch from the default branch and finalize the new run.`
+}
+
 /** The finalize button of a ledger-mode head run, from the review progress of that run. */
-export function finalizeButtonCopy(progress: RunProgressApi, rejections: RejectionSummary): FinalizeButtonCopy {
+export function finalizeButtonCopy(
+    progress: RunProgressApi,
+    rejections: RejectionSummary,
+    staleApprovalCount: number = 0
+): FinalizeButtonCopy {
     const { approved, approved_via_mcp, rejected, needs_review } = progress
     const label = needs_review > 0 ? `Accept ${needs_review} and finalize` : 'Finalize run'
     const note = progressNote(progress)
     if (rejected > 0) {
         return { label, note, tooltip: null, disabledReason: rejectionBlocksFinalizeText(rejections, rejected) }
+    }
+    if (staleApprovalCount > 0) {
+        return { label, note, tooltip: null, disabledReason: staleApprovalsBlockFinalizeText(staleApprovalCount) }
     }
     let tooltip: string
     if (needs_review > 0 && approved === 0) {

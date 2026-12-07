@@ -499,6 +499,7 @@ class Run:
     gate: RunGate = RunGate.CI_JOB
     # Computed by the single-run read only, because it reads the ledger per run.
     stale_approval_count: int = 0
+    stale_approval_identifiers: list[str] = field(default_factory=list)
     # Computed by the single-run read only, because they read the pull request's decisions.
     progress: RunProgress | None = None
     head_run: HeadRun | None = None
