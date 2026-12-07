@@ -779,6 +779,22 @@ class TestPersonalAPIKeysAPIAuthentication(PersonalAPIKeysBaseTest):
         self.assertEqual(key_after, hash_key_value(self.value_390000))
         self.assertNotEqual(key_after, key_before)
 
+    def test_a_key_rolled_during_its_hash_upgrade_refuses_the_old_value(self):
+        rolled_secure_value = hash_key_value(generate_random_token_personal())
+
+        def roll_concurrently(_key: PersonalAPIKey) -> bool:
+            PersonalAPIKey.objects.filter(id=self.key_390000.id).update(secure_value=rolled_secure_value)
+            return False
+
+        # Authentication reads is_expired between the lookup and the upgrade, so the roll lands in that window.
+        with patch.object(PersonalAPIKey, "is_expired", property(roll_concurrently)):
+            response = self.client.get(
+                f"/api/projects/{self.team.id}/dashboards/", headers={"authorization": f"Bearer {self.value_390000}"}
+            )
+
+        assert response.status_code == 401
+        assert PersonalAPIKey.objects.get(id=self.key_390000.id).secure_value != hash_key_value(self.value_390000)
+
     def test_header_hardcoded(self):
         response = self.client.get(
             f"/api/projects/{self.team.id}/dashboards/", headers={"authorization": f"Bearer {self.value_hardcoded}"}
