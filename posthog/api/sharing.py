@@ -90,7 +90,11 @@ from products.exports.backend.url_security import is_heatmap_url_allowed
 from products.notebooks.backend.facade.content import extract_inline_query_nodes, filter_notebook_content_for_sharing
 from products.notebooks.backend.models import Notebook
 from products.notebooks.backend.presentation.views.notebook import NotebookSerializer
-from products.product_analytics.backend.facade.api import insight_variables_for_team, record_insight_view
+from products.product_analytics.backend.facade.api import (
+    insight_variables_for_team,
+    lock_insight_for_evaluation,
+    record_insight_view,
+)
 from products.product_analytics.backend.facade.models import Insight
 from products.product_analytics.backend.presentation.insight import InsightSerializer
 from products.session_replay.backend.facade import api as session_replay_api
@@ -572,6 +576,11 @@ class SharingConfigurationViewSet(
 
             instance.lock_resource()
             instance = self._get_sharing_configuration(context, dedupe=True)
+            if gate_enable and not instance.enabled:
+                # An insight save holds this lock while it checks whether its dashboards are shared, so
+                # the queries read below are the queries the link serves once this request commits.
+                for insight_id in sorted(instance.get_connected_insight_ids()):
+                    lock_insight_for_evaluation(team_id=self.team_id, insight_id=insight_id)
             # Checked under the resource lock: a tile transfer holds the same lock while it checks the share state.
             denied_resources = (
                 denied_resources_in_share(cast(User, request.user), self.team, instance)

@@ -31,6 +31,7 @@ class TestDashboardTileConcurrency(NonAtomicAPIBaseTest):
         *,
         text_update: bool = False,
         copy_tile: bool = False,
+        share_enable: bool = False,
         after_lock: Callable[[], None] | None = None,
     ) -> int:
         conn = connections["default"]
@@ -64,6 +65,8 @@ class TestDashboardTileConcurrency(NonAtomicAPIBaseTest):
                     response = client.post(f"{url}update_text_tile/", payload, format="json")
                 elif copy_tile:
                     response = client.post(f"{url}copy_tile/", payload, format="json")
+                elif share_enable:
+                    response = client.patch(f"{url}sharing", payload, format="json")
                 else:
                     response = client.patch(url, payload, format="json")
             return response.status_code
@@ -182,6 +185,28 @@ class TestDashboardTileConcurrency(NonAtomicAPIBaseTest):
         dashboard.refresh_from_db()
         self.assertEqual(dashboard.name, "After")
         self.assertEqual(dashboard.filters, {})
+
+    @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
+    def test_share_enable_racing_an_insight_edit_checks_the_edited_query(self, _flag: Mock) -> None:
+        deny_warehouse_table_to_member(self.organization, self.team, self.user)
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.user, name="Dashboard")
+        insight = Insight.objects.create(
+            team=self.team, created_by=self.user, query={"kind": "HogQLQuery", "query": "SELECT 1"}
+        )
+        DashboardTile.objects.create(dashboard=dashboard, insight=insight)
+        backend: Queue[int] = Queue()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with transaction.atomic():
+                Insight.objects.select_for_update(no_key=True).get(pk=insight.pk)
+                Insight.objects.filter(pk=insight.pk).update(
+                    query={"kind": "HogQLQuery", "query": "SELECT count() FROM denied_warehouse_table"}
+                )
+                pending = executor.submit(self._request, dashboard, {"enabled": True}, backend, share_enable=True)
+                self._wait_for_blocked_request(backend.get(timeout=10))
+            self.assertEqual(pending.result(timeout=15), status.HTTP_400_BAD_REQUEST)
+
+        self.assertFalse(SharingConfiguration.objects.filter(dashboard=dashboard, enabled=True).exists())
 
     @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
     def test_tile_copy_racing_an_insight_edit_checks_the_edited_query(self, _flag: Mock) -> None:

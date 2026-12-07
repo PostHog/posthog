@@ -2868,6 +2868,11 @@ class DashboardSerializer(DashboardMetadataSerializer):
         if became_live and insight is not None:
             _lock_insight_query(insight)
             check_can_add_insight_to_dashboard(user, instance, insight.query)
+        # The stored overrides come back with the tile, and they were not checked while it was hidden.
+        if became_live and "filters_overrides" not in tile_data:
+            DashboardSerializer._check_delivered_dashboard_filters_access(
+                user, instance, {"tiles": [{"filters_overrides": existing.filters_overrides}]}
+            )
 
         marking_changed = any(
             getattr(existing, field) != tile_defaults[field]
@@ -3324,6 +3329,17 @@ def _record_dashboard_view(dashboard: Dashboard, access_method: DashboardAccessM
     last_accessed_at = record_dashboard_view(dashboard_id=dashboard.id, access_method=access_method)
     if last_accessed_at is not None:
         dashboard.last_accessed_at = last_accessed_at
+
+
+def _can_view_insight(insight: Insight) -> bool:
+    # Source and destination can sit in sibling environments, so the rules are read from the insight's own team.
+    resource = Resource(
+        type=ResourceType.INSIGHT,
+        id=str(insight.pk),
+        project_id=insight.team_id,
+        created_by_id=insight.created_by_id,
+    )
+    return authorization.check(resource=resource, action=Action.VIEW)
 
 
 def _lock_insight_query(insight: Insight) -> None:
@@ -3963,13 +3979,7 @@ class DashboardsViewSet(
                         raise exceptions.ValidationError("Widget tile is missing its widget.")
                     DashboardSerializer._check_widget_tile_product_access(tile.widget, user_access_control)
                 if tile.insight is not None:
-                    insight_resource = Resource(
-                        type=ResourceType.INSIGHT,
-                        id=str(tile.insight.pk),
-                        project_id=tile.insight.team_id,
-                        created_by_id=tile.insight.created_by_id,
-                    )
-                    if not authorization.check(resource=insight_resource, action=Action.VIEW):
+                    if not _can_view_insight(tile.insight):
                         raise exceptions.PermissionDenied("You don't have permission to view this insight.")
                     _lock_insight_query(tile.insight)
                     # The destination's public link must not expose a query the editor can't run.
@@ -4070,7 +4080,7 @@ class DashboardsViewSet(
             return
 
         if tile.insight is not None:
-            if not user_access_control.check_access_level_for_object(tile.insight, "viewer"):
+            if not _can_view_insight(tile.insight):
                 raise exceptions.PermissionDenied("You don't have permission to view this insight.")
             if DashboardTile.objects.filter(dashboard=destination, insight=tile.insight).exists():
                 raise exceptions.ValidationError("This insight is already on the destination dashboard.")
@@ -4133,7 +4143,7 @@ class DashboardsViewSet(
                         insight = tile.insight
                         if insight is None:
                             raise exceptions.ValidationError("Insight tile is missing its insight.")
-                        if not access.check_access_level_for_object(insight, "viewer"):
+                        if not _can_view_insight(insight):
                             raise exceptions.PermissionDenied(
                                 "You don't have permission to view an insight in this group."
                             )

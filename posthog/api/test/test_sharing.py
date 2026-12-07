@@ -3173,6 +3173,26 @@ class TestSaveTimeAccessBlock(APIBaseTest):
         else:
             assert dashboard.filters == sent_filters
 
+    @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
+    def test_restoring_a_tile_on_shared_dashboard_checks_its_stored_overrides(self, _flag: Mock) -> None:
+        denied_filter = deny_warehouse_table_to_member(self.organization, self.team, self.user)
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
+        insight = Insight.objects.create(
+            team=self.team, created_by=self.user, query={"kind": "HogQLQuery", "query": "SELECT 1"}
+        )
+        tile = DashboardTile.objects.create(
+            dashboard=dashboard, insight=insight, deleted=True, filters_overrides={"properties": [denied_filter]}
+        )
+        SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/dashboards/{dashboard.id}",
+            {"tiles": [{"id": tile.id, "deleted": False}]},
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert DashboardTile.objects_including_soft_deleted.get(pk=tile.pk).deleted
+
     @parameterized.expand([("shared", "widget"), ("subscription", "widget"), ("shared", "text")])
     @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
     def test_rejected_tile_duplicate_rolls_back_dashboard_update(
