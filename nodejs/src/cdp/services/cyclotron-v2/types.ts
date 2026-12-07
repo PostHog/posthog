@@ -5,7 +5,6 @@ import type { BatchResolverResumeOutcome } from '~/cdp/services/hogflows/batch-r
 import { StepResume, StepResumeOutcome } from '~/cdp/services/hogflows/step-resume.service'
 
 import type { JobRow } from './job-codec'
-import type { CyclotronPoolName } from './pg-pool'
 
 export type CyclotronV2JobStatus = 'available' | 'running' | 'completed' | 'failed' | 'canceled'
 
@@ -17,7 +16,6 @@ export const CYCLOTRON_TRANSITION_CHURN_RATE_PER_HOUR = 600
 
 export type CyclotronV2PoolConfig = {
     dbUrl: string
-    poolName?: CyclotronPoolName
     maxConnections?: number
     idleTimeoutMs?: number
     // Bound how long one query, or the wait for a connection, can take. Unset means no limit.
@@ -319,5 +317,4 @@ export type CyclotronV2CleanupResult = {
     poisoned: number
     poisonedIds: string[]
     depths: Map<string, number>
-    futureScheduled: Map<string, number>
 }

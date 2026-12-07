@@ -15,8 +15,9 @@ class AttioEndpointConfig:
     page_size: int = 500
     pagination: Literal["offset", "cursor", "single"] = "offset"
     # "parent": one child read per object or list. "attribute": one child read per attribute of
-    # `attribute_type` on each object or list.
-    fanout: Literal["parent", "attribute"] | None = None
+    # `attribute_type` on each object or list. "record": one child read per record of each object and
+    # per entry of each list, filtered by query params instead of a path.
+    fanout: Literal["parent", "attribute", "record"] | None = None
     fanout_targets: tuple[FanoutTarget, ...] = ("lists", "objects")
     attribute_type: str | None = None
     params: tuple[tuple[str, str], ...] = ()
@@ -129,13 +130,15 @@ ATTIO_ENDPOINTS: dict[str, AttioEndpointConfig] = {
         fanout="parent",
         fanout_targets=("lists",),
     ),
-    # Each thread carries at most 80 comments, the oldest first.
+    # Each thread carries at most 80 comments, the oldest first. Attio refuses a list without a record
+    # (`object` and `record_id`) or a list entry (`list` and `entry_id`), so the read asks for each one.
     "threads": AttioEndpointConfig(
         name="threads",
         path="/v2/threads",
         method="GET",
         primary_keys=("thread_id",),
         page_size=50,
+        fanout="record",
     ),
     "meetings": AttioEndpointConfig(
         name="meetings",

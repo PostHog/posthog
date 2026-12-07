@@ -3407,7 +3407,7 @@ export const SignalsScoutConfigUpdateBody = () => zod
             .lt(signalsScoutConfigUpdateBodySpendLimitUsdExclusiveMax)
             .nullish()
             .describe(
-                'The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.'
+                'The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts and never during a run, so the scout can go over it by the cost of one run. Set it together with `spend_limit_window`, or set both to null.'
             ),
         spend_limit_window: zod
             .union([

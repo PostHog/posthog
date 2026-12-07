@@ -28,6 +28,7 @@ export function buildAnomalyMarkers(
     }
     const markers: AnomalyMarker[] = []
     for (const ap of anomalyPoints) {
+        // oxlint-disable-next-line react-doctor/js-index-maps
         const result = indexedResults.find((r) => r.seriesIndex === ap.seriesIndex)
         if (!result || isHidden(result)) {
             continue

@@ -125,7 +125,7 @@ export const futureScheduledDepthsSql = (
     cap = FUTURE_SCHEDULED_COUNT_CAP
 ): string => `SET LOCAL statement_timeout = ${Math.max(1, Math.floor(timeoutMs))};
 WITH RECURSIVE ${QUEUE_CLASSES_CTE}
-SELECT c.queue_name, LEAST(SUM(future.count), ${Math.max(1, Math.floor(cap))}) AS count
+SELECT c.queue_name, c.priority, future.count
 FROM queue_classes c
 CROSS JOIN LATERAL (
     SELECT COUNT(*) AS count FROM (
@@ -135,8 +135,7 @@ CROSS JOIN LATERAL (
         LIMIT ${Math.max(1, Math.floor(cap))}
     ) capped
 ) future
-WHERE future.count > 0
-GROUP BY c.queue_name`
+WHERE future.count > 0`
 
 export const LEGACY_COUNT_WORK_SQL = `SELECT COUNT(*)::int AS n FROM (
     SELECT 1 FROM cyclotron_jobs

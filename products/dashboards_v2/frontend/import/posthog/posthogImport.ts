@@ -4,6 +4,8 @@ import {
     type GridTab,
     type SavedFilter,
     type Tile,
+    columnWidthPx,
+    spanPx,
 } from '../../dashboard/document/dashboardTypes'
 import { timeFilter } from '../../filters/time/timeFilterSpec'
 import type { TimeRange } from '../../filters/time/timeRangeSchema'
@@ -14,6 +16,7 @@ import {
 } from '../../filters/variable/variableFilterSpec'
 import type { ChartConfig } from '../../panels/chart/chartSpec'
 import type { SavedPanel } from '../../panels/core/panelSchema'
+import { markdownSpec } from '../../panels/markdown/markdownSpec'
 import { MAX_QUERY_TEXT } from '../../query/querySchema'
 import {
     type ImportResult,
@@ -59,10 +62,10 @@ const VIZ_BY_DISPLAY: Record<string, ChartConfig['viz']> = {
     Metric: { type: 'metric' },
     ActionsTable: { type: 'table' },
     ActionsPie: { type: 'pie' },
-    ActionsDonut: { type: 'pie' },
+    ActionsDonut: { type: 'donut' },
     ActionsProportionBar: { type: 'proportion' },
     TwoDimensionalHeatmap: { type: 'heatmap' },
-    CalendarHeatmap: { type: 'heatmap' },
+    CalendarHeatmap: { type: 'calendar-heatmap' },
     BoxPlot: { type: 'box-plot' },
     SlopeGraph: { type: 'slope' },
     ScatterPlot: { type: 'scatter' },
@@ -71,7 +74,6 @@ const VIZ_BY_DISPLAY: Record<string, ChartConfig['viz']> = {
 // The query batch endpoint has no frames for a trends query drawn these ways, so the chart could only show an error.
 const UNFRAMED_TRENDS_DISPLAYS: Record<string, string> = {
     TwoDimensionalHeatmap: 'heatmaps of trends',
-    CalendarHeatmap: 'calendar heatmaps',
     BoxPlot: 'box plots of trends',
     SlopeGraph: 'slope graphs of trends',
     ScatterPlot: 'scatter plots of trends',
@@ -188,14 +190,41 @@ function chartViz(query: Json): { viz: ChartConfig['viz']; lossy?: string } {
     return { viz: { type: 'table' }, lossy: shownAs(`chart for ${inline(source?.kind)}`, 'a table') }
 }
 
-function markdownPanel(body: string): SavedPanel {
+// A text tile has no header, so a leading heading stays in the text, where it renders as a heading block.
+function markdownPanel(text: string): SavedPanel {
+    return { type: 'markdown', config: { text }, appearance: TEXT_APPEARANCE }
+}
+
+function headingTitle(body: string): string {
     const heading = LEADING_HEADING.exec(body)
-    const rest = heading ? body.slice(heading[0].length) : ''
-    const title = heading ? heading[1].replace(/[ \t#]+$/, '') : ''
-    if (title && rest.trim()) {
-        return { type: 'markdown', title, config: { text: rest }, appearance: TEXT_APPEARANCE }
+    return heading ? heading[1].replace(/[\s#]+$/, '') : ''
+}
+
+// Estimates of what a text tile draws, from `MarkdownPanel.css` and the small card's padding. Update them when that
+// CSS changes. A tile is sized for a board this wide.
+const TEXT_BOARD_PX = 1280
+const TEXT_PADDING_PX = 24
+const TEXT_LINE_PX = 20
+const TEXT_CHAR_PX = 7
+const TEXT_BLOCK_GAP_PX = 7
+const HEADING_SCALE: Record<number, number> = { 1: 1.5, 2: 1.25, 3: 1.1 }
+
+function textRows(text: string, columns: number): number {
+    const widthPx = spanPx(columns, columnWidthPx(TEXT_BOARD_PX, GRID.columns)) - TEXT_PADDING_PX
+    let px = TEXT_PADDING_PX
+    let blocks = 0
+    for (const line of text.split('\n')) {
+        if (!line.trim()) {
+            continue
+        }
+        const level = /^\s*(#{1,6})[ \t]/.exec(line)?.[1].length ?? 0
+        const scale = HEADING_SCALE[level] ?? 1
+        const chars = Math.max(1, Math.floor(widthPx / (TEXT_CHAR_PX * scale)))
+        px += Math.ceil(line.trim().length / chars) * TEXT_LINE_PX * scale
+        blocks++
     }
-    return { type: 'markdown', config: { text: body }, appearance: TEXT_APPEARANCE }
+    px += Math.max(0, blocks - 1) * TEXT_BLOCK_GAP_PX
+    return Math.max(markdownSpec.size.minH ?? 1, Math.ceil((px + GRID.gapPx) / V2_ROW_PX))
 }
 
 function variableFilters(
@@ -269,6 +298,8 @@ interface ConvertedTile {
     from: string
     status: TileStatus
     reasons: string[]
+    /** The Markdown of a text tile, which sizes it. */
+    text?: string
 }
 
 function convertTile(tile: Json, report: ReturnType<typeof reportBuilder>): ConvertedTile {
@@ -277,6 +308,7 @@ function convertTile(tile: Json, report: ReturnType<typeof reportBuilder>): Conv
     let panel: Tile['panel']
     let title = ''
     let from = 'unknown'
+    let text: string | undefined
 
     if (tile.insight) {
         const insight = tile.insight
@@ -312,10 +344,10 @@ function convertTile(tile: Json, report: ReturnType<typeof reportBuilder>): Conv
         }
     } else if (tile.text) {
         from = 'text'
-        const body = String(tile.text.body ?? '')
-        panel = markdownPanel(body)
-        title = panel.title ?? ''
-        if (body.includes('![')) {
+        text = String(tile.text.body ?? '').replace(/\r\n?/g, '\n')
+        panel = markdownPanel(text)
+        title = headingTitle(text)
+        if (text.includes('![')) {
             status = 'partial'
             reasons.push("Images in text cards may not show on boards. Check the tile's text.")
         }
@@ -325,12 +357,8 @@ function convertTile(tile: Json, report: ReturnType<typeof reportBuilder>): Conv
         const label = String(tile.button_tile.text || url).replace(/\s+/g, ' ')
         title = label
         if (SAFE_URL.test(url)) {
-            const text = `[${label.replace(/([\\[\]<>])/g, '\\$1')}](<${url.replace(/>/g, '%3E').replace(/\\/g, '%5C')}>)`
-            panel = {
-                type: 'markdown',
-                config: { text },
-                appearance: TEXT_APPEARANCE,
-            }
+            text = `[${label.replace(/([\\[\]<>])/g, '\\$1')}](<${url.replace(/>/g, '%3E').replace(/\\/g, '%5C')}>)`
+            panel = markdownPanel(text)
         } else {
             status = 'unsupported'
             reasons.push("Its link isn't a web address or a PostHog path, so it isn't kept as a link.")
@@ -345,7 +373,7 @@ function convertTile(tile: Json, report: ReturnType<typeof reportBuilder>): Conv
         panel = notePanel(title, `**Not supported yet:** the \`${inline(widgetType)}\` widget`, [])
     }
 
-    return { panel, title, from, status, reasons }
+    return { panel, title, from, status, reasons, text }
 }
 
 /**
@@ -374,6 +402,7 @@ export function importPostHog(input: unknown): ImportResult {
         place: V1Place
         id: string
         panel: Tile['panel']
+        text?: string
     }
     const groups = new Map<string | null, Converted[]>()
 
@@ -383,11 +412,11 @@ export function importPostHog(input: unknown): ImportResult {
             place = { x: 0, y: bottom, ...DEFAULT_SIZE }
             bottom += DEFAULT_SIZE.h
         }
-        const { panel, title, from, status, reasons } = convertTile(tile, report)
+        const { panel, title, from, status, reasons, text } = convertTile(tile, report)
         const id = nextId(title || from)
         report.tile({ tileId: id, title, from, status, reasons })
         const key = typeof tile.group_key === 'string' && tile.group_key ? tile.group_key : null
-        groups.set(key, [...(groups.get(key) ?? []), { place, id, panel }])
+        groups.set(key, [...(groups.get(key) ?? []), { place, id, panel, text }])
     }
 
     const groupMeta: Json = root.customization?.groups ?? {}
@@ -395,8 +424,15 @@ export function importPostHog(input: unknown): ImportResult {
         const title = groupMeta?.[key]?.title
         return typeof title === 'string' && title ? title : `Group ${index}`
     }
+    // v1 cards are often far taller than their text. A card is never made taller than on v1, where it scrolled.
     const tilesAt = (items: Converted[], top: number): Tile[] =>
-        items.map((item) => importedTile(item.id, boardPlace(item.place, top), item.panel))
+        items.map((item) => {
+            const place = boardPlace(item.place, top)
+            if (item.text !== undefined) {
+                place.h = Math.min(place.h, textRows(item.text, place.w))
+            }
+            return importedTile(item.id, place, item.panel)
+        })
     const topOf = (items: Converted[]): number => Math.min(...items.map((item) => item.place.y))
 
     // v1 shows ungrouped tiles after every group.

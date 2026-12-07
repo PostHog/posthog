@@ -330,7 +330,7 @@ export const ContentAutopilotKeywordReportTable = (): JSX.Element => {
                             impressionsFailed ? (
                                 <Text size="xs" variant="muted" render={<p className="m-0" />}>
                                     Couldn't load the Search Console numbers.{' '}
-                                    <Button variant="link" size="inline" onClick={loadImpressions}>
+                                    <Button variant="link-muted" size="inline" onClick={loadImpressions}>
                                         Try again
                                     </Button>
                                 </Text>

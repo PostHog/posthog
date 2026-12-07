@@ -1079,6 +1079,18 @@ class AEORankingsSustainedRateThrottle(_TeamBucketRateThrottle):
     rate = "600/hour"
 
 
+# AEO movers aggregate the prompts and pages of the window and of the window before it, and each distinct window
+# is a new read. A filter change on the Overview tab is one request, so it gets the rankings' rates.
+class AEOMoversBurstRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_movers_burst"
+    rate = "60/minute"
+
+
+class AEOMoversSustainedRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_movers_sustained"
+    rate = "600/hour"
+
+
 # An AEO topic brand drill-down aggregates the window's checks and brand rows of one topic, and each distinct
 # topic and brand is a new cache entry. Opening a matrix cell is a click per request, so it gets the search
 # detail's rates in a bucket of its own.

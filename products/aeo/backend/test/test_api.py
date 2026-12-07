@@ -28,10 +28,12 @@ from posthog.rate_limit import (
     AEOHeadToHeadPromptsBurstRateThrottle,
     AEOKeywordReportBurstRateThrottle,
     AEOLastRunBurstRateThrottle,
+    AEOMoversBurstRateThrottle,
     AEORankingsBurstRateThrottle,
     AEOSearchDetailBurstRateThrottle,
     AEOTopicBrandPromptsBurstRateThrottle,
     AEOTopicRelabelBurstRateThrottle,
+    BurstRateThrottle,
 )
 
 from products.aeo.backend import brand, catalog, run_stats
@@ -1704,13 +1706,41 @@ class TestAEOPromptAPI(APIBaseTest):
         assert self.client.get(f"{self.url}topic_brand_prompts/", query).json()["name"] == "Acme Labs"
 
     @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
-    def test_rankings_are_throttled_for_the_session_authenticated_ui(self, _rate_limit_enabled: MagicMock) -> None:
+    def test_movers_keep_the_shared_personal_api_key_limit(self, _rate_limit_enabled: MagicMock) -> None:
+        cache.clear()
+        self.addCleanup(cache.clear)
+        value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            user=self.user, label="aeo read", secure_value=hash_key_value(value), scopes=["web_analytics:read"]
+        )
+        self.client.logout()
+
+        with patch.object(BurstRateThrottle, "rate", "2/minute"):
+            statuses = [
+                self.client.get(
+                    f"{self.url}movers/", {"topic": f"nonce {index}"}, headers={"authorization": f"Bearer {value}"}
+                ).status_code
+                for index in range(3)
+            ]
+
+        assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
+
+    @parameterized.expand(
+        [
+            ("rankings", "rankings/", AEORankingsBurstRateThrottle),
+            ("movers", "movers/", AEOMoversBurstRateThrottle),
+        ]
+    )
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    def test_report_reads_are_throttled_for_the_session_authenticated_ui(
+        self, _name: str, path: str, throttle: type, _rate_limit_enabled: MagicMock
+    ) -> None:
         cache.clear()
         self.addCleanup(cache.clear)
 
-        with patch.object(AEORankingsBurstRateThrottle, "rate", "2/minute"):
+        with patch.object(throttle, "rate", "2/minute"):
             statuses = [
-                self.client.get(f"{self.url}rankings/", {"topic": f"nonce {index}"}).status_code for index in range(3)
+                self.client.get(f"{self.url}{path}", {"topic": f"nonce {index}"}).status_code for index in range(3)
             ]
 
         assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]

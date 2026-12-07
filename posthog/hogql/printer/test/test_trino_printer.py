@@ -30,6 +30,7 @@ from posthog.hogql.database.models import (
     UUIDDatabaseField,
 )
 from posthog.hogql.database.s3_table import DataWarehouseTable
+from posthog.hogql.database.trino_locator import TrinoModelLocatorKey
 from posthog.hogql.errors import QueryError
 from posthog.hogql.escape_sql import escape_trino_identifier, escape_trino_string
 from posthog.hogql.functions.mapping import (
@@ -332,6 +333,38 @@ def test_rejects_table_without_trino_locator(query: str, feature_code: str) -> N
         prepare_and_print_ast(parse_select(query), context, "trino")
 
     assert error.value.feature_code == feature_code
+
+
+def test_renamed_model_reads_its_own_table_when_another_model_now_owns_its_backing_name() -> None:
+    database = Database(include_posthog_tables=False)
+    database.tables.add_child(
+        TableNode(
+            name="bar",
+            table=DataWarehouseTable(
+                name="foo",
+                url="http://example.com/models/a",
+                format="Parquet",
+                structure="`id` String",
+                fields={"id": StringDatabaseField(name="id")},
+                saved_query_id="renamed-model",
+            ),
+        )
+    )
+    context = HogQLContext(
+        database=database,
+        modifiers=_trino_modifiers(),
+        enable_select_queries=True,
+        limit_top_select=False,
+        restricted_properties=set(),
+        trino_table_locators={
+            "foo": ("ducklake", "models", "model_now_named_foo"),
+            TrinoModelLocatorKey(saved_query_id="renamed-model"): ("ducklake", "models", "model_renamed_to_bar"),
+        },
+    )
+
+    sql, _ = prepare_and_print_ast(parse_select("SELECT id FROM bar"), context, "trino")
+
+    assert 'FROM "ducklake"."models"."model_renamed_to_bar"' in sql
 
 
 def test_normalizes_prewhere_before_validation() -> None:

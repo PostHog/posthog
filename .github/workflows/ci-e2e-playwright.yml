@@ -1088,7 +1088,7 @@ jobs:
                   ingestion_services="ingestion-analytics-processor ingestion-heatmaps-processor ingestion-clientwarnings-processor ingestion-ai ingestion-analytics-main-consumer ingestion-analytics-historical-consumer ingestion-analytics-overflow-consumer ingestion-heatmaps-consumer ingestion-clientwarnings-consumer personhog-leader personhog-writer personhog-publisher personhog-changelog-relay"
                   ingestion_ready_services="ingestion-analytics-processor ingestion-heatmaps-processor ingestion-clientwarnings-processor ingestion-ai"
                   # Ingestion writes persons through the PersonHog leader, so Django's person deletes go through it too.
-                  export PERSONHOG_WRITE_PATH=leader PERSONHOG_LIFECYCLE_ADDR=localhost:50054
+                  export PERSONHOG_LIFECYCLE_ADDR=localhost:50054
                   echo "INGESTION_READY_SERVICES=$ingestion_ready_services" >> "$GITHUB_ENV"
                   python manage.py run_autoreload_celery --type=worker &> /tmp/celery.log &
                   python manage.py start_temporal_worker --task-queue analytics-platform-task-queue &> /tmp/temporal-worker.log &
