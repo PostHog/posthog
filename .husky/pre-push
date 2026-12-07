@@ -185,7 +185,8 @@ do
         echo "pre-push: hoglint could not run, so this push stops. Install the pinned hoglint with the dev dependencies (flox activate, or uv sync), then push again."
         exit 1
     fi
-    merge_base=$(git merge-base origin/master "$local_sha" 2>/dev/null || true)
+    # Fully qualified, because git resolves a tag named origin/master before the remote branch.
+    merge_base=$(git merge-base refs/remotes/origin/master "$local_sha" 2>/dev/null || true)
     if [ -z "$merge_base" ]; then
         echo "pre-push: hoglint found no merge base of ${remote_ref#refs/heads/} with origin/master, so this push stops. Run 'git fetch origin master', then push again."
         exit 1
