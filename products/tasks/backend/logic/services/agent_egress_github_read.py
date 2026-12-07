@@ -2,6 +2,7 @@ import math
 import time
 from datetime import date
 from typing import Literal, Self
+from urllib.parse import urlparse
 from uuid import UUID
 
 from django.db import transaction
@@ -212,9 +213,15 @@ def _read_response(response: requests.Response, deadline: float) -> bytes:
 
 
 def _payload_api_path(value: object) -> str | None:
-    """The lowercased API path of a URL in a GitHub payload, or None when it is not on the GitHub API host."""
+    """The lowercased API path of a URL in a GitHub payload, or None when it is not a plain URL on the
+    GitHub API host. An identity URL carries no query, path parameters or fragment, and urlparse would
+    drop the last two, so a URL with any of them is refused rather than compared without them."""
+    url = str(value)
+    parsed = urlparse(url)
+    if parsed.query or parsed.params or parsed.fragment:
+        return None
     try:
-        return github_api_path(str(value)).lower()
+        return github_api_path(url).lower()
     except ValueError:
         return None
 

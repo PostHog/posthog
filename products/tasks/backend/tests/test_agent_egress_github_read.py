@@ -606,6 +606,17 @@ class TestAgentEgressGitHubRead(BaseTest):
                 502,
                 "github_repository_mismatch",
             ),
+            *[
+                (
+                    f"noncanonical_{suffix_name}",
+                    200,
+                    '[{"number":7,"url":"' + ROOT + "/pulls/7" + suffix + '"}]',
+                    {},
+                    502,
+                    "github_repository_mismatch",
+                )
+                for suffix_name, suffix in (("params", ";unexpected"), ("fragment", "#fragment"), ("query", "?x=1"))
+            ],
             ("oversized", 200, " " * (2 * 1024 * 1024 + 1), {}, 502, "github_response_too_large"),
         ]
     )
