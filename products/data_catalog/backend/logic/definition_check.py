@@ -12,8 +12,10 @@ from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings, LimitContext
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
+from posthog.hogql.database.models import SavedQuery
 from posthog.hogql.errors import BaseHogQLError, ImpossibleASTError, ServerConfigurationQueryError, TransientQueryError
 from posthog.hogql.functions.prompt_jev import is_decision_call
+from posthog.hogql.hogqlx import HOGQLX_COMPONENTS, HOGQLX_TAGS
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_ast_for_printing
 from posthog.hogql.query import execute_hogql_query
@@ -37,8 +39,19 @@ _CHECK_ROWS = 10
 _CHECK_RESULT_BYTES = 1024 * 1024
 # The check keeps the time limit that a person's metric run in the catalog gets, so it sets no limit of its own.
 # "throw" makes a timeout an error. The cluster default can return a partial result instead, which reads as a pass.
+# The standard scan cap applies only to a HogQLQuery, and an aggregate or a join can use much memory before its first
+# row, so the check sets its own read, memory and thread budgets. Each overflow throws, and the check reads it as slow.
+_CHECK_READ_BYTES = 50 * 1024 * 1024 * 1024
+_CHECK_MEMORY_BYTES = 4 * 1024 * 1024 * 1024
+_CHECK_THREADS = 4
 _CHECK_SETTINGS = HogQLGlobalSettings(
-    timeout_overflow_mode="throw", max_result_bytes=_CHECK_RESULT_BYTES, result_overflow_mode="throw"
+    timeout_overflow_mode="throw",
+    max_result_bytes=_CHECK_RESULT_BYTES,
+    result_overflow_mode="throw",
+    max_bytes_to_read=_CHECK_READ_BYTES,
+    read_overflow_mode="throw",
+    max_memory_usage=_CHECK_MEMORY_BYTES,
+    max_threads=_CHECK_THREADS,
 )
 
 
@@ -86,6 +99,45 @@ class _ModelCallFinder(TraversingVisitor):
         super().visit_call(node)
 
 
+class _QueryTagFinder(TraversingVisitor):
+    """Finds the query tags, such as ``<TrendsQuery ... />``, and the tables that the query reads.
+
+    The resolver expands a query tag through its query runner, and a runner can read ClickHouse to build its query.
+    """
+
+    def __init__(self) -> None:
+        self.found = False
+        self.tables: set[str] = set()
+
+    def visit_hogqlx_tag(self, node: ast.HogQLXTag) -> None:
+        if node.kind not in HOGQLX_TAGS and node.kind not in HOGQLX_COMPONENTS:
+            self.found = True
+        super().visit_hogqlx_tag(node)
+
+    def visit_join_expr(self, node: ast.JoinExpr) -> None:
+        if isinstance(node.table, ast.Field):
+            self.tables.add(".".join(str(part) for part in node.table.chain))
+        super().visit_join_expr(node)
+
+
+def _expands_a_query_tag(query: ast.AST, database: Database, seen: set[str]) -> bool:
+    """Whether the query, or a saved view that it reads, holds a query tag."""
+    finder = _QueryTagFinder()
+    finder.visit(query)
+    if finder.found:
+        return True
+    for name in finder.tables - seen:
+        seen.add(name)
+        try:
+            table = database.get_table(name)
+        except Exception:
+            # An unknown table fails at resolution, before any tag in it can expand.
+            continue
+        if isinstance(table, SavedQuery) and _expands_a_query_tag(parse_select(table.query), database, seen):
+            return True
+    return False
+
+
 def _calls_a_model(query: ast.AST) -> bool:
     finder = _ModelCallFinder()
     finder.visit(query)
@@ -123,6 +175,9 @@ def check_definition(team: Team, database: Database, definition: str) -> Definit
     """
     try:
         query = parse_select(definition)
+        # A metric is plain SQL, so a definition that would run a query runner during resolution fails unresolved.
+        if _expands_a_query_tag(query, database, set()):
+            return DefinitionCheck(outcome=CheckOutcome.FAILED, error_type="QueryTag")
         # The resolution that saving a metric uses. It raises for an unknown table or column. It also expands the saved
         # views and the saved expressions that the definition reads, and their bodies can hold a call to a model.
         resolved = prepare_ast_for_printing(

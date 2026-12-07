@@ -139,6 +139,27 @@ class TestCheckDefinitions(BaseTest):
         assert checks == {name: DefinitionCheck(outcome=CheckOutcome.PASSED) for name in definitions}
         assert [run["query"].to_hogql() for run in runs] == []
 
+    def test_a_definition_with_a_query_tag_fails_before_any_runner_builds_a_query(self) -> None:
+        tag = "<HogQLQuery query='select distinct person_id from events' />"
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="tagged_people",
+            query={"kind": "HogQLQuery", "query": f"SELECT person_id FROM ({tag})"},
+            columns={"person_id": {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True}},
+        )
+        definitions = {
+            "direct": f"SELECT count() FROM ({tag})",
+            "in_a_saved_view": "SELECT count() FROM tagged_people",
+        }
+
+        with patch("posthog.hogql_queries.query_runner.get_query_runner") as get_query_runner:
+            checks, runs, _heartbeats = self._check(definitions)
+
+        assert checks == {
+            name: DefinitionCheck(outcome=CheckOutcome.FAILED, error_type="QueryTag") for name in definitions
+        }
+        assert (runs, get_query_runner.called) == ([], False)
+
     @parameterized.expand(
         [
             ("high_limit", "SELECT event FROM events LIMIT 500", 10),
@@ -175,5 +196,11 @@ class TestCheckDefinitions(BaseTest):
             run["settings"].timeout_overflow_mode,
             run["settings"].max_result_bytes,
             run["settings"].result_overflow_mode,
-        ) == (HogQLGlobalSettings().max_execution_time, "throw", definition_check._CHECK_RESULT_BYTES, "throw")
+            run["settings"].read_overflow_mode,
+        ) == (HogQLGlobalSettings().max_execution_time, "throw", definition_check._CHECK_RESULT_BYTES, "throw", "throw")
+        assert None not in (
+            run["settings"].max_bytes_to_read,
+            run["settings"].max_memory_usage,
+            run["settings"].max_threads,
+        )
         assert heartbeats >= len(definitions)
