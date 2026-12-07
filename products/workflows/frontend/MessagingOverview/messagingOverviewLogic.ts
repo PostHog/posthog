@@ -37,9 +37,12 @@ import {
     isHubUrlKey,
     linkDropsFilters,
     mergeHubStateFromUrl,
+    persistableActivityQuery,
+    persistableMessagesQuery,
 } from './hubUrl'
 import { FacetQuery, facetFiltersToParam, parseFacetQuery } from './search/facetQuery'
 import { MESSAGE_FACETS, SavedViewTable, withResolvedOwners } from './search/facets'
+import { savedViewsLogic } from './search/savedViewsLogic'
 
 const MESSAGE_TABS: readonly string[] = Object.values(HogFlowsMessagingOverviewRetrieveTab)
 
@@ -94,6 +97,7 @@ export interface messagingOverviewLogicValues {
     overviewLoading: boolean
     overviewRequestKey: string | null
     overviewStale: boolean
+    pendingMessageTags: Record<string, string[]>
     request: HogFlowsMessagingOverviewRetrieveParams
 }
 
@@ -197,6 +201,9 @@ export interface messagingOverviewLogicActions {
             | 'templates'
         sub: 'engagement' | 'recipients' | 'suppression' | 'topics' | null
     }
+    settleMessageTags: (workflowId: string) => {
+        workflowId: string
+    }
     teamChanged: () => {
         value: true
     }
@@ -266,6 +273,7 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
         ensureOverviewFresh: true,
         updateMessageTags: (workflowId: string, tags: string[]) => ({ workflowId, tags }),
         setMessageTags: (workflowId: string, tags: string[]) => ({ workflowId, tags }),
+        settleMessageTags: (workflowId: string) => ({ workflowId }),
         openNeedsAttention: true,
         teamChanged: true,
     }),
@@ -338,6 +346,18 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
                     ),
                 },
         },
+        // Tags whose save is still running. A refresh that another save starts answers with the tags from before.
+        pendingMessageTags: [
+            {} as Record<string, string[]>,
+            {
+                updateMessageTags: (state, { workflowId, tags }) => ({ ...state, [workflowId]: tags }),
+                settleMessageTags: (state, { workflowId }) => {
+                    const { [workflowId]: _, ...rest } = state
+                    return rest
+                },
+                teamChanged: () => ({}),
+            },
+        ],
         overviewRequestKey: [
             null as string | null,
             {
@@ -405,102 +425,148 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
             (hub: HubUrlState): FacetQuery => parseFacetQuery(hub.messagesQuery, MESSAGE_FACETS),
         ],
     }),
-    listeners(({ actions, values, cache }) => ({
-        checkAccess: () => {
-            if (!values.flagResolved) {
+    listeners(({ actions, values, cache }) => {
+        // A reload with a saved view in the URL brings back only the part of its search that may be in the URL.
+        // The rest is in the stored view, so it comes back once, unless the search already differs from the view.
+        const restoreSavedViewQuery = (table: SavedViewTable): void => {
+            const viewId = table === 'messages' ? values.hub.messagesView : values.hub.activityView
+            const restored: Partial<Record<SavedViewTable, string>> = (cache.restoredViews ??= {})
+            if (!viewId || restored[table] === viewId) {
                 return
             }
-            if (!values.overviewEnabled) {
-                router.actions.replace(
-                    withForwardedSearchParams(
-                        urls.workflows(),
-                        router.values.searchParams,
-                        forwardedRedirectQueryParams
+            const saved = savedViewsLogic.findMounted({ table })?.values.views.find((view) => view.id === viewId)
+            if (!saved) {
+                return
+            }
+            restored[table] = viewId
+            const query = table === 'messages' ? values.hub.messagesQuery : values.hub.activityQuery
+            const persistable = table === 'messages' ? persistableMessagesQuery : persistableActivityQuery
+            if (saved.query !== query && query === persistable(saved.query)) {
+                actions.setHubFromUrl({
+                    ...values.hub,
+                    ...(table === 'messages' ? { messagesQuery: saved.query } : { activityQuery: saved.query }),
+                })
+            }
+        }
+        const markViewChosen = (table: SavedViewTable, view: string | null): void => {
+            const restored: Partial<Record<SavedViewTable, string>> = (cache.restoredViews ??= {})
+            if (view) {
+                restored[table] = view
+            }
+        }
+        return {
+            checkAccess: () => {
+                if (!values.flagResolved) {
+                    return
+                }
+                if (!values.overviewEnabled) {
+                    router.actions.replace(
+                        withForwardedSearchParams(
+                            urls.workflows(),
+                            router.values.searchParams,
+                            forwardedRedirectQueryParams
+                        )
                     )
+                    return
+                }
+                actions.ensureOverviewFresh()
+            },
+            setFeatureFlags: () => actions.checkAccess(),
+            loadCurrentTeamSuccess: ({ currentTeam }) => {
+                if (currentTeam?.id !== cache.teamId) {
+                    cache.teamId = currentTeam?.id
+                    actions.teamChanged()
+                }
+                actions.ensureOverviewFresh()
+            },
+            refreshOverview: () => {
+                if (values.overviewEnabled && values.load) {
+                    actions.loadOverview(values.load)
+                }
+            },
+            // Only a change to what the overview asks for reloads it, and only a section that shows it loads it.
+            ensureOverviewFresh: () => {
+                if (
+                    values.overviewEnabled &&
+                    values.load &&
+                    needsOverview(values.hub) &&
+                    values.loadKey !== values.overviewRequestKey
+                ) {
+                    actions.loadOverview(values.load)
+                }
+            },
+            setRange: () => actions.ensureOverviewFresh(),
+            setMessagesQuery: ({ query }) => {
+                const resolved = withResolvedOwners(query, values.overview?.available_owners ?? [])
+                if (resolved !== query) {
+                    actions.setMessagesQuery(resolved)
+                    return
+                }
+                warnIfLinkDropsFilters(query, 'messages')
+                actions.ensureOverviewFresh()
+            },
+            setActivityQuery: ({ query }) => warnIfLinkDropsFilters(query, 'activity'),
+            setMessagesView: ({ view }) => {
+                markViewChosen('messages', view)
+                actions.ensureOverviewFresh()
+            },
+            setActivityView: ({ view }) => markViewChosen('activity', view),
+            setMessagesStart: () => actions.ensureOverviewFresh(),
+            setHubFromUrl: () => {
+                restoreSavedViewQuery('messages')
+                restoreSavedViewQuery('activity')
+                actions.ensureOverviewFresh()
+            },
+            [savedViewsLogic({ table: 'messages' }).actionTypes.setStored]: () => restoreSavedViewQuery('messages'),
+            [savedViewsLogic({ table: 'activity' }).actionTypes.setStored]: () => restoreSavedViewQuery('activity'),
+            loadOverviewSuccess: () => {
+                for (const [workflowId, tags] of Object.entries(values.pendingMessageTags)) {
+                    actions.setMessageTags(workflowId, tags)
+                }
+            },
+            openNeedsAttention: () => {
+                posthog.capture('messaging hub section viewed', { section: 'messages', sub: null })
+                actions.ensureOverviewFresh()
+            },
+            setSection: ({ section, sub }) => {
+                posthog.capture('messaging hub section viewed', { section, sub })
+                actions.ensureOverviewFresh()
+            },
+            updateMessageTags: async ({ workflowId, tags }) => {
+                const teamId = values.currentTeamId
+                if (!teamId) {
+                    return
+                }
+                actions.setMessageTags(workflowId, tags)
+                // Every pick in the open picker saves the whole list, so a workflow's saves run in order: an earlier list
+                // landing last would drop the tags picked after it.
+                const key = `${teamId}:${workflowId}`
+                const queue: Record<string, Promise<unknown>> = cache.tagSaves ?? (cache.tagSaves = {})
+                const save = (queue[key] ?? Promise.resolve()).then(() =>
+                    hogFlowsPartialUpdate(String(teamId), workflowId, { tags })
                 )
-                return
-            }
-            actions.ensureOverviewFresh()
-        },
-        setFeatureFlags: () => actions.checkAccess(),
-        loadCurrentTeamSuccess: ({ currentTeam }) => {
-            if (currentTeam?.id !== cache.teamId) {
-                cache.teamId = currentTeam?.id
-                actions.teamChanged()
-            }
-            actions.ensureOverviewFresh()
-        },
-        refreshOverview: () => {
-            if (values.overviewEnabled && values.load) {
-                actions.loadOverview(values.load)
-            }
-        },
-        // Only a change to what the overview asks for reloads it, and only a section that shows it loads it.
-        ensureOverviewFresh: () => {
-            if (
-                values.overviewEnabled &&
-                values.load &&
-                needsOverview(values.hub) &&
-                values.loadKey !== values.overviewRequestKey
-            ) {
-                actions.loadOverview(values.load)
-            }
-        },
-        setRange: () => actions.ensureOverviewFresh(),
-        setMessagesQuery: ({ query }) => {
-            const resolved = withResolvedOwners(query, values.overview?.available_owners ?? [])
-            if (resolved !== query) {
-                actions.setMessagesQuery(resolved)
-                return
-            }
-            warnIfLinkDropsFilters(query, 'messages')
-            actions.ensureOverviewFresh()
-        },
-        setActivityQuery: ({ query }) => warnIfLinkDropsFilters(query, 'activity'),
-        setMessagesView: () => actions.ensureOverviewFresh(),
-        setMessagesStart: () => actions.ensureOverviewFresh(),
-        setHubFromUrl: () => actions.ensureOverviewFresh(),
-        openNeedsAttention: () => {
-            posthog.capture('messaging hub section viewed', { section: 'messages', sub: null })
-            actions.ensureOverviewFresh()
-        },
-        setSection: ({ section, sub }) => {
-            posthog.capture('messaging hub section viewed', { section, sub })
-            actions.ensureOverviewFresh()
-        },
-        updateMessageTags: async ({ workflowId, tags }) => {
-            const teamId = values.currentTeamId
-            if (!teamId) {
-                return
-            }
-            actions.setMessageTags(workflowId, tags)
-            // Every pick in the open picker saves the whole list, so a workflow's saves run in order: an earlier list
-            // landing last would drop the tags picked after it.
-            const key = `${teamId}:${workflowId}`
-            const queue: Record<string, Promise<unknown>> = cache.tagSaves ?? (cache.tagSaves = {})
-            const save = (queue[key] ?? Promise.resolve()).then(() =>
-                hogFlowsPartialUpdate(String(teamId), workflowId, { tags })
-            )
-            const settled = save.catch(() => null)
-            queue[key] = settled
-            const isLatest = (): boolean => queue[key] === settled
-            try {
-                const saved = await save
-                posthog.capture('workflow tags updated', { source: 'messaging_hub', tags_count: tags.length })
-                if (isLatest() && values.currentTeamId === teamId) {
-                    actions.setMessageTags(workflowId, saved.tags ? [...saved.tags] : tags)
+                const settled = save.catch(() => null)
+                queue[key] = settled
+                const isLatest = (): boolean => queue[key] === settled
+                try {
+                    const saved = await save
+                    posthog.capture('workflow tags updated', { source: 'messaging_hub', tags_count: tags.length })
+                    if (isLatest() && values.currentTeamId === teamId) {
+                        actions.setMessageTags(workflowId, saved.tags ? [...saved.tags] : tags)
+                    }
+                } catch (error: any) {
+                    lemonToast.error(`Couldn't save the tags: ${error?.detail || error?.message || 'unknown error'}`)
                 }
-            } catch (error: any) {
-                lemonToast.error(`Couldn't save the tags: ${error?.detail || error?.message || 'unknown error'}`)
-            }
-            if (isLatest()) {
-                delete queue[key]
-                if (values.currentTeamId === teamId) {
-                    actions.refreshOverview()
+                if (isLatest()) {
+                    delete queue[key]
+                    if (values.currentTeamId === teamId) {
+                        actions.settleMessageTags(workflowId)
+                        actions.refreshOverview()
+                    }
                 }
-            }
-        },
-    })),
+            },
+        }
+    }),
     actionToUrl(({ values }) => {
         const toUrl = (
             replace: boolean

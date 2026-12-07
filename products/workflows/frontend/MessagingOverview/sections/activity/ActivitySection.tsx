@@ -163,7 +163,7 @@ export function ActivitySection({ overview }: { overview: MessagingOverviewApi |
             )}
             {pagingCapped && (
                 <span className="text-xs text-secondary" data-attr="messaging-hub-activity-paging-cap">
-                    {`Paging stops at ${humanFriendlyNumber(MAX_OFFSET)} sends. Narrow the filters to see the rest.`}
+                    {`Paging stops at ${humanFriendlyNumber(MAX_OFFSET + ACTIVITY_PAGE_SIZE)} sends. Narrow the filters to see the rest.`}
                 </span>
             )}
         </section>

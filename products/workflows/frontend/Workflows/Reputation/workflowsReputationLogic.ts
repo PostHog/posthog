@@ -203,28 +203,46 @@ export const workflowsReputationLogic = kea<workflowsReputationLogicType>([
             },
         ],
     }),
-    loaders(({ actions, values }) => ({
-        reputationResponse: [
-            null as TeamEmailReputationResponseApi | null,
-            {
-                loadReputation: async (_, breakpoint): Promise<TeamEmailReputationResponseApi | null> => {
-                    if (!values.currentProjectId) {
-                        return null
-                    }
-                    const search = values.search.trim()
-                    const response = await hogFlowsReputationRetrieve(
-                        String(values.currentProjectId),
-                        search ? { search } : undefined
-                    )
-                    breakpoint() // a newer load superseded this one; discard the stale response
-                    if (!search) {
-                        actions.setProjectWorkflows(response.workflows)
-                    }
-                    return response
+    loaders(({ actions, values, cache }) => {
+        // A search load supersedes the load without one, so the project's own list is kept before that can happen.
+        const loadProjectWorkflows = async (projectId: number): Promise<TeamEmailReputationResponseApi> => {
+            cache.projectWorkflowLoads = (cache.projectWorkflowLoads ?? 0) + 1
+            try {
+                const response = await hogFlowsReputationRetrieve(String(projectId))
+                if (projectId === values.currentProjectId) {
+                    actions.setProjectWorkflows(response.workflows)
+                }
+                return response
+            } finally {
+                cache.projectWorkflowLoads -= 1
+            }
+        }
+        return {
+            reputationResponse: [
+                null as TeamEmailReputationResponseApi | null,
+                {
+                    loadReputation: async (_, breakpoint): Promise<TeamEmailReputationResponseApi | null> => {
+                        const projectId = values.currentProjectId
+                        if (!projectId) {
+                            return null
+                        }
+                        const search = values.search.trim()
+                        if (!search) {
+                            const response = await loadProjectWorkflows(projectId)
+                            breakpoint() // a newer load superseded this one; discard the stale response
+                            return response
+                        }
+                        if (values.projectWorkflows === null && !cache.projectWorkflowLoads) {
+                            void loadProjectWorkflows(projectId).catch(() => null)
+                        }
+                        const response = await hogFlowsReputationRetrieve(String(projectId), { search })
+                        breakpoint()
+                        return response
+                    },
                 },
-            },
-        ],
-    })),
+            ],
+        }
+    }),
     reducers({
         reputationResponse: { teamChanged: () => null },
     }),

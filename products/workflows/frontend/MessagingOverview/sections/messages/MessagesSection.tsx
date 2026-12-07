@@ -281,7 +281,7 @@ export function MessagesSection(): JSX.Element {
             )}
             {pagingCapped && (
                 <span className="text-xs text-secondary" data-attr="messaging-hub-messages-paging-cap">
-                    {`Paging stops at ${humanFriendlyNumber(MAX_OFFSET)} messages. Narrow the filters or the range to see the rest.`}
+                    {`Paging stops at ${humanFriendlyNumber(MAX_OFFSET + MESSAGES_PAGE_SIZE)} messages. Narrow the filters or the range to see the rest.`}
                 </span>
             )}
         </section>

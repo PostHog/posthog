@@ -92,7 +92,6 @@ function HubRootModals(): JSX.Element {
 
 function MessagingHub(): JSX.Element {
     useMessagingSurfaceArrival(Scene.MessagingOverview, 'overview')
-    // Health, Channels and the overview card share the domain checks, so switching between them never checks a domain twice.
     useMountedLogic(messagingChannelsLogic)
     const { hub, overview } = useValues(messagingOverviewLogic)
     const { setSection, setRange } = useActions(messagingOverviewLogic)

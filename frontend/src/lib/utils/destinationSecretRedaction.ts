@@ -13,7 +13,7 @@ const API_KEY_PREFIX = 'phx_'
 const MAY_HOLD_SECRET = /webhook[_-]?url|routing[_-]?key|"inputs"|"value":\s*"phx_/i
 // Person and messaging endpoints return addresses, names and message content, and their queries carry what was searched.
 const PERSONAL_DATA_PATH =
-    /\/api\/(?:projects|environments)\/\d+\/(?:persons|transactional_email_log|workflow_email_log|messaging_preferences|messaging_suppressions|hog_flows\/(?:messaging_overview|send_calendar|reputation|[0-9a-f-]+))(?:[/?#]|$)/
+    /\/api\/(?:projects|environments)\/\d+\/(?:persons|transactional_email_log|workflow_email_log|messaging_preferences|messaging_suppressions|hog_flows\/(?:messaging_overview|send_calendar|reputation|[0-9a-f-]+))(?:[/?#]|$)/i
 const PERSONAL_DATA_REDACTED_BODY = '[SessionRecording] body redacted as it holds personal data'
 
 function redactArray(value: unknown[]): unknown[] {

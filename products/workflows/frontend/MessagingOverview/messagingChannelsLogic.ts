@@ -89,10 +89,17 @@ export interface DomainCheck {
     fingerprint: string
 }
 
+// Any sender field that changes the DNS records a domain needs makes its last check outdated.
 function domainFingerprint({ integrations }: EmailIntegrationDomainGroupedType): string {
-    const ids = integrations.map((integration) => integration.id).join(',')
-    const verified = integrations.map((integration) => (integration.config?.verified === true ? 'y' : 'n')).join('')
-    return `${ids}:${verified}`
+    return JSON.stringify(
+        integrations.map(({ id, config }) => [
+            id,
+            config?.verified === true,
+            config?.domain ?? '',
+            config?.mail_from_subdomain ?? '',
+            config?.provider ?? '',
+        ])
+    )
 }
 
 function pickDomains<T>(state: Record<string, T>, domains: string[]): Record<string, T> {
