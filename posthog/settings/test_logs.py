@@ -2,6 +2,7 @@ import io
 import logging
 import logging.config
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -124,7 +125,13 @@ def test_formatters_scrub_credential_urls(formatter_name: str, get_logger: Calla
                 )
             else:
                 get_logger(name).exception(
-                    "fetching %s", url, extra={"duration_seconds": 41, "password": "fixture-password-value"}
+                    "fetching %s",
+                    url,
+                    extra={
+                        "duration_seconds": 41,
+                        "password": "fixture-password-value",
+                        "request": SimpleNamespace(path="/search?q=private-search-term"),
+                    },
                 )
     finally:
         stdlib_logger.removeHandler(handler)
@@ -139,4 +146,5 @@ def test_formatters_scrub_credential_urls(formatter_name: str, get_logger: Calla
     assert "zyxwvutsrqponmlkjihgfedcba" not in output
     assert "fixture-password-value" not in output
     assert "duration_seconds" in output
+    assert "private-search-term" not in output
     assert get_logger is logging.getLogger or "cache:team:2" in output
