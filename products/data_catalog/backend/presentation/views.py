@@ -406,7 +406,7 @@ class MetricViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     @action(
         detail=True,
         methods=["GET"],
-        required_scopes=["data_catalog:read"],
+        required_scopes=["data_catalog:read", "query:read"],
         responses={200: MetricUsageSerializer, 404: _USAGE_404},
     )
     def usage(self, request: Request, **kwargs) -> Response:
@@ -657,7 +657,12 @@ class UsageSnapshotViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         """Up to a year of usage scans for the project, newest first, without payloads."""
         return Response(UsageSnapshotSummarySerializer(api.usage_snapshot_history(self.team_id), many=True).data)
 
-    @action(detail=False, methods=["GET"], responses={200: UsageSnapshotSerializer, 404: _USAGE_404})
+    @action(
+        detail=False,
+        methods=["GET"],
+        required_scopes=["data_catalog:read", "query:read"],
+        responses={200: UsageSnapshotSerializer, 404: _USAGE_404},
+    )
     def latest(self, request: Request, **kwargs) -> Response:
         """The newest finished usage scan, with its payload."""
         reader = api.usage_reader(self.team, cast(User, request.user), self.user_access_control)
@@ -670,7 +675,9 @@ class UsageSnapshotViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         parameters=[SuggestedMetricsQuerySerializer],
         responses={200: SuggestedMetricsPageSerializer, 404: _USAGE_404},
     )
-    @drf_action(detail=False, methods=["GET"], url_path="suggested_metrics")
+    @drf_action(
+        detail=False, methods=["GET"], url_path="suggested_metrics", required_scopes=["data_catalog:read", "query:read"]
+    )
     @validated_request(
         query_serializer=SuggestedMetricsQuerySerializer,
         responses={200: SuggestedMetricsPageSerializer, 404: _USAGE_404},

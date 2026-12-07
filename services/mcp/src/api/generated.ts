@@ -80292,7 +80292,7 @@ export namespace Schemas {
       computed_at: string | null;
       /** Run counts. Null when the metric had no runs. */
       runs: MetricRunCounts | null;
-      /** Agent queries that re-derived the metric. is_scout marks the ones a scout ran. */
+      /** Agent queries that re-derived the metric. is_scout marks the ones a scout ran. Empty for a reader without query access. */
       adjusted_runs: AdjustedRun[];
       /** Failed sections that these numbers read, so a missing count is not a zero. */
       failed_sections: SectionFailure[];
@@ -131377,7 +131377,7 @@ export namespace Schemas {
       computed_at: string | null;
       /** Rows that the reader may see and that match the search, across all pages. At most 70. */
       count: number;
-      /** The rows of this page, highest rank first. */
+      /** The rows of this page, highest rank first. Empty for a reader without query access. */
       results: SuggestedMetric[];
       /**
          * Why the scan step that builds the list failed, or null when it did not fail.
@@ -137788,7 +137788,7 @@ export namespace Schemas {
       created_at: string;
       /** The scan result, one key per section. The suggested metrics and the usage of each metric have their own endpoints. */
       payload: UsageSnapshotPayload;
-      /** How many of the scan's topics the payload leaves out for this reader. A topic is left out when its sessions read a table or view the reader is denied, or read data the scan could not trace to tables. */
+      /** How many of the scan's topics the payload leaves out for this reader. A reader without query access gets no topics. For other readers, a topic is left out when its sessions read a table or view the reader is denied, or read data the scan could not trace to tables. */
       hidden_topics: number;
     }
 

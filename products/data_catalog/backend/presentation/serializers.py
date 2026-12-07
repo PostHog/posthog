@@ -687,7 +687,10 @@ class SuggestedMetricsPageSerializer(serializers.Serializer):
         help_text=f"Rows that the reader may see and that match the search, across all pages. "
         f"At most {api.SHOWN_SUGGESTED_METRICS}."
     )
-    results = SuggestedMetricSerializer(many=True, help_text="The rows of this page, highest rank first.")
+    results = SuggestedMetricSerializer(
+        many=True,
+        help_text="The rows of this page, highest rank first. Empty for a reader without query access.",
+    )
     failure_reason = serializers.CharField(
         allow_null=True, help_text="Why the scan step that builds the list failed, or null when it did not fail."
     )
@@ -735,8 +738,9 @@ class UsageSnapshotSerializer(UsageSnapshotSummarySerializer):
         "their own endpoints."
     )
     hidden_topics = serializers.IntegerField(
-        help_text="How many of the scan's topics the payload leaves out for this reader. A topic is left out when "
-        "its sessions read a table or view the reader is denied, or read data the scan could not trace to tables."
+        help_text="How many of the scan's topics the payload leaves out for this reader. A reader without query "
+        "access gets no topics. For other readers, a topic is left out when its sessions read a table or view the "
+        "reader is denied, or read data the scan could not trace to tables."
     )
 
 
@@ -748,7 +752,9 @@ class MetricUsageSerializer(serializers.Serializer):
     computed_at = serializers.DateTimeField(allow_null=True, help_text="When the scan finished.")
     runs = MetricRunCountsSerializer(allow_null=True, help_text="Run counts. Null when the metric had no runs.")
     adjusted_runs = AdjustedRunSerializer(
-        many=True, help_text="Agent queries that re-derived the metric. is_scout marks the ones a scout ran."
+        many=True,
+        help_text="Agent queries that re-derived the metric. is_scout marks the ones a scout ran. "
+        "Empty for a reader without query access.",
     )
     failed_sections = SectionFailureSerializer(
         many=True, help_text="Failed sections that these numbers read, so a missing count is not a zero."

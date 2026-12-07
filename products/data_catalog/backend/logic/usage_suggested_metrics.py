@@ -213,6 +213,8 @@ def visible_suggested_metrics(rows: Sequence[SuggestedMetric], reader: UsageRead
     reader is denied. A measure is hidden too when the reader sees the proposal that merges it, because the
     proposal row shows it.
     """
+    if not reader.may_read_queries:
+        return []
     denied_tables = set(reader.denied_tables)
     readable = [row for row in rows if _readable(row, reader, denied_tables)]
     proposal_keys = {row.key for row in readable if row.is_proposal}

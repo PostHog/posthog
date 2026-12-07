@@ -220,7 +220,9 @@ class TestVisibleSuggestedMetrics(SimpleTestCase):
     def test_reader_sees_the_ranked_rows_they_may_read(
         self, _name: str, denied_tables: frozenset[str], shown: int, expected: list[str]
     ) -> None:
-        reader = UsageReader(visible_metric_ids=frozenset({_VISIBLE}), denied_tables=denied_tables)
+        reader = UsageReader(
+            visible_metric_ids=frozenset({_VISIBLE}), denied_tables=denied_tables, may_read_queries=True
+        )
 
         with patch.object(usage_suggested_metrics, "SHOWN_SUGGESTED_METRICS", shown):
             rows = visible_suggested_metrics(_ranked_rows(), reader)
@@ -235,7 +237,9 @@ class TestVisibleSuggestedMetrics(SimpleTestCase):
         with patch.object(usage_suggested_metrics, "STORED_SUGGESTED_METRICS", 1):
             stored = build_suggested_metrics(uncovered, [_proposal("revenue", digests=["merged_a", "merged_b"])])
 
-        rows = visible_suggested_metrics(stored, UsageReader(visible_metric_ids=frozenset(), denied_tables=frozenset()))
+        rows = visible_suggested_metrics(
+            stored, UsageReader(visible_metric_ids=frozenset(), denied_tables=frozenset(), may_read_queries=True)
+        )
 
         assert [_label(row) for row in rows] == ["proposal-revenue"]
 

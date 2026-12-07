@@ -5,6 +5,7 @@ import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from django.core.cache import cache
 from django.test import SimpleTestCase
 from django.utils import timezone
 
@@ -14,8 +15,13 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from posthog.hogql.database.models import SavedQuery
 
+from posthog.constants import AvailableFeature
+from posthog.models.organization import OrganizationMembership
+from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team import Team
+from posthog.models.utils import generate_random_token_personal, hash_key_value
 
+from products.access_control.backend.models.access_control import AccessControl
 from products.data_catalog.backend.facade.contracts import (
     AdjustedRun,
     ChartSource,
@@ -66,6 +72,11 @@ _VIEWABLE = "products.data_catalog.backend.logic.usage_snapshots.viewable_insigh
 _SCAN = "products.data_catalog.backend.logic.usage_scan"
 _TEMPORAL = f"{_SCAN}.sync_connect"
 _WINDOW_END = datetime(2026, 10, 26, tzinfo=UTC)
+_USAGE_ENDPOINTS = [
+    ("latest", "data_catalog/usage/latest/"),
+    ("suggested_metrics", "data_catalog/usage/suggested_metrics/"),
+    ("metric", "data_catalog/metrics/mrr/usage/"),
+]
 
 
 def _adjusted(metric_id: UUID, *, is_scout: bool = False, sql: str = "select count() from events") -> AdjustedRun:
@@ -155,7 +166,9 @@ class TestVisiblePayload(SimpleTestCase):
             adjusted_runs=[_adjusted(_VISIBLE, sql=sql), _adjusted(_HIDDEN)],
         )
 
-        visible = visible_payload(payload, UsageReader(visible_metric_ids=frozenset({_VISIBLE}), denied_tables=denied))
+        visible = visible_payload(
+            payload, UsageReader(visible_metric_ids=frozenset({_VISIBLE}), denied_tables=denied, may_read_queries=True)
+        )
 
         assert [counts.metric_id for counts in visible.metric_runs or []] == [_VISIBLE]
         assert [run.metric_id for run in visible.adjusted_runs or []] == ([_VISIBLE] if kept else [])
@@ -169,7 +182,8 @@ class TestVisiblePayload(SimpleTestCase):
         )
 
         visible = visible_payload(
-            payload, UsageReader(visible_metric_ids=frozenset(), denied_tables=frozenset({"billing"}))
+            payload,
+            UsageReader(visible_metric_ids=frozenset(), denied_tables=frozenset({"billing"}), may_read_queries=True),
         )
 
         assert [source.name for source in visible.table_sources or []] == ["revenue_daily"]
@@ -179,7 +193,8 @@ class TestVisiblePayload(SimpleTestCase):
         payload = UsageSnapshotPayload(uncovered=[_group(sql)], proposed_metrics=[_proposal(sql, [], digests=[sql])])
 
         visible = visible_payload(
-            payload, UsageReader(visible_metric_ids=frozenset(), denied_tables=frozenset({"billing"}))
+            payload,
+            UsageReader(visible_metric_ids=frozenset(), denied_tables=frozenset({"billing"}), may_read_queries=True),
         )
 
         assert (visible.uncovered, visible.proposed_metrics) == (None, None)
@@ -206,7 +221,7 @@ class TestVisiblePayload(SimpleTestCase):
                 _topic(OTHER_TOPIC, None),
             ]
         )
-        reader = UsageReader(visible_metric_ids=frozenset(), denied_tables=denied)
+        reader = UsageReader(visible_metric_ids=frozenset(), denied_tables=denied, may_read_queries=True)
 
         visible = visible_payload(payload, reader)
 
@@ -235,6 +250,7 @@ class TestViewableCharts(SimpleTestCase):
         reader = UsageReader(
             visible_metric_ids=frozenset(),
             denied_tables=frozenset(),
+            may_read_queries=True,
             team=MagicMock(),
             user=MagicMock(),
             user_access_control=access,
@@ -262,6 +278,7 @@ class TestViewableCharts(SimpleTestCase):
         reader = UsageReader(
             visible_metric_ids=frozenset(),
             denied_tables=frozenset(),
+            may_read_queries=True,
             team=MagicMock(),
             user=MagicMock(),
             user_access_control=access,
@@ -323,19 +340,78 @@ class TestUsageSnapshotAPI(APIBaseTest):
             payload=payload_to_json(payload or UsageSnapshotPayload()),
         )
 
-    @parameterized.expand(
-        [
-            ("latest", "data_catalog/usage/latest/"),
-            ("suggested_metrics", "data_catalog/usage/suggested_metrics/"),
-            ("metric", "data_catalog/metrics/mrr/usage/"),
-        ]
-    )
+    @parameterized.expand(_USAGE_ENDPOINTS)
     def test_usage_endpoints_404_while_flag_is_off(self, _name: str, path: str) -> None:
         upsert_metric(team=self.team, user=self.user, name="mrr", description="Monthly revenue")
         self._snapshot()
         with patch(_FLAG, return_value=False):
             response = self.client.get(f"/api/projects/{self.team.id}/{path}")
         assert response.status_code == status.HTTP_404_NOT_FOUND
+
+    @parameterized.expand(
+        [
+            (f"{name}_{label}", path, scopes, expected_status)
+            for name, path in _USAGE_ENDPOINTS
+            for label, scopes, expected_status in [
+                ("catalog_scope_only", ["data_catalog:read"], status.HTTP_403_FORBIDDEN),
+                ("with_query_scope", ["data_catalog:read", "query:read"], status.HTTP_200_OK),
+            ]
+        ]
+    )
+    def test_usage_endpoints_require_the_query_scope(
+        self, _name: str, path: str, scopes: list[str], expected_status: int
+    ) -> None:
+        upsert_metric(team=self.team, user=self.user, name="mrr", description="Monthly revenue")
+        self._snapshot()
+        raw_key = generate_random_token_personal()
+        PersonalAPIKey.objects.create(label="k", user=self.user, secure_value=hash_key_value(raw_key), scopes=scopes)
+        self.client.logout()
+
+        with patch(_FLAG, return_value=True):
+            response = self.client.get(f"/api/projects/{self.team.id}/{path}", HTTP_AUTHORIZATION=f"Bearer {raw_key}")
+
+        assert response.status_code == expected_status, response.json()
+
+    @parameterized.expand(
+        [
+            ("latest", "data_catalog/usage/latest/", ("payload", "topics")),
+            ("suggested_metrics", "data_catalog/usage/suggested_metrics/", ("results",)),
+            ("metric", "data_catalog/metrics/mrr/usage/", ("adjusted_runs",)),
+        ]
+    )
+    def test_usage_endpoints_show_no_query_text_to_a_member_without_query_access(
+        self, _name: str, path: str, query_text_keys: tuple[str, ...]
+    ) -> None:
+        mrr = upsert_metric(team=self.team, user=self.user, name="mrr", description="Monthly revenue")
+        snapshot = self._snapshot(
+            payload=UsageSnapshotPayload(topics=[_topic("Signups", [])], adjusted_runs=[_adjusted(mrr.id)])
+        )
+        write_suggested_metrics(
+            self.team.id, snapshot.id, build_suggested_metrics([_group("select count() from events")], [])
+        )
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save(update_fields=["level"])
+        AccessControl.objects.create(
+            team=self.team,
+            resource="query",
+            resource_id=None,
+            organization_member=self.organization_membership,
+            access_level="none",
+        )
+        cache.clear()
+
+        with patch(_FLAG, return_value=True):
+            response = self.client.get(f"/api/projects/{self.team.id}/{path}")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        body = response.json()
+        for key in query_text_keys:
+            body = body[key]
+        assert body == []
 
     def test_latest_returns_newest_finished_snapshot_of_the_team(self) -> None:
         url = f"/api/projects/{self.team.id}/data_catalog/usage/latest/"
@@ -401,7 +477,7 @@ class TestUsageSnapshotAPI(APIBaseTest):
         )
 
         def count(denied_tables: frozenset[str]) -> int:
-            reader = UsageReader(visible_metric_ids=frozenset(), denied_tables=denied_tables)
+            reader = UsageReader(visible_metric_ids=frozenset(), denied_tables=denied_tables, may_read_queries=True)
             page = suggested_metrics_page(self.team.id, reader, limit=5, offset=0, search="billing")
             assert page is not None
             return page.count
@@ -423,7 +499,9 @@ class TestUsageSnapshotAPI(APIBaseTest):
 
     def test_latest_counts_the_topics_that_it_hides_from_the_reader(self) -> None:
         self._snapshot(payload=UsageSnapshotPayload(topics=[_topic("Payroll", ["billing"]), _topic("Signups", [])]))
-        reader = UsageReader(visible_metric_ids=frozenset(), denied_tables=frozenset({"billing"}))
+        reader = UsageReader(
+            visible_metric_ids=frozenset(), denied_tables=frozenset({"billing"}), may_read_queries=True
+        )
 
         latest = latest_usage_snapshot(self.team.id, reader)
 

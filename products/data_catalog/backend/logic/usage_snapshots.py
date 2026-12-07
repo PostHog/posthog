@@ -24,6 +24,9 @@ from posthog.dataclasses import frozen
 from posthog.models import Team, User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.dashboards.backend.facade.api import viewable_dashboard_ids
 from products.product_analytics.backend.facade.api import viewable_insight_definitions
 
@@ -103,6 +106,9 @@ class UsageReader:
 
     visible_metric_ids: frozenset[UUID]
     denied_tables: frozenset[str]
+    # Topic titles sum up the questions of agent sessions, and adjusted runs and suggested metrics hold
+    # query text. A reader without query access gets none of these sections.
+    may_read_queries: bool
     # Without a person, the per-chart access check is skipped.
     team: Team | None = None
     user: User | None = None
@@ -118,6 +124,11 @@ def usage_reader(team: Team, user: User, user_access_control: UserAccessControl)
             )
         ),
         denied_tables=frozenset(denied_tables),
+        may_read_queries=authorization.check(
+            resource=Resource(type=ResourceType.QUERY, project_id=team.pk),
+            action=Action.VIEW,
+            subject=Subject(user_id=user.pk),
+        ),
         team=team,
         user=user,
         user_access_control=user_access_control,
@@ -209,6 +220,8 @@ def _topic_visible(topic: TopicCluster, denied_tables: set[str]) -> bool:
 def _visible_topics(payload: UsageSnapshotPayload, reader: UsageReader) -> list[TopicCluster] | None:
     if payload.topics is None:
         return None
+    if not reader.may_read_queries:
+        return []
     denied_tables = set(reader.denied_tables)
     return [topic for topic in payload.topics if _topic_visible(topic, denied_tables)]
 
@@ -238,7 +251,9 @@ def visible_payload(payload: UsageSnapshotPayload, reader: UsageReader) -> Usage
         else [
             run
             for run in payload.adjusted_runs
-            if run.metric_id in reader.visible_metric_ids and not stored_sql_hidden(run.sql, reader.denied_tables)
+            if reader.may_read_queries
+            and run.metric_id in reader.visible_metric_ids
+            and not stored_sql_hidden(run.sql, reader.denied_tables)
         ],
         # No filter here checks the SQL of these sections, so no caller may get them from this function.
         uncovered=None,
