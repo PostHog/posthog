@@ -2,6 +2,7 @@ from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
+import pytest
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
@@ -389,6 +390,21 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
 
         experiment = get_experiment(team=self.team, experiment_id=experiment_id)
         assert experiment is not None and experiment.conclusion is None
+
+    def test_a_failed_flush_does_not_hide_the_scan_error(self) -> None:
+        self.addCleanup(cache.clear)
+
+        with (
+            patch(
+                "products.workflows.backend.tasks.ab_tests.autoship_workflow_ab_tests", side_effect=RuntimeError("scan")
+            ),
+            patch("posthoganalytics.flush", side_effect=ValueError("flush")) as flush,
+            pytest.raises(RuntimeError, match="scan"),
+        ):
+            autoship_workflow_ab_tests_task()
+
+        flush.assert_called_once()
+        assert cache.get(SCAN_LOCK_KEY) is None
 
     @parameterized.expand([("a member", True), ("someone who left the organization", False)])
     @override_settings(EMAIL_HOST="localhost")

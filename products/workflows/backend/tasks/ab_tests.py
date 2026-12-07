@@ -48,10 +48,14 @@ def autoship_workflow_ab_tests_task() -> None:
                 holdout=shipped.holdout,
                 refused=shipped.refused,
             )
-        # The shipped events go through the global client, whose background flush may not run before the worker recycles.
-        posthoganalytics.flush()
     finally:
         cache.delete(SCAN_LOCK_KEY)
+        # The shipped events go through the global client, whose background flush may not run before the worker
+        # recycles, and a failed flush must not hide the scan's own error.
+        try:
+            posthoganalytics.flush()
+        except Exception:
+            logger.exception("workflow_ab_test_events_flush_failed")
 
 
 @shared_task(**EMAIL_TASK_KWARGS)
