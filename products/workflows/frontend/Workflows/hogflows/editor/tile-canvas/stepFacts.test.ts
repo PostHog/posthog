@@ -274,6 +274,17 @@ describe('stepFacts', () => {
         })
     })
 
+    it('names the arm of a published holdout as the holdout', () => {
+        const action = step('ab', 'ab_test', { experiment_id: 7, holdout: true })
+
+        expect(
+            stepView(workflow([action]), action, undefined, undefined, { control: 50, test: 50 }).facts.fields
+        ).toEqual([
+            ['Control', '50% of people'],
+            ['Holdout', '50% of people'],
+        ])
+    })
+
     it('describes a split path whose condition joins filter groups', () => {
         const plan = (value: string): Config => ({ key: 'plan', type: 'person', value: [value], operator: 'exact' })
         const groupedSplit = step('by_plan', 'conditional_branch', {

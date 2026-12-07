@@ -748,9 +748,6 @@ export interface workflowLogicActions {
                       | {
                             config:
                                 | {
-                                      experiment_id: number
-                                  }
-                                | {
                                       arms: [
                                           {
                                               key: 'control'
@@ -764,6 +761,16 @@ export interface workflowLogicActions {
                                       ]
                                       goal?: any
                                       metric: 'clicks' | 'conversion'
+                                  }
+                                | {
+                                      arms?:
+                                          | {
+                                                holdout?: boolean | undefined
+                                                weight: number
+                                            }[]
+                                          | undefined
+                                      experiment_id: number
+                                      holdout?: boolean | undefined
                                   }
                             created_at?: number | undefined
                             description: string
@@ -1757,9 +1764,6 @@ export interface workflowLogicActions {
                       | {
                             config:
                                 | {
-                                      experiment_id: number
-                                  }
-                                | {
                                       arms: [
                                           {
                                               key: 'control'
@@ -1773,6 +1777,16 @@ export interface workflowLogicActions {
                                       ]
                                       goal?: any
                                       metric: 'clicks' | 'conversion'
+                                  }
+                                | {
+                                      arms?:
+                                          | {
+                                                holdout?: boolean | undefined
+                                                weight: number
+                                            }[]
+                                          | undefined
+                                      experiment_id: number
+                                      holdout?: boolean | undefined
                                   }
                             created_at?: number | undefined
                             description: string
@@ -2799,9 +2813,6 @@ export interface workflowLogicActions {
                   }[]
               }
             | {
-                  experiment_id: number
-              }
-            | {
                   reason?: string | undefined
               }
             | {
@@ -2894,6 +2905,16 @@ export interface workflowLogicActions {
                         }
                       | undefined
                   max_delay_duration?: string | undefined
+              }
+            | {
+                  arms?:
+                      | {
+                            holdout?: boolean | undefined
+                            weight: number
+                        }[]
+                      | undefined
+                  experiment_id: number
+                  holdout?: boolean | undefined
               }
             | {
                   inputs: {
@@ -3274,9 +3295,6 @@ export interface workflowLogicActions {
                   }[]
               }
             | {
-                  experiment_id: number
-              }
-            | {
                   reason?: string | undefined
               }
             | {
@@ -3369,6 +3387,16 @@ export interface workflowLogicActions {
                         }
                       | undefined
                   max_delay_duration?: string | undefined
+              }
+            | {
+                  arms?:
+                      | {
+                            holdout?: boolean | undefined
+                            weight: number
+                        }[]
+                      | undefined
+                  experiment_id: number
+                  holdout?: boolean | undefined
               }
             | {
                   inputs: {

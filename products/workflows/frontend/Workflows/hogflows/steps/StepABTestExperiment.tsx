@@ -11,7 +11,13 @@ import { experimentSplit } from './abTestSplitsLogic'
 const VARIANTS = ['control', 'test']
 
 /** A published test's split, metric and goal live in its experiment, so the panel only shows them. */
-export function StepABTestExperiment({ experimentId }: { experimentId: number }): JSX.Element {
+export function StepABTestExperiment({
+    experimentId,
+    holdout,
+}: {
+    experimentId: number
+    holdout?: boolean
+}): JSX.Element {
     const { experiment, experimentLoading } = useValues(abTestExperimentLogic({ experimentId }))
 
     if (experimentLoading && !experiment) {
@@ -48,7 +54,7 @@ export function StepABTestExperiment({ experimentId }: { experimentId: number })
                     {VARIANTS.map((variant, index) => (
                         <span
                             key={variant}
-                        >{`${index === 0 ? 'Control' : 'Challenger'}: ${split[variant] ?? 0}%`}</span>
+                        >{`${index === 0 ? 'Control' : holdout ? 'Holdout' : 'Challenger'}: ${split[variant] ?? 0}%`}</span>
                     ))}
                 </div>
             </LemonField.Pure>

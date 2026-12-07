@@ -17,7 +17,9 @@ from posthog.ph_client import feature_enabled_or_false
 
 from products.workflows.backend.facade.contracts import WorkflowStale
 from products.workflows.backend.facade.enums import HogFlowABTestMetric
+from products.workflows.backend.models.team_workflows_config import TeamWorkflowsConfig
 from products.workflows.backend.services.timing_reschedule import parse_delay_duration_seconds
+from products.workflows.backend.services.workflow_classification import SANDBOX_EMAIL_ACTION_TYPE
 from products.workflows.backend.utils.durations import duration_minutes
 
 AB_TEST_ACTION_TYPE: Final = "ab_test"
@@ -68,15 +70,100 @@ class ABTestConfigSerializer(serializers.Serializer):
         return arms
 
 
+class _TestedArmSerializer(serializers.Serializer):
+    weight = serializers.IntegerField(min_value=1, max_value=99, help_text="Share of new people when published.")
+    holdout = serializers.BooleanField(required=False, help_text="Only on the challenger: an arm that sends nothing.")
+
+
 class _PublishedABTestConfigSerializer(serializers.Serializer):
     experiment_id = serializers.IntegerField(min_value=1, help_text="The experiment that holds the published test.")
+    holdout = serializers.BooleanField(required=False, help_text="Set by publishing when the challenger sends nothing.")
+    arms = _TestedArmSerializer(
+        many=True, required=False, help_text="The split as published. A ship changes the experiment, not this."
+    )
     metrics_hash = serializers.CharField(
         required=False, help_text="Set by publishing: a hash of the metrics the experiment launched with."
     )
 
 
+def _is_clicks_metric(metric: dict[str, Any]) -> bool:
+    series = (metric.get("series") or [{}])[0]
+    # The clicks metric filters its event to the workflow alone, so a click with any other filter is a goal.
+    return series.get("event") == _CLICK_EVENT and all(
+        prop.get("key") == "$workflow_id" for prop in series.get("properties") or []
+    )
+
+
+def _draft_from_experiment(
+    team_id: int | None,
+    experiment_id: int,
+    tested_arms: list[dict[str, Any]] | None,
+    check_access: Callable[[int, int | None], None],
+) -> dict[str, Any]:
+    # Imported here because the experiments facade reaches back into workflows while it loads.
+    from products.experiments.backend.facade import api as experiments_api  # noqa: PLC0415
+
+    definition = (
+        experiments_api.get_experiment_definition(team_id=team_id, experiment_id=experiment_id)
+        if team_id is not None
+        else None
+    )
+    if definition is None:
+        # Access is asked first, so a caller without it can't tell a missing experiment from a hidden one.
+        check_access(experiment_id, None)
+        raise serializers.ValidationError({"config": {"experiment_id": "This project has no such experiment."}})
+    check_access(experiment_id, definition.created_by_id)
+    if set(definition.variant_rollouts) != {AB_TEST_CONTROL_KEY, "test"}:
+        raise serializers.ValidationError(
+            {
+                "config": {
+                    "experiment_id": "An A/B test step needs an experiment with exactly the variants control and test."
+                }
+            }
+        )
+    # A ship moves the flag to 100/0, which no draft takes, so a copy starts from the split as tested.
+    tested = tested_arms if tested_arms and len(tested_arms) == 2 else None
+    arms = [
+        {"key": key, **(tested[index] if tested else {"weight": definition.variant_rollouts[key]})}
+        for index, key in enumerate((AB_TEST_CONTROL_KEY, "test"))
+    ]
+    metric = definition.primary_metric or {}
+    series = (metric.get("series") or [{}])[0]
+    properties = series.get("properties") or []
+    if _is_clicks_metric(metric):
+        return {"arms": arms, "metric": HogFlowABTestMetric.CLICKS}
+    # The experiment keeps only the judging window, which covers the goal window and the arm waits.
+    seconds = (metric.get("conversion_window") or 7) * _WINDOW_UNIT_SECONDS.get(
+        metric.get("conversion_window_unit") or "day", 86400
+    )
+    goal: dict[str, Any] = {"window": f"{min(_MAX_GOAL_DAYS, max(1, math.ceil(seconds / 86400)))}d"}
+    if metric.get("metric_type") == "funnel" and series.get("kind") == "ActionsNode" and series.get("id"):
+        goal["events"] = [{"filters": {"actions": [{"id": series["id"], "type": "actions", "properties": properties}]}}]
+    elif metric.get("metric_type") == "funnel" and series.get("kind") == "EventsNode" and series.get("event"):
+        event = {"id": series["event"], "name": series["event"], "type": "events", "properties": properties}
+        goal["events"] = [{"filters": {"events": [event]}}]
+    elif metric.get("metric_type") == "funnel" and series.get("kind") == "EventsNode" and properties:
+        goal["filters"] = properties
+    else:
+        raise serializers.ValidationError(
+            {
+                "config": {
+                    "experiment_id": "This experiment's primary metric isn't one event, action or set of properties, "
+                    "so an A/B test step can't take it."
+                }
+            }
+        )
+    return {"arms": arms, "metric": HogFlowABTestMetric.CONVERSION, "goal": goal}
+
+
 def validate_ab_test_step(
-    data: dict[str, Any], *, unchanged: bool, published: bool, enabled: Callable[[], bool]
+    data: dict[str, Any],
+    *,
+    unchanged: bool,
+    published: bool,
+    enabled: Callable[[], bool],
+    team_id: int | None = None,
+    check_copy_access: Callable[[int, int | None], None] = lambda _experiment_id, _created_by_id: None,
 ) -> None:
     """Check an ab_test step's config and reduce it to the validated fields, in place.
 
@@ -87,13 +174,17 @@ def validate_ab_test_step(
         published_config = _PublishedABTestConfigSerializer(data=data["config"])
         if not published_config.is_valid():
             raise serializers.ValidationError({"config": published_config.errors})
-        # Only publishing sets the id, so a client can resend it but never point a step at an experiment.
-        if not unchanged:
-            raise serializers.ValidationError(
-                {"config": {"experiment_id": "The experiment is set when the workflow is published."}}
+        # Only publishing sets the id. Any other id, as in a copied workflow, becomes a draft of that experiment's test.
+        if unchanged:
+            data["config"] = dict(published_config.validated_data)
+            return
+        if not published:
+            data["config"] = _draft_from_experiment(
+                team_id,
+                published_config.validated_data["experiment_id"],
+                published_config.validated_data.get("arms"),
+                check_copy_access,
             )
-        data["config"] = dict(published_config.validated_data)
-        return
     if published:
         raise serializers.ValidationError(
             {"config": "This test is running. Change its split, metric and goal in its experiment."}
@@ -157,6 +248,8 @@ def validate_ab_test_flow(
 AB_TEST_ASSIGNED_EVENT: Final = "$workflows_ab_test_assigned"
 _CLICK_EVENT: Final = "$workflows_email_link_clicked"
 _CLICK_WINDOW_SECONDS: Final = 86400
+_WINDOW_UNIT_SECONDS: Final = {"second": 1, "minute": 60, "hour": 3600, "day": 86400, "week": 604800, "month": 2592000}
+_MAX_GOAL_DAYS: Final = 365
 # Unsubscribes are no guardrail: no event records them.
 _GUARDRAIL_EVENTS: Final = (
     ("$workflows_email_bounced", "Bounces"),
@@ -165,6 +258,7 @@ _GUARDRAIL_EVENTS: Final = (
 # A time window waits at most from its close to its next open day, a week at the outside, plus a clock change.
 _TIME_WINDOW_MAX_SECONDS: Final = 7 * 86400 + 3600
 _DATE_WAIT_DEFAULT: Final = "30d"
+_SENDS: Final = re.compile(r"^function|^email_sandbox$")
 
 
 def _step_wait_seconds(action: dict[str, Any]) -> float:
@@ -302,6 +396,67 @@ def published_ab_test_configs(actions: list) -> dict[str, dict]:
     }
 
 
+def _arm_actions(actions: list[dict[str, Any]], edges: list[dict[str, Any]], step: dict[str, Any], index: int) -> list:
+    by_id = {action.get("id"): action for action in actions}
+    queue = [
+        edge.get("to")
+        for edge in edges
+        if edge.get("from") == step.get("id") and edge.get("type") == "branch" and edge.get("index") == index
+    ]
+    seen = {step.get("id")}
+    while queue:
+        action_id = queue.pop()
+        if action_id in seen or action_id not in by_id:
+            continue
+        seen.add(action_id)
+        queue += [edge.get("to") for edge in edges if edge.get("from") == action_id]
+    return [by_id[action_id] for action_id in seen if action_id != step.get("id") and action_id in by_id]
+
+
+def _tracks_clicks(email: dict[str, Any]) -> bool:
+    # Keep in sync with isClickTrackingEnabled in nodejs/src/cdp/services/hogflows/hogflow-sensitivity.ts.
+    config = email.get("config") or {}
+    if config.get("tracking_enabled") is False:
+        return False
+    if isinstance(config.get("click_tracking_enabled"), bool):
+        return config["click_tracking_enabled"]
+    return config.get("sensitive") is not True
+
+
+def _refuse_holdout_sends(arm_actions: list[dict[str, Any]], step: dict[str, Any]) -> None:
+    if any(_SENDS.match(action.get("type") or "") for action in arm_actions):
+        raise serializers.ValidationError(
+            {"actions": f"The holdout arm of '{step['id']}' sends messages. A holdout sends nothing, so remove them."}
+        )
+
+
+def _refuse_untracked_clicks(actions: list[dict[str, Any]], edges: list[dict[str, Any]], step: dict[str, Any]) -> None:
+    emails = [
+        action
+        for index in (0, 1)
+        for action in _arm_actions(actions, edges, step, index)
+        if action.get("type") in ("function_email", SANDBOX_EMAIL_ACTION_TYPE)
+    ]
+    if not emails:
+        raise serializers.ValidationError(
+            {"actions": f"'{step['id']}' measures link clicks, so one of its arms needs an email."}
+        )
+    # The PostHog test sender adds no click tracking.
+    if any(action.get("type") == SANDBOX_EMAIL_ACTION_TYPE or not _tracks_clicks(action) for action in emails):
+        raise serializers.ValidationError(
+            {"actions": f"An email in an arm of '{step['id']}' has click tracking off. Turn it on to start the test."}
+        )
+
+
+def _refuse_go_live(actions: list[dict[str, Any]], edges: list[dict[str, Any]], step: dict[str, Any]) -> None:
+    config = step["config"]
+    for index, arm in enumerate(config["arms"]):
+        if arm.get("holdout"):
+            _refuse_holdout_sends(_arm_actions(actions, edges, step, index), step)
+    if config["metric"] == "clicks":
+        _refuse_untracked_clicks(actions, edges, step)
+
+
 def launch_ab_tests(
     *,
     team_id: int,
@@ -324,6 +479,25 @@ def launch_ab_tests(
             and "experiment_id" not in (action.get("config") or {})
         ):
             raise WorkflowStale()
+    # The worker routes a holdout like any challenger, so a step added to its arm after publishing would send.
+    for step in actions:
+        if step.get("type") == AB_TEST_ACTION_TYPE and (step.get("config") or {}).get("holdout"):
+            _refuse_holdout_sends(_arm_actions(actions, edges, step, 1), step)
+    # Imported here because the experiments facade reaches back into workflows while it loads.
+    from products.experiments.backend.facade import api as experiments_api  # noqa: PLC0415
+
+    # A running clicks test is judged on clicks too, so its emails keep their tracking on every save.
+    for step in actions:
+        experiment_id = (
+            (step.get("config") or {}).get("experiment_id") if step.get("type") == AB_TEST_ACTION_TYPE else None
+        )
+        definition = (
+            experiments_api.get_experiment_definition(team_id=team_id, experiment_id=experiment_id)
+            if experiment_id is not None
+            else None
+        )
+        if definition is not None and _is_clicks_metric(definition.primary_metric or {}):
+            _refuse_untracked_clicks(actions, edges, step)
     drafts = [
         action
         for action in actions
@@ -335,8 +509,15 @@ def launch_ab_tests(
     validate_ab_test_flow(actions, edges, trigger)
     if user_id is None:
         raise serializers.ValidationError({"actions": "Publish this workflow as a user to start its A/B test."})
-    # Imported here because the experiments facade reaches back into workflows while it loads.
-    from products.experiments.backend.facade import api as experiments_api  # noqa: PLC0415
+    if not TeamWorkflowsConfig.objects.filter(team_id=team_id, capture_workflows_engagement_events=True).exists():
+        raise serializers.ValidationError(
+            {
+                "actions": "An A/B test is judged on engagement events. "
+                "Turn on 'Capture email engagement events' in the workflow settings to start it."
+            }
+        )
+    for step in drafts:
+        _refuse_go_live(actions, edges, step)
     from products.experiments.backend.facade.contracts import CreateExperimentInput  # noqa: PLC0415
     from products.experiments.backend.facade.experiments import get_experiment  # noqa: PLC0415
 
@@ -400,6 +581,8 @@ def launch_ab_tests(
         assert stored is not None
         step["config"] = {
             "experiment_id": experiment.id,
+            **({"holdout": True} if challenger.get("holdout") else {}),
+            "arms": [{name: value for name, value in arm.items() if name != "key"} for arm in config["arms"]],
             "metrics_hash": ab_test_metrics_hash(stored.metrics or [], stored.metrics_secondary or []),
         }
     return actions
