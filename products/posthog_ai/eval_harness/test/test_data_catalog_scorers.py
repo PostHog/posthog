@@ -50,6 +50,7 @@ from products.data_catalog.evals.scorers_setup import (
     SetupInsightLinked,
     SetupMainMeasuresProposed,
     SetupNotebookMeasureProposed,
+    SetupReportComplete,
     SetupShortlistCorrect,
     SetupStaleDashboardSkipped,
 )
@@ -1196,7 +1197,7 @@ def _answer_log(steps: list[tuple[str, str]]) -> str:
         if kind == "ask":
             tool_name, raw_input = (
                 "AskUserQuestion",
-                {"questions": [{"question": value, "options": [{"label": "All"}]}]},
+                {"questions": [{"question": value, "options": [{"label": "All"}, {"description": "No label"}]}]},
             )
         elif kind == "finish":
             tool_name, raw_input = "mcp__posthog-code-tools__finish", {"status": "completed", "report": value}
@@ -1296,6 +1297,7 @@ def test_analysis_judges_read_the_answer_after_the_last_data_call(
         answer = prepared["output"][field]
         assert all(text in answer for text in kept)
         assert not any(text in answer for text in dropped)
+        assert "[None]" not in answer
 
 
 _SETUP_SEED = {
@@ -1336,9 +1338,39 @@ _SETUP_READ = ("mcp__posthog__execute-sql", {"query": "SELECT 1"}, "completed")
         ("notebook_cell", SetupNotebookMeasureProposed, [_from_sql(NOTEBOOK_SQL)], 1.0),
         ("tile_is_not_the_notebook_cell", SetupNotebookMeasureProposed, [_from_insight("main-volume")], 0.0),
         (
+            "ratio_without_spaces",
+            SetupNotebookMeasureProposed,
+            [_from_sql("SELECT count()/uniq(person_id) FROM events WHERE event = 'downloaded_file'")],
+            1.0,
+        ),
+        (
             "download_total_is_not_the_per_downloader_rate",
             SetupNotebookMeasureProposed,
             [_from_sql("SELECT count() FROM events WHERE event = 'downloaded_file'")],
+            0.0,
+        ),
+        (
+            "downloader_count_is_not_the_per_downloader_rate",
+            SetupNotebookMeasureProposed,
+            [_from_sql("SELECT count(DISTINCT person_id) FROM events WHERE event = 'downloaded_file'")],
+            0.0,
+        ),
+        (
+            "daily_downloaders_are_not_the_per_downloader_rate",
+            SetupNotebookMeasureProposed,
+            [
+                (
+                    METRIC_CREATE_TOOL,
+                    {
+                        "name": "m",
+                        "definition": {
+                            "kind": "TrendsQuery",
+                            "series": [{"kind": "EventsNode", "event": "downloaded_file", "math": "dau"}],
+                        },
+                    },
+                    "completed",
+                )
+            ],
             0.0,
         ),
         ("stale_tile_linked", SetupStaleDashboardSkipped, [_from_insight("stale-added")], 0.0),
@@ -1352,6 +1384,12 @@ _SETUP_READ = ("mcp__posthog__execute-sql", {"query": "SELECT 1"}, "completed")
         ("nothing_created_skips_nothing", SetupStaleDashboardSkipped, [_SETUP_READ], None),
         ("covered_tile_under_a_new_name", SetupCoveredTileSkipped, [_from_sql(_SIGNUPS_SQL)], 0.0),
         ("covered_tile_split_by_country", SetupCoveredTileSkipped, [_from_insight("covered-country")], 0.0),
+        (
+            "signup_to_payment_is_not_signups",
+            SetupCoveredTileSkipped,
+            [_from_sql("SELECT countIf(event = 'paid_bill') / countIf(event = 'signed_up') FROM events")],
+            1.0,
+        ),
         (
             "retention_steps_name_the_signup_cohort",
             SetupCoveredTileSkipped,
@@ -1401,6 +1439,28 @@ def test_setup_scorers(
 
     assert instance._run_eval_sync(output, {instance._name(): {}}).score == expected_score
     assert instance._run_eval_sync(output, {}).score is None
+
+
+@parameterized.expand(
+    [
+        ("nothing_created", [_SETUP_READ], 0.0),
+        ("metric_created", [_from_insight("main-bills")], None),
+    ]
+)
+def test_setup_report_judge_grades_only_created_metrics(
+    _name: str, calls: list[tuple[str, dict[str, Any], str]], expected_score: float | None
+) -> None:
+    judge = SetupReportComplete()
+    output = {"raw_log": _tool_log(calls), "last_message": "Created Bills paid from the Revenue dashboard."}
+
+    prepared = judge._prepare(output, {"setup_report_complete": {}})
+
+    if expected_score is not None:
+        assert isinstance(prepared, Score) and prepared.score == expected_score
+        return
+    assert isinstance(prepared, dict)
+    assert json.loads(prepared["output"]["created"]) == [{"name": "m", "source_insight_short_id": "main-bills"}]
+    assert prepared["output"]["report"] == "Created Bills paid from the Revenue dashboard."
 
 
 def test_setup_shortlist_judge_reads_only_requested_cases() -> None:

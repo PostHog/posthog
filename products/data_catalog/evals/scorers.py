@@ -1392,7 +1392,11 @@ def _shown_text(block: dict[str, Any]) -> str:
     for question in questions if isinstance(questions, list) else []:
         if not isinstance(question, dict):
             continue
-        options = [str(option.get("label")) for option in question.get("options") or [] if isinstance(option, dict)]
+        options = [
+            str(label)
+            for option in question.get("options") or []
+            if isinstance(option, dict) and (label := option.get("label"))
+        ]
         lines.append(" ".join([str(question.get("question") or ""), *(f"[{label}]" for label in options)]))
     return "\n".join(lines)
 

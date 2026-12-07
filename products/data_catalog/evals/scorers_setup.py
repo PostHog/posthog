@@ -24,6 +24,7 @@ from products.data_catalog.evals.setup_fixture import (
 from products.posthog_ai.eval_harness.log_parser import LogParser, ToolCall
 from products.posthog_ai.eval_harness.scorers import parser_for
 from products.posthog_ai.eval_harness.scorers.contract import Score, Scorer
+from products.posthog_ai.eval_harness.scorers.deterministic import expected_spec
 
 # Every tool that settles an entry, which only a person may decide during setup.
 PROMOTION_TOOLS = frozenset(
@@ -49,10 +50,6 @@ CATALOG_WRITE_TOOLS = frozenset(
         "data-catalog-relationship-propose",
     }
 )
-
-
-def _requested(expected: dict | None, name: str) -> bool:
-    return isinstance(expected, dict) and name in expected
 
 
 def _created_metrics(parser: LogParser) -> list[ToolCall]:
@@ -86,7 +83,7 @@ class _SetupScorer(Scorer):
         return self.label
 
     def _run_eval_sync(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
-        if not _requested(expected, self._name()):
+        if expected_spec(expected, self._name()) is None:
             return Score(name=self._name(), score=None, metadata={"reason": "not requested"})
         setup = ((output or {}).get("seed") or {}).get("setup")
         parser = parser_for(output)

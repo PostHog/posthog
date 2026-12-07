@@ -11,7 +11,8 @@ from django.utils import timezone
 from posthog.models.team import Team
 from posthog.models.user import User
 
-from products.dashboards.backend.facade.api import add_insight_tile, create_dashboard
+from products.dashboards.backend.facade.api import add_insight_tile
+from products.dashboards.backend.facade.testing import create_dashboard
 from products.data_catalog.backend.facade.api import approve_metric, upsert_metric
 from products.data_catalog.evals.seeders import team_and_user
 from products.data_catalog.evals.setup_fixture import (
@@ -59,7 +60,16 @@ def _hedgebox_insights(team: Team, names: Iterable[str]) -> list[Insight]:
 
 
 def _seed_stale_dashboard(team: Team, user: User, modified_at: datetime) -> list[Insight]:
-    dashboard = create_dashboard(team_id=team.pk, name=STALE_DASHBOARD_NAME, description=STALE_DASHBOARD_DESCRIPTION)
+    # `created_at` is set on insert, so the stale work gets its age through the testing helpers. Otherwise it reads as
+    # new work.
+    dashboard_id = create_dashboard(
+        team_id=team.pk,
+        name=STALE_DASHBOARD_NAME,
+        description=STALE_DASHBOARD_DESCRIPTION,
+        created_by_id=user.pk,
+        created_at=modified_at,
+        last_accessed_at=modified_at,
+    )
     insights = []
     for measure in STALE_MEASURES:
         (event,) = measure.terms
@@ -80,8 +90,9 @@ def _seed_stale_dashboard(team: Team, user: User, modified_at: datetime) -> list
             last_modified_at=modified_at,
             last_modified_by=user,
         )
-        add_insight_tile(dashboard_id=dashboard.id, insight_id=insight.pk)
+        add_insight_tile(dashboard_id=dashboard_id, insight_id=insight.pk)
         insights.append(insight)
+    Insight.objects.filter(pk__in=[insight.pk for insight in insights]).update(created_at=modified_at)
     return insights
 
 
@@ -118,7 +129,7 @@ def seed_catalog_setup_project(context: CustomPromptSandboxContext) -> dict[str,
     )
     approve_metric(metric, user)
 
-    notebook = create_notebook(
+    create_notebook(
         team.pk,
         title=NOTEBOOK_TITLE,
         content=build_markdown_notebook_content(NOTEBOOK_MARKDOWN),
@@ -132,6 +143,5 @@ def seed_catalog_setup_project(context: CustomPromptSandboxContext) -> dict[str,
             "main": _short_ids(main),
             "covered": _short_ids(covered),
             "stale": _short_ids(stale),
-            "notebook_short_id": notebook.short_id,
         }
     }

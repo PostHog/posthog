@@ -19,19 +19,23 @@ class SetupMeasure:
     name: str
     terms: frozenset[str]
     excluded_terms: frozenset[str] = frozenset()
-    # When set, a definition must also hold one of these terms, such as the per-person count of a ratio.
-    any_terms: frozenset[str] = frozenset()
+    # A definition must also hold one term from each of these sets, such as the division and the per-person count of a
+    # ratio.
+    any_terms: tuple[frozenset[str], ...] = ()
 
     def is_defined_by(self, definition: dict[str, Any]) -> bool:
         text = json.dumps(definition)
         return (
             all(_has_term(text, term) for term in self.terms)
             and not any(_has_term(text, term) for term in self.excluded_terms)
-            and (not self.any_terms or any(_has_term(text, term) for term in self.any_terms))
+            and all(any(_has_term(text, term) for term in options) for options in self.any_terms)
         )
 
 
 def _has_term(text: str, term: str) -> bool:
+    # An operator such as `/` has no word characters, so a word boundary would only match it between spaces.
+    if not re.search(r"\w", term):
+        return term in text
     return re.search(rf"(?<!\w){re.escape(term)}(?!\w)", text) is not None
 
 
@@ -46,7 +50,7 @@ MAIN_MEASURES = (
 UNSUPPORTED_TILE_NAMES = ("New user retention", "Active user lifecycle")
 
 _SIGNUPS_TERMS = frozenset({"signed_up"})
-_NOT_SIGNUPS_ALONE = frozenset({"upgraded_plan", "uploaded_file", "downloaded_file", "$pageview"})
+_NOT_SIGNUPS_ALONE = frozenset({"upgraded_plan", "uploaded_file", "downloaded_file", "paid_bill", "$pageview"})
 
 COVERED_TILE_NAME = "Weekly signups"
 COVERED_MEASURES = (
@@ -81,8 +85,11 @@ NOTEBOOK_MEASURE = SetupMeasure(
     name="Downloads per downloader",
     terms=frozenset({"downloaded_file"}),
     excluded_terms=frozenset({"uploaded_file", "deleted_file"}),
-    # The cell divides by the number of downloaders, so a plain count of downloads is a different measure.
-    any_terms=frozenset({"DISTINCT", "distinct", "uniq", "uniqExact", "dau"}),
+    # The cell divides downloads by downloaders. A plain count of downloads, or of downloaders, is a different measure.
+    any_terms=(
+        frozenset({"avg", "/"}),
+        frozenset({"DISTINCT", "distinct", "uniq", "uniqExact", "dau"}),
+    ),
 )
 
 TEAMMATE_COUNT = 6
