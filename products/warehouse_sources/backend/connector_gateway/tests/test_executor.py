@@ -6,6 +6,7 @@ from unittest.mock import patch
 from parameterized import parameterized
 
 from products.warehouse_sources.backend.connector_gateway.executor import LocalExecutor, get_executor
+from products.warehouse_sources.backend.facade import connector_gateway as connector_gateway_facade
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.config import Config
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import SourceRegistry
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
@@ -210,5 +211,12 @@ class TestLocalExecutor:
                 LocalExecutor().validate_credentials_for_access_method(SOURCE_TYPE, CONFIG, TEAM_ID, "direct")
 
 
-def test_get_executor_returns_local_executor() -> None:
-    assert isinstance(get_executor(TEAM_ID), LocalExecutor)
+@pytest.mark.parametrize(
+    "get_executor_fn",
+    [
+        pytest.param(get_executor, id="executor_module"),
+        pytest.param(connector_gateway_facade.get_executor, id="facade"),
+    ],
+)
+def test_get_executor_returns_local_executor(get_executor_fn: Any) -> None:
+    assert isinstance(get_executor_fn(TEAM_ID), LocalExecutor)
