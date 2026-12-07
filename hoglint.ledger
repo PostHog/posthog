@@ -3161,7 +3161,7 @@ facade-no-state	django.db.transaction.atomic	products.signals.backend.facade.rev
 facade-no-state	django.db.transaction.atomic	products.stamphog.backend.facade.api	reference	3
 facade-no-state	django.db.transaction.atomic	products.stamphog.backend.facade.github	reference	1
 facade-no-state	django.db.transaction.atomic	products.streamlit_apps.backend.facade.api	reference	1
-facade-no-state	django.db.transaction.atomic	products.tasks.backend.facade.api	reference	52
+facade-no-state	django.db.transaction.atomic	products.tasks.backend.facade.api	reference	51
 facade-no-state	django.db.transaction.atomic	products.tasks.backend.facade.cancellation	reference	1
 facade-no-state	django.db.transaction.atomic	products.tasks.backend.facade.canvas_tasks	reference	1
 facade-no-state	django.db.transaction.atomic	products.tasks.backend.facade.onboarding	reference	1
@@ -3315,7 +3315,6 @@ facade-no-state	products.tasks.backend.models.TaskRun	products.tasks.backend.fac
 facade-no-state	products.tasks.backend.models.TaskSession	products.tasks.backend.facade.api	instance-single	1
 facade-no-state	products.tasks.backend.models.TaskSession	products.tasks.backend.facade.api	lock	1
 facade-no-state	products.tasks.backend.models.TaskThreadMessage	products.tasks.backend.facade.api	instance-single	1
-facade-no-state	products.tasks.backend.models.TaskThreadMessage	products.tasks.backend.facade.api	lock	1
 facade-no-state	products.tasks.backend.models.TaskThreadMessage	products.tasks.backend.facade.api	write(create)	4
 facade-no-state	products.tasks.backend.models.TaskThreadMessageMention	products.tasks.backend.facade.api	write(bulk_create)	1
 facade-no-state	products.tasks.backend.models.TaskWorkflowDispatch	products.tasks.backend.facade.api	scalar-chain(values_list)	4

@@ -193,6 +193,10 @@ from products.tasks.backend.logic.services.space_setup import (
     build_space_setup_prompt,
     space_setup_task_title,
 )
+from products.tasks.backend.logic.services.thread_forwarding import (
+    claim_thread_message_forward,
+    release_thread_message_forward,
+)
 from products.tasks.backend.logic.services.unattended_plan import (
     can_bill_plan_unattended as can_bill_plan_unattended,
     unattended_model_access_state as unattended_model_access_state,
@@ -13351,41 +13355,29 @@ def forward_thread_message(
     if task.created_by_id != user_id:
         return "forbidden", None
 
-    # Lock the message row so concurrent forwards of the same message can't
-    # both pass the forwarded_to_agent_at check and double-signal the agent.
-    with transaction.atomic():
-        # of=("self",) locks only the message row: FOR UPDATE cannot span the nullable
-        # outer joins that select_related on author/forwarded_by introduces.
-        message = (
-            TaskThreadMessage.objects.select_for_update(of=("self",))
-            .select_related("author", "forwarded_by")
-            .filter(id=message_id, task_id=task_id, team_id=team_id)
-            .first()
-        )
-        if message is None:
-            return "not_found", None
-        if message.forwarded_to_agent_at is not None:
-            return "already_forwarded", _thread_message_to_dto(message)
-        run = task.latest_run
-        if run is None or run.status in (TaskRun.Status.COMPLETED, TaskRun.Status.FAILED, TaskRun.Status.CANCELLED):
-            return "no_run", None
+    claim, message = claim_thread_message_forward(message_id, task, team_id, user_id)
+    if claim == "already_forwarded" and message is not None:
+        return claim, _thread_message_to_dto(message)
+    if claim != "claimed" or message is None or message.forwarded_run_id is None:
+        return claim, None
 
-        author = message.author
-        author_name = (author.get_full_name() or author.email) if author else "A teammate"
-        content = f"[Thread comment from {author_name}] {message.content}"
-        try:
-            signal_result = signal_task_run_user_message(
-                run.id, task.id, team_id, content=content, artifact_ids=[], actor_user_id=user_id
-            )
-        except (TaskDoneError, TaskRunAlreadyLiveError):
-            return "no_run", None
-        if not signal_result:
-            return "signal_failed", None
-
-        message.forwarded_to_agent_at = django_timezone.now()
-        message.forwarded_by_id = user_id
-        message.forwarded_run = run
-        message.save(update_fields=["forwarded_to_agent_at", "forwarded_by", "forwarded_run"])
+    author = message.author
+    author_name = (author.get_full_name() or author.email) if author else "A teammate"
+    content = f"[Thread comment from {author_name}] {message.content}"
+    # Signal outside the claim's transaction: a warm run's claim locks the task and run rows until commit.
+    outcome = "signal_failed"
+    try:
+        if signal_task_run_user_message(
+            message.forwarded_run_id, task.id, team_id, content=content, artifact_ids=[], actor_user_id=user_id
+        ):
+            outcome = "ok"
+    except (TaskDoneError, TaskRunAlreadyLiveError):
+        outcome = "no_run"
+    finally:
+        if outcome != "ok":
+            release_thread_message_forward(message)
+    if outcome != "ok":
+        return outcome, None
     return "ok", _thread_message_to_dto(message)
 
 
