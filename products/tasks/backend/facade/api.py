@@ -6564,6 +6564,7 @@ def signal_task_run_user_message(
     rpc_timeout: timedelta | None = None,
     workflow_id: str | None = None,
     plan_owner_consented: bool = False,
+    clear_matching_warm_claim: bool = False,
 ) -> bool | None:
     """Queue a user_message follow-up signal on the run's workflow.
 
@@ -6647,7 +6648,7 @@ def signal_task_run_user_message(
         )
     except RPCError as e:
         if e.status == RPCStatusCode.NOT_FOUND:
-            if (run.state or {}).get("await_user_message"):
+            if claimed_warm_run or clear_matching_warm_claim:
                 with transaction.atomic():
                     claimed = TaskRun.objects.select_for_update().get(id=run.id, team_id=team_id)
                     state = claimed.state or {}
@@ -13379,6 +13380,7 @@ def forward_thread_message(
             artifact_ids=[],
             actor_user_id=user_id,
             message_id=str(message.id),
+            clear_matching_warm_claim=True,
         ):
             outcome = "ok"
     except (TaskDoneError, TaskRunAlreadyLiveError):

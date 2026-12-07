@@ -1045,8 +1045,8 @@ class ThreadMessagesAPITestCase(ChannelTaskAPITestCase):
         self.assertEqual(retried.status_code, status.HTTP_200_OK, retried.content)
         self.assertIsNotNone(retried.json()["forwarded_to_agent_at"])
 
-    def test_send_to_agent_clears_warm_claim_when_retry_finds_workflow_gone(self):
-        run = TaskRun.objects.create(
+    def test_send_to_agent_frees_warm_run_when_retry_finds_workflow_gone(self):
+        TaskRun.objects.create(
             task=self.task, team=self.team, status=TaskRun.Status.IN_PROGRESS, state={"await_user_message": True}
         )
         message_id = self.peer_client.post(self._thread_url(), {"content": "try X"}).json()["id"]
@@ -1057,8 +1057,10 @@ class ThreadMessagesAPITestCase(ChannelTaskAPITestCase):
             with patch(signal, side_effect=RPCError("signal failed", code, b"")):
                 self.author_client.post(url)
 
-        run.refresh_from_db()
-        self.assertNotIn("warm_activation_started", run.state)
+        other_id = self.peer_client.post(self._thread_url(), {"content": "try Y"}).json()["id"]
+        with patch(signal):
+            response = self.author_client.post(f"{self._thread_url()}{other_id}/send_to_agent/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
 
     @parameterized.expand(
         [
