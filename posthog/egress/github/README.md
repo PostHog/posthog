@@ -76,13 +76,18 @@ from posthog.egress.limiter.policies import Priority
 
 resp = github_request(
     "GET",
-    url,
+    f"/repos/{repository}/pulls",                 # API path with optional query; never a URL
     source="visual_review",
     headers={"Authorization": f"Bearer {token}"},  # caller owns auth; the client adds Accept + API version
     installation_id=installation_id,               # budget owner; None = identity-blind (records volume only)
     priority=Priority.CRITICAL,                     # CRITICAL never blocks; sheddable lanes raise on denial
 )
 ```
+
+`github_request` takes an API path, which must start with `/` and name no scheme or host; it raises `ValueError` otherwise.
+The transport prepends `GITHUB_API_URL`, so the GitHub API host is named only in this package, and the recorder still sees the full URL.
+A caller that follows a `Link` header `next` URL or a URL from a GitHub payload converts it with `github_api_path(url)`, which refuses any host but `https://api.github.com`.
+Files on `raw.githubusercontent.com` go through `github_raw_request(method, path, ...)`, gated and recorded the same way.
 
 `raise_if_github_rate_limited` and `GitHubRateLimitError` (GitHub's own 429, the reactive twin of `GitHubEgressBudgetExhausted`) live in `transport.py` for callers that want to raise and retry.
 The model-coupled `GitHubIntegrationBase.api_request` layers the installation-token lifecycle (proactive refresh, 401 refresh-retry, rate-limit raising, per-instance `source` attribution) on top. Hold an integration, call that. Hold a bare token, call `github_request`.

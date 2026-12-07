@@ -1946,4 +1946,4 @@ def test_create_trigger_label_never_raises(team, repo_config, review_mode, enabl
         create_trigger_label(team.id, str(repo_config.id))
 
     expected_body = {"name": "review-me", "color": TRIGGER_LABEL_COLOR, "description": TRIGGER_LABEL_DESCRIPTION}
-    assert calls == ([("POST", f"https://api.github.com/repos/{REPO}/labels", expected_body)] if expect_post else [])
+    assert calls == ([("POST", f"/repos/{REPO}/labels", expected_body)] if expect_post else [])
