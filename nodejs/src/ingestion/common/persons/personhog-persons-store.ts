@@ -140,6 +140,11 @@ const FLUSH_WAIT_ROUND_MS = 1_000
 
 const FLUSH_RETRY_CODES = new Set([Code.Unavailable, Code.DeadlineExceeded, Code.Canceled, Code.Aborted])
 
+/** The header value is the server's own text and becomes a metric label, so anything off-pattern reads as unknown. */
+function notAppliedReason(header: string): string {
+    return /^[a-z0-9_-]{1,64}$/i.test(header) ? header : 'unknown'
+}
+
 function isTransientTransportError(error: unknown): error is ConnectError & { isRetriable: true } {
     return (
         error instanceof ConnectError &&
@@ -894,7 +899,7 @@ export class PersonhogPersonsStore implements PersonsStore {
                 throw error
             }
             if (notApplied !== null) {
-                const reason = /^[a-z0-9_-]{1,64}$/i.test(notApplied) ? notApplied : 'unknown'
+                const reason = notAppliedReason(notApplied)
                 personhogStoreMergeCallFailedCounter.inc({ error: `not_applied_${reason}` })
                 throw new PersonMergeNotAppliedError(
                     `personhog merge refused before it ran (${reason}): ${error.message}`,
@@ -1077,6 +1082,19 @@ export class PersonhogPersonsStore implements PersonsStore {
                 distinctIds.map((distinctId) => ({ teamId, distinctId }))
             )
         } catch (error) {
+            // The resolve is a read that runs before the merge, so a not-applied answer proves that no saga ran.
+            // The typed refusal makes the merge service re-send the merge. A call failure would end in an ack
+            // with the merge lost once its bounded retries ran out.
+            const notApplied = error instanceof ConnectError ? error.metadata.get(NOT_APPLIED_METADATA_KEY) : null
+            if (notApplied !== null) {
+                const reason = notAppliedReason(notApplied)
+                personhogStoreMergeDrainCounter.inc({ action: 'resolve_not_applied' })
+                throw new PersonMergeNotAppliedError(
+                    `personhog merge drain resolve refused before it ran (${reason}): ${error instanceof Error ? error.message : String(error)}`,
+                    reason,
+                    error
+                )
+            }
             // Unwrapped it would reach the merge service's catch-all, which
             // acks the event with the merge lost.
             personhogStoreMergeDrainCounter.inc({ action: 'resolve_failed' })

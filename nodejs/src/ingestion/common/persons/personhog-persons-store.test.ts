@@ -609,6 +609,22 @@ describe('PersonhogPersonsStore', () => {
             }
         })
 
+        it('a not-applied refusal of the participant resolve is typed for the re-send', async () => {
+            repository.resolvePersonsByDistinctIds.mockRejectedValue(
+                new ConnectError(
+                    'Server at capacity',
+                    Code.ResourceExhausted,
+                    new Headers({ 'x-not-applied': 'load_shed' })
+                )
+            )
+            repository.mergePersons = jest.fn()
+            const bound = new BatchBoundPersonsStore(store, 0)
+            const error = await bound.mergePersons(mergeRequest()).catch((e) => e)
+            expect(error).toBeInstanceOf(PersonMergeNotAppliedError)
+            expect(error.reason).toBe('load_shed')
+            expect(repository.mergePersons).not.toHaveBeenCalled()
+        })
+
         it('derives one op id per delivery regardless of how the event payload drifts', async () => {
             // Two deliveries of one event disagree on properties later stages
             // refresh, but must present the same op id so the second attaches
