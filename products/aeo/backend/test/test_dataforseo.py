@@ -331,6 +331,7 @@ def test_a_dataforseo_engine_sends_only_the_prompt_and_the_market(engine: str, p
         ),
         ("date_operator", GOOGLE_AI_OVERVIEW, "storage reviews before:2025", None, "search_operator", 0, None),
         ("source_operator", GOOGLE_AI_OVERVIEW, "storage source:example.com", None, "search_operator", 0, None),
+        ("ai_mode_search_operator", GOOGLE_AI_MODE, "best storage site:example.com", None, "search_operator", 0, None),
         # Without a search result the reply cannot say whether Google showed an overview.
         ("overview_without_a_search_result", GOOGLE_AI_OVERVIEW, "q?", envelope(result=None), "no_result", 1, 0.004),
     ]
@@ -399,6 +400,16 @@ def test_an_overview_cites_its_component_sources_and_drops_only_google_redirects
         "https://b.example.com/2",
         "https://google.example.org/url",
     ]
+
+
+def test_an_overview_keeps_only_the_first_fifty_cited_pages() -> None:
+    references = [{"url": f"https://site{n}.example.com/page"} for n in range(60)]
+
+    parsed = parse_ai_overview(
+        {"items": [{"type": "ai_overview", "markdown": "An overview.", "references": references}]}
+    )
+
+    assert parsed.cited_urls == [f"https://site{n}.example.com/page" for n in range(50)]
 
 
 def test_highlight_cleanup_takes_one_pass_over_a_long_run_of_spaces() -> None:

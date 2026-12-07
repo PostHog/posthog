@@ -154,7 +154,7 @@ Each project may send `DATAFORSEO_EGRESS_PROJECT_DAILY_BUDGET` requests a day (d
 
 ChatGPT cites nothing on some answers even with search forced, so such an answer is stored as an answer without citations, not as a failure.
 Google shows no AI Overview for many searches. Such a check is stored as an empty answer, not a failure, so the share of prompts that get an overview stays countable, and it never counts as a mention.
-Organic search bills five times for a prompt with a search operator such as `site:`, so `google-ai-overview` records a failed check for one without a call.
+Organic search bills five times for a prompt with a search operator such as `site:`, so `google-ai-overview` and `google-ai-mode` record a failed check for one without a call.
 
 - The overview, rankings, gaps, opportunities, the "needs improvement" filter and the prompt page KPIs read web-search checks only. A prompt's per-engine stats, check history and the prompts table show every engine, no-search ones included.
 

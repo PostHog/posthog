@@ -389,6 +389,11 @@ def _list(value: object) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
+# A Google result can list any number of references. Only the first ones in reading order are kept, so the domain
+# rollup and storage work on a bounded list.
+MAX_OVERVIEW_CITED_URLS = 50
+
+
 def parse_ai_overview(result: dict[str, Any]) -> ParsedAnswer:
     """A Google SERP result's `ai_overview` items. Each element lists the pages it drew on in `references`, in
     reading order, and the item's own `references` add the ones that back the overview as a whole."""
@@ -409,7 +414,7 @@ def parse_ai_overview(result: dict[str, Any]) -> ParsedAnswer:
         cited.extend(source_urls(item.get("references")))
     return ParsedAnswer(
         answer_text="\n\n".join(text for text in texts if text),
-        cited_urls=_dedupe_urls([url for url in cited if _is_cited_page(url)]),
+        cited_urls=_dedupe_urls([url for url in cited if _is_cited_page(url)])[:MAX_OVERVIEW_CITED_URLS],
     )
 
 
@@ -432,6 +437,8 @@ ENDPOINTS: dict[str, DataForSEOEndpoint] = {
             switches={},
             max_keyword_chars=700,
             parse=parse_ai_overview,
+            # The provider does not say whether AI Mode bills the search operator surcharge, so refuse them here too.
+            refuse_search_operators=True,
         ),
         DataForSEOEndpoint(
             engine=GEMINI_APP,
