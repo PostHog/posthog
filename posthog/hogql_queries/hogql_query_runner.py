@@ -381,6 +381,11 @@ class HogQLQueryRunner(AnalyticsQueryRunner[HogQLQueryResponse]):
             or self._reaches("metalytics")
         )
 
+    def blocks_cache_only_reads(self) -> bool:
+        # A canvas that moves into a private space hides its metalytics rows, and no cache key tracks
+        # spaces, so a stored result would still show them.
+        return self._reaches("metalytics")
+
     @cached_property
     def _hogql_reached(self) -> list[str] | None:
         """The query's HogQL and the HogQL of every saved view it reads, or None when a view has no HogQL.
