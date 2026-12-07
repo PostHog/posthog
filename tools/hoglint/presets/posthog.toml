@@ -1241,17 +1241,8 @@ on_unresolved = "incomplete"
 identity   = "package-pair"
 growth_key = ["src.package", "dst.package"]
 
-# A top product is an entry point: core reaches it only through what it declares (routes,
-# registries, Temporal), which core loads by name, so those are no import edges into it. Django
-# settings name its AppConfig as a string for the same reason, so that path is allowed. Every other
-# edge into it blocks, from any package and in any context but migrations: tests and type-only
-# imports included, relations included, and a model it hands to a core registry (`registered`)
-# too. A product gets the role only once no resolved edge reaches in, so the ledger holds no resolved
-# row. It holds the edges Hoglint cannot resolve, which may name a top product: they are debt, and a
-# new one blocks, as facade-bypass and get-model already block it.
-# A loader call (`importlib.import_module`) runs the import, so it blocks in tests too, where the
-# same string as a plain dotted path does not. Only a resolved loader counts: an unresolved one is a
-# computed name, which dynamic-imports already marks incomplete, and would flood this rule.
+# Django settings name a top product's AppConfig as a string, which is no dependency, so that dotted path
+# is allowed. Only a resolved loader counts, because dynamic-imports already marks a computed one incomplete.
 [rules.top-direction]
 primitive     = "edge"
 doc           = "No product or core code imports a top product, tests and type-only imports included, nor loads it with importlib by a literal name. A top product reaches the rest through the declarations core loads (routes, registries, Temporal). This rule reads Python only: no tool checks frontend imports into a top product yet."
