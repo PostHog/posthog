@@ -1,0 +1,50 @@
+{
+    "$schema": "./node_modules/oxlint/configuration_schema.json",
+    "plugins": [],
+    "categories": {
+        "correctness": "off"
+    },
+    "ignorePatterns": ["**/*.test.ts", "**/*.test.tsx", "**/*.stories.ts", "**/*.stories.tsx"],
+    "jsPlugins": [
+        {
+            "name": "react-doctor",
+            "specifier": "oxlint-plugin-react-doctor"
+        }
+    ],
+    "rules": {
+        "react-doctor/async-parallel": "error",
+        "react-doctor/js-async-reduce-without-awaited-acc": "error",
+        "react-doctor/js-batch-dom-css": "error",
+        "react-doctor/js-early-exit": "error",
+        "react-doctor/js-hoist-regexp": "error",
+        "react-doctor/js-min-max-loop": "error",
+        "react-doctor/js-tosorted-immutable": "error",
+        "react-doctor/motion-value-constructor-in-render": "error",
+        "react-doctor/no-document-write": "error",
+        "react-doctor/no-ease-in-motion": "error",
+        "react-doctor/no-excessive-motion-stagger": "error",
+        "react-doctor/no-global-css-variable-animation": "error",
+        "react-doctor/no-img-lazy-with-high-fetchpriority": "error",
+        "react-doctor/no-large-animated-blur": "error",
+        "react-doctor/no-layout-transition-inline": "error",
+        "react-doctor/no-long-transition-duration": "error",
+        "react-doctor/no-moment": "error",
+        "react-doctor/no-scale-from-zero": "error",
+        "react-doctor/no-spread-accumulator-in-reduce": "error",
+        "react-doctor/no-srcset-without-sizes": "error",
+        "react-doctor/no-sync-xhr": "error",
+        "react-doctor/no-unbounded-animation-frame-loop": "error",
+        "react-doctor/no-undeferred-third-party": "error",
+        "react-doctor/no-unthrottled-scroll-mutation": "error",
+        "react-doctor/prefer-stable-empty-fallback": "error",
+        "react-doctor/redux-useselector-inline-derivation": "error",
+        "react-doctor/redux-useselector-returns-new-collection": "error",
+        "react-doctor/rendering-animate-svg-wrapper": "error",
+        "react-doctor/rendering-script-defer-async": "error",
+        "react-doctor/rendering-usetransition-loading": "error",
+        "react-doctor/rerender-defer-reads-hook": "error",
+        "react-doctor/rerender-derived-state-from-hook": "error",
+        "react-doctor/rerender-transitions-scroll": "error",
+        "react-doctor/zustand-no-fresh-selector-result": "error"
+    }
+}
