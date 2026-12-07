@@ -2,6 +2,7 @@ import re
 import shlex
 import asyncio
 import logging
+import functools
 import threading
 from dataclasses import dataclass
 from datetime import timedelta
@@ -1023,6 +1024,22 @@ def _raise_if_attempt_stale(
     raise SandboxCreationAttemptTimedOutError(context)
 
 
+def _publish_attempt(
+    ctx: TaskProcessingContext,
+    sandbox_id: str,
+    run_metadata: dict[str, str | None],
+    replaced_state: dict[str, Any],
+    state: dict[str, Any],
+) -> None:
+    _raise_if_attempt_stale(ctx, sandbox_id, state)
+    replaced_state.update({key: state.get(key) for key in (*SANDBOX_CONNECTION_STATE_KEYS, *run_metadata)})
+    for key, value in run_metadata.items():
+        if value is None:
+            state.pop(key, None)
+        else:
+            state[key] = value
+
+
 @asyncify
 @posthoganalytics.scoped(fresh=True, capture_exceptions=False)
 def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> CreateSandboxForRepositoryOutput:
@@ -1196,6 +1213,12 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
                 sandbox_backend=sandbox_backend,
             )
 
+            run_metadata = _sandbox_agent_version_state(
+                ctx.run_id,
+                sandbox,
+                connection.housekeeping.agent_version,
+                compare_with_pin=_pin_governs_sandbox_agent(ctx, config, used_snapshot=actual_used_snapshot),
+            )
             if (
                 config.custom_image_name
                 and (ctx.state or {}).get("custom_image_id")
@@ -1203,29 +1226,7 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
                 and (sandbox.config.image_fallback or "").endswith("-> base image")
             ):
                 custom_image_fallback_reason = "boot_failed"
-            run_metadata = {
-                **_sandbox_agent_version_state(
-                    ctx.run_id,
-                    sandbox,
-                    connection.housekeeping.agent_version,
-                    compare_with_pin=_pin_governs_sandbox_agent(ctx, config, used_snapshot=actual_used_snapshot),
-                ),
-                **(
-                    {CUSTOM_IMAGE_FALLBACK_REASON_STATE_KEY: custom_image_fallback_reason}
-                    if custom_image_fallback_reason
-                    else {}
-                ),
-            }
-
-            def publish_attempt(state: dict[str, Any]) -> None:
-                _raise_if_attempt_stale(ctx, sandbox.id, state)
-                replaced_state.update({key: state.get(key) for key in (*SANDBOX_CONNECTION_STATE_KEYS, *run_metadata)})
-                for key, value in run_metadata.items():
-                    if value is None:
-                        state.pop(key, None)
-                    else:
-                        state[key] = value
-
+                run_metadata[CUSTOM_IMAGE_FALLBACK_REASON_STATE_KEY] = custom_image_fallback_reason
             credentials = connection.credentials
             with StepTimer(
                 "persist_sandbox_connection",
@@ -1241,7 +1242,7 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
                     task_runtime=ctx.task_runtime,
                     sandbox_backend=ctx.sandbox_backend if ctx.sandbox_backend != "modal" else None,
                     housekeeping=connection.housekeeping,
-                    before_publish=publish_attempt,
+                    before_publish=functools.partial(_publish_attempt, ctx, sandbox.id, run_metadata, replaced_state),
                 )
 
             # Every agent-server launch path runs after this activity returns, so the agent cannot
