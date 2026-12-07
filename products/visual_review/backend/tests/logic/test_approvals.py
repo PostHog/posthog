@@ -494,8 +494,43 @@ class TestFinalizeByBaselineMode:
 
         assert (listed.review_state, listed.decision) == ("approved", None)
 
-    def test_yaml_finalize_refuses_a_closed_pull_request(self, team, user, mocker):
+    @pytest.mark.parametrize(
+        "pull_request,baseline_file_paths,expected_error",
+        [
+            pytest.param(
+                {"head": {"ref": "feat", "sha": "p1a"}, "state": "closed", "merged": True},
+                {},
+                errors.PullRequestClosedError,
+                id="closed",
+            ),
+            pytest.param(
+                {
+                    "head": {"ref": "feat", "sha": "p1a", "repo": {"full_name": "someone/test-modes"}},
+                    "base": {"repo": {"full_name": "org/test-modes"}},
+                    "state": "open",
+                },
+                {},
+                errors.ForkPullRequestError,
+                id="from_fork",
+            ),
+            pytest.param(
+                {
+                    "head": {"ref": "feat", "sha": "p1a", "repo": {"full_name": "org/test-modes"}},
+                    "base": {"repo": {"full_name": "org/test-modes"}},
+                    "state": "open",
+                },
+                {"storybook": "../outside.yml"},
+                errors.InvalidBaselineFilePathError,
+                id="stored_path_outside_the_repo",
+            ),
+        ],
+    )
+    def test_yaml_finalize_refuses_a_commit_it_cannot_make(
+        self, team, user, mocker, pull_request, baseline_file_paths, expected_error
+    ):
         repo = repos.create_repo(team_id=team.id, repo_external_id=99997, repo_full_name="org/test-modes")
+        repo.baseline_file_paths = baseline_file_paths
+        repo.save(update_fields=["baseline_file_paths"])
         run = Run.objects.create(
             repo=repo,
             team_id=repo.team_id,
@@ -516,16 +551,15 @@ class TestFinalizeByBaselineMode:
             review_state=ReviewState.APPROVED,
         )
         integration = MagicMock()
-        integration.api_request.return_value = MagicMock(
-            status_code=200, json=lambda: {"head": {"ref": "feat", "sha": "p1a"}, "state": "closed", "merged": True}
-        )
+        integration.api_request.return_value = MagicMock(status_code=200, json=lambda: pull_request)
         mocker.patch.object(github_api, "get_github_integration_for_repo", return_value=integration)
 
-        with pytest.raises(errors.PullRequestClosedError):
+        with pytest.raises(expected_error):
             approvals.finalize_run(run_id=run.id, user_id=user.id)
 
         run.refresh_from_db()
         assert run.approved is False
+        integration.update_file.assert_not_called()
 
 
 GREEN = (0, 255, 0, 255)

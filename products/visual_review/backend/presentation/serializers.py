@@ -529,6 +529,12 @@ class UpdateRepoInputSerializer(DataclassSerializer):
     class Meta:
         dataclass = UpdateRepoRequestInput
         extra_kwargs = {
+            "baseline_file_paths": {
+                "help_text": (
+                    "Baseline file path per run type, with `default` for the rest. Each path is relative to the "
+                    "repo root, ends in `.yml` or `.yaml`, and stays outside `.github/`."
+                )
+            },
             "enable_pr_comments": {
                 "help_text": "Post a pull request comment when a run finds visual changes to review."
             },

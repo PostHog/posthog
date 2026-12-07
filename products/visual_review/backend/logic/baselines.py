@@ -385,6 +385,23 @@ def _get_coauthor_trailer(user_id: int, installation_id: str) -> str | None:
     return UserGitHubIntegration(user_integration, source="visual_review", priority=Priority.NORMAL).coauthor_trailer
 
 
+_BASELINE_FILE_SUFFIXES = (".yml", ".yaml")
+
+
+def is_valid_baseline_file_path(path: str) -> bool:
+    """True for a relative path to a YAML file inside the repo, outside `.github/`.
+
+    The GitHub App writes this file, so the path must not climb out of the repo or name the
+    repository's own GitHub configuration.
+    """
+    if not path or path.startswith("/") or "\\" in path:
+        return False
+    segments = path.split("/")
+    if any(segment in ("", ".", "..") for segment in segments) or segments[0] == ".github":
+        return False
+    return path.endswith(_BASELINE_FILE_SUFFIXES)
+
+
 def _commit_baseline_to_github(
     run: Run, repo: Repo, approved_snapshots: list[dict], approver_user_id: int | None = None
 ) -> dict:
@@ -396,6 +413,8 @@ def _commit_baseline_to_github(
         PullRequestClosedError: PR is closed or merged
         PRSHAMismatchError: PR has newer commits than this run
         BaselineFilePathNotConfiguredError: No baseline path for run type
+        InvalidBaselineFilePathError: The configured path is not a YAML file inside the repo
+        ForkPullRequestError: PR head lives in a fork
         GitHubCommitError: GitHub API error
     """
     baseline_paths = repo.baseline_file_paths or {}
@@ -403,6 +422,9 @@ def _commit_baseline_to_github(
 
     if not baseline_path:
         raise errors.BaselineFilePathNotConfiguredError(f"No baseline file path configured for run type {run.run_type}")
+    # Rows saved before the settings write checked the path are checked here too.
+    if not is_valid_baseline_file_path(baseline_path):
+        raise errors.InvalidBaselineFilePathError(f"The baseline file path for run type {run.run_type} is invalid")
 
     github = github_api.get_github_integration_for_repo(repo)
 
@@ -413,6 +435,10 @@ def _commit_baseline_to_github(
 
     if not pr_info["open"]:
         raise errors.PullRequestClosedError(PULL_REQUEST_CLOSED_MESSAGE.format(pr_number=run.pr_number))
+
+    # The commit goes to the base repository, and a fork's branch name can match a base branch.
+    if pr_info["from_fork"]:
+        raise errors.ForkPullRequestError(f"Pull request #{run.pr_number} comes from a fork")
 
     if pr_info["head_sha"] != run.commit_sha:
         raise errors.PRSHAMismatchError(

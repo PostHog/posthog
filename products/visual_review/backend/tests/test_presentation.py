@@ -134,6 +134,18 @@ class TestRepoViewSet(VisualReviewTeamScopedTestMixin, APIBaseTest):
         self.assertTrue(data["debt_digest_enabled"])
         self.assertEqual(data["auto_quarantine_mode"], "preview")
 
+    def test_patch_repo_refuses_a_baseline_path_outside_the_repo(self):
+        repo = api.create_repo(team_id=self.team.id, repo_external_id=556, repo_full_name="org/settings")
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/visual_review/repos/{repo.id}/",
+            {"baseline_file_paths": {"storybook": "../outside.yml"}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(api.get_repo(repo.id, team_id=self.team.id).baseline_file_paths, {})
+
     def test_retrieve_project_not_found(self):
         import uuid
 

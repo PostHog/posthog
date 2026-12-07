@@ -119,6 +119,7 @@ def mock_github_api(local_git_repo):
 
         def pr_callback(request):
             """Return PR info with current branch and SHA."""
+            repo_full_name = re.search(r"/repos/(.+)/pulls/", request.url).group(1)
             return (
                 200,
                 {},
@@ -127,7 +128,9 @@ def mock_github_api(local_git_repo):
                         "head": {
                             "ref": "feature-branch",
                             "sha": _get_head_sha(repo_path),
-                        }
+                            "repo": {"full_name": repo_full_name},
+                        },
+                        "base": {"repo": {"full_name": repo_full_name}},
                     }
                 ),
             )

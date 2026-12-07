@@ -310,7 +310,10 @@ class RepoViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
     @validated_request(
         request_serializer=UpdateRepoInputSerializer,
-        responses={200: OpenApiResponse(response=RepoSerializer)},
+        responses={
+            200: OpenApiResponse(response=RepoSerializer),
+            400: OpenApiResponse(description="A baseline file path is not a relative .yml or .yaml path in the repo."),
+        },
     )
     def partial_update(self, request: TypedRequest[UpdateRepoRequestInput], pk: UUID, **kwargs) -> Response:
         """Update a repo's settings."""
@@ -327,6 +330,8 @@ class RepoViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             repo = api.update_repo(input_dto, team_id=self.team_id)
         except api.RepoNotFoundError:
             return Response({"detail": "Repo not found"}, status=status.HTTP_404_NOT_FOUND)
+        except api.InvalidBaselineFilePathError as e:
+            return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(RepoSerializer(instance=repo).data)
 
     @extend_schema(

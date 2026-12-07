@@ -13,7 +13,7 @@ from posthog.models.scoping.manager import resolve_effective_team_id
 from ..db import WRITER_DB
 from ..facade.contracts import UpdateRepoInput
 from ..models import Repo
-from . import errors, github_api
+from . import baselines, errors, github_api
 
 
 def get_repo(repo_id: UUID, team_id: int) -> Repo:
@@ -72,6 +72,13 @@ def add_repo_from_github(team_id: int, repo_external_id: int, repo_full_name: st
 def update_repo(input: UpdateRepoInput, team_id: int) -> Repo:
     repo = get_repo(input.repo_id, team_id)
     if input.baseline_file_paths is not None:
+        invalid = [
+            path for path in input.baseline_file_paths.values() if not baselines.is_valid_baseline_file_path(path)
+        ]
+        if invalid:
+            raise errors.InvalidBaselineFilePathError(
+                f"Baseline file paths must be relative paths to a .yml or .yaml file in the repo, outside .github/: {invalid[0]}"
+            )
         repo.baseline_file_paths = input.baseline_file_paths
     if input.enable_pr_comments is not None:
         repo.enable_pr_comments = input.enable_pr_comments

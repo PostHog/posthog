@@ -13,6 +13,27 @@ from products.visual_review.backend.models import Repo, Run, RunSnapshot
 from products.visual_review.backend.tests.conftest import PRODUCT_DATABASES
 
 
+@pytest.mark.parametrize(
+    "path,valid",
+    [
+        (".snapshots.yml", True),
+        (".storybook/snapshots.yml", True),
+        ("playwright/snapshots.yaml", True),
+        ("", False),
+        ("/etc/snapshots.yml", False),
+        ("../snapshots.yml", False),
+        ("frontend/../../snapshots.yml", False),
+        ("./snapshots.yml", False),
+        ("frontend//snapshots.yml", False),
+        ("frontend\\snapshots.yml", False),
+        (".github/workflows/snapshots.yml", False),
+        ("frontend/src/index.ts", False),
+    ],
+)
+def test_is_valid_baseline_file_path(path, valid):
+    assert baselines.is_valid_baseline_file_path(path) is valid
+
+
 @pytest.mark.django_db(databases=PRODUCT_DATABASES)
 class TestRunIsOnDefaultBranch:
     @pytest.fixture

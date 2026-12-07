@@ -163,6 +163,24 @@ class BaselineFilePathNotConfiguredError(Exception):
     pass
 
 
+class InvalidBaselineFilePathError(ValueError):
+    """A baseline file path is not a relative path to a YAML file inside the repo.
+
+    A ValueError, so finalize answers with a 400 and the message.
+    """
+
+    pass
+
+
+class ForkPullRequestError(ValueError):
+    """The pull request's head lives in a fork, so no baseline commit goes to its branch.
+
+    A ValueError, so finalize answers with a 400 and the message.
+    """
+
+    pass
+
+
 class BaselineLedgerExistsError(Exception):
     """The repo already has a baseline ledger, and seeding again would replace it."""
 

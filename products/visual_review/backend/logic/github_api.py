@@ -347,11 +347,18 @@ def _github_api_request(
     return response
 
 
-def _get_pr_info(github, repo_full_name: str, pr_number: int) -> dict:
+def _is_from_fork(pull_request: dict) -> bool:
+    head_repo = (pull_request.get("head") or {}).get("repo") or {}
+    base_repo = (pull_request.get("base") or {}).get("repo") or {}
+    return not head_repo.get("full_name") or head_repo.get("full_name") != base_repo.get("full_name")
+
+
+def _get_pr_info(github: GitHubIntegration, repo_full_name: str, pr_number: int) -> dict:
     """
     Fetch PR info from GitHub.
 
-    Returns dict with head_ref (branch), head_sha, and whether the PR is still open.
+    Returns dict with head_ref (branch), head_sha, whether the PR is still open, and whether its head
+    lives in another repository (a fork).
     """
     response = github.api_request("GET", f"/repos/{repo_full_name}/pulls/{pr_number}")
 
@@ -363,6 +370,7 @@ def _get_pr_info(github, repo_full_name: str, pr_number: int) -> dict:
         "head_ref": pr_data["head"]["ref"],
         "head_sha": pr_data["head"]["sha"],
         "open": pr_data.get("state", "open") == "open" and not pr_data.get("merged", False),
+        "from_fork": _is_from_fork(pr_data),
     }
 
 
@@ -591,12 +599,6 @@ def _read_all_pages(
             return items
     logger.warning(log_event, repo_id=str(repo.id), reason="too_many_pages")
     return None
-
-
-def _is_from_fork(pull_request: dict) -> bool:
-    head_repo = (pull_request.get("head") or {}).get("repo") or {}
-    base_repo = (pull_request.get("base") or {}).get("repo") or {}
-    return not head_repo.get("full_name") or head_repo.get("full_name") != base_repo.get("full_name")
 
 
 def open_pull_request_heads(repo: Repo) -> list[BranchHead] | None:
