@@ -23,15 +23,17 @@ WHOLE_DOCUMENT_USE_ERROR = (
 def may_calculate_on_whole_document(team_id: int | None) -> bool:
     """Says whether the query being compiled may calculate on a whole JSON document of the events table.
 
-    A query is rejected when it is signed in with anything but a shared link: an API key, an OAuth token or another
-    token. A query sent by PostHog AI is rejected as well. The sender of such a query gets the error back and can
-    rewrite the query. Every other query is allowed. A person in the app or on a shared link runs a query a few times
-    and sees its result. A job that runs unattended, such as a batch export, an alert check or a view build, carries
-    no sign-in, and it would stop working with nobody there to read the error. So a job that nobody listed here keeps
-    working, and a sign-in method added later is rejected until this function allows it.
+    A query is rejected when its request recorded an access method other than a shared link: a personal API key, a
+    project secret key, an OAuth token or another access token. A query sent by PostHog AI is rejected as well. The
+    sender of such a query gets the error back and can rewrite the query. Every other query is allowed. A person in
+    the app or on a shared link runs a query a few times and sees its result. A job that runs unattended, such as a
+    batch export, an alert check or a view build, records no access method, and it would stop working with nobody
+    there to read the error. So a job that nobody listed here keeps working, and an access method added later is
+    rejected until this function allows it.
 
-    A project in the feature flag new-events-table-whole-properties-calculations is never rejected. Staff add a
-    project to the flag when its queries have to keep running.
+    A project in the feature flag new-events-table-whole-properties-calculations is exempt from this check, once the
+    process has loaded a definition of the flag that includes the project. Staff add a project to the flag when its
+    queries have to keep running.
     """
     tags = get_query_tags()
     # The task that runs a request's query on a worker inherits the request's tags, so the query of an API-key

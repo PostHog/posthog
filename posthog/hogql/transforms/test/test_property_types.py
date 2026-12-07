@@ -756,10 +756,12 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
         select = "SELECT toString(properties) FROM events"
 
         def project_is_in_the_flag(flag: str, *args: Any, **kwargs: Any) -> bool:
-            return flag == EVENTS_TABLE_WHOLE_PROPERTIES_FLAG and kwargs["groups"] == {"project": str(listed_project)}
+            listed = {"project": {"id": str(listed_project), "region": "EU"}}
+            return flag == EVENTS_TABLE_WHOLE_PROPERTIES_FLAG and kwargs["group_properties"] == listed
 
         with (
             tags_context(**tags),
+            override_settings(CLOUD_DEPLOYMENT="EU"),
             patch("posthog.models.event.new_events_schema.is_cloud", return_value=True),
             patch(
                 "posthog.models.event.new_events_schema.posthoganalytics.feature_enabled",
