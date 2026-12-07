@@ -915,10 +915,12 @@ class TestHumanShapeReadBudget(BaseTest):
     def test_a_page_over_the_byte_cap_reads_as_truncated(
         self, _name: str, code_name: str, expected: type[Exception]
     ) -> None:
-        window = {"window_start": AT - timedelta(days=1), "window_end": AT + timedelta(days=1)}
-
         with patch(
             f"{_MODULE}.sync_execute", side_effect=InternalCHQueryError("The read failed.", code_name=code_name)
         ):
             with self.assertRaises(expected):
-                list(fetch_human_shape_pages(team=self.team, **window))
+                list(
+                    fetch_human_shape_pages(
+                        team=self.team, window_start=AT - timedelta(days=1), window_end=AT + timedelta(days=1)
+                    )
+                )
