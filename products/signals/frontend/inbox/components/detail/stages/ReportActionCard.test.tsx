@@ -19,7 +19,14 @@ describe('ReportActionCard', () => {
         jest.restoreAllMocks()
     })
 
-    it('opens the attached pull request from the title and tracks each link separately', () => {
+    it.each([
+        ['a click', (link: HTMLElement) => fireEvent.click(link)],
+        ['a modifier click', (link: HTMLElement) => fireEvent.click(link, { ctrlKey: true })],
+        [
+            'a middle click',
+            (link: HTMLElement) => fireEvent(link, new MouseEvent('auxclick', { bubbles: true, button: 1 })),
+        ],
+    ])('tracks %s separately for the title and button links', (_activation, activate) => {
         const report = makeReport({ title, implementation_pr_url: 'http://www.github.com/example/shop/pull/42/files' })
         const capture = jest.spyOn(posthog, 'capture')
         render(
@@ -33,8 +40,8 @@ describe('ReportActionCard', () => {
         expect(titleLink).toHaveAttribute('href', pullRequestUrl)
         expect(titleLink).toHaveAttribute('target', '_blank')
         expect(buttonLink).toHaveAttribute('href', pullRequestUrl)
-        fireEvent.click(titleLink)
-        fireEvent.click(buttonLink)
+        activate(titleLink)
+        activate(buttonLink)
         expect(capture).toHaveBeenNthCalledWith(
             1,
             'Inbox report action',

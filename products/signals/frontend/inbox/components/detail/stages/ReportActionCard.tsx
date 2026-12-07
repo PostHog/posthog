@@ -15,7 +15,7 @@ import {
 } from '@posthog/quill'
 
 import { TZLabel } from 'lib/components/TZLabel'
-import { LinkPrimitive } from 'lib/lemon-ui/Link'
+import { LinkPrimitive, LinkPrimitiveProps } from 'lib/lemon-ui/Link'
 
 import { captureInboxReportAction } from '../../../inboxAnalytics'
 import { SignalReport, SignalReportArtefact } from '../../../types'
@@ -115,8 +115,20 @@ export function ReportActionCard({
     const title = changeTitle.charAt(0).toUpperCase() + changeTitle.slice(1)
     const aboveLink = cn({ 'relative z-10': pullRequestUrl })
 
-    function trackOpenPullRequest(trigger: 'card' | 'button'): void {
-        captureInboxReportAction({ report, actionType: 'open_pr', surface: 'detail_pane', extra: { trigger } })
+    function pullRequestClickHandlers(
+        trigger: 'card' | 'button'
+    ): Pick<LinkPrimitiveProps, 'onClickCapture' | 'onAuxClick'> {
+        const trackOpenPullRequest = (): void =>
+            captureInboxReportAction({ report, actionType: 'open_pr', surface: 'detail_pane', extra: { trigger } })
+
+        return {
+            onClickCapture: trackOpenPullRequest,
+            onAuxClick: (event) => {
+                if (event.button === 1) {
+                    trackOpenPullRequest()
+                }
+            },
+        }
     }
 
     return (
@@ -141,7 +153,7 @@ export function ReportActionCard({
                             to={pullRequestUrl}
                             target="_blank"
                             className="ph-no-capture text-inherit after:absolute after:inset-0 after:rounded-sm after:content-[''] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring"
-                            onClick={() => trackOpenPullRequest('card')}
+                            {...pullRequestClickHandlers('card')}
                             data-attr="inbox-report-action-card-open-pr"
                         >
                             {title}
@@ -178,8 +190,13 @@ export function ReportActionCard({
                 <ItemActions className="relative z-10 self-start">
                     <Button
                         variant="outline"
-                        render={<LinkPrimitive to={pullRequestUrl} target="_blank" />}
-                        onClick={() => trackOpenPullRequest('button')}
+                        render={
+                            <LinkPrimitive
+                                to={pullRequestUrl}
+                                target="_blank"
+                                {...pullRequestClickHandlers('button')}
+                            />
+                        }
                         data-attr="inbox-report-action-open-pr"
                     >
                         Open pull request
