@@ -428,6 +428,8 @@ export const HogFlowSchema = z.object({
     // Selected by the worker (HOG_FLOW_FIELDS); pg returns timestamptz as a Date, fixtures use
     // epoch millis. Used to distinguish live edits from malformed-from-birth graphs.
     updated_at: z.union([z.number(), z.string(), z.date()]).optional(),
+    origin_product: z.string().optional().nullable(),
+    created_at: z.string().optional(),
 })
 
 export type RowScopedTrigger = Extract<

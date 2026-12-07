@@ -119,6 +119,16 @@ export class FixtureHogFlowBuilder {
         return this
     }
 
+    withOriginProduct(originProduct: HogFlow['origin_product']): this {
+        this.hogFlow.origin_product = originProduct
+        return this
+    }
+
+    withCreatedAt(createdAt: string): this {
+        this.hogFlow.created_at = createdAt
+        return this
+    }
+
     withConversion(conversion: HogFlow['conversion']): this {
         this.hogFlow.conversion = conversion
         return this

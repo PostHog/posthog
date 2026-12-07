@@ -53,6 +53,7 @@ import { RandomCohortBranchHandler } from './actions/random_cohort_branch'
 import { SlackAppLookup, TriggerHandler } from './actions/trigger.handler'
 import { WaitUntilTimeWindowHandler } from './actions/wait_until_time_window'
 import { buildConversionWatcher, runStartedAt } from './conversion-watcher'
+import { RESERVED_TRANSACTIONAL_STEP_ERROR, runsReservedTransactionalStep } from './email-send-class'
 import { HogFlowDuplicateObserverService } from './hogflow-duplicate-observer.service'
 import { HogFlowFunctionsService } from './hogflow-functions.service'
 import { hasSensitiveMessageStep } from './hogflow-sensitivity'
@@ -812,6 +813,10 @@ export class HogFlowExecutorService {
             }
 
             try {
+                // The usage report prices this step id as transactional, so only an API flow may run it.
+                if (runsReservedTransactionalStep(invocation.hogFlow, currentAction)) {
+                    throw new Error(RESERVED_TRANSACTIONAL_STEP_ERROR)
+                }
                 const handlerResult = await handler.execute({
                     invocation,
                     action: currentAction,

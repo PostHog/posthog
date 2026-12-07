@@ -11,6 +11,7 @@ import { INVALID_TEAM_ID_KEYS } from '~/tests/helpers/team'
 import { Hub } from '~/types'
 
 import { hideHogFlowsFromReplica, insertHogFlow } from '../../_tests/fixtures-hogflows'
+import { LEGACY_TRANSACTIONAL_EMAIL_CUTOFF } from './email-send-class'
 import { HogFlowManagerService } from './hogflow-manager.service'
 
 describe('HogFlowManager', () => {
@@ -377,6 +378,46 @@ describe('HogFlowManager', () => {
             expect(paused?.email_sending_paused_at).toBeTruthy()
             expect(paused?.email_sending_paused_reason).toBe('Spam complaints reached 2% of the 400 emails sent.')
         })
+    })
+
+    describe('email send class', () => {
+        const DAY_MS = 24 * 60 * 60 * 1000
+
+        it.each([
+            ['after', LEGACY_TRANSACTIONAL_EMAIL_CUTOFF.getTime() + DAY_MS, 'marketing'],
+            ['before', LEGACY_TRANSACTIONAL_EMAIL_CUTOFF.getTime() - DAY_MS, 'transactional'],
+        ])(
+            'loads an event flow created %s the cutoff whose email step claims transactional as %s',
+            async (_when, createdAt, category) => {
+                const { id } = await insertHogFlow(
+                    hub.postgres,
+                    new FixtureHogFlowBuilder()
+                        .withTeamId(teamId1)
+                        .withCreatedAt(new Date(createdAt).toISOString())
+                        .withWorkflow({
+                            actions: {
+                                trigger: { type: 'trigger', config: { type: 'event', filters: {} } },
+                                email: {
+                                    type: 'function_email',
+                                    config: {
+                                        template_id: 'template-email',
+                                        inputs: {},
+                                        message_category_type: 'transactional',
+                                    },
+                                },
+                            },
+                            edges: [{ from: 'trigger', to: 'email', type: 'continue' }],
+                        })
+                        .build()
+                )
+
+                const flow = await manager.getHogFlow(id)
+
+                expect(flow?.actions.find((action) => action.id === 'email')?.config).toMatchObject({
+                    message_category_type: category,
+                })
+            }
+        )
     })
 
     describe('getHogFlowIdsForTeam', () => {
@@ -767,6 +808,25 @@ describe('HogFlowManager', () => {
             const loaded = await manager.getHogFlow(flow.id)
             expect(loaded).not.toBeNull()
             expect(loaded).not.toHaveProperty('encrypted_inputs')
+        })
+
+        it.each<{ name: string; actions: unknown }>([
+            { name: 'actions holds a null entry', actions: [null] },
+            {
+                name: 'an email step has a null config',
+                actions: [{ id: 'email', type: 'function_email', config: null }],
+            },
+        ])('loads a flow with no secrets when $name, and the rest of its batch', async ({ actions }) => {
+            const flow = await insertHogFlow(hub.postgres, new FixtureHogFlowBuilder().withTeamId(teamId1).build())
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                `UPDATE posthog_hogflow SET actions = $2::jsonb WHERE id = $1`,
+                [flow.id, JSON.stringify(actions)],
+                'testKey'
+            )
+            const loaded = await manager.getHogFlows([flow.id, hogFlows[0].id])
+
+            expect([loaded[flow.id]?.id, loaded[hogFlows[0].id]?.id]).toEqual([flow.id, hogFlows[0].id])
         })
 
         it.each<{ name: string; actions: unknown }>([

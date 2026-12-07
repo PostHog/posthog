@@ -11,6 +11,7 @@ import { validTeamIds } from '~/common/utils/team-manager'
 import { Team } from '~/types'
 
 import { EncryptedFields } from '../../utils/encryption-utils'
+import { withServerEmailSendClass } from './email-send-class'
 
 // Nonzero means a flow's encrypted secret inputs couldn't be decrypted (most likely Fernet key skew
 // between Django and the workers, or a corrupt blob). The flow still runs, but its secret-input steps
@@ -30,6 +31,7 @@ const HOG_FLOW_FIELDS = [
     'status',
     'created_at',
     'updated_at',
+    'origin_product',
     'trigger',
     'trigger_masking',
     'conversion',
@@ -413,7 +415,6 @@ export class HogFlowManagerService {
             }
             counterHogFlowRefreshes.labels({ outcome: 'read_in_full' }).inc()
             const { row_version: rowVersion, unchanged: _unchanged, ...item } = row
-            this.fullReads.set(item, { rowVersion, at: Date.now() })
             // Ensure billable_action_types is properly parsed as an array
             // PostgreSQL might return empty JSON arrays as empty objects
             if (item.billable_action_types !== undefined && item.billable_action_types !== null) {
@@ -442,7 +443,9 @@ export class HogFlowManagerService {
                 captureException(error)
                 return acc
             }
-            acc[item.id] = item
+            const flow = withServerEmailSendClass(item)
+            this.fullReads.set(flow, { rowVersion, at: Date.now() })
+            acc[item.id] = flow
             return acc
         }, {})
     }
