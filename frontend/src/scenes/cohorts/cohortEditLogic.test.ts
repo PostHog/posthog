@@ -328,7 +328,7 @@ describe('cohortEditLogic', () => {
             { state: 'is on', realtimeEnabled: true, expected: 'turn_off' },
             { state: 'is off', realtimeEnabled: false, expected: null },
         ])(
-            'offers $expected for a person property cohort that $state, outside the workflows rollout',
+            'offers $expected for a person property cohort that $state, outside the realtime cohorts beta',
             async ({ realtimeEnabled, expected }) => {
                 await initCohortLogic({ id: 1 })
                 await expectLogic(logic, () => {

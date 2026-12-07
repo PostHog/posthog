@@ -3,7 +3,8 @@ import { LemonLabel, Tooltip } from '@posthog/lemon-ui'
 
 import { PropertyFilters } from 'lib/components/PropertyFilters/PropertyFilters'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+
+import { useRealtimeCohortsServing } from 'products/cohorts/frontend/realtime/useRealtimeCohortsServing'
 
 import { WORKFLOW_OPERATOR_ALLOWLIST } from '../../filters/HogFlowFilters'
 import { joinCohortMembershipEntry, splitCohortMembershipEntry } from './cohortMembershipEvent'
@@ -37,7 +38,7 @@ export function ConversionGoalEditor({
     pageKey,
     defaultWindow = DEFAULT_CONVERSION_WINDOW,
 }: ConversionGoalEditorProps): JSX.Element {
-    const cohortConditionsEnabled = useFeatureFlag('WORKFLOWS_COHORT_CONDITIONS')
+    const cohortConditionsEnabled = useRealtimeCohortsServing()
     const { eventEntries, cohort } = splitCohortMembershipEntry(conversion?.events)
     const conversionWindow = conversion?.window ?? defaultWindow
 

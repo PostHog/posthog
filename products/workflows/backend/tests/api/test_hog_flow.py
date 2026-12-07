@@ -237,6 +237,12 @@ class TestHogFlowAPI(APIBaseTest):
         # Create slack template in DB
         sync_template_to_db(template_slack)
         sync_template_to_db(webhook_template)
+        # A team on REALTIME_COHORT_TEAM_ALLOWLIST is in the realtime cohorts beta once this rollout flag is on.
+        targeting = patch(
+            "products.feature_flags.backend.realtime_targeting.feature_enabled_or_false", return_value=True
+        )
+        targeting.start()
+        self.addCleanup(targeting.stop)
 
     def _create_hog_flow_with_action(self, action_config: dict):
         trigger_action = {
@@ -2828,6 +2834,7 @@ class TestHogFlowAPI(APIBaseTest):
             ("not_in_operator", "not_in", "notInCohort"),
         ]
     )
+    @override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="all")
     @patch("products.workflows.backend.presentation.views.hog_flow.feature_enabled_or_false", return_value=True)
     def test_hog_flow_conditional_branch_cohort_filter_compiles(self, _name, operator, expected_call, _mock_flag):
         cohort = self._create_behavioral_cohort(CohortType.REALTIME, backfilled=True)
@@ -2852,6 +2859,7 @@ class TestHogFlowAPI(APIBaseTest):
             ("sibling_environment_cohort", "sibling_environment", "doesn't exist in this environment"),
         ]
     )
+    @override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="all")
     @patch("products.workflows.backend.presentation.views.hog_flow.feature_enabled_or_false", return_value=True)
     def test_hog_flow_conditional_branch_rejects_ineligible_cohorts(
         self, _name, cohort_kind, expected_detail, _mock_flag
@@ -2876,6 +2884,7 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == 400, response.json()
         assert expected_detail in response.json()["detail"]
 
+    @override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="all")
     @patch("products.workflows.backend.presentation.views.hog_flow.feature_enabled_or_false", return_value=True)
     def test_hog_flow_conditional_branch_validates_cohorts_nested_in_action_filters(self, _mock_flag):
         eligible = self._create_behavioral_cohort(CohortType.REALTIME, backfilled=True)
@@ -2898,6 +2907,7 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == 400, response.json()
         assert "is a static cohort" in response.json()["detail"]
 
+    @override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="all")
     @patch("products.workflows.backend.presentation.views.hog_flow.feature_enabled_or_false", return_value=True)
     def test_hog_flow_conditional_branch_saves_a_grouped_condition_with_a_nested_cohort(self, _mock_flag):
         cohort = self._create_behavioral_cohort(CohortType.REALTIME, backfilled=True)
@@ -2989,6 +2999,7 @@ class TestHogFlowAPI(APIBaseTest):
             ("behavioral_filter", "Behavioral (performed event) filters can't be evaluated"),
         ]
     )
+    @override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="all")
     @patch("products.workflows.backend.presentation.views.hog_flow.feature_enabled_or_false", return_value=True)
     def test_hog_flow_conditional_branch_rejects_an_unsupported_filter_nested_in_a_group(
         self, leaf_kind, expected_detail, _mock_flag
@@ -3030,23 +3041,19 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == 400, response.json()
         assert "Cohorts can't be used in real-time filters" in response.json()["detail"]
 
-    def test_hog_flow_grandfathers_stored_cohort_conditions_after_flag_dial_down(self):
+    def test_hog_flow_grandfathers_stored_cohort_conditions_after_leaving_the_beta(self):
         cohort = self._create_behavioral_cohort(CohortType.REALTIME, backfilled=True)
         other_cohort = self._create_behavioral_cohort(CohortType.REALTIME, backfilled=True)
         hog_flow = self._hog_flow_with_condition_filters(
             "conditional_branch", {"properties": [{"key": "id", "type": "cohort", "value": cohort.id}]}
         )
-        with patch(
-            "products.workflows.backend.presentation.views.hog_flow.feature_enabled_or_false", return_value=True
-        ):
+        with override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="all"):
             created = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow)
         assert created.status_code == 201, created.json()
         flow_id = created.json()["id"]
         stored_actions = created.json()["actions"]
 
-        with patch(
-            "products.workflows.backend.presentation.views.hog_flow.feature_enabled_or_false", return_value=False
-        ):
+        with override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="none"):
             resave = self.client.patch(
                 f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
                 {"name": "renamed", "actions": stored_actions},
@@ -3074,6 +3081,7 @@ class TestHogFlowAPI(APIBaseTest):
         }
 
     @parameterized.expand([("entered",), ("left",)])
+    @override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="all")
     @patch("products.workflows.backend.presentation.views.hog_flow.feature_enabled_or_false", return_value=True)
     def test_hog_flow_saves_cohort_trigger_on_realtime_cohort(self, transition, _mock_flag):
         cohort = self._create_behavioral_cohort(CohortType.REALTIME, backfilled=True)
@@ -3095,12 +3103,12 @@ class TestHogFlowAPI(APIBaseTest):
         [
             ("missing_cohort_id", "realtime", {"transition": "entered"}, True, "Choose a cohort"),
             ("unknown_transition", "realtime", {"transition": "joined"}, True, "Must be 'entered' or 'left'"),
-            ("flag_off", "realtime", {"transition": "entered"}, False, "Cohort triggers aren't available"),
+            ("outside_beta", "realtime", {"transition": "entered"}, False, "Cohort triggers aren't available"),
             ("static_cohort", "static", {"transition": "entered"}, True, "is a static cohort"),
             ("not_backfilled", "realtime_unbackfilled", {"transition": "entered"}, True, "isn't ready"),
         ]
     )
-    def test_hog_flow_rejects_invalid_cohort_trigger(self, _name, cohort_kind, config, flag_on, expected_error):
+    def test_hog_flow_rejects_invalid_cohort_trigger(self, _name, cohort_kind, config, in_beta, expected_error):
         if cohort_kind == "static":
             cohort = Cohort.objects.create(team=self.team, name="static-cohort", is_static=True)
         else:
@@ -3108,9 +3116,7 @@ class TestHogFlowAPI(APIBaseTest):
         if _name != "missing_cohort_id":
             config = {**config, "cohort_id": cohort.id}
 
-        with patch(
-            "products.workflows.backend.presentation.views.hog_flow.feature_enabled_or_false", return_value=flag_on
-        ):
+        with override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="all" if in_beta else "none"):
             response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", self._cohort_trigger_flow(config))
 
         assert response.status_code == 400, response.json()
@@ -3202,19 +3208,16 @@ class TestHogFlowAPI(APIBaseTest):
             )
 
         assert response.status_code == 400, response.json()
-        expected = (
-            "Open the cohort's page to turn real-time on"
-            if cohort_kind == "realtime_off"
-            else "isn't ready for real-time"
-        )
+        expected = {
+            "realtime_off": "Open the cohort's page to turn real-time on",
+            "off_pipeline": "Cohort triggers aren't available",
+        }.get(cohort_kind, "isn't ready for real-time")
         assert expected in response.json()["detail"]
 
-    def test_hog_flow_grandfathers_stored_cohort_trigger_after_flag_dial_down(self):
+    def test_hog_flow_grandfathers_stored_cohort_trigger_after_leaving_the_beta(self):
         cohort = self._create_behavioral_cohort(CohortType.REALTIME, backfilled=True)
         other_cohort = self._create_behavioral_cohort(CohortType.REALTIME, backfilled=True)
-        with patch(
-            "products.workflows.backend.presentation.views.hog_flow.feature_enabled_or_false", return_value=True
-        ):
+        with override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="all"):
             created = self.client.post(
                 f"/api/projects/{self.team.id}/hog_flows",
                 self._cohort_trigger_flow({"cohort_id": cohort.id, "transition": "entered"}),
@@ -3223,9 +3226,7 @@ class TestHogFlowAPI(APIBaseTest):
         flow_id = created.json()["id"]
         stored_actions = created.json()["actions"]
 
-        with patch(
-            "products.workflows.backend.presentation.views.hog_flow.feature_enabled_or_false", return_value=False
-        ):
+        with override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="none"):
             resave = self.client.patch(
                 f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
                 {"name": "renamed", "actions": stored_actions},
@@ -3246,6 +3247,7 @@ class TestHogFlowAPI(APIBaseTest):
             ("mixed_with_structured_cohort", True),
         ]
     )
+    @override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="all")
     @patch("products.workflows.backend.presentation.views.hog_flow.feature_enabled_or_false", return_value=True)
     def test_hog_flow_rejects_hand_authored_incohort_calls(self, _name, include_structured_leaf, _mock_flag):
         cohort = self._create_behavioral_cohort(CohortType.REALTIME, backfilled=True)
@@ -3265,6 +3267,7 @@ class TestHogFlowAPI(APIBaseTest):
             ("inside_a_lambda", "arrayExists(x -> 999999 in cohort_ids, [1])"),
         ]
     )
+    @override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="all")
     @patch("products.workflows.backend.presentation.views.hog_flow.feature_enabled_or_false", return_value=True)
     def test_hog_flow_rejects_authored_reads_of_the_cohort_ids_global(self, _name, expression, _mock_flag):
         cohort = self._create_behavioral_cohort(CohortType.REALTIME, backfilled=True)
@@ -3337,6 +3340,7 @@ class TestHogFlowAPI(APIBaseTest):
 
         assert response.status_code == 400, response.json()
 
+    @override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="all")
     @patch("products.workflows.backend.presentation.views.hog_flow.feature_enabled_or_false", return_value=True)
     def test_hog_flow_rejects_ineligible_cohorts_inside_referenced_actions(self, _mock_flag):
         eligible = self._create_behavioral_cohort(CohortType.REALTIME, backfilled=True)
@@ -3361,6 +3365,7 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == 400, response.json()
         assert "is a static cohort" in response.json()["detail"]
 
+    @override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="all")
     @patch("products.workflows.backend.presentation.views.hog_flow.feature_enabled_or_false", return_value=True)
     def test_hog_flow_compiles_eligible_cohort_referenced_only_through_an_action(self, _mock_flag):
         eligible = self._create_behavioral_cohort(CohortType.REALTIME, backfilled=True)
@@ -3385,6 +3390,7 @@ class TestHogFlowAPI(APIBaseTest):
             ("non_constant_id", "person.properties.plan in cohort person.properties.x", "constant cohort id"),
         ]
     )
+    @override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="all")
     @patch("products.workflows.backend.presentation.views.hog_flow.feature_enabled_or_false", return_value=True)
     def test_hog_flow_rejects_in_cohort_operator_smuggled_through_hogql(
         self, _name, hogql_key, expected_detail, _mock_flag
@@ -3404,30 +3410,6 @@ class TestHogFlowAPI(APIBaseTest):
 
         assert response.status_code == 400, response.json()
         assert expected_detail in response.json()["detail"]
-
-    @patch("products.workflows.backend.presentation.views.hog_flow.feature_enabled_or_false")
-    def test_hog_flow_cohort_flag_evaluates_the_target_teams_organization(self, mock_flag):
-        other_org = Organization.objects.create(name="Other Org")
-        OrganizationMembership.objects.create(user=self.user, organization=other_org)
-        other_team = Team.objects.create(organization=other_org, name="Other Team")
-        cohort = Cohort.objects.create(
-            team=other_team,
-            name="other-org-cohort",
-            cohort_type=CohortType.REALTIME,
-            realtime_enabled_at=timezone.now(),
-            last_backfill_person_properties_at=BACKFILLED_AT,
-            last_backfill_events_at=BACKFILLED_AT,
-            filters=self._create_behavioral_cohort(CohortType.REALTIME, backfilled=True).filters,
-        )
-        mock_flag.return_value = True
-        hog_flow = self._hog_flow_with_condition_filters(
-            "conditional_branch", {"properties": [{"key": "id", "type": "cohort", "value": cohort.id}]}
-        )
-
-        response = self.client.post(f"/api/projects/{other_team.id}/hog_flows", hog_flow)
-
-        assert response.status_code == 201, response.json()
-        assert mock_flag.call_args.kwargs["groups"] == {"organization": str(other_org.id)}
 
     def test_hog_flow_wait_until_condition_rejects_cohort_filters(self):
         cohort = self._create_behavioral_cohort(CohortType.REALTIME, backfilled=True)
@@ -4657,16 +4639,14 @@ class TestHogFlowAPI(APIBaseTest):
         [
             ("cohort_condition_without_person_read", ["hog_flow:write", "group:read"], True, True, 403),
             ("cohort_condition_with_person_read", ["hog_flow:write", "group:read", "person:read"], True, True, 200),
-            ("rolled_out_without_person_read", ["hog_flow:write", "group:read"], False, True, 403),
-            ("not_rolled_out_without_person_read", ["hog_flow:write", "group:read"], False, False, 200),
-            ("stored_cohort_condition_after_dial_down", ["hog_flow:write", "group:read"], True, False, 403),
+            ("in_beta_without_person_read", ["hog_flow:write", "group:read"], False, True, 403),
+            ("outside_beta_without_person_read", ["hog_flow:write", "group:read"], False, False, 200),
+            ("stored_cohort_condition_after_leaving_the_beta", ["hog_flow:write", "group:read"], True, False, 403),
         ]
     )
-    @patch("products.workflows.backend.presentation.views.hog_flow.feature_enabled_or_false")
     def test_test_invocation_requires_person_read_where_cohort_conditions_can_run(
-        self, _name, scopes, with_cohort_condition, flag_on_at_test_time, expected_status, mock_flag
+        self, _name, scopes, with_cohort_condition, in_beta_at_test_time, expected_status
     ):
-        mock_flag.return_value = True
         if with_cohort_condition:
             cohort = self._create_behavioral_cohort(CohortType.REALTIME, backfilled=True)
             filters = {"properties": [{"key": "id", "type": "cohort", "value": cohort.id}]}
@@ -4674,18 +4654,21 @@ class TestHogFlowAPI(APIBaseTest):
             filters = {
                 "properties": [{"key": "email", "type": "person", "value": "a@example.com", "operator": "exact"}]
             }
-        created = self.client.post(
-            f"/api/projects/{self.team.id}/hog_flows",
-            self._hog_flow_with_condition_filters("conditional_branch", filters),
-        )
+        with override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="all"):
+            created = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows",
+                self._hog_flow_with_condition_filters("conditional_branch", filters),
+            )
         assert created.status_code == 201, created.json()
         key = generate_random_token_personal()
         PersonalAPIKey.objects.create(label="test", user=self.user, secure_value=hash_key_value(key), scopes=scopes)
-        mock_flag.return_value = flag_on_at_test_time
 
-        with patch(
-            "products.workflows.backend.presentation.views.hog_flow.create_hog_flow_invocation_test"
-        ) as mock_invoke:
+        with (
+            override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="all" if in_beta_at_test_time else "none"),
+            patch(
+                "products.workflows.backend.presentation.views.hog_flow.create_hog_flow_invocation_test"
+            ) as mock_invoke,
+        ):
             mock_invoke.return_value = MagicMock(status_code=200, json=lambda: {"status": "success"})
             response = self.client.post(
                 f"/api/projects/{self.team.id}/hog_flows/{created.json()['id']}/invocations/",
@@ -5792,33 +5775,30 @@ class TestHogFlowAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("ready_alone", "batch", "ready", None, True, 201, None),
+            ("ready_alone", "batch", "ready", None, 201, None),
             # A schedule trigger starts one run with no person, so it never fans out to the members.
-            ("schedule_trigger", "schedule", "ready", None, True, 400, "can't evaluate"),
+            ("schedule_trigger", "schedule", "ready", None, 400, "can't evaluate"),
             # A batch run waits for a cohort that is still calculating.
-            ("not_ready", "batch", "not_ready", None, True, 201, None),
+            ("not_ready", "batch", "not_ready", None, 201, None),
             # The send pages the cohort's members from Postgres, which holds no person properties.
-            ("with_another_condition", "batch", "ready", "with_property", True, 400, "only be the people in it"),
-            ("not_in", "batch", "ready", "not_in", True, 400, "only be the people in it"),
-            ("negated", "batch", "ready", "negated", True, 400, "only be the people in it"),
-            ("test_account_filter", "batch", "ready", "test_accounts", True, 400, "only be the people in it"),
-            ("flag_off", "batch", "ready", None, False, 400, "can't evaluate"),
-            ("behavioral_not_realtime", "batch", "not_realtime", None, True, 400, "can't evaluate"),
+            ("with_another_condition", "batch", "ready", "with_property", 400, "only be the people in it"),
+            ("not_in", "batch", "ready", "not_in", 400, "only be the people in it"),
+            ("negated", "batch", "ready", "negated", 400, "only be the people in it"),
+            ("test_account_filter", "batch", "ready", "test_accounts", 400, "only be the people in it"),
+            ("behavioral_not_realtime", "batch", "not_realtime", None, 400, "can't evaluate"),
             # The realtime pipeline has no filter of its own to key this cohort's membership on, so it never
             # becomes ready.
-            ("realtime_reference_only", "batch", "reference_only", None, True, 400, "can't evaluate"),
+            ("realtime_reference_only", "batch", "reference_only", None, 400, "can't evaluate"),
             # The realtime pipeline doesn't run for the team, so the cohort never becomes ready.
-            ("team_off_realtime_pipeline", "batch", "off_pipeline", None, True, 400, "would never start"),
+            ("team_off_realtime_pipeline", "batch", "off_pipeline", None, 400, "can't evaluate"),
             # A load-test team runs the pipeline, but its users must not see a realtime audience start.
-            ("team_granted_processing_only", "batch", "processing_only", None, True, 400, "would never start"),
+            ("team_granted_processing_only", "batch", "processing_only", None, 400, "can't evaluate"),
         ]
     )
     @override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="all")
-    @patch("products.workflows.backend.presentation.views.hog_flow.feature_enabled_or_false")
     def test_hog_flow_audience_realtime_cohort(
-        self, _name, trigger_type, cohort_kind, shape, flag_on, expected_status, expected_detail, mock_flag
+        self, _name, trigger_type, cohort_kind, shape, expected_status, expected_detail
     ):
-        mock_flag.return_value = flag_on
         if cohort_kind == "not_realtime":
             cohort = self._make_cohort(behavioral=True)
         elif cohort_kind == "reference_only":
@@ -5871,20 +5851,15 @@ class TestHogFlowAPI(APIBaseTest):
             assert expected_detail in response.json()["detail"]
 
     @override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="all")
-    def test_hog_flow_audience_keeps_a_stored_realtime_cohort_after_flag_dial_down(self):
+    def test_hog_flow_audience_keeps_a_stored_realtime_cohort_after_leaving_the_beta(self):
         cohort = self._create_behavioral_cohort(CohortType.REALTIME, backfilled=True)
         other_cohort = self._create_behavioral_cohort(CohortType.REALTIME, backfilled=True)
-        with patch(
-            "products.workflows.backend.presentation.views.hog_flow.feature_enabled_or_false", return_value=True
-        ):
-            created = self._post_batch_with_cohort(cohort.pk)
+        created = self._post_batch_with_cohort(cohort.pk)
         assert created.status_code == 201, created.json()
         flow_id = created.json()["id"]
         stored_actions = created.json()["actions"]
 
-        with patch(
-            "products.workflows.backend.presentation.views.hog_flow.feature_enabled_or_false", return_value=False
-        ):
+        with override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="none"):
             resave = self.client.patch(
                 f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"name": "renamed", "actions": stored_actions}
             )

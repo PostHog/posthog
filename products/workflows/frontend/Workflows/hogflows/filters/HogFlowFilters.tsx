@@ -20,6 +20,8 @@ import {
     PropertyOperator,
 } from '~/types'
 
+import { useRealtimeCohortsServing } from 'products/cohorts/frontend/realtime/useRealtimeCohortsServing'
+
 import { workflowLogic } from '../../workflowLogic'
 import { HogFlowAction } from '../types'
 
@@ -165,7 +167,7 @@ export function HogFlowPropertyFilters({
     const sampleGlobals = useSampleGlobals()
     const { groupsTaxonomicTypes } = useValues(groupsModel)
     const { workflow } = useValues(workflowLogic)
-    const cohortConditionsEnabled = useFeatureFlag('WORKFLOWS_COHORT_CONDITIONS')
+    const cohortConditionsEnabled = useRealtimeCohortsServing()
     // Surface workflow variables in the All/Suggestions tab so a user searching by variable key
     // sees a match alongside event/person properties. The dedicated tab still works without this.
     const taxonomicFilterOptionsFromProp = {

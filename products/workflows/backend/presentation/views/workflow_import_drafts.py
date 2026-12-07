@@ -27,7 +27,7 @@ from products.authorization.backend.facade.enums import Action, ResourceType
 from products.cohorts.backend.facade.api import (
     create_cohort_from_filters,
     find_cohort_by_description_prefix,
-    realtime_cohorts_available,
+    realtime_cohorts_shown,
 )
 from products.workflows.backend.facade.activity import log_workflow_activity
 from products.workflows.backend.facade.contracts import (
@@ -64,7 +64,6 @@ from products.workflows.backend.facade.workflow_imports import (
 )
 from products.workflows.backend.facade.writes import create_workflow, defer_hog_flow_reloads, update_workflow
 from products.workflows.backend.presentation.views.data_suggestion_drafts import checked_draft
-from products.workflows.backend.presentation.views.hog_flow import cohort_conditions_rolled_out
 from products.workflows.backend.presentation.views.storable import storable
 
 logger = structlog.get_logger(__name__)
@@ -347,11 +346,9 @@ def _not_converted(label: str, reason: str, cohort_id: int | None = None) -> _Se
 
 def _cohort_triggers_unavailable(team: Team, user: User) -> str:
     """Why workflows here can't use realtime cohorts, or an empty string when they can."""
-    # The draft's checks refuse a cohort trigger without both, so a cohort used anyway would only fail the draft.
-    if not realtime_cohorts_available(team_id=team.id):
+    # The draft's checks refuse a cohort trigger outside the beta, so a cohort used anyway would only fail the draft.
+    if not realtime_cohorts_shown(team=team, user=user):
         return "Real-time cohorts aren't available in this project yet."
-    if not cohort_conditions_rolled_out(user, str(team.organization_id)):
-        return "Cohort triggers aren't available in this organization yet."
     return ""
 
 

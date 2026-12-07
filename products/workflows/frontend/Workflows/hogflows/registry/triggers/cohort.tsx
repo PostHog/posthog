@@ -79,7 +79,7 @@ registerTriggerType({
     label: 'Cohort membership',
     icon: <IconPeople />,
     description: 'Trigger when a person joins or leaves a cohort',
-    featureFlag: 'workflows-cohort-conditions',
+    requiresRealtimeCohorts: true,
     matchConfig: (config) => isCohortTriggerConfig(config),
     buildConfig: () => ({ type: 'cohort', cohort_id: null, transition: 'entered' }),
     validate: (config): { valid: boolean; errors: Record<string, string> } | null => {

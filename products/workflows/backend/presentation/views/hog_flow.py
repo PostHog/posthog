@@ -143,7 +143,7 @@ from products.cdp.backend.presentation.serializers import (
     reject_new_non_email_senders,
     require_viewer_access_to_added_actions,
 )
-from products.cohorts.backend.facade.api import get_cohort_ref
+from products.cohorts.backend.facade.api import get_cohort_ref, realtime_cohorts_shown
 from products.messaging.backend.facade.categories import MessageCategoryMissing, get_category
 from products.messaging.backend.facade.contracts import MarketingTemplate, TemplateNotSendable
 from products.messaging.backend.facade.templates import (
@@ -462,7 +462,6 @@ _LookupResult = TypeVar("_LookupResult", Workflow, WorkflowRef, WorkflowEditStat
 # been through validation. Comparing them would make an unchanged condition look edited.
 _DERIVED_FILTER_KEYS = ("bytecode", "bytecode_error", "bytecode_contract", "source")
 
-WORKFLOWS_COHORT_CONDITIONS_FLAG = "workflows-cohort-conditions"
 WORKFLOWS_CONDITION_FILTER_GROUPS_FLAG = "workflows-condition-filter-groups"
 
 
@@ -478,10 +477,6 @@ def _workflows_flag_rolled_out(flag: str, user: Any, organization_id: str) -> bo
         )
     except Exception:
         return False
-
-
-def cohort_conditions_rolled_out(user: Any, organization_id: str) -> bool:
-    return _workflows_flag_rolled_out(WORKFLOWS_COHORT_CONDITIONS_FLAG, user, organization_id)
 
 
 LISTED_ORIGIN_PRODUCTS: list[str] = [
@@ -2150,13 +2145,16 @@ class HogFlowActionSerializer(serializers.Serializer):
         self.initial_data = data
         return super().to_internal_value(data)
 
-    _cohort_conditions_flag: Optional[bool] = None
+    _cohort_conditions_available: Optional[bool] = None
     _condition_filter_groups_flag: Optional[bool] = None
 
     def _cohort_conditions_enabled(self) -> bool:
-        if self._cohort_conditions_flag is None:
-            self._cohort_conditions_flag = self._check_flag(WORKFLOWS_COHORT_CONDITIONS_FLAG)
-        return self._cohort_conditions_flag
+        if self._cohort_conditions_available is None:
+            get_team = self.context.get("get_team")
+            self._cohort_conditions_available = get_team is not None and realtime_cohorts_shown(
+                team=get_team(), user=getattr(self.context.get("request"), "user", None)
+            )
+        return self._cohort_conditions_available
 
     def _condition_filter_groups_enabled(self) -> bool:
         if self._condition_filter_groups_flag is None:
@@ -2183,11 +2181,11 @@ class HogFlowActionSerializer(serializers.Serializer):
             raise serializers.ValidationError({"cohort_id": "Choose a cohort for this trigger."})
         if config.get("transition") not in COHORT_TRIGGER_TRANSITIONS:
             raise serializers.ValidationError({"transition": "Must be 'entered' or 'left'."})
-        # The flag polices new adoption only, so an active flow keeps saving after a dial-down.
+        # The beta polices new adoption only, so an active flow keeps saving after its team leaves it.
         stored = (self.context.get("stored_cohort_triggers") or {}).get(action.get("id"))
         unchanged = stored == {"cohort_id": cohort_id, "transition": config.get("transition")}
         if not unchanged and not self._cohort_conditions_enabled():
-            raise serializers.ValidationError({"type": "Cohort triggers aren't available for this organization."})
+            raise serializers.ValidationError({"type": "Cohort triggers aren't available in this project."})
         try:
             validate_realtime_cohorts(
                 [cohort_id], self.context["get_team"](), require_ready=not self.context.get("is_draft")
@@ -2213,10 +2211,10 @@ class HogFlowActionSerializer(serializers.Serializer):
             return
         project_id = self.context["get_team"]().project_id
 
-        # Behind the cohort-conditions flag, a realtime cohort can be a batch trigger's whole audience:
+        # In the realtime cohorts beta, a realtime cohort can be a batch trigger's whole audience:
         # the batch resolver then pages its members from the realtime pipeline's Postgres table, which
         # holds no person properties. A schedule trigger starts one run with no person, so it never
-        # reads the audience this way. An active flow keeps an audience it saved under the flag.
+        # reads the audience this way. An active flow keeps an audience it saved in the beta.
         realtime_cohort = find_realtime_behavioral_cohort(project_id, cohort_ids) if allow_realtime else None
         if realtime_cohort is not None and (
             realtime_cohort.id in (self.context.get("stored_realtime_audience_cohort_ids") or set())
@@ -6534,21 +6532,11 @@ class HogFlowViewSet(
             return ["hog_flow:write", "person:read", "group:read"]
         return None
 
-    _cohort_conditions_rollout: Optional[bool] = None
-
     def _test_invocation_may_read_cohort_membership(self, request: Request) -> bool:
         workflow_id = self.kwargs.get("pk")
         if workflow_id is None:
             return False
-        if self._cohort_conditions_rollout is None:
-            user = getattr(request, "user", None)
-            self._cohort_conditions_rollout = (
-                user is not None
-                and not user.is_anonymous
-                and not isinstance(user, SyntheticUser)
-                and cohort_conditions_rolled_out(user, str(self.team.organization_id))
-            )
-        if self._cohort_conditions_rollout:
+        if realtime_cohorts_shown(team=self.team, user=getattr(request, "user", None)):
             return True
         data = request.data if isinstance(request.data, dict) else {}
         configuration = data.get("configuration")

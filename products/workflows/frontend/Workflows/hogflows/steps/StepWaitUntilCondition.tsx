@@ -4,8 +4,9 @@ import { useActions } from 'kea'
 import { IconCursor, IconPeople, IconPerson } from '@posthog/icons'
 import { LemonDivider, LemonLabel } from '@posthog/lemon-ui'
 
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonInput } from 'lib/lemon-ui/LemonInput'
+
+import { useRealtimeCohortsServing } from 'products/cohorts/frontend/realtime/useRealtimeCohortsServing'
 
 import { workflowLogic } from '../../workflowLogic'
 import { HogFlowPropertyFilters } from '../filters/HogFlowFilters'
@@ -31,7 +32,7 @@ export function StepWaitUntilConditionConfiguration({
         partialSetWorkflowActionConfig(action.id, { condition: updatedCondition })
     )
 
-    const cohortConditionsEnabled = useFeatureFlag('WORKFLOWS_COHORT_CONDITIONS')
+    const cohortConditionsEnabled = useRealtimeCohortsServing()
     const { eventEntries, cohort } = splitCohortMembershipEntry(events)
 
     return (
