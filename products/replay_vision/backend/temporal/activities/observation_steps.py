@@ -84,7 +84,12 @@ async def prepare_observation_activity(inputs: PrepareObservationInputs) -> Prep
     steps = [
         asyncio.ensure_future(
             fetch_session_events(
-                FetchSessionEventsInputs(observation_id=observation_id, team_id=team_id, session_id=session_id)
+                FetchSessionEventsInputs(
+                    observation_id=observation_id,
+                    team_id=team_id,
+                    session_id=session_id,
+                    attempt_created_at=inputs.attempt_created_at,
+                )
             )
         ),
         asyncio.ensure_future(ensure_session_asset(EnsureSessionAssetInputs(team_id=team_id, session_id=session_id))),
