@@ -15,7 +15,7 @@ import { QuillIdentityVerificationSecret } from '../../components/QuillIdentityV
 import { signingSecretLogic } from './signingSecretLogic'
 
 export function IdentityVerificationSecretSection(): JSX.Element {
-    const { signingSecret, signingSecretLoading, signingSecretLoadFailed, canAccessSigningSecret } =
+    const { signingSecret, signingSecretLoading, signingSecretLoadFailed, isTeamTokenResetAvailable } =
         useValues(signingSecretLogic)
     const { rotateSigningSecret, loadSigningSecret, expirePreviousSecret } = useActions(signingSecretLogic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
@@ -63,7 +63,7 @@ export function IdentityVerificationSecretSection(): JSX.Element {
                 loading={signingSecretLoading}
                 showSkeleton={signingSecretLoading && !signingSecret}
                 loadFailed={signingSecretLoadFailed}
-                canManageSecret={canAccessSigningSecret}
+                canManageSecret={isTeamTokenResetAvailable}
                 onRetry={() => loadSigningSecret()}
                 onRotate={openRotateDialog}
                 onExpirePrevious={openExpirePreviousDialog}
@@ -78,7 +78,7 @@ export function IdentityVerificationSecretSection(): JSX.Element {
             description="Signs the identity hashes that verify who a user is in the support widget. Only use it server-side and keep it out of client code."
         >
             <LemonCard hoverEffect={false} className="flex flex-col gap-y-2 max-w-[800px] px-4 py-3">
-                {!canAccessSigningSecret ? (
+                {!isTeamTokenResetAvailable ? (
                     <LemonBanner type="info">
                         Only project admins can view or rotate the identity verification secret.
                     </LemonBanner>
