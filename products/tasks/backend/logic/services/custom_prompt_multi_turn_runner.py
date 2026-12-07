@@ -81,6 +81,7 @@ class MultiTurnSession:
     max_poll_seconds: int | None = None
     poll_deadline: float | None = None
     _workflow_handle: WorkflowHandle | None = field(default=None, repr=False)
+    _last_turn_error_type: str | None = field(default=None, repr=False)
 
     @classmethod
     async def start(
@@ -437,10 +438,12 @@ class MultiTurnSession:
             self.log_lines_seen = turn.total_lines
             self.printed_lines = turn.printed_lines
             self.last_full_log = turn.full_log or ""
+            self._last_turn_error_type = None
             return turn.last_message
         except AgentTurnRefused as e:
             self.log_lines_seen = e.total_lines
             self.printed_lines = e.printed_lines
+            self._last_turn_error_type = turn_failure_error_type(e)
             raise
         # Catch empty turns, raise everything else
         except EmptyAgentTurnError as e:
@@ -483,6 +486,8 @@ class MultiTurnSession:
         """
         if not self._workflow_handle:
             raise RuntimeError("Workflow handle is not available in this session.")
+        if error_type is None and status == "failed":
+            error_type = self._last_turn_error_type
         try:
             if error_type is not None:
                 await asyncio.to_thread(record_run_failure_cause, self.task_run.id, error_type)
