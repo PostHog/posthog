@@ -347,8 +347,10 @@ tools:
             first, and skips rejected and quarantined ones. On `409 not_fully_resolved` the response lists `rejected`
             and `needs_review` separately: a rejected snapshot clears with a new picture, the rejecter's undo, or a
             person's explicit override, never by an agent. On `409 stale_run`, finalize `head_run_id` instead; on `409
-            sha_mismatch`, re-run CI and finalize the new run; on `409 stale_approvals`, another merge changed the baseline of accepted snapshots, so update the branch and finalize the new run. The response names the `approvers`. STOP: never finalize
-            without an explicit human yes for this run. A yes covers one run: after a push, ask again.
+            sha_mismatch`, re-run CI and finalize the new run; on `409 stale_approvals`, another merge changed the
+            baseline of accepted snapshots, so update the branch and finalize the new run. The response names the
+            `approvers`. STOP: never finalize without an explicit human yes for this run. A yes covers one run: after a
+            push, ask again.
         feature_flag: visual-review
     visual-review-runs-lift-on-merge-create:
         operation: visual_review_runs_lift_on_merge_create
@@ -616,9 +618,10 @@ tools:
             for named render noise over the threshold (anti-aliasing, font hinting, a cursor) at the same size, with
             `change_kind: pixel`, so check the images first. It cannot be undone through the API. Never use it to pass a
             gate: a story that renders differently from run to run gets `visual-review-repos-quarantine-create`, and an
-            intended change gets accepted and finalized. A rejected snapshot cannot be tolerated (409 `rejected`), and neither can a snapshot while the pull request's newest run is finalized (409 `run_finalized`): reopen that run first. Pass
-            the snapshot's UUID as `snapshot_id`, then call `visual-review-runs-recompute-create`, unless the run's
-            `gate` is `commit_status`: its status updates by itself.
+            intended change gets accepted and finalized. A rejected snapshot cannot be tolerated (409 `rejected`), and
+            neither can a snapshot while the pull request's newest run is finalized (409 `run_finalized`): reopen that
+            run first. Pass the snapshot's UUID as `snapshot_id`, then call `visual-review-runs-recompute-create`,
+            unless the run's `gate` is `commit_status`: its status updates by itself.
         feature_flag: visual-review
     visual-review-runs-tolerated-hashes-list:
         operation: visual_review_runs_tolerated_hashes_list
