@@ -52,16 +52,22 @@ export function ChartTypePreview({
     viz,
     frames,
     options: chartOptions,
+    current,
 }: {
     viz: VizDefinition
     /** The preview draws sample data, tagged as a sample, when there are none or this kind cannot draw them. */
     frames: DataFrame[] | undefined
     options: unknown
+    /** Whether the chart being edited is this kind. Another kind is drawn with the options it would keep. */
+    current: boolean
 }): JSX.Element {
     // Parsed once per change, so the chart keeps its config between renders.
     const parsed = useMemo(
-        () => viz.optionsSchema.safeParse(keptOptions((chartOptions ?? {}) as VizOptions, viz)),
-        [viz, chartOptions]
+        () =>
+            viz.optionsSchema.safeParse(
+                current ? (chartOptions ?? {}) : keptOptions((chartOptions ?? {}) as VizOptions, viz)
+            ),
+        [viz, chartOptions, current]
     )
     if (!parsed.success) {
         return (

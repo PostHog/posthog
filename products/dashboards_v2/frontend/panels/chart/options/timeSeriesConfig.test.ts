@@ -10,6 +10,7 @@ describe('timeSeriesConfig', () => {
         ],
         tooltip: { sortedByValue: true },
         legend: true,
+        points: 100,
     }
 
     it("puts the y-axis and grid options on the first axis, and keeps the data's own settings", () => {
@@ -19,6 +20,11 @@ describe('timeSeriesConfig', () => {
             { id: 'unit-1', showGrid: false },
         ])
         expect(config.tooltip).toEqual({ sortedByValue: true })
+    })
+
+    it('draws value labels only on a chart small enough to label', () => {
+        expect(timeSeriesConfig({ valueLabels: true }, base).valueLabels).toBe(true)
+        expect(timeSeriesConfig({ valueLabels: true }, { ...base, points: 1_000_000 }).valueLabels).toBe(false)
     })
 
     it('hides the legend when it is turned off, or when the data has one series to name', () => {

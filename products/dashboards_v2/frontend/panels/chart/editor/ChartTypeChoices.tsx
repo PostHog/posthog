@@ -35,7 +35,7 @@ export function ChartTypeChoices({
                         // `inert` keeps a preview's own buttons, such as a legend, out of the tab order. React 18 types lack the attribute.
                         {...{ inert: '' }}
                     >
-                        <ChartTypePreview viz={viz} frames={frames} options={options} />
+                        <ChartTypePreview viz={viz} frames={frames} options={options} current={viz.type === current} />
                     </span>
                     <button
                         type="button"

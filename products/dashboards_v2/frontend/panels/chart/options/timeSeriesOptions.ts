@@ -90,10 +90,6 @@ export const lineStyleOptions = {
         .meta({ group: LINES }),
 }
 
-export const lineGapOptions = {
-    connectNulls: z.boolean().optional().meta({ title: 'Join lines across gaps', group: LINES }),
-}
-
 export const areaFillOptions = {
     fill: z
         .strictObject({

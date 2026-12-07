@@ -4,7 +4,6 @@ import {
     hoverOptions,
     legendOptions,
     lineAxisOptions,
-    lineGapOptions,
     lineStyleOptions,
     valueLabelOptions,
 } from '../../options/timeSeriesOptions'
@@ -15,7 +14,6 @@ export const lineOptionsSchema = z.strictObject({
     ...legendOptions,
     ...lineAxisOptions,
     ...lineStyleOptions,
-    ...lineGapOptions,
     ...hoverOptions,
 })
 

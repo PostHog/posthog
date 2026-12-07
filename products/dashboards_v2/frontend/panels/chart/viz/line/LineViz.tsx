@@ -18,11 +18,11 @@ export function LineViz({ frames, options }: { frames: DataFrame[]; options: Lin
             ...baseConfig,
             curve: options.curve,
             // Targets in other languages sample on their own steps, so a series is drawn across the others' points.
-            connectNulls: options.connectNulls ?? severalTargets,
+            connectNulls: severalTargets,
             // Their merged timestamps are unevenly spaced, so each point sits at its time rather than its index.
             ...(multiTarget ? { xScale: 'time' as const } : {}),
         }),
-        [baseConfig, multiTarget, severalTargets, options.curve, options.connectNulls]
+        [baseConfig, multiTarget, severalTargets, options.curve]
     )
     const styled = useMemo(() => styledSeries(series, options), [series, options])
     return (

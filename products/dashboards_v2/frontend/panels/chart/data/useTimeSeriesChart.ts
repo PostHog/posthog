@@ -111,6 +111,7 @@ export function useTimeSeriesChart(
                 yAxis: yAxisFor(data.axes, data.series),
                 tooltip: { placement: 'cursor', sortedByValue: true, showWhenSynced: syncTooltips },
                 legend: !isPreview && data.series.length > 1,
+                points: data.labels.length * data.series.length,
             }),
         [data, timezone, isPreview, syncTooltips, options]
     )

@@ -2,6 +2,9 @@ import type { Series, TimeSeriesLineChartConfig, TooltipConfig, XAxisConfig, YAx
 
 import type { SeriesStyleOptions, TimeSeriesOptions } from './timeSeriesOptions'
 
+// The chart makes a label for every point before it drops the ones that overlap, so a huge chart would stall the tab.
+const MOST_LABELLED_POINTS = 20_000
+
 export type TimeSeriesConfig = Pick<
     TimeSeriesLineChartConfig,
     | 'xAxis'
@@ -17,7 +20,13 @@ export type TimeSeriesConfig = Pick<
 
 export function timeSeriesConfig(
     options: TimeSeriesOptions,
-    base: { xAxis: XAxisConfig; yAxis: YAxisConfig | YAxisConfig[]; tooltip: TooltipConfig; legend: boolean }
+    base: {
+        xAxis: XAxisConfig
+        yAxis: YAxisConfig | YAxisConfig[]
+        tooltip: TooltipConfig
+        legend: boolean
+        points: number
+    }
 ): TimeSeriesConfig {
     const [primary, ...others] = Array.isArray(base.yAxis) ? base.yAxis : [base.yAxis]
     // The chart reads the grid from its first axis before its own `showGrid`.
@@ -34,7 +43,7 @@ export function timeSeriesConfig(
         showAxisLines: options.showAxisLines,
         showTickMarks: options.showTickMarks,
         showCrosshair: options.showCrosshair,
-        valueLabels: options.valueLabels,
+        valueLabels: options.valueLabels && base.points <= MOST_LABELLED_POINTS,
     }
 }
 
