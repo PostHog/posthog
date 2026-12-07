@@ -27,6 +27,7 @@ from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.visitor import TraversingVisitor
 
+_SETTING = "ignore_data_skipping_indices"
 # ClickHouse reads these names without quotes. A column with any other character keeps its index.
 _UNQUOTED_NAME = re.compile(r"^[A-Za-z0-9_$]+$")
 
@@ -70,9 +71,19 @@ def ignore_unread_column_skip_indexes(node: ast.AST, context: HogQLContext) -> N
     """
     if not context.modifiers.ignoreUnreadColumnSkipIndexes:
         return
+    # A copy of a context shares its settings with the original, and each can compile another query. So the settings
+    # of this context are replaced, never changed in place, and a value from an earlier query is dropped first.
+    settings = {key: value for key, value in context.execution_only_settings.items() if key != _SETTING}
+    unread = _unread_column_indexes(node, context)
+    if unread:
+        settings[_SETTING] = ", ".join(unread)
+    context.execution_only_settings = settings
+
+
+def _unread_column_indexes(node: ast.AST, context: HogQLContext) -> list[str]:
     # The native events table has no materialized columns, so the registry describes a table the query does not read.
     if context.property_metadata is None or context.uses_new_events_schema():
-        return
+        return []
 
     reads = _QueryReads()
     reads.visit(node)
@@ -80,12 +91,10 @@ def ignore_unread_column_skip_indexes(node: ast.AST, context: HogQLContext) -> N
     for clause in reads.filters:
         finder.visit(clause)
     if not finder.found:
-        return
+        return []
 
-    unread = sorted(
+    return sorted(
         f"minmax_{column.name}"
         for column in context.property_metadata.materialized_columns().get("events", {}).values()
         if column.has_minmax_index and column.name not in reads.column_names and _UNQUOTED_NAME.match(column.name)
     )
-    if unread:
-        context.execution_only_settings["ignore_data_skipping_indices"] = ", ".join(unread)

@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, cleanup_materialized_columns
 
 from django.test import SimpleTestCase
@@ -48,7 +50,7 @@ COLUMNS = dict(
 
 
 class TestIgnoreUnreadColumnSkipIndexes(SimpleTestCase):
-    def _ignored(self, query: str, *, enabled: bool | None = True, native: bool = False) -> str | None:
+    def _context(self, *, enabled: bool | None = True, native: bool = False) -> HogQLContext:
         context = HogQLContext(
             enable_select_queries=True,
             use_new_events_schema=native,
@@ -58,6 +60,18 @@ class TestIgnoreUnreadColumnSkipIndexes(SimpleTestCase):
             modifiers=HogQLQueryModifiers(ignoreUnreadColumnSkipIndexes=enabled),
         )
         context.property_swapper = PropertySwapper("UTC", {}, {}, {}, context, False)
+        return context
+
+    def _ignored(
+        self,
+        query: str,
+        *,
+        enabled: bool | None = True,
+        native: bool = False,
+        context: HogQLContext | None = None,
+    ) -> str | None:
+        context = context or self._context(enabled=enabled, native=native)
+        context.team_id = None
         settings = HogQLGlobalSettings()
         prepared = prepare_ast_for_printing(parse_select(query), context, "clickhouse", settings=settings)
         assert prepared is not None
@@ -115,6 +129,14 @@ class TestIgnoreUnreadColumnSkipIndexes(SimpleTestCase):
     )
     def test_leaves_the_setting_unset(self, _name: str, query: str, enabled: bool | None, native: bool) -> None:
         assert self._ignored(query, enabled=enabled, native=native) is None
+
+    def test_setting_of_one_query_does_not_reach_another(self) -> None:
+        context = self._context()
+        copy = replace(context)
+
+        assert self._ignored(f"SELECT count() FROM events WHERE {BOT}", context=copy) is not None
+        assert context.execution_only_settings == {}
+        assert self._ignored("SELECT count() FROM events WHERE properties.$host = 'a'", context=copy) is None
 
 
 class TestIgnoreUnreadColumnSkipIndexesExecution(ClickhouseTestMixin, APIBaseTest):
