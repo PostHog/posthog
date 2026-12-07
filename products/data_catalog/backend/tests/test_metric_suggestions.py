@@ -817,6 +817,7 @@ class TestMetricSuggestionAPI(APIBaseTest):
                     sql="select count() from events", insight_ids=frozenset({insight.id})
                 ),
             },
+            renewed=["digest-paidRevenue", "digest-privateRevenue"],
         )
         raw_key = generate_random_token_personal()
         PersonalAPIKey.objects.create(

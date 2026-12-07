@@ -45,6 +45,8 @@ _SLACK_TOKEN = _START + r"(?:xox[abeoprs]|xapp)-[A-Za-z0-9-]{10,}"
 # The mode is part of the prefix, because `sk_` also starts the name of a surrogate key column.
 _STRIPE_KEY = _START + r"[sr]k_(?:live|test)_[A-Za-z0-9]{10,}" + _END
 _OPENAI_KEY = _START + r"sk-[A-Za-z0-9_-]{20,}"
+# A webhook signing secret, such as the ones that account audits issue, holds Base64 after its prefix.
+_WEBHOOK_SIGNING_SECRET = _START + r"whsec_[A-Za-z0-9+/_-]{20,}={0,2}"
 # A private key, up to the end of the string literal that holds it.
 _PRIVATE_KEY = r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[^'\"]*"
 # The header of a JWT is JSON that starts with `{"`, but its claims can start with white space. The lookbehind starts
@@ -73,6 +75,7 @@ _CREDENTIAL = re.compile(
             _SLACK_TOKEN,
             _STRIPE_KEY,
             _OPENAI_KEY,
+            _WEBHOOK_SIGNING_SECRET,
             _PRIVATE_KEY,
             _JWT,
             _LEGACY_PERSONAL_API_KEY,
@@ -82,8 +85,9 @@ _CREDENTIAL = re.compile(
 # The password in a URL, such as `https://user:password@example.com/` or `redis://:password@example.com/`.
 # A query can hold the URL in a string literal or in a comment, so a quote does not end the user or the password. The
 # password runs to the next `@` and can hold `/` and `#`. A `?` ends it, because `?` starts the query part of a URL
-# that has a port, as in `https://example.com:443?to=ann@example.com`.
-_URL_PASSWORD = re.compile(r"(://(?:[^/\s:@?#\\]|\\.)*:)(?:[^\s@?\\]|\\.)+(?=@)")
+# that has a port, as in `https://example.com:443?to=ann@example.com`. The scan starts again at each `://`, so the user
+# and the password have a length limit, and a long text with many `://` and no `@` stays fast.
+_URL_PASSWORD = re.compile(r"(://(?:[^/\s:@?#\\]|\\.){0,256}:)(?:[^\s@?\\]|\\.){1,256}(?=@)")
 
 
 def redact_credentials(text: str) -> str:
