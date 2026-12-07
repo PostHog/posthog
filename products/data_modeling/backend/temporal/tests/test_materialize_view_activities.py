@@ -2746,6 +2746,46 @@ class TestHogqlTableModifiers:
         assert captured_sql is not None and expected_sql in captured_sql
 
     @pytest.mark.parametrize(
+        "query,expected_table",
+        [
+            ("SELECT $vitals_lcp FROM sessions LIMIT 1", "sessions"),
+            ("SELECT $is_bounce FROM sessions LIMIT 1", "raw_sessions_v3"),
+        ],
+    )
+    async def test_a_view_on_a_v2_only_session_field_builds_on_v2_when_v3_is_the_project_default(
+        self, ateam: Team, query: str, expected_table: str
+    ) -> None:
+        ateam.created_at = dt.datetime(2026, 10, 15, tzinfo=dt.UTC)
+        await database_sync_to_async(ateam.save)()
+        captured_sql: str | None = None
+
+        async def fake_astream_query_as_arrow(
+            _client: Any, query: str, *args: Any, **kwargs: Any
+        ) -> AsyncIterator[pa.RecordBatch]:
+            nonlocal captured_sql
+            captured_sql = query
+            return
+            yield  # type: ignore[unreachable]  # makes this an async generator that yields no batches
+
+        with (
+            unittest.mock.patch("posthog.hogql.modifiers.is_cloud", return_value=True),
+            unittest.mock.patch(
+                "posthog.ph_client.feature_enabled_or_false",
+                side_effect=lambda key, *args, **kwargs: key == "sessions-v3-sql-api-warehouse",
+            ),
+            override_settings(CLOUD_DEPLOYMENT="US"),
+            unittest.mock.patch(
+                "posthog.temporal.common.clickhouse.ClickHouseClient.astream_query_as_arrow",
+                fake_astream_query_as_arrow,
+            ),
+            contextlib.suppress(EmptyHogQLResponseColumnsError),
+        ):
+            _ = [batch async for batch in hogql_table(query, ateam, LOGGER.bind())]
+
+        assert captured_sql is not None
+        assert ("raw_sessions_v3" in captured_sql) == (expected_table == "raw_sessions_v3")
+
+    @pytest.mark.parametrize(
         "kill_switch_level,expected_max_threads",
         [
             (KillSwitchLevel.OFF, None),

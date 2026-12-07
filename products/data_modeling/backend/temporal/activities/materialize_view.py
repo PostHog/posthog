@@ -26,15 +26,16 @@ from structlog.types import FilteringBoundLogger
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from posthog.schema import HogQLQueryModifiers
+from posthog.schema import HogQLQueryModifiers, SessionTableVersion
 
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings, LimitContext
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
+from posthog.hogql.database.schema.sessions_v3 import references_sessions_v2_only_field
 from posthog.hogql.errors import ExposedHogQLError, ParsingError, ServerConfigurationQueryError, TransientQueryError
 from posthog.hogql.functions.prompt_jev import PromptJevFinder
-from posthog.hogql.modifiers import create_default_modifiers_for_team
+from posthog.hogql.modifiers import create_default_modifiers_for_team, sessions_v3_is_team_default
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_ast_for_printing, print_prepared_ast
 from posthog.hogql.query import HogQLQueryExecutor
@@ -637,6 +638,14 @@ async def _hogql_table_batches(
         settings.max_threads = KILL_SWITCH_MAX_THREADS[kill_switch_level]
 
     modifiers = await database_sync_to_async_pool(create_default_modifiers_for_team)(team)
+    # A model written against sessions v2 keeps building on v2 when v3 is only the project default, the same
+    # fallback HogQLQueryExecutor applies. The build does not go through the executor, so it applies it here.
+    if (
+        modifiers.sessionTableVersion == SessionTableVersion.V3
+        and references_sessions_v2_only_field(query_node)
+        and await database_sync_to_async_pool(sessions_v3_is_team_default)(team)
+    ):
+        modifiers.sessionTableVersion = SessionTableVersion.V2
     context = HogQLContext(
         team=team,
         enable_select_queries=True,
