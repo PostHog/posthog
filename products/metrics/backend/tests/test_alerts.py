@@ -573,6 +573,27 @@ class TestMetricsAlertEvaluation(APIBaseTest):
 
         assert [(group.grouping_key, group.kind) for group in self._evaluate().groups] == expected
 
+    @parameterized.expand(
+        [
+            ("checkpoint_known", True, [("", AlertEventKind.FIRING)]),
+            ("checkpoint_unknown", False, []),
+        ]
+    )
+    def test_a_heartbeat_counts_earlier_gaps_only_once_ingestion_has_passed_them(
+        self, _name: str, checkpoint_known: bool, expected: list[tuple[str, AlertEventKind]]
+    ) -> None:
+        self._heartbeat(periods=3, datapoints=2)
+        if checkpoint_known:
+            self.checkpoint.return_value = self.due_at
+            read_at = self.due_at - CHECKPOINT_EVAL_DELAY
+        else:
+            self.freshness.return_value = self.due_at
+            read_at = self.due_at
+        # A healthy point now, and nothing at the two steps before it.
+        self.snuffle.return_value = _response(200, _matrix(read_at, ({}, ["5"])))
+
+        assert [(group.grouping_key, group.kind) for group in self._evaluate().groups] == expected
+
     def test_a_response_over_the_size_budget_records_a_failure(self) -> None:
         self.enterContext(patch("products.metrics.backend.alerts.evaluation.MAX_RESPONSE_BYTES", 1_000))
         self.snuffle.return_value = _response(200, _vector(*(({"group": str(index)}, "2000") for index in range(50))))

@@ -165,6 +165,9 @@ class _Read:
     check: PlatformAlertCheckInput
     config: MetricsPlatformAlertConfig
     at: datetime
+    # Only a checkpoint shows every partition has written the steps the query reads. Without one, a
+    # step with no series may still be on its way, so its gap is not counted as a breach.
+    gaps_verified: bool = False
 
 
 @frozen
@@ -286,7 +289,7 @@ def _evaluate_admitted(
                 _failed(check, _INVALID_CONFIG, transient=False, now=cutoff, muted=_muted(check, cutoff, team))
             )
             continue
-        pending.append(_Read(check=check, config=config, at=at))
+        pending.append(_Read(check=check, config=config, at=at, gaps_verified=reach.checkpoint is not None))
 
     observed: dict[int, _Observed] = {}
     reads: dict[str, datetime] = {}
@@ -377,7 +380,8 @@ def _observe(team: Team, read: _Read, timeout_seconds: float) -> _Observed:
     duration_ms = int((time.monotonic() - started_at) * 1000)
     prior = _breaching_keys(read.check, read.config.condition, steps[1:])
     # Only Breaching counts the steps a group was missing from, so other alerts skip the second pass.
-    present = _present_keys(read.check, steps[1:]) if read.check.on_missing_data == OnMissingData.BREACHING else []
+    counts_gaps = read.check.on_missing_data == OnMissingData.BREACHING and read.gaps_verified
+    present = _present_keys(read.check, steps[1:]) if counts_gaps else []
     observations, unknown = _observations(read.check, read.config.condition, steps[0], prior=prior, present=present)
     return _Observed(observations=observations, unknown=unknown, prior=prior, present=present, duration_ms=duration_ms)
 
