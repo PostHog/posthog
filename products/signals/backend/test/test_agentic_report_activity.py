@@ -25,6 +25,7 @@ from posthog.models.organization import OrganizationMembership
 from posthog.models.scoping import team_scope
 from posthog.models.user_integration import UserIntegration
 from posthog.sync import database_sync_to_async
+from posthog.temporal.common.posthog_client import is_expected_activity_failure
 from posthog.temporal.oauth import grants_scratchpad_write
 from posthog.test.cascade_delete import delete_skipping_empty_tables
 
@@ -993,6 +994,7 @@ async def test_select_repository_activity_does_not_raise_with_only_user_integrat
         ("UnknownSandboxError", None, False),
         ("UnknownSandboxError", "GitHub rejected the repository credentials", False),
         ("startup_requires_action", None, False),
+        ("startup_sandbox_required", None, False),
         ("startup_unknown", None, False),
         ("startup_transient", None, True),
         ("startup_unknown_transient_sandbox", None, True),
@@ -1014,12 +1016,16 @@ async def test_run_agentic_report_activity_flags_transient_sandbox_failures(
 
     async def fake_run_multi_turn_research(*args, **kwargs):
         if sandbox_error_type.startswith("startup_"):
-            requires_action = sandbox_error_type == "startup_requires_action"
+            requires_action = sandbox_error_type in {"startup_requires_action", "startup_sandbox_required"}
             raise AgentStartupFailed(
                 failure=AgentStartupFailure(
                     provider="claude",
                     phase="sdk_initialization",
-                    reason="proxy_invalid" if requires_action else None,
+                    reason="sandbox_required_unavailable"
+                    if sandbox_error_type == "startup_sandbox_required"
+                    else "proxy_invalid"
+                    if requires_action
+                    else None,
                     retryability="requires_action"
                     if requires_action
                     else "transient"
@@ -1062,7 +1068,10 @@ async def test_run_agentic_report_activity_flags_transient_sandbox_failures(
         assert error.value.type == (
             RESEARCH_SANDBOX_UNAVAILABLE_ERROR_TYPE if expected_transient else RESEARCH_STARTUP_FAILURE
         )
-        assert error.value.non_retryable is (sandbox_error_type == "startup_requires_action")
+        assert error.value.non_retryable is (
+            sandbox_error_type in {"startup_requires_action", "startup_sandbox_required"}
+        )
+        assert is_expected_activity_failure(error.value) is (sandbox_error_type == "startup_sandbox_required")
         assert research_startup_failure(error.value) is not None
     elif expected_transient:
         assert isinstance(error.value, ApplicationError)
