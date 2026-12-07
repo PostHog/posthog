@@ -15,10 +15,17 @@ class TestGroq:
     def _driver() -> SourceDriver:
         return SourceDriver(GroqSource(), GroqSourceConfig(api_key="gsk_k"))
 
-    @parameterized.expand([("files",), ("models",)])
-    def test_non_paginated_reads_single_page(self, endpoint: str) -> None:
-        # files and models are flat `data` arrays; the transport must not attempt a second request
-        # even if a stray cursor is present in the body.
+    @parameterized.expand(
+        [
+            ("files", "/openai/v1/files"),
+            ("models", "/openai/v1/models"),
+            # Groq-native endpoint outside the OpenAI-compatible prefix.
+            ("fine_tunings", "/v1/fine_tunings"),
+        ]
+    )
+    def test_non_paginated_reads_single_page(self, endpoint: str, expected_path: str) -> None:
+        # Non-paginated endpoints are flat `data` arrays; the transport must not attempt a second
+        # request even if a stray cursor is present in the body.
         result = self._driver().run(
             endpoint,
             [ScriptedResponse(json={"data": [{"id": "a"}, {"id": "b"}], "paging": {"next_cursor": "x"}})],
@@ -26,7 +33,7 @@ class TestGroq:
 
         assert result.raised is None
         assert [row["id"] for row in result.rows] == ["a", "b"]
-        assert result.paths == [f"/openai/v1/{endpoint}"]
+        assert result.paths == [expected_path]
 
     @parameterized.expand(
         [
@@ -105,6 +112,7 @@ class TestGroq:
             ("batches", "created_at"),
             ("files", "created_at"),
             ("models", "created"),
+            ("fine_tunings", "created_at"),
         ]
     )
     def test_groq_source_maps_primary_keys_and_partitioning(self, endpoint: str, partition_key: str) -> None:

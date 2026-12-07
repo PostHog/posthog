@@ -67,6 +67,12 @@ from products.signals.backend.report_metrics import (
     MAX_LIVE_METRIC_QUERY_SERIES,
     MAX_REPORT_METRICS,
 )
+from products.signals.backend.scout_experiments import (
+    ExperimentUnit,
+    ExperimentVaries,
+    ScoutExperiment,
+    ScoutPromptSection,
+)
 from products.signals.backend.scout_harness import prompt as scout_prompt
 from products.signals.backend.scout_harness.derived_metadata import DERIVED_METADATA_KEY
 from products.signals.backend.scout_harness.lazy_seed import HARNESS_SEEDED_BY, _compute_row_hash
@@ -3819,6 +3825,87 @@ async def test_successful_run_captures_run_started_event(ateam, aerrors_skill):
     assert props["task_run_id"] == str(session.task_run.id)
     config = await database_sync_to_async(SignalScoutConfig.objects.get)(team=ateam, skill_name="signals-scout-errors")
     assert props["scout_config_id"] == str(config.id)
+
+
+@pytest.mark.parametrize(
+    "flag_response,stamped",
+    [
+        ("plain", {"$feature/scout-writing-style": "plain", "experiments": {"scout-writing-style": "plain"}}),
+        (None, {}),
+    ],
+)
+@pytest.mark.asyncio
+@pytest.mark.django_db
+async def test_run_stamps_and_exposes_only_the_experiments_that_exposed_it(
+    ateam: Team, aerrors_skill: LLMSkill, flag_response: str | None, stamped: dict[str, object]
+) -> None:
+    await LLMSkill.objects.filter(pk=aerrors_skill.pk).aupdate(allowed_tools=["emit_report"])
+    session, result = await database_sync_to_async(_make_fake_session, thread_sensitive=False)(ateam)
+    start = _fake_start_invoking_hook(session, result)
+    sent_prompts: list[str] = []
+
+    async def record_prompt(*, prompt: str, **kwargs: object) -> tuple[MagicMock, object]:
+        sent_prompts.append(prompt)
+        return await start(prompt=prompt, **kwargs)
+
+    writing_style = "Use concrete examples in the report."
+    experiment = ScoutExperiment(
+        flag_key="scout-writing-style",
+        variants=("control", "plain"),
+        unit=ExperimentUnit.PROJECT,
+        varies=ExperimentVaries.PROMPT_SECTION,
+        description="Report writing style",
+        prompt_sections={ScoutPromptSection.REPORT_WRITING_STYLE: {"plain": writing_style}},
+    )
+
+    with (
+        patch("products.signals.backend.scout_experiments.SCOUT_EXPERIMENTS", (experiment,)),
+        patch(
+            "products.signals.backend.scout_experiments.posthoganalytics.get_feature_flag",
+            return_value=flag_response,
+        ),
+        patch(
+            "products.signals.backend.scout_harness.runner.MultiTurnSession.start",
+            new=record_prompt,
+        ),
+        patch(
+            "products.signals.backend.scout_harness.runner.get_or_create_signals_sandbox_env",
+            return_value="env-id",
+        ),
+        patch(
+            "products.signals.backend.temporal.agentic.resolve_acting_user_id_for_team",
+            return_value=42,
+        ),
+        patch("products.signals.backend.scout_harness.runner.posthoganalytics.capture") as capture,
+    ):
+        run_result = await arun_signals_scout(team_id=ateam.id, skill_name="signals-scout-errors")
+
+    (prompt,) = sent_prompts
+    if stamped:
+        assert "- **Style:** write the title and summary in Simplified Technical English" not in prompt
+        assert prompt.index(writing_style) > prompt.index("# Your run identity")
+    else:
+        assert "- **Style:** write the title and summary in Simplified Technical English" in prompt
+        assert writing_style not in prompt
+
+    run = await database_sync_to_async(SignalScoutRun.objects.get)(id=run_result.run_id)
+    assert {key: (run.metadata or {}).get(key) for key in stamped} == stamped
+    assert ("experiments" in (run.metadata or {})) == bool(stamped)
+    events = {call.kwargs["event"]: call.kwargs for call in capture.call_args_list}
+    for lifecycle_event in ("signals_scout_run_started", "signals_scout_run_finished"):
+        properties = events[lifecycle_event]["properties"]
+        assert {key: properties.get(key) for key in stamped} == stamped
+        assert ("experiments" in properties) == bool(stamped)
+    exposures = [call.kwargs for call in capture.call_args_list if call.kwargs["event"] == "$experiment_exposure"]
+    if stamped:
+        assert len(exposures) == 1
+        assert exposures[0]["distinct_id"] == str(ateam.uuid)
+        assert exposures[0]["groups"]["project"] == str(ateam.uuid)
+        assert exposures[0]["properties"]["$feature_flag"] == "scout-writing-style"
+        assert exposures[0]["properties"]["$feature_flag_response"] == "plain"
+        assert exposures[0]["properties"]["run_id"] == run_result.run_id
+    else:
+        assert exposures == []
 
 
 @pytest.mark.parametrize(

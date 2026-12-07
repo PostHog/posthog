@@ -15,7 +15,11 @@ from typing import Any, Self
 
 import psycopg
 import structlog
-from psycopg.abc import Params, Query
+from psycopg.abc import Params, PQGen, Query
+from psycopg.pq import Format
+from psycopg.pq.abc import PGresult
+
+from posthog.psycopg_helpers import _RefuseBinaryResultsMixin, _reject_binary_result_formats
 
 logger = structlog.get_logger(__name__)
 
@@ -128,7 +132,10 @@ def client_side_deadline(
 def deadline_cursor_factory(timeout_seconds: float) -> type[psycopg.Cursor[Any]]:
     """Return a cursor class that puts `client_side_deadline` on every `execute`."""
 
-    class DeadlineCursor(psycopg.Cursor[Any]):
+    # Tests patch `psycopg.Cursor` on the shared module. A mixin base beside a patched base
+    # raises a metaclass conflict, so this class repeats the two overrides of
+    # `_RefuseBinaryResultsMixin`. Keep them in step with the mixin.
+    class DeadlineCursor(psycopg.Cursor):
         def execute(
             self,
             query: Query,
@@ -140,6 +147,16 @@ def deadline_cursor_factory(timeout_seconds: float) -> type[psycopg.Cursor[Any]]
             with client_side_deadline(self.connection, timeout_seconds):
                 return super().execute(query, params, prepare=prepare, binary=binary)
 
+        def _select_current_result(self, i: int, format: Format | None = None) -> None:
+            _reject_binary_result_formats(self._results[i])
+            super()._select_current_result(i, format=format)
+
+        def _stream_fetchone_gen(self, first: bool) -> PQGen[PGresult | None]:
+            result = yield from super()._stream_fetchone_gen(first)
+            if first:
+                _reject_binary_result_formats(result)
+            return result
+
     return DeadlineCursor
 
 
@@ -150,7 +167,7 @@ def deadline_server_cursor_factory(timeout_seconds: float) -> type[psycopg.Serve
     and not on the read as a whole, so a long read that keeps returning rows never reaches it.
     """
 
-    class DeadlineServerCursor(psycopg.ServerCursor[Any]):
+    class DeadlineServerCursor(_RefuseBinaryResultsMixin, psycopg.ServerCursor):
         def execute(
             self,
             query: Query,

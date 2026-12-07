@@ -13,7 +13,7 @@ from asgiref.sync import async_to_sync, sync_to_async
 from parameterized import parameterized
 
 from products.replay_vision.backend.highlight_feed_groups import feed_group_cache
-from products.replay_vision.backend.highlight_rank import ANCHOR_VERSION
+from products.replay_vision.backend.highlight_rank.taxonomy import ANCHOR_VERSION
 from products.replay_vision.backend.highlight_semantics import SemanticItem, assign_semantics, assign_semantics_batch
 from products.replay_vision.backend.highlight_semantics_backfill import backfill_team_semantics
 from products.replay_vision.backend.highlight_themes import (
@@ -212,7 +212,7 @@ class TestAssignSemantics(BaseTest):
         assert self._clusters(first) == (joined[0].group_id, joined[0].theme.theme_id)
 
         center_count = ReplayScannerSemanticCenter.objects.for_team(self.team.id).get(scanner=self.scanner).member_count
-        with patch("products.replay_vision.backend.highlight_rank.ANCHOR_VERSION", ANCHOR_VERSION + 1):
+        with patch("products.replay_vision.backend.highlight_rank.taxonomy.ANCHOR_VERSION", ANCHOR_VERSION + 1):
             rerank = {str(o.id): NewRank(contrast=0.3, category="failure") for o in (first, close, far)}
             record_ranks(self.team.id, ANCHOR_VERSION + 1, rerank)
             assert self._assign(first, _vector(1.0)) is None
