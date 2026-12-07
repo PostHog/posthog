@@ -92,7 +92,7 @@ def _pg_state_exists(team_id: int) -> bool:
             or MCPIntentTopic.objects.filter(team_id=team_id).exists()
             # Sessions exist for ordinary MCP traffic; only the copied intent text is derived data.
             or MCPSession.objects.filter(team_id=team_id).exclude(intent__isnull=True).exclude(intent="").exists()
-            or MCPIntentClusterSnapshot.objects.filter(team_id=team_id).exclude(clusters={}).exists()
+            or MCPIntentClusterSnapshot.objects.filter(team_id=team_id).exclude(clusters={}, error_message="").exists()
             or MCPIntentEmbeddingCache.objects.filter(team_id=team_id).exists()
         )
 
@@ -136,6 +136,19 @@ def prepare(
     cluster = get_cluster()
     source = Team.objects.select_related("parent_team").filter(pk=source_team_id).first()
     if source is None:
+        # An erasure that this token opened on the project may already cover this deleted environment.
+        # Resume it from the project, so the retry purges and reopens the whole stored scope.
+        for operation in MCPIntentErasure.objects.unscoped().filter(source_team_ids__contains=[source_team_id]):
+            if (
+                operation.pk == uuid5(invalidation_id, str(operation.team_id))
+                and Team.objects.filter(pk=operation.team_id).exists()
+            ):
+                return prepare(
+                    source_team_id=operation.team_id,
+                    invalidation_id=invalidation_id,
+                    scope_fingerprint=scope_fingerprint,
+                    operation_kind=operation_kind,
+                )
         # The team row is gone, so no barrier can be taken; the writers provider alone must prove it.
         erasure = IntentErasure(
             project_id=source_team_id, invalidation_id=invalidation_id, source_team_ids=(source_team_id,)

@@ -171,6 +171,17 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
         with self.assertRaises(IntentWritesFrozen), admit_writer(self.sibling):
             self.fail("reopened writers while a store could not be purged")
 
+    def test_retry_after_the_source_environment_is_deleted_resumes_the_project_erasure(self) -> None:
+        token = uuid4()
+        erasure = self._prepare(token)
+        sibling_id = self.sibling.pk
+        self.sibling.delete()
+        retried = prepare_intent_erasure(source_team_id=sibling_id, invalidation_id=token, scope_fingerprint="original")
+        assert retried == erasure
+        complete_intent_erasure(erasure=retried)
+        with admit_writer(self.team):
+            pass
+
     def test_stale_fill_is_rejected_after_an_erasure_froze_and_reopened_the_project(self) -> None:
         stale = snapshot_barrier(self.sibling)
         erasure = self._prepare(uuid4())
@@ -205,7 +216,7 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
         with self.assertRaisesMessage(IntentInvalidationConflict, "Another intent erasure"):
             self._prepare(uuid4())
 
-    @parameterized.expand([("session",), ("snapshot",), ("embedding_cache",)])
+    @parameterized.expand([("session",), ("snapshot",), ("snapshot_error",), ("embedding_cache",)])
     def test_legacy_intent_stores_keep_erasure_frozen_until_their_writers_and_copies_are_handled(
         self, store: str
     ) -> None:
@@ -216,6 +227,8 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
                 MCPIntentClusterSnapshot.objects.create(
                     team=self.team, clusters={"clusters": [{"label": "example flags"}]}
                 )
+            elif store == "snapshot_error":
+                MCPIntentClusterSnapshot.objects.create(team=self.team, error_message="rejected: list example flags")
             else:
                 MCPIntentEmbeddingCache.objects.create(
                     team=self.team, content_hash="a" * 64, model="example", embedding=b"example"
