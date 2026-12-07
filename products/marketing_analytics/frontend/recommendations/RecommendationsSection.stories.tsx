@@ -309,7 +309,7 @@ const RESULTS: MarketingAnalyticsRecommendation[] = [
         level: 'campaign',
         subject: 'Search - Generic',
         action: 'Turn off search partners and show ads only to people in your locations',
-        reason: 'Its ads on search partners cost $180 per conversion ($900 for 5), against $60 on Google Search. It can also show ads to people outside its locations who search for them or show interest in them.',
+        reason: 'Its ads on search partners cost $180 per conversion ($900 for 5 conversions), against $60 on Google Search. It can also show ads to people outside its locations who search for them or show interest in them.',
         impact: 600,
         steps: [
             {

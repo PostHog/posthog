@@ -978,10 +978,11 @@ class _Recommender:
             if spend.cost < NETWORK_CPA_MULTIPLE * search_cpa * max(spend.conversions, 1):
                 continue
             actions.append(f"turn off {label}")
+            conversions = f"{spend.conversions:,.2f}".rstrip("0").rstrip(".")
             findings.append(
                 f"Its ads on {label} cost {self._money(spend.cost / spend.conversions)} per conversion "
-                f"({self._money(spend.cost)} for {spend.conversions:,.1f}".removesuffix(".0")
-                + f"), against {self._money(search_cpa)} on Google Search."
+                f"({self._money(spend.cost)} for {conversions} conversion{'' if conversions == '1' else 's'}), "
+                f"against {self._money(search_cpa)} on Google Search."
                 if spend.conversions
                 else f"Its ads on {label} cost {self._money(spend.cost)} with no conversions, against "
                 f"{self._money(search_cpa)} per conversion on Google Search."
