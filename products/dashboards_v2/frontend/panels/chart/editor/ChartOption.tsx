@@ -3,7 +3,7 @@ import { type ComponentType, useId } from 'react'
 import { Field, FieldLabel, FieldLegend, FieldSet, Switch } from '@posthog/quill'
 
 import { type ChartOptionField, optionSlug } from '../chartOptionFields'
-import type { OptionEditorProps } from '../vizTypes'
+import type { OptionEditorProps, OptionValue } from '../vizTypes'
 import { ChartOptionChoice } from './ChartOptionChoice'
 import { ChartOptionInput } from './ChartOptionInput'
 
@@ -15,10 +15,10 @@ export function ChartOption({
     onChange,
 }: {
     field: ChartOptionField
-    value: unknown
-    Editor?: ComponentType<OptionEditorProps<unknown>>
-    accepts: (value: unknown) => boolean
-    onChange: (value: unknown) => void
+    value: OptionValue | undefined
+    Editor?: ComponentType<OptionEditorProps<OptionValue>>
+    accepts: (value: OptionValue | undefined) => boolean
+    onChange: (value: OptionValue | undefined) => void
 }): JSX.Element | null {
     const id = useId()
     if (field.control === 'custom') {

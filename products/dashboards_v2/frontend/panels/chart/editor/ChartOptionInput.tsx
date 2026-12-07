@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { Input } from '@posthog/quill'
 
 import { optionSlug } from '../chartOptionFields'
+import type { OptionValue } from '../vizTypes'
 
 /** Saves when the field loses focus or on Enter, so typing does not save the dashboard once per keystroke. */
 export function ChartOptionInput({
@@ -16,13 +17,13 @@ export function ChartOptionInput({
     id: string
     optionKey: string
     type: 'number' | 'text'
-    value: unknown
+    value: OptionValue | undefined
     /** Whether the chart takes this value. One it does not take stays in the field, marked, and is not saved. */
-    accepts: (value: unknown) => boolean
+    accepts: (value: string | number | undefined) => boolean
     onChange: (value: string | number | undefined) => void
 }): JSX.Element {
     const [draft, setDraft] = useState<string | null>(null)
-    const shown = draft ?? (value === undefined || value === null ? '' : String(value))
+    const shown = draft ?? (value === undefined ? '' : String(value))
     const typed = shown.trim() === '' ? undefined : type === 'number' ? Number(shown) : shown
     const rejected = draft !== null && !accepts(typed)
     const save = (): void => {

@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import type { VizDefinition, VizSpec } from './vizTypes'
+import type { OptionValue, VizDefinition, VizOptions, VizSpec } from './vizTypes'
 
 export const DEFAULT_OPTION_GROUP = 'Display options'
 
@@ -16,8 +16,6 @@ export type ChartOptionField = {
     | { control: 'text' }
     | { control: 'custom' }
 )
-
-type Options = Record<string, unknown>
 
 function optionLabel(name: string, field: z.ZodType): string {
     return field.meta()?.title ?? field.description ?? name.charAt(0).toUpperCase() + name.slice(1)
@@ -72,16 +70,16 @@ export function optionSections(fields: ChartOptionField[]): { group: string; fie
     return [...sections].map(([group, grouped]) => ({ group, fields: grouped }))
 }
 
-function childOptions(value: unknown): Options {
-    return typeof value === 'object' && value !== null ? (value as Options) : {}
+function childOptions(value: OptionValue | undefined): VizOptions {
+    return typeof value === 'object' && !Array.isArray(value) ? value : {}
 }
 
-export function optionAt(options: Options, key: string): unknown {
-    return key.split('.').reduce<unknown>((value, name) => childOptions(value)[name], options)
+export function optionAt(options: VizOptions, key: string): OptionValue | undefined {
+    return key.split('.').reduce<OptionValue | undefined>((value, name) => childOptions(value)[name], options)
 }
 
 /** Unsetting an option removes it, and the parent it leaves empty, so no `legend: {}` is saved. */
-export function withOption(options: Options, key: string, value: unknown): Options {
+export function withOption(options: VizOptions, key: string, value: OptionValue | undefined): VizOptions {
     const [name, ...rest] = key.split('.')
     const { [name]: current, ...others } = options
     if (rest.length === 0) {
@@ -100,7 +98,7 @@ export function choiceLabel(choice: string): string {
     return choice.charAt(0).toUpperCase() + choice.slice(1)
 }
 
-export function chartOptionsSummary(fields: ChartOptionField[], values: Options): string {
+export function chartOptionsSummary(fields: ChartOptionField[], values: VizOptions): string {
     return fields
         .flatMap((field) => {
             const value = optionAt(values, field.key)

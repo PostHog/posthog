@@ -8,7 +8,7 @@ import { CLICK_MENU, CLICK_NONE, type ChartClickAction } from './chartClick'
 import { changeVizOption, changeVizType, vizOptionsOf } from './chartConfigEdits'
 import { chartOptionFields, choiceLabel, optionAt, optionSlug } from './chartOptionFields'
 import type { ChartConfig } from './chartSpec'
-import { VIZ_SECTIONS, type VizDefinition, type VizSpec } from './vizTypes'
+import { type OptionValue, VIZ_SECTIONS, type VizDefinition, type VizSpec } from './vizTypes'
 
 type MenuViz = VizSpec & Pick<VizDefinition, 'optionEditors'>
 
@@ -22,7 +22,8 @@ function optionActions(
     return chartOptionFields(viz).flatMap(({ key, label, ...field }): MenuAction[] => {
         const dataAttr = `dashboard-v2-chart-option-${optionSlug(key)}`
         const value = optionAt(options, key)
-        const setOption = (next: unknown): void => changeVizOption(panel.config, key, next, 'menu', setConfig)
+        const setOption = (next: OptionValue | undefined): void =>
+            changeVizOption(panel.config, key, next, 'menu', setConfig)
         if (field.control === 'switch') {
             const checked = value === true
             return [{ key, label, dataAttr, disabledReason, checked, onSelect: () => setOption(!checked) }]

@@ -1,6 +1,7 @@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@posthog/quill'
 
 import { choiceLabel, optionSlug } from '../chartOptionFields'
+import type { OptionValue } from '../vizTypes'
 
 /** Unset, it shows the first choice, which is what a chart draws by default. */
 export function ChartOptionChoice({
@@ -13,7 +14,7 @@ export function ChartOptionChoice({
     id: string
     optionKey: string
     choices: string[]
-    value: unknown
+    value: OptionValue | undefined
     onChange: (value: string) => void
 }): JSX.Element {
     const dataAttr = `dashboard-v2-chart-editor-option-${optionSlug(optionKey)}`

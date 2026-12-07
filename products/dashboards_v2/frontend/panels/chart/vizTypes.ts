@@ -56,6 +56,12 @@ export type VizProps<Options> = {
     onItemClick?: (click: ChartClick) => void
 }
 
+/** A saved option value: what JSON can hold. */
+export type OptionValue = string | number | boolean | OptionValue[] | VizOptions
+
+/** A chart's saved options, whichever kind of chart they belong to. */
+export type VizOptions = { [name: string]: OptionValue | undefined }
+
 export type OptionEditorProps<Value> = {
     value: Value | undefined
     onChange: (value: Value | undefined) => void
@@ -64,7 +70,7 @@ export type OptionEditorProps<Value> = {
 
 /** Erased to a lookup by name once `defineViz` drops the options type. */
 type OptionEditors<Options> = unknown extends Options
-    ? Partial<Record<string, ComponentType<OptionEditorProps<unknown>>>>
+    ? Partial<Record<string, ComponentType<OptionEditorProps<OptionValue>>>>
     : { [Key in keyof Options]?: ComponentType<OptionEditorProps<NonNullable<Options[Key]>>> }
 
 export type VizDefinition<Options = unknown> = VizSpec<Options> &
