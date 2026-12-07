@@ -274,22 +274,14 @@ impl RawJavaFrame {
         let map: Arc<FetchedMapping> = catalog.lookup(team_id, r.clone()).await?;
         let Some(cache) = map.get_cache()? else {
             // A set without a mapping comes from an unobfuscated build, so the frame resolves
-            // as if it had no map_id, plus the source the set carries. `resolved_name` stays
-            // `None` there, which keeps the frame's fingerprint contribution unchanged.
-            let mut frame: Frame = (self, context_lines).into();
-            if let Some(context) = bundle_context(
-                &map,
-                &self.module,
-                self.filename.as_deref(),
-                self.lineno,
-                context_lines,
-            )
-            .await
-            {
-                frame.context = Some(context);
-            }
-            return Ok(vec![frame]);
+            // as if it had no map_id, plus the source the set carries.
+            return Ok(vec![self.unobfuscated(&map, context_lines).await]);
         };
+        // A set with sources holds every class of the build that the mapping does not name,
+        // such as a JDK class or a library that ProGuard read as a library jar. Those classes
+        // keep their names, so their frames resolve as they are. A set with only a mapping
+        // keeps failing them, so the fingerprints of existing Android issues stay the same.
+        let unmapped = map.has_sources() && cache.remap_class(&self.module).is_none();
 
         let frame = match self.filename.as_ref() {
             Some(file) => StackFrame::with_file(
@@ -324,7 +316,9 @@ impl RawJavaFrame {
             res.push(frame);
         }
 
-        if res.is_empty() {
+        if res.is_empty() && unmapped {
+            Ok(vec![self.unobfuscated(&map, context_lines).await])
+        } else if res.is_empty() {
             warn!(
                 "Failed to construct any remapped frames from the raw frame {} and chunk id {}",
                 self.frame_id(),
@@ -334,6 +328,24 @@ impl RawJavaFrame {
         } else {
             Ok(res)
         }
+    }
+
+    // The frame as it arrived, plus the source the set carries for it. `resolved_name` stays
+    // `None`, which keeps the frame's fingerprint contribution unchanged.
+    async fn unobfuscated(&self, map: &Arc<FetchedMapping>, context_lines: usize) -> Frame {
+        let mut frame: Frame = (self, context_lines).into();
+        if let Some(context) = bundle_context(
+            map,
+            &self.module,
+            self.filename.as_deref(),
+            self.lineno,
+            context_lines,
+        )
+        .await
+        {
+            frame.context = Some(context);
+        }
+        frame
     }
 
     pub fn handle_resolution_error(&self, error: ProguardError) -> Frame {
@@ -423,15 +435,16 @@ impl<'a> From<(&'a RawJavaFrame, StackFrame<'a>)> for Frame {
 
 /// The keys a frame's source file can have in a JVM symbol set. They must match the keys
 /// `hog error-tracking bundle` writes: the package of the class as a path, then the file name
-/// (`com.acme.Foo$Bar` in `Foo.kt` gives `com/acme/Foo.kt`). A frame without a file name tries
-/// the outermost class name with each JVM source extension, and for a Kotlin file class
-/// (`PricingKt`), the file it was compiled from (`Pricing.kt`).
+/// (`com.acme.Foo$Bar` in `Foo.kt` gives `com/acme/Foo.kt`). A frame without the name of a Java
+/// or Kotlin file tries the outermost class name with each JVM source extension, and for a
+/// Kotlin file class (`PricingKt`), the file it was compiled from (`Pricing.kt`). ProGuard's
+/// `-renamesourcefileattribute SourceFile` gives every frame such a name.
 fn source_keys(class: &str, file: Option<&str>) -> Vec<String> {
     let (package, simple_name) = match class.rsplit_once('.') {
         Some((package, simple_name)) => (Some(package), simple_name),
         None => (None, class),
     };
-    let file_names = match file.filter(|f| !f.is_empty()) {
+    let file_names = match file.filter(|f| f.ends_with(".java") || f.ends_with(".kt")) {
         Some(file) => vec![file.to_string()],
         None => {
             let outer = simple_name.split('$').next().unwrap_or(simple_name);
@@ -1062,5 +1075,9 @@ mod tests {
             ]
         );
         assert_eq!(super::source_keys("Kt", None), vec!["Kt.java", "Kt.kt"]);
+        assert_eq!(
+            super::source_keys("com.acme.Checkout", Some("SourceFile")),
+            vec!["com/acme/Checkout.java", "com/acme/Checkout.kt"]
+        );
     }
 }

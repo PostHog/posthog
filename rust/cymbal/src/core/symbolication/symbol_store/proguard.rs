@@ -182,6 +182,10 @@ impl FetchedMapping {
         })
     }
 
+    pub fn has_sources(&self) -> bool {
+        self.sources.is_some()
+    }
+
     pub fn get_cache<'a>(&'a self) -> Result<Option<proguard::ProguardCache<'a>>, ProguardError> {
         self.cache_bytes
             .as_deref()
