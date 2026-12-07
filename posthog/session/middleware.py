@@ -1,8 +1,12 @@
+from collections.abc import Callable
+
 from django.conf import settings
 from django.contrib.auth import BACKEND_SESSION_KEY
-from django.http import HttpRequest, HttpResponseRedirect
+from django.http import HttpRequest, HttpResponseRedirect, JsonResponse
+from django.http.response import HttpResponseBase
 
 from posthog.models import User
+from posthog.session.account_switching import accounts_cookie_name
 from posthog.session.activity import sync_current_session_metadata
 from posthog.session.risk import RiskTier, evaluate_session_risk
 
@@ -47,3 +51,41 @@ class SessionRiskMiddleware:
                 # skip reverse-resolution, which would import the whole URLconf on the hot path.
                 return HttpResponseRedirect("/login?reason=session_risk")
         return self.get_response(request)
+
+
+EXPECTED_USER_HEADER = "X-PostHog-Expected-User"
+
+
+class ExpectedUserMiddleware:
+    """Refuses a request from a page that was loaded for another account than the session's.
+
+    A switch in one tab changes the session for every tab. The web app sends the uuid of the user its
+    page was loaded for, and on a 409 it reloads, so a stale tab never reads or writes as the new account.
+    """
+
+    def __init__(self, get_response: Callable[[HttpRequest], HttpResponseBase]) -> None:
+        self.get_response = get_response
+
+    def __call__(self, request: HttpRequest) -> HttpResponseBase:
+        expected_user_uuid = request.headers.get(EXPECTED_USER_HEADER)
+        if expected_user_uuid and _session_belongs_to_another_account(request, expected_user_uuid):
+            return JsonResponse(
+                {
+                    "type": "authentication_error",
+                    "code": "account_switched",
+                    "detail": "This browser switched to another account. Reload the page.",
+                    "attr": None,
+                },
+                status=409,
+            )
+        return self.get_response(request)
+
+
+def _session_belongs_to_another_account(request: HttpRequest, expected_user_uuid: str) -> bool:
+    user = request.user
+    if isinstance(user, User) and user.is_authenticated:
+        return str(user.uuid) != expected_user_uuid
+
+    # With parked accounts, a signed-out request means another tab set this account aside to add one.
+    # It gets the reload, because the 401 path posts a logout that ends that tab's unfinished login.
+    return bool(request.COOKIES.get(accounts_cookie_name()))

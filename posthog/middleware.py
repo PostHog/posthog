@@ -2162,6 +2162,7 @@ class ImpersonationReadOnlyMiddleware:
 _FORMAT_SUFFIX = re.compile(r"\.[a-z0-9]+/?$")
 
 IMPERSONATION_BLOCKED_PATHS: list[str] = [
+    "/api/login/accounts/",
     "/api/users/",
     "/api/personal_api_keys/",
     "/api/ai_gateway/dev_tokens/",

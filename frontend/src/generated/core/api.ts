@@ -127,6 +127,8 @@ import type {
     ServiceAccountWriteApi,
     ServiceAccountsListParams,
     SharingConfigurationApi,
+    SignedInAccountsApi,
+    SwitchAccountApi,
     TagDefinitionApi,
     TagDefinitionsListParams,
     TagDefinitionsMergePreviewRetrieveParams,
@@ -189,6 +191,53 @@ type NonReadonly<T> = [T] extends [UnionToIntersection<T>]
           [P in keyof Writable<T>]: T[P] extends object ? NonReadonly<NonNullable<T[P]>> : T[P]
       }
     : DistributeReadOnlyOverUnions<T>
+
+export const getLoginAccountsRetrieveUrl = () => {
+    return `/api/login/accounts/`
+}
+
+/**
+ * The accounts signed in on this browser, and switching between them.
+ */
+export const loginAccountsRetrieve = async (options?: RequestInit): Promise<SignedInAccountsApi> => {
+    return apiMutator<SignedInAccountsApi>(getLoginAccountsRetrieveUrl(), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getLoginAccountsAddCreateUrl = () => {
+    return `/api/login/accounts/add/`
+}
+
+/**
+ * Set the current account aside so that the browser can sign in to another one.
+ */
+export const loginAccountsAddCreate = async (options?: RequestInit): Promise<void> => {
+    return apiMutator<void>(getLoginAccountsAddCreateUrl(), {
+        ...options,
+        method: 'POST',
+    })
+}
+
+export const getLoginAccountsSwitchCreateUrl = () => {
+    return `/api/login/accounts/switch/`
+}
+
+/**
+ * Make another account that is signed in on this browser the current one.
+ */
+export const loginAccountsSwitchCreate = async (
+    switchAccountApi: SwitchAccountApi,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getLoginAccountsSwitchCreateUrl(), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(switchAccountApi),
+    })
+}
 
 export const getOauthConnectedAppsListUrl = () => {
     return `/api/oauth/connected-apps/`

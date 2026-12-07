@@ -129095,6 +129095,26 @@ export namespace Schemas {
       github_open_pull_request_ready?: boolean | null;
     }
 
+    export interface SignedInAccount {
+      /** Identifies this account's session on this browser. Pass it to the switch action. */
+      id: string;
+      /** The account's email address. */
+      email: string;
+      /** The account's first name. */
+      first_name: string;
+      /** The account's last name. */
+      last_name: string;
+      /** Whether this is the account the browser uses now. */
+      is_current: boolean;
+    }
+
+    export interface SignedInAccounts {
+      /** The accounts signed in on this browser, the current account first. */
+      accounts: SignedInAccount[];
+      /** How many accounts can be signed in on one browser at a time. */
+      max_accounts: number;
+    }
+
     export interface SigningSecret {
       /**
          * Raw secret used to compute widget identity verification hashes (HMAC). Null until one exists.
@@ -132314,6 +132334,11 @@ export namespace Schemas {
     export interface SurveySummarizeRequest {
       /** When true, bypass cached summaries and regenerate. Defaults to false. */
       force_refresh?: boolean;
+    }
+
+    export interface SwitchAccount {
+      /** The `id` of a signed-in account that is not the current one. */
+      account_id: string;
     }
 
     export interface TableHistoryTable {

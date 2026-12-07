@@ -7,6 +7,31 @@
  * PostHog API - core
  * OpenAPI spec version: 1.0.0
  */
+export interface SignedInAccountApi {
+    /** Identifies this account's session on this browser. Pass it to the switch action. */
+    id: string
+    /** The account's email address. */
+    email: string
+    /** The account's first name. */
+    first_name: string
+    /** The account's last name. */
+    last_name: string
+    /** Whether this is the account the browser uses now. */
+    is_current: boolean
+}
+
+export interface SignedInAccountsApi {
+    /** The accounts signed in on this browser, the current account first. */
+    accounts: SignedInAccountApi[]
+    /** How many accounts can be signed in on one browser at a time. */
+    max_accounts: number
+}
+
+export interface SwitchAccountApi {
+    /** The `id` of a signed-in account that is not the current one. */
+    account_id: string
+}
+
 export interface ConnectedAppApi {
     /** The OAuth application ID */
     id: string

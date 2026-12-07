@@ -239,6 +239,9 @@ MIDDLEWARE = [
     # Opens one authorization session per request, so `authorization.check()` without a subject
     # uses the request's user. Middleware above this line runs outside the session and must pass a subject.
     "products.authorization.backend.middleware.AuthorizationSessionMiddleware",
+    # Ahead of CSRF, which runs at the view: a tab from before an account switch holds a rotated CSRF
+    # token, and it must get the 409 that reloads it instead of a CSRF failure.
+    "posthog.session.middleware.ExpectedUserMiddleware",
     "posthog.middleware.SocialAuthExceptionMiddleware",
     "posthog.middleware.SessionAgeMiddleware",
     "posthog.middleware.KnownLoginDeviceCookieMiddleware",

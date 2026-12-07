@@ -90,6 +90,12 @@ class UserLogoutContext(ActivityContextBase):
     user_agent: str
 
 
+@dataclasses.dataclass(frozen=True)
+class UserAccountSwitchContext(ActivityContextBase):
+    ip_address: str
+    user_agent: str
+
+
 def _get_logout_user_context(user, request):
     """Determine the correct user context and attribution for logout activity logging."""
     was_impersonated = is_impersonated(request)
@@ -292,6 +298,37 @@ def log_user_logout_activity(sender, user, request: HttpRequest, **kwargs):  # n
     except Exception as e:
         logger.exception("Failed to log user logout activity", user_id=user.id, error=e)
         capture_exception(e)
+
+
+def log_account_switch_activity(user: User, request: HttpRequest) -> None:
+    """Write the `switched_account` audit entry for the account a browser switched to.
+
+    A switch reuses a session that already exists, so no `user_logged_in` signal fires for it.
+    """
+    _record_current_session_credential(request)
+
+    organization_id = user.current_organization_id
+    if organization_id is None:
+        logger.info("Skipping account switch activity log - user has no organization", user_id=user.id)
+        return
+
+    log_activity(
+        organization_id=organization_id,
+        team_id=None,
+        user=user,
+        item_id=str(user.id),
+        scope="User",
+        activity="switched_account",
+        detail=Detail(
+            name=user.email,
+            changes=[],
+            context=UserAccountSwitchContext(
+                ip_address=get_ip_address(request),
+                user_agent=get_short_user_agent(request),
+            ),
+        ),
+        was_impersonated=False,
+    )
 
 
 @mutable_receiver(model_activity_signal, sender=User)

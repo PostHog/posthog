@@ -732,6 +732,9 @@ def _build_template_context(
     # nosemgrep: api-query-param-underscore -- shipped public API param, a rename breaks clients
     if not request.GET.get("no-preloaded-app-context"):
         from posthog.api.shared import TeamPublicSerializer
+
+        # Deferred because posthog.session imports posthog.middleware, which imports this module.
+        from posthog.session.account_switching import accounts_cookie_name  # noqa: PLC0415
         from posthog.views import preflight_check
 
         with tracer.start_as_current_span("template.preflight"):
@@ -749,6 +752,7 @@ def _build_template_context(
             "commit_sha": context["git_rev"],
             "livestream_host": settings.LIVESTREAM_HOST,
             "uploaded_media_origin": settings.UPLOADED_MEDIA_PUBLIC_URL or None,
+            "has_parked_accounts": bool(request.COOKIES.get(accounts_cookie_name())),
             **posthog_app_context,
         }
 

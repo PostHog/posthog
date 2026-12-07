@@ -45,6 +45,7 @@ from . import (
     instance_settings,
     instance_status,
     integration,
+    login_accounts,
     materialized_column_slot,
     object_media_preview,
     organization,
@@ -385,6 +386,7 @@ router.register(r"login", authentication.LoginViewSet, "login")
 router.register(r"login/dev", authentication.DevLoginViewSet, "login_dev")
 router.register(r"login/token", authentication.TwoFactorViewSet, "login_token")
 router.register(r"login/precheck", authentication.LoginPrecheckViewSet, "login_precheck")
+router.register(r"login/accounts", login_accounts.LoginAccountsViewSet, "login_accounts")
 # nosemgrep: api-path-underscore -- shipped public API path, a rename breaks clients
 router.register(
     r"login/code-based-verification", authentication.CodeBasedVerificationViewSet, "login_code_based_verification"

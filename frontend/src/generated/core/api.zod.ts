@@ -10,6 +10,13 @@
 import * as zod from 'zod'
 
 /**
+ * Make another account that is signed in on this browser the current one.
+ */
+export const LoginAccountsSwitchCreateBody = /* @__PURE__ */ zod.object({
+    account_id: zod.uuid().describe('The `id` of a signed-in account that is not the current one.'),
+})
+
+/**
  * Approve a device grant for one project. The token gets the requested scopes the person kept.
  */
 export const oauthDeviceApproveCreateBodyUserCodeMax = 20

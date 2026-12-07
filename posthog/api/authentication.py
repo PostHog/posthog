@@ -24,6 +24,7 @@ from django.core.signing import BadSignature
 from django.db import transaction
 from django.db.models import F, Q
 from django.http import Http404, HttpRequest, HttpResponse, JsonResponse
+from django.http.response import HttpResponseRedirectBase
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -115,6 +116,7 @@ from posthog.rate_limit import (
     TwoFactorThrottle,
     UserPasswordResetThrottle,
 )
+from posthog.session.account_switching import end_sessions, read_parked_session_keys, write_parked_session_keys
 from posthog.session.activity import revoke_other_sessions
 from posthog.tasks.email import (
     login_from_new_device_notification,
@@ -190,7 +192,7 @@ _LOGOUT_REASONS = frozenset({SECURITY_REFUSAL_CODE})
 
 
 @require_http_methods(["POST"])
-def logout(request):
+def logout(request: HttpRequest) -> HttpResponseRedirectBase:
     clear_two_factor_session_flags(request)
 
     request.session.pop("reauth", None)
@@ -200,8 +202,17 @@ def logout(request):
         end_impersonation(request)
         return redirect(f"/admin/posthog/user/{impersonated_user_pk}/change/")
 
+    parked_session_keys = read_parked_session_keys(request)
     auth_logout(request)
 
+    response = _logout_redirect(request)
+    if request.POST.get("all_accounts") == "true":
+        end_sessions(parked_session_keys)
+        write_parked_session_keys(response, [])
+    return response
+
+
+def _logout_redirect(request: HttpRequest) -> HttpResponseRedirectBase:
     reason = request.POST.get("reason", "")
     if reason in _LOGOUT_REASONS:
         return redirect(f"{settings.LOGIN_URL}?{urlencode({'error_code': reason})}")

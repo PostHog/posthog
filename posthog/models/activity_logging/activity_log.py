@@ -504,7 +504,7 @@ activity_visibility_restrictions: list[dict[str, Any]] = [
     {"scope": "Integration", "activities": ["github_diagnostic"], "allow_staff": True},
     {
         "scope": "User",
-        "activities": ["logged_in", "logged_out"],
+        "activities": ["logged_in", "logged_out", "switched_account"],
         "exclude_when": {"was_impersonated": True},
         "allow_staff": True,
     },
