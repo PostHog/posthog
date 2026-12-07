@@ -11,3 +11,5 @@ class PosthogBillingSourceConfig(config.Config):
     personal_api_key: str
     organization_id: str
     region: Literal["us", "eu"] = config.value(default="us")
+    include_all_projects: bool = config.value(default=config.str_to_bool("false"), converter=config.str_to_bool)
+    full_billing_tables: bool = config.value(default=config.str_to_bool("false"), converter=config.str_to_bool)

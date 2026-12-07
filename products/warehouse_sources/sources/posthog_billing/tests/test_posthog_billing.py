@@ -6,11 +6,15 @@ import pytest
 from products.warehouse_sources.sources.posthog_billing import posthog_billing
 from products.warehouse_sources.sources.posthog_billing._config import PosthogBillingSourceConfig
 from products.warehouse_sources.sources.posthog_billing.posthog_billing import (
+    BROAD_KEY,
+    FULL_BILLING_TABLES_OFF,
     INVALID_ORGANIZATION_ID,
+    PosthogBillingFullAccessTablesOffError,
     PosthogBillingResponseError,
     PosthogBillingResumeConfig,
     endpoint_permissions,
     forecast_rows,
+    invoice_rows,
     timeseries_rows,
     validate_credentials,
 )
@@ -34,10 +38,18 @@ def _fixed_today(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(posthog_billing, "_today", lambda: TODAY)
 
 
-def _driver(region: Literal["us", "eu"] = "eu") -> SourceDriver:
+def _driver(
+    region: Literal["us", "eu"] = "eu", include_all_projects: bool = False, full_billing_tables: bool = False
+) -> SourceDriver:
     return SourceDriver(
         PosthogBillingSource(),
-        PosthogBillingSourceConfig(region=region, personal_api_key=API_KEY, organization_id=ORG_ID),
+        PosthogBillingSourceConfig(
+            region=region,
+            personal_api_key=API_KEY,
+            organization_id=ORG_ID,
+            include_all_projects=include_all_projects,
+            full_billing_tables=full_billing_tables,
+        ),
     )
 
 
@@ -80,6 +92,7 @@ class TestTimeseries:
         assert result.saved_states == [
             PosthogBillingResumeConfig(window_start="2025-01-01", window_end="2025-06-29", cursor="c2"),
             PosthogBillingResumeConfig(window_start="2025-06-30"),
+            PosthogBillingResumeConfig(complete=True),
         ]
         assert [row["date"] for row in result.rows] == [date(2025, 1, 1), date(2025, 1, 2), date(2025, 7, 1)]
 
@@ -126,16 +139,48 @@ class TestTimeseries:
         assert result.params("end_date") == ["2025-06-30", "2025-07-01"]
         assert result.params("cursor") == ["c9", None]
 
-    def test_a_next_page_that_repeats_the_cursor_stops_the_sync(self) -> None:
+    @pytest.mark.parametrize("cursors", [["c2", "c2"], ["a", "b", "a"]])
+    def test_a_next_page_that_repeats_an_earlier_cursor_stops_the_sync(self, cursors: list[str]) -> None:
         result = _driver().run(
             "spend_daily",
-            [_page([], cursor="c2"), _page([], cursor="c2")],
+            [_page([], cursor=cursor) for cursor in cursors],
             incremental_field="date",
             db_incremental_field_last_value=date(2025, 6, 30),
         )
 
         assert isinstance(result.raised, PosthogBillingResponseError)
-        assert result.params("cursor") == [None, "c2"]
+        assert result.params("cursor") == [None, *cursors[:-1]]
+
+    def test_a_walk_stops_after_the_page_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(posthog_billing, "MAX_PAGES_PER_WALK", 2)
+        result = _driver().run(
+            "spend_daily",
+            [_page([], cursor=cursor) for cursor in ["a", "b", "c"]],
+            incremental_field="date",
+            db_incremental_field_last_value=date(2025, 6, 30),
+        )
+
+        assert isinstance(result.raised, PosthogBillingResponseError)
+        assert result.params("cursor") == [None, "a", "b"]
+
+    def test_a_retry_after_the_last_page_reads_nothing_again(self) -> None:
+        result = _driver().run("spend_daily", [], resume_state=PosthogBillingResumeConfig(complete=True))
+
+        assert result.raised is None
+        assert result.requests == []
+
+    @pytest.mark.parametrize(("include_all_projects", "team_ids"), [(False, ["[1]"]), (True, [None])])
+    def test_series_cover_this_project_unless_every_project_is_included(
+        self, include_all_projects: bool, team_ids: list[str | None]
+    ) -> None:
+        result = _driver(include_all_projects=include_all_projects).run(
+            "usage_daily",
+            [_page([])],
+            incremental_field="date",
+            db_incremental_field_last_value=date(2025, 6, 30),
+        )
+
+        assert result.params("team_ids") == team_ids
 
     def test_an_incremental_run_writes_zero_days_so_a_correction_to_zero_replaces_the_old_amount(self) -> None:
         series = _series("event_count_in_period", "1", "Web::Events", ["2025-06-30", "2025-07-01"], [0, 2.0])
@@ -209,6 +254,7 @@ class TestRowShaping:
                         "kind": "product",
                         "key": "product_analytics",
                         "projected_amount_usd": "80.00",
+                        "billing_contact": "someone@example.com",
                         "addons": [{"kind": "addon", "key": "group_analytics", "projected_amount_usd": "40.00"}],
                     }
                 ],
@@ -220,14 +266,40 @@ class TestRowShaping:
             ("addon", "group_analytics", "product_analytics"),
         ]
         assert "addons" not in rows[0]
+        assert "billing_contact" not in rows[0]
         assert {row["total_projected_amount_usd_after_discount"] for row in rows} == {"100.00"}
         assert {row["billing_period_start"] for row in rows} == {"2025-06-01T00:00:00Z"}
 
 
 class TestOtherTables:
+    @pytest.mark.parametrize(("include_all_projects", "expected_ids"), [(False, [1]), (True, [1, 2])])
+    def test_projects_cover_this_project_unless_every_project_is_included(
+        self, include_all_projects: bool, expected_ids: list[int]
+    ) -> None:
+        projects = [{"id": 1, "name": "This", "deleted": False}, {"id": 2, "name": "Other", "deleted": False}]
+        result = _driver(include_all_projects=include_all_projects).run(
+            "projects", [ScriptedResponse(json={"results": projects})]
+        )
+
+        assert [row["id"] for row in result.rows] == expected_ids
+
+    @pytest.mark.parametrize("table", ["invoices", "forecast"])
+    def test_full_access_tables_do_not_sync_unless_turned_on(self, table: str) -> None:
+        result = _driver().run(table, [])
+
+        assert isinstance(result.raised, PosthogBillingFullAccessTablesOffError)
+        assert result.requests == []
+
+    def test_invoices_keep_only_the_documented_fields(self) -> None:
+        rows = invoice_rows([{"id": "in_1", "total": "10.00", "hosted_invoice_url": "https://example.com"}])
+
+        assert rows[0]["id"] == "in_1"
+        assert rows[0]["total"] == "10.00"
+        assert "hosted_invoice_url" not in rows[0]
+
     def test_invoices_follow_the_cursor_to_the_last_page(self) -> None:
         next_url = f"https://us.posthog.com{BASE}/invoices/?limit=100&cursor=in_2"
-        result = _driver("us").run(
+        result = _driver("us", full_billing_tables=True).run(
             "invoices",
             [
                 ScriptedResponse(json={"next": next_url, "previous": None, "results": [{"id": "in_1"}]}),
@@ -241,7 +313,9 @@ class TestOtherTables:
         assert result.committed_states[-1] == PosthogBillingResumeConfig(complete=True)
 
     def test_a_retry_after_the_last_invoice_page_reads_nothing_again(self) -> None:
-        result = _driver("us").run("invoices", [], resume_state=PosthogBillingResumeConfig(complete=True))
+        result = _driver("us", full_billing_tables=True).run(
+            "invoices", [], resume_state=PosthogBillingResumeConfig(complete=True)
+        )
 
         assert result.raised is None
         assert result.requests == []
@@ -262,7 +336,7 @@ class TestOtherTables:
         }
 
     def test_a_billing_denial_raises_the_status_error_the_source_maps(self) -> None:
-        result = _driver().run(
+        result = _driver(full_billing_tables=True).run(
             "forecast",
             [
                 ScriptedResponse(
@@ -294,13 +368,39 @@ class TestCredentials:
         ],
     )
     def test_maps_the_probe_status(self, status: int, valid: bool, message_part: str | None) -> None:
-        with scripted_network([ScriptedResponse(status=status, json={})]) as network:
+        key_details = ScriptedResponse(json={"scopes": ["billing:read"]})
+        with scripted_network([ScriptedResponse(status=status, json={}), key_details]) as network:
             ok, message = validate_credentials("us", API_KEY, ORG_ID)
 
         assert network.requests_log[0].path == f"{BASE}/projects/"
         assert network.requests_log[0].headers["authorization"] == f"Bearer {API_KEY}"
         assert ok is valid
         assert (message is None) if message_part is None else (message_part in (message or ""))
+
+    @pytest.mark.parametrize(
+        ("scopes", "message"),
+        [
+            (["billing:read"], None),
+            (["billing:read", "query:read"], None),
+            (["*"], BROAD_KEY),
+            (["billing:read", "feature_flag:write"], BROAD_KEY),
+        ],
+    )
+    def test_refuses_a_key_that_can_do_more_than_read(self, scopes: list[str], message: str | None) -> None:
+        responses = [ScriptedResponse(json={"results": []}), ScriptedResponse(json={"scopes": scopes})]
+        with scripted_network(responses) as network:
+            result = validate_credentials("us", API_KEY, ORG_ID)
+
+        assert network.requests_log[1].path == "/api/personal_api_keys/@current/"
+        assert result == (message is None, message)
+
+    def test_refuses_a_key_whose_scopes_cannot_be_read(self) -> None:
+        responses = [ScriptedResponse(json={"results": []}), ScriptedResponse(status=404, json={})]
+        with scripted_network(responses):
+            ok, message = validate_credentials("us", API_KEY, ORG_ID)
+
+        assert ok is False
+        assert "scopes" in (message or "")
 
     def test_rejects_an_organization_id_that_is_not_a_uuid_without_a_request(self) -> None:
         with scripted_network([]) as network:
@@ -311,9 +411,22 @@ class TestCredentials:
     @pytest.mark.parametrize(("status", "denied"), [(200, False), (403, True)])
     def test_full_access_tables_are_flagged_when_invoices_are_denied(self, status: int, denied: bool) -> None:
         with scripted_network([ScriptedResponse(status=status, json={"results": []})]) as network:
-            permissions = endpoint_permissions("eu", API_KEY, ORG_ID, ["spend_daily", "invoices", "forecast"])
+            permissions = endpoint_permissions(
+                "eu", API_KEY, ORG_ID, ["spend_daily", "invoices", "forecast"], full_billing_tables=True
+            )
 
         assert [request.path for request in network.requests_log] == [f"{BASE}/invoices/"]
         assert permissions["spend_daily"] is None
         assert (permissions["invoices"] is not None) is denied
         assert (permissions["forecast"] is not None) is denied
+
+    def test_full_access_tables_are_unavailable_until_turned_on_without_a_request(self) -> None:
+        with scripted_network([]) as network:
+            permissions = endpoint_permissions("eu", API_KEY, ORG_ID, ["spend_daily", "invoices", "forecast"])
+
+        assert network.requests_log == []
+        assert permissions == {
+            "spend_daily": None,
+            "invoices": FULL_BILLING_TABLES_OFF,
+            "forecast": FULL_BILLING_TABLES_OFF,
+        }

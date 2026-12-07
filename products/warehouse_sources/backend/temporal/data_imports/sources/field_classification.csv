@@ -1003,7 +1003,7 @@ Polymarket,,,,,,polymarket
 Poplar,access_token,,,,,poplar
 PostNord,,,,,,post-nord
 Postgres,connection_string host port database user password verify_server_certificate ca_certificate client_certificate client_key ssh_tunnel,,,schema,,postgresql
-PosthogBilling,region personal_api_key organization_id,,,,,posthog-billing
+PosthogBilling,region personal_api_key organization_id include_all_projects full_billing_tables,,,,,posthog-billing
 Postmark,server_token,,,,,postmark
 Postscript,api_key,,,,,postscript
 PowerBiAdmin,tenant_id client_id client_secret,,,,,power-bi-admin

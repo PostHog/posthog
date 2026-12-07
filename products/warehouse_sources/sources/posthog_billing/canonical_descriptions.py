@@ -4,7 +4,7 @@ _DOCS_URL = "https://posthog.com/docs/api"
 
 CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
     "spend_daily": {
-        "description": "What the PostHog organization spent each day, per billed usage type and project, in US dollars. A first sync leaves out days with no spend. Later syncs write zero for the recent days they read again.",
+        "description": "What the PostHog organization spent each day, per billed usage type and project, in US dollars. Covers this project only, unless the source includes every project. A first sync leaves out days with no spend. Later syncs write zero for the recent days they read again.",
         "docs_url": _DOCS_URL,
         "columns": {
             "date": "Usage day (UTC) that the spend is for.",
@@ -15,7 +15,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "usage_daily": {
-        "description": "How much of each billed PostHog resource the organization used each day, per project. A first sync leaves out days with no usage. Later syncs write zero for the recent days they read again.",
+        "description": "How much of each billed PostHog resource the organization used each day, per project. Covers this project only, unless the source includes every project. A first sync leaves out days with no usage. Later syncs write zero for the recent days they read again.",
         "docs_url": _DOCS_URL,
         "columns": {
             "date": "Usage day (UTC).",
@@ -65,7 +65,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "projects": {
-        "description": "Every project the organization has reported usage for, including deleted ones.",
+        "description": "This project, or every project the organization has reported usage for, including deleted ones, when the source includes every project.",
         "docs_url": _DOCS_URL,
         "columns": {
             "id": "ID of the project, as in the project_id column of the usage and spend tables.",

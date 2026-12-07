@@ -8496,6 +8496,8 @@ class TestExternalDataSource(APIBaseTest):
         [
             ("organization", {"organization_id": "0190aaaa-0000-7000-8000-000000000002"}),
             ("region", {"region": "us"}),
+            ("all_projects", {"include_all_projects": "true"}),
+            ("full_billing_tables", {"full_billing_tables": "true"}),
         ]
     )
     @patch(
@@ -8509,6 +8511,8 @@ class TestExternalDataSource(APIBaseTest):
             "region": "eu",
             "personal_api_key": "phx_stored",
             "organization_id": "0190aaaa-0000-7000-8000-000000000001",
+            "include_all_projects": "false",
+            "full_billing_tables": "false",
         }
         source = ExternalDataSource.objects.create(
             team_id=self.team.pk,

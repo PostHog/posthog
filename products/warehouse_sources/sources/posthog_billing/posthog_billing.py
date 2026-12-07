@@ -8,6 +8,8 @@ from urllib.parse import parse_qs, urlparse
 import requests
 
 from products.warehouse_sources.sources.posthog_billing.settings import (
+    FORECAST_ITEM_FIELDS,
+    INVOICE_FIELDS,
     POSTHOG_BILLING_ENDPOINTS,
     REGION_HOSTS,
     PosthogBillingEndpointConfig,
@@ -34,12 +36,25 @@ HISTORY_START = date(2020, 1, 1)
 WINDOW_DAYS = 180
 SERIES_PAGE_SIZE = 500
 INVOICE_PAGE_SIZE = 100
+MAX_PAGES_PER_WALK = 1000
 SERIES_BREAKDOWNS = json.dumps(["type", "team"])
 
 INVALID_ORGANIZATION_ID = "The organization ID must be a UUID. Copy it from Settings, Organization, General in PostHog."
+FULL_BILLING_TABLES_OFF = (
+    'Invoices and forecast are off for this source. Turn on "Sync invoices and forecast" in the source settings '
+    "and enter the personal API key again."
+)
+BROAD_KEY = (
+    "This key can do more than read billing. Create a personal API key with only the `billing:read` scope and "
+    "use that one."
+)
 
 
 class PosthogBillingResponseError(Exception):
+    pass
+
+
+class PosthogBillingFullAccessTablesOffError(Exception):
     pass
 
 
@@ -78,14 +93,19 @@ def _fetch(session: requests.Session, url: str, params: dict[str, Any] | None = 
     return response.json()
 
 
-def next_cursor(next_url: Any, current: str | None = None) -> str | None:
+def next_cursor(next_url: Any, seen: set[str]) -> str | None:
     # The `next` link carries the host the API saw, so only its cursor is read.
     if not isinstance(next_url, str) or not next_url:
         return None
     values = parse_qs(urlparse(next_url).query).get("cursor")
     cursor = values[0] if values else None
-    if cursor is not None and cursor == current:
-        raise PosthogBillingResponseError("PostHog billing returned a next page that repeats the current page")
+    if cursor is None:
+        return None
+    if cursor in seen:
+        raise PosthogBillingResponseError("PostHog billing returned a next page that repeats an earlier page")
+    if len(seen) >= MAX_PAGES_PER_WALK:
+        raise PosthogBillingResponseError(f"PostHog billing returned more than {MAX_PAGES_PER_WALK} pages")
+    seen.add(cursor)
     return cursor
 
 
@@ -142,11 +162,18 @@ def forecast_rows(data: dict[str, Any]) -> list[dict[str, Any]]:
     }
     rows: list[dict[str, Any]] = []
     for product in data.get("products") or []:
-        item = {key: value for key, value in product.items() if key != "addons"}
-        rows.append({**item, "parent_key": None, **shared})
+        rows.append({**_pick(product, FORECAST_ITEM_FIELDS), "parent_key": None, **shared})
         for addon in product.get("addons") or []:
-            rows.append({**addon, "parent_key": product.get("key"), **shared})
+            rows.append({**_pick(addon, FORECAST_ITEM_FIELDS), "parent_key": product.get("key"), **shared})
     return rows
+
+
+def invoice_rows(results: Any) -> list[dict[str, Any]]:
+    return [_pick(invoice, INVOICE_FIELDS) for invoice in results or []]
+
+
+def _pick(item: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
+    return {field: item.get(field) for field in fields}
 
 
 @frozen
@@ -186,10 +213,15 @@ def _timeseries_items(
     end: date,
     manager: ResumableSourceManager[PosthogBillingResumeConfig],
     keep_zeros: bool = False,
+    team_ids: list[int] | None = None,
 ) -> Iterator[list[dict[str, Any]]]:
-    windows, cursor = _resumed_windows(start, end, _load_resume(manager))
+    resume = _load_resume(manager)
+    if resume is not None and resume.complete:
+        return
+    windows, cursor = _resumed_windows(start, end, resume)
     for window in windows:
         window_start, window_end = window.start, window.end
+        seen = {cursor} if cursor else set()
         while True:
             params: dict[str, Any] = {
                 "interval": "day",
@@ -198,11 +230,13 @@ def _timeseries_items(
                 "end_date": window_end.isoformat(),
                 "limit": SERIES_PAGE_SIZE,
             }
+            if team_ids is not None:
+                params["team_ids"] = json.dumps(team_ids)
             if cursor:
                 params["cursor"] = cursor
             data = _fetch(session, url, params)
             rows = timeseries_rows(data.get("results"), config, keep_zeros)
-            cursor = next_cursor(data.get("next"), cursor)
+            cursor = next_cursor(data.get("next"), seen)
 
             if cursor:
                 manager.save_state(
@@ -213,6 +247,8 @@ def _timeseries_items(
             elif window_end < end:
                 next_start = window_end + timedelta(days=1)
                 manager.save_state(PosthogBillingResumeConfig(window_start=next_start.isoformat()))
+            else:
+                manager.save_state(PosthogBillingResumeConfig(complete=True))
 
             if rows:
                 yield rows
@@ -232,13 +268,14 @@ def _invoice_items(
     if resume is not None and resume.complete:
         return
     cursor = resume.cursor if resume is not None else None
+    seen = {cursor} if cursor else set()
     while True:
         params: dict[str, Any] = {"limit": INVOICE_PAGE_SIZE}
         if cursor:
             params["cursor"] = cursor
         data = _fetch(session, url, params)
-        rows = data.get("results") or []
-        cursor = next_cursor(data.get("next"), cursor)
+        rows = invoice_rows(data.get("results"))
+        cursor = next_cursor(data.get("next"), seen)
         manager.save_state(PosthogBillingResumeConfig(cursor=cursor, complete=cursor is None))
 
         if rows:
@@ -271,8 +308,12 @@ def posthog_billing_source(
     resumable_source_manager: ResumableSourceManager[PosthogBillingResumeConfig],
     should_use_incremental_field: bool = False,
     db_incremental_field_last_value: Any = None,
+    team_ids: list[int] | None = None,
+    full_billing_tables: bool = False,
 ) -> SourceResponse:
     config = POSTHOG_BILLING_ENDPOINTS[endpoint]
+    if config.needs_full_access and not full_billing_tables:
+        raise PosthogBillingFullAccessTablesOffError(FULL_BILLING_TABLES_OFF)
     url = f"{billing_base_url(region, organization_id)}{config.path}"
 
     def items() -> Iterator[list[dict[str, Any]]]:
@@ -280,13 +321,16 @@ def posthog_billing_source(
         if config.kind == "timeseries":
             start = series_start(should_use_incremental_field, db_incremental_field_last_value)
             keep_zeros = should_use_incremental_field and db_incremental_field_last_value is not None
-            yield from _timeseries_items(session, url, config, start, _today(), resumable_source_manager, keep_zeros)
+            yield from _timeseries_items(
+                session, url, config, start, _today(), resumable_source_manager, keep_zeros, team_ids
+            )
         elif config.kind == "invoices":
             yield from _invoice_items(session, url, resumable_source_manager)
         elif config.kind == "forecast":
             yield forecast_rows(_fetch(session, url))
         else:
-            yield _fetch(session, url).get("results") or []
+            projects = _fetch(session, url).get("results") or []
+            yield [project for project in projects if team_ids is None or project.get("id") in team_ids]
 
     return SourceResponse(
         name=endpoint,
@@ -312,7 +356,7 @@ def validate_credentials(region: str, api_key: str, organization_id: str) -> tup
         timeout=PROBE_TIMEOUT_SECONDS,
     )
     if status == 200:
-        return True, None
+        return _check_key_scopes(region, api_key)
     if status == 401:
         return False, "PostHog didn't accept this personal API key. It may be revoked. Create a new key and try again."
     if status == 403:
@@ -328,8 +372,26 @@ def validate_credentials(region: str, api_key: str, organization_id: str) -> tup
     return False, f"PostHog returned an unexpected status code ({status}). Try again in a few minutes."
 
 
+def _check_key_scopes(region: str, api_key: str) -> tuple[bool, str | None]:
+    # The stored key is the user's whole API credential, so one that can do more than read billing is refused.
+    try:
+        response = make_session(api_key).get(
+            f"{REGION_HOSTS[region]}/api/personal_api_keys/@current/",
+            timeout=PROBE_TIMEOUT_SECONDS,
+            allow_redirects=False,
+        )
+        scopes = response.json().get("scopes") if response.status_code == 200 else None
+    except (requests.RequestException, ValueError, AttributeError):
+        scopes = None
+    if not isinstance(scopes, list):
+        return False, "Couldn't check the scopes of this key. Try again in a few minutes."
+    if any(scope == "*" or str(scope).endswith(":write") for scope in scopes):
+        return False, BROAD_KEY
+    return True, None
+
+
 def endpoint_permissions(
-    region: str, api_key: str, organization_id: str, endpoints: list[str]
+    region: str, api_key: str, organization_id: str, endpoints: list[str], full_billing_tables: bool = False
 ) -> dict[str, str | None]:
     permissions: dict[str, str | None] = dict.fromkeys(endpoints)
     gated = [
@@ -339,6 +401,8 @@ def endpoint_permissions(
     ]
     if not gated:
         return permissions
+    if not full_billing_tables:
+        return {**permissions, **dict.fromkeys(gated, FULL_BILLING_TABLES_OFF)}
 
     try:
         base_url = billing_base_url(region, organization_id)

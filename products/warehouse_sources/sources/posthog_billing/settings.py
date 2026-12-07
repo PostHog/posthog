@@ -72,6 +72,31 @@ POSTHOG_BILLING_ENDPOINTS: dict[str, PosthogBillingEndpointConfig] = {
 
 ENDPOINTS = tuple(POSTHOG_BILLING_ENDPOINTS)
 
+INVOICE_FIELDS = (
+    "id",
+    "number",
+    "status",
+    "currency",
+    "subtotal",
+    "total",
+    "amount_due",
+    "amount_paid",
+    "period_start",
+    "period_end",
+    "created",
+    "due_date",
+)
+
+FORECAST_ITEM_FIELDS = (
+    "kind",
+    "key",
+    "usage_key",
+    "projected_usage",
+    "projected_amount_usd",
+    "projected_amount_usd_with_limit",
+    "tier_forecast",
+)
+
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     name: config.incremental_fields for name, config in POSTHOG_BILLING_ENDPOINTS.items()
 }
