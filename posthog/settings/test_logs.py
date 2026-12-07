@@ -120,9 +120,12 @@ def test_formatters_scrub_credential_urls(formatter_name: str, get_logger: Calla
                     request={"headers": {"Authorization": "Bearer zyxwvutsrqponmlkjihgfedcba"}},
                     password="fixture-password-value",
                     key="cache:team:2",
+                    duration_seconds=41,
                 )
             else:
-                get_logger(name).exception("fetching %s", url)
+                get_logger(name).exception(
+                    "fetching %s", url, extra={"duration_seconds": 41, "password": "fixture-password-value"}
+                )
     finally:
         stdlib_logger.removeHandler(handler)
 
@@ -135,4 +138,5 @@ def test_formatters_scrub_credential_urls(formatter_name: str, get_logger: Calla
     assert "abcdefghijklmnopqrstuvwxyz" not in output
     assert "zyxwvutsrqponmlkjihgfedcba" not in output
     assert "fixture-password-value" not in output
+    assert "duration_seconds" in output
     assert get_logger is logging.getLogger or "cache:team:2" in output

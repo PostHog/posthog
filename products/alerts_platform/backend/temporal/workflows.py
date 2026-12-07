@@ -766,7 +766,6 @@ def _finished_tick(result: OrchestrateResult, cutoff_iso: str) -> OrchestrateRes
     """
     duration = workflow.now() - dt.datetime.fromisoformat(cutoff_iso)
     safe_record(record_tick_end, duration=duration, deadline_reached=result.deadline_reached)
-    # The log formatter drops `extra` fields, so the numbers go in the message.
     workflow.logger.info(
         "Alerts platform tick finished: scheduled_at=%s duration_ms=%d dispatched=%d remaining=%d pages=%d deadline_reached=%s",
         cutoff_iso,

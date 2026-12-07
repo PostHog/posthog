@@ -68,6 +68,7 @@ def add_otel_trace_context(
 # To enable standard library logs to be formatted via structlog, we add this
 # `foreign_pre_chain` to both formatters.
 foreign_pre_chain: list[structlog.types.Processor] = [
+    structlog.stdlib.ExtraAdder(),
     structlog.contextvars.merge_contextvars,
     structlog.processors.TimeStamper(fmt="iso"),
     structlog.stdlib.add_logger_name,

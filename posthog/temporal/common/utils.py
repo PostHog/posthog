@@ -120,7 +120,6 @@ def _log_slow_thread_call(
                 log_slow_execution and execution_time >= ASYNCIFY_SLOW_THRESHOLD_SECONDS
             )
             if activity.in_activity() and slow:
-                # The structlog chain has no ExtraAdder, so stdlib `extra=` fields never reach the log.
                 activity.logger.warning(
                     f"asyncify_slow function={name} "
                     f"thread_wait_seconds={thread_wait:.3f} execution_seconds={execution_time:.3f} "

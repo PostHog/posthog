@@ -87,7 +87,6 @@ def record_membership_run(
             "stop_reason": summary.stop_reason,
             **summary.counts,
         }
-        # The stdlib formatter drops extra fields, so keep the summary in the message too.
         workflow.logger.info(
             "membership_run_summary %s",
             json.dumps(fields, sort_keys=True),
