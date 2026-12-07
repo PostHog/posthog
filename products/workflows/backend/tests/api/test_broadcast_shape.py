@@ -181,6 +181,31 @@ class TestBroadcastShapeAPI(APIBaseTest):
         )
         assert "experiment_id" not in HogFlow.objects.get(pk=created.json()["id"]).actions[1]["config"]
 
+    @parameterized.expand([("too_few", 99, status.HTTP_400_BAD_REQUEST), ("enough", 100, status.HTTP_200_OK)])
+    @patch(
+        "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
+    )
+    @patch("products.workflows.backend.services.ab_tests.pilot_expected_outcomes")
+    @patch("products.workflows.backend.services.ab_tests.feature_enabled_or_false", return_value=True)
+    def test_a_pilot_send_needs_enough_expected_outcomes_per_arm(
+        self,
+        _name: str,
+        outcomes: int,
+        expected: int,
+        _ab_steps: MagicMock,
+        estimate: MagicMock,
+        _dispatch: MagicMock,
+        _flag: MagicMock,
+    ) -> None:
+        estimate.return_value = outcomes
+        pilot = {**AB_TEST, "config": {**AB_TEST["config"], "mode": "pilot"}}
+        created = self._create([TRIGGER, pilot, EMAIL, SECOND_EMAIL, EXIT], AB_TEST_EDGES, status="active")
+
+        sent = self.client.post(self._url(created.json()["id"], "/batch_jobs"), {}, format="json")
+
+        assert sent.status_code == expected, sent.json()
+        assert HogFlowBatchJob.objects.filter(hog_flow_id=created.json()["id"]).exists() == (expected == 200)
+
     def test_create_with_extra_steps_passes_while_the_flag_is_off(self, flag: MagicMock) -> None:
         flag.return_value = False
 

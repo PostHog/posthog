@@ -70,6 +70,7 @@ def create_batch_job(
                 workflow_name=hog_flow.name or "Broadcast",
                 actions=hog_flow.actions,
                 batch_job_id=str(batch_job_id),
+                audience_filters=filters,
             )
             if hog_flow.origin_product == HogFlow.OriginProduct.BROADCASTS
             else None
