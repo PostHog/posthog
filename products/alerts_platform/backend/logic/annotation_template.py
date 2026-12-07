@@ -895,10 +895,12 @@ class _ArgumentIndex:
     end: int
 
 
-def _argument_index(template: str, position: int, count: int) -> _ArgumentIndex | None:
+def _argument_index(template: str, position: int, count: int, budget: _Budget) -> _ArgumentIndex | None:
     if template[position : position + 1] != "[":
         return None
     close = template.find("]", position + 1)
+    # Go reads to the next `]` too, so a format of many unclosed `[` would otherwise reread its whole rest each time.
+    budget.step((len(template) if close == -1 else close) - position)
     if close == -1 or len(template) - position < 3:
         return _ArgumentIndex(index=None, good=False, end=position + 1)
     digits = template[position + 1 : close]
@@ -935,7 +937,7 @@ def sprintf(template: str, arguments: Sequence[Value], budget: _Budget) -> str:
         position = flags_end
         good_index = True
 
-        index_before_width = _argument_index(template, position, len(arguments))
+        index_before_width = _argument_index(template, position, len(arguments), budget)
         if index_before_width is not None:
             reordered = True
             good_index = index_before_width.good
@@ -955,7 +957,7 @@ def sprintf(template: str, arguments: Sequence[Value], budget: _Budget) -> str:
             good_index = False
 
         if index_before_width is None:
-            index_before_verb = _argument_index(template, position, len(arguments))
+            index_before_verb = _argument_index(template, position, len(arguments), budget)
             if index_before_verb is not None:
                 reordered = True
                 good_index = index_before_verb.good
@@ -1143,6 +1145,9 @@ def _unary(name: str, function: Callable[[Value], Value], *, prints_no_value: bo
         _arity(name, arguments, 1)
         if prints_no_value and isinstance(arguments[0], _NoValue):
             return ""
+        if isinstance(arguments[0], str):
+            # Reading text, such as a humanize function parsing a number, may return far less than it reads.
+            budget.step(len(arguments[0]))
         result = function(arguments[0])
         if isinstance(result, str):
             budget.spend(result)

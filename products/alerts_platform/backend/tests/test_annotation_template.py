@@ -223,6 +223,11 @@ def test_a_template_outside_the_subset_does_not_parse(_name: str, template: str)
             + "{{ end }}",
         ),
         (
+            "humanize_reading_a_long_number_many_times",
+            '{{ with printf "' + "%01000d" * 60 + '"' + " 0" * 60 + " }}" + "{{ humanize . }}" * 20 + "{{ end }}",
+        ),
+        ("printf_with_many_unclosed_argument_indexes", '{{ printf (printf "' + "%[1]s" * 200 + '" "%[%[%[%[%[") 1 }}'),
+        (
             "printf_that_repeats_a_long_argument",
             '{{ printf "' + "%[1]x" * 600 + '" (printf "' + "%1000s" * 60 + '"' + ' ""' * 60 + ") }}",
         ),
