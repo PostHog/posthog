@@ -7,7 +7,14 @@ from pydantic import BaseModel
 from posthog.llm.gateway_client import build_anthropic_client, trace_id_from_seed
 
 from ...merge_check.sources import GitHubReader, LandedChange, read_diff_by_path, read_page_sources
-from .docs_pages import SOURCE_FILE_HEADER, added_page_lines, is_quoted, quotable_source, unstated_version_lines
+from .docs_pages import (
+    SOURCE_FILE_HEADER,
+    added_page_lines,
+    diffs_before_file_texts,
+    is_quoted,
+    quotable_source,
+    unstated_version_lines,
+)
 from .records import SourceChange
 
 logger = structlog.get_logger(__name__)
@@ -72,7 +79,7 @@ def read_source_diffs(github_by_source: Mapping[SourceChange, GitHubReader | Non
         if source_text is None:
             return None
         source_texts.append(source_text[:characters_per_source])
-    return "\n".join(source_texts)
+    return diffs_before_file_texts(source_texts)
 
 
 def read_source_diff(github: GitHubReader | None, source: SourceChange) -> str | None:

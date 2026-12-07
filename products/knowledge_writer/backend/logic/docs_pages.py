@@ -37,7 +37,8 @@ LINK_TARGET_PATTERN = re.compile(r"\]\([^)]*\)|https?://\S+")
 CODE_FENCE_PATTERN = re.compile(r"^\s*(?P<marker>`{3,}|~{3,})(?P<info>.*)$")
 SOURCE_DIFF_ATTACHMENT_NAME = "knowledge-writer-source.diff"
 SOURCE_FILE_HEADER = "==> {path} <=="
-SOURCE_FILE_TEXT_PATTERN = re.compile(r"^==> [^\n]+ <==$.*?(?=^diff --git |\Z)", re.MULTILINE | re.DOTALL)
+SOURCE_FILE_HEADER_PATTERN = re.compile(r"^==> [^\n]+ <==$", re.MULTILINE)
+STATED_VERSION_PATTERN = re.compile(r"\bv?(\d+\.\d+\.\d+(?:[.+-]?[0-9A-Za-z]+)*)")
 HARNESS_FOLDER = ".posthog"
 START_ARGUMENT = "start"
 WRITER_QUOTES_PATH = ".git/writer-quotes.json"
@@ -924,15 +925,27 @@ def added_page_lines(changed_files: list[dict]) -> list[str]:
 
 
 def version_numbers(text: str) -> set[str]:
-    return {version.removeprefix("v") for version in VERSION_PATTERN.findall(text)}
+    return set(STATED_VERSION_PATTERN.findall(text))
+
+
+def source_diff_part(source_text: str) -> str:
+    first_file_header = SOURCE_FILE_HEADER_PATTERN.search(source_text)
+    if first_file_header is None:
+        return source_text
+    return source_text[: first_file_header.start()]
+
+
+def diffs_before_file_texts(source_texts: list[str]) -> str:
+    diffs = [source_diff_part(source_text) for source_text in source_texts]
+    file_texts = [source_text.removeprefix(diff) for source_text, diff in zip(source_texts, diffs, strict=True)]
+    return "\n".join([*diffs, *(file_text for file_text in file_texts if file_text)])
 
 
 def unstated_version_lines(changed_files: list[dict], source_text: str) -> list[str]:
     removed_text = "\n".join(
         line for patch in page_patches(changed_files) for line in patch.split("\n") if line.startswith("-")
     )
-    source_diff = SOURCE_FILE_TEXT_PATTERN.sub("", source_text)
-    stated_versions = version_numbers(source_diff) | version_numbers(removed_text)
+    stated_versions = version_numbers(source_diff_part(source_text)) | version_numbers(removed_text)
     return [line for line in added_page_lines(changed_files) if not stated_versions.issuperset(version_numbers(line))]
 
 

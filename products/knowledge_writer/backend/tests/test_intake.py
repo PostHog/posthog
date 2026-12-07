@@ -174,18 +174,21 @@ SOURCE_DIFF = (
     '+    """Retention presets keep recordings for 90 days."""\n'
 )
 SOURCE_FILE_TEXT = (
-    'RETENTION_PRESETS = ("30 days", "90 days")  # Presets apply to every project in the team.\n__version__ = "1.3.0"\n'
+    'RETENTION_PRESETS = ("30 days", "90 days")  # Presets apply to every project in the team.\n'
+    'diff --git a/example.py b/example.py\n__version__ = "1.3.0"\n'
 )
 UNCHANGED_SOURCE_LINE_CLAIM = "Presets apply to every project in the team."
 GROUNDING_DID_NOT_RUN = "Grounding did not run"
 NUMBERED_HEADING = "## Keep recordings for 90 days"
 KEPT_VERSION_LINE = "Presets need v1.2.0 and keep recordings for 90 days."
 UNSTATED_VERSION_LINE = "From v1.3.0, presets keep recordings for 90 days."
+STABLE_VERSION_OF_A_PRERELEASE_LINE = "Since v1.4.0, presets keep recordings for 90 days."
 SUPPORTED_QUOTES = {
     NEW_PAGE_LINE: "keep recordings for 90 days",
     UNCHANGED_SOURCE_LINE_CLAIM: "Presets apply to every project",
     KEPT_VERSION_LINE: "keep recordings for 90 days",
     UNSTATED_VERSION_LINE: "keep recordings for 90 days",
+    STABLE_VERSION_OF_A_PRERELEASE_LINE: "keep recordings for 90 days",
 }
 STRUCTURED_NEW_PAGE_PATCH = "\n".join(
     [
@@ -1299,8 +1302,9 @@ def test_a_finished_writer_run_commits_only_a_gated_change_and_opens_one_linked_
         pytest.param(STRUCTURED_NEW_PAGE_PATCH, (NUMBERED_HEADING,), id="without_sending_page_structure"),
         pytest.param(f"+{UNCHANGED_SOURCE_LINE_CLAIM}", (), id="against_unchanged_lines_of_touched_files"),
         pytest.param(
-            f"-Presets need v1.2.0.\n+{KEPT_VERSION_LINE}\n+{UNSTATED_VERSION_LINE}",
-            (UNSTATED_VERSION_LINE,),
+            "-Presets need v1.2.0.\n-Beta presets need v1.4.0.beta1.\n"
+            f"+{KEPT_VERSION_LINE}\n+{UNSTATED_VERSION_LINE}\n+{STABLE_VERSION_OF_A_PRERELEASE_LINE}",
+            (UNSTATED_VERSION_LINE, STABLE_VERSION_OF_A_PRERELEASE_LINE),
             id="against_the_versions_the_source_diff_states",
         ),
     ],
