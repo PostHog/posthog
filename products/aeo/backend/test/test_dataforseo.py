@@ -1,6 +1,8 @@
 import json
+import time
 import uuid
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -16,15 +18,37 @@ from posthog.egress.dataforseo.transport import DATAFORSEO_API_URL, DataForSEOEg
 from posthog.models.organization import Organization
 from posthog.models.team import Team
 
-from products.aeo.backend.dataforseo import ENDPOINTS, LiveResult, answer_markdown, build_engine, post_live, source_urls
+from products.aeo.backend.dataforseo import (
+    ENDPOINTS,
+    LiveResult,
+    _without_highlights,
+    answer_markdown,
+    build_engine,
+    parse_ai_overview,
+    parse_llm_responses,
+    post_live,
+    source_urls,
+)
 from products.aeo.backend.engine_settings import list_engine_settings, update_engine_setting
-from products.aeo.backend.engines import CHATGPT_APP, GEMINI_APP, MAX_ANSWER_TEXT_LENGTH, _ThreadSessions
+from products.aeo.backend.engines import (
+    CHATGPT_APP,
+    ENGINE_SPECS,
+    GEMINI_APP,
+    GEMINI_NO_SEARCH,
+    GOOGLE_AI_MODE,
+    GOOGLE_AI_OVERVIEW,
+    MAX_ANSWER_TEXT_LENGTH,
+    PERPLEXITY_API,
+    RevocableEngine,
+    _ThreadSessions,
+)
 from products.aeo.backend.facade.contracts import EngineNotFoundError, EngineSettingUpdate
 from products.aeo.backend.models import AEOCitationCheck
 from products.aeo.backend.runner import revoke_closed_engines, run_citation_checks
 from products.aeo.backend.seeding import PromptCandidate, upsert_prompts
 from products.aeo.backend.test.factories import create_own_brand
 
+GATEWAY_CONFIG = SimpleNamespace(url="https://gw.test/v1", api_key="k")
 PATH = "/v3/ai_optimization/chat_gpt/llm_scraper/live/advanced"
 URL = f"{DATAFORSEO_API_URL}{PATH}"
 RESULT = {"markdown": "An answer.", "sources": []}
@@ -254,7 +278,18 @@ KEYWORD_TASK = {"keyword": ENCODED_PRIVACY_PROMPT, "location_code": 2840, "langu
             "/v3/ai_optimization/chat_gpt/llm_scraper/live/advanced",
             {**KEYWORD_TASK, "force_web_search": True},
         ),
+        (GOOGLE_AI_MODE, "/v3/serp/google/ai_mode/live/advanced", KEYWORD_TASK),
         (GEMINI_APP, "/v3/ai_optimization/gemini/llm_scraper/live/advanced", KEYWORD_TASK),
+        (
+            GOOGLE_AI_OVERVIEW,
+            "/v3/serp/google/organic/live/advanced",
+            {**KEYWORD_TASK, "load_async_ai_overview": True},
+        ),
+        (
+            PERPLEXITY_API,
+            "/v3/ai_optimization/perplexity/llm_responses/live",
+            {"user_prompt": PRIVACY_PROMPT, "model_name": "sonar", "web_search_country_iso_code": "US"},
+        ),
     ]
 )
 def test_a_dataforseo_engine_sends_only_the_prompt_and_the_market(engine: str, path: str, task: dict[str, Any]) -> None:
@@ -292,7 +327,35 @@ def test_a_dataforseo_engine_sends_only_the_prompt_and_the_market(engine: str, p
             1,
             0.004,
         ),
-        ("prompt_longer_than_the_engine_takes", CHATGPT_APP, "q" * 2001, None, "prompt_too_long", 0, None),
+        ("prompt_longer_than_the_engine_takes", GOOGLE_AI_MODE, "q" * 701, None, "prompt_too_long", 0, None),
+        ("prompt_longer_than_perplexity_takes", PERPLEXITY_API, "q" * 501, None, "prompt_too_long", 0, None),
+        (
+            "perplexity_reply_in_an_unexpected_shape_keeps_its_cost",
+            PERPLEXITY_API,
+            "q?",
+            envelope(result=[{"items": [{"type": "message", "sections": 3}], "search_results": 7}]),
+            "no_answer",
+            1,
+            0.004,
+        ),
+        # Organic search bills five times for a search operator, so the prompt is not sent.
+        ("search_operator", GOOGLE_AI_OVERVIEW, "best storage site:example.com", None, "search_operator", 0, None),
+        ("file_type_alias", GOOGLE_AI_OVERVIEW, "storage comparison ext:pdf", None, "search_operator", 0, None),
+        ("related_operator", GOOGLE_AI_OVERVIEW, "related:example.com", None, "search_operator", 0, None),
+        (
+            "all_in_title_with_a_space",
+            GOOGLE_AI_OVERVIEW,
+            "allintitle: renewable energy",
+            None,
+            "search_operator",
+            0,
+            None,
+        ),
+        ("date_operator", GOOGLE_AI_OVERVIEW, "storage reviews before:2025", None, "search_operator", 0, None),
+        ("source_operator", GOOGLE_AI_OVERVIEW, "storage source:example.com", None, "search_operator", 0, None),
+        ("ai_mode_search_operator", GOOGLE_AI_MODE, "best storage site:example.com", None, "search_operator", 0, None),
+        # Without a search result the reply cannot say whether Google showed an overview.
+        ("overview_without_a_search_result", GOOGLE_AI_OVERVIEW, "q?", envelope(result=None), "no_result", 1, 0.004),
     ]
 )
 def test_a_dataforseo_check_that_did_not_answer_is_a_failed_check(
@@ -306,6 +369,118 @@ def test_a_dataforseo_check_that_did_not_answer_is_a_failed_check(
         assert len(dataforseo.calls) == calls
     assert check.error is not None and check.error.startswith(error)
     assert check.cost_usd == cost
+
+
+@parameterized.expand([("label_with_a_colon", "Link: compare these storage tools"), ("id_in_prose", "my user id: 42")])
+def test_a_colon_in_prose_is_not_a_search_operator(_name: str, prompt: str) -> None:
+    with responses.RequestsMock() as dataforseo:
+        dataforseo.add(
+            responses.POST,
+            f"{DATAFORSEO_API_URL}{ENDPOINTS[GOOGLE_AI_OVERVIEW].path}",
+            json=envelope(result=[{"items": []}]),
+        )
+
+        check = build_engine(GOOGLE_AI_OVERVIEW).run(prompt, trace_id="trace-1", custom_properties={"team_id": "4242"})
+
+        assert len(dataforseo.calls) == 1
+    assert check.error is None
+
+
+def test_an_overview_with_malformed_lists_parses_to_what_it_can_read() -> None:
+    parsed = parse_ai_overview(
+        {"items": [{"type": "ai_overview", "markdown": "An overview.", "items": [{"components": True}]}]}
+    )
+
+    assert parsed.answer_text == "An overview." and parsed.cited_urls == []
+
+
+def _perplexity_answer(text: str, search_results: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "items": [{"type": "message", "sections": [{"type": "text", "text": text}]}],
+        "search_results": search_results,
+    }
+
+
+@parameterized.expand(
+    [
+        ("no_marker_cites_nothing", "Sparrowsync is cheapest.", [], ["https://a.example.com", "https://b.example.com"]),
+        (
+            "a_result_without_a_url_keeps_the_numbering",
+            "Sparrowsync is cheapest[2].",
+            ["https://b.example.com"],
+            [None, "https://b.example.com"],
+        ),
+        (
+            "a_result_that_is_not_a_web_link_keeps_the_numbering",
+            "Sparrowsync is cheapest[1][2].",
+            ["https://b.example.com"],
+            ["javascript:alert(1)", "https://b.example.com"],
+        ),
+        (
+            "a_reference_definition_is_not_a_marker",
+            "See the spec[1].\n\n[2]: https://b.example.com",
+            ["https://a.example.com"],
+            ["https://a.example.com", "https://b.example.com"],
+        ),
+    ]
+)
+def test_perplexity_cites_only_the_results_its_markers_point_at(
+    _name: str, text: str, cited: list[str], urls: list[str | None]
+) -> None:
+    parsed = parse_llm_responses(_perplexity_answer(text, [{"url": url} if url else {"title": "x"} for url in urls]))
+
+    assert parsed.cited_urls == cited
+    assert parsed.retrieved_urls == [url for url in urls if url and url.startswith("https://")]
+
+
+def test_an_overview_cites_its_component_sources_and_drops_only_google_redirects() -> None:
+    parsed = parse_ai_overview(
+        {
+            "items": [
+                {
+                    "type": "ai_overview",
+                    "markdown": "An overview.",
+                    "items": [
+                        {
+                            "references": [{"url": "https://a.example.com/1"}],
+                            "components": [{"references": [{"url": "https://b.example.com/2"}]}],
+                        }
+                    ],
+                    "references": [
+                        {"url": "https://Www.Google.com/url?q=https://hidden.example.com"},
+                        {"url": "https://google.example.org/url"},
+                        {"url": "https://[malformed/url"},
+                    ],
+                }
+            ]
+        }
+    )
+
+    assert parsed.cited_urls == [
+        "https://a.example.com/1",
+        "https://b.example.com/2",
+        "https://google.example.org/url",
+    ]
+
+
+def test_an_overview_keeps_only_the_first_fifty_cited_pages() -> None:
+    references = [{"url": f"https://site{n}.example.com/page"} for n in range(60)]
+
+    parsed = parse_ai_overview(
+        {"items": [{"type": "ai_overview", "markdown": "An overview.", "references": references}]}
+    )
+
+    assert parsed.cited_urls == [f"https://site{n}.example.com/page" for n in range(50)]
+
+
+def test_highlight_cleanup_takes_one_pass_over_a_long_run_of_spaces() -> None:
+    text = "a" + " " * 100_000 + "b [Highlight end]."
+    started = time.perf_counter()
+
+    cleaned = _without_highlights(text)
+
+    assert cleaned == "a b."
+    assert time.perf_counter() - started < 1
 
 
 def test_a_dataforseo_engine_revoked_while_it_waits_to_retry_sends_nothing_more() -> None:
@@ -412,9 +587,27 @@ def test_outside_the_flag_a_dataforseo_engine_is_not_listed_and_cannot_be_turned
     with _in_flag(True):
         inside = {setting.engine: setting.enabled for setting in list_engine_settings(team.id)}
 
-    alpha_engines = set(ENDPOINTS)
+    alpha_engines = {*ENDPOINTS, GEMINI_NO_SEARCH}
     assert not listed & alpha_engines
     assert {engine: inside[engine] for engine in alpha_engines} == dict.fromkeys(alpha_engines, False)
+
+
+def test_every_engine_behind_a_flag_can_be_revoked_by_a_run() -> None:
+    with patch("products.aeo.backend.engines.resolve_ai_gateway_config", return_value=GATEWAY_CONFIG):
+        flagged = {spec.engine: spec.build() for spec in ENGINE_SPECS if spec.feature_flag is not None}
+
+    assert GEMINI_NO_SEARCH in flagged
+    assert [engine for engine, built in flagged.items() if not isinstance(built, RevocableEngine)] == []
+
+
+def test_a_run_started_by_hand_sends_nothing_without_the_organizations_ai_approval(team: Team) -> None:
+    team.organization.is_ai_data_processing_approved = False
+    team.organization.save(update_fields=["is_ai_data_processing_approved"])
+    with responses.RequestsMock() as dataforseo:
+        summary, checks = run_citation_checks(team, engines=[build_engine(GOOGLE_AI_MODE)], record=False)
+
+        assert len(dataforseo.calls) == 0
+    assert checks == [] and summary.error is not None and "not approved" in summary.error
 
 
 @pytest.mark.parametrize(
