@@ -275,7 +275,14 @@ def post_events(host: str, api_key: str, events: list[dict[str, Any]], timeout: 
             "PostHog-Request-Timestamp": sent_at,
         },
         timeout=timeout,
+        # A redirect would resend the body to whatever host it names.
+        allow_redirects=False,
     )
+
+
+def printable(text: str) -> str:
+    """Masks control characters, because the host is configurable and its reply can reach the terminal."""
+    return "".join(c if c.isprintable() else "?" for c in text)
 
 
 def not_stored(response: requests.Response, uuids: list[str]) -> list[str]:
@@ -290,9 +297,7 @@ def not_stored(response: requests.Response, uuids: list[str]) -> list[str]:
         if not isinstance(outcome, dict):
             rejected.append("unconfirmed (no result for the event)")
         elif outcome.get("result") not in ("ok", "warning"):
-            message = f"{outcome.get('result')} ({outcome.get('details') or 'no details'})"
-            # The host is configurable, so the reply is untrusted text that reaches the terminal.
-            rejected.append("".join(c if c.isprintable() else "?" for c in message))
+            rejected.append(printable(f"{outcome.get('result')} ({outcome.get('details') or 'no details'})"))
     return rejected
 
 

@@ -207,3 +207,22 @@ def test_send_masks_control_characters_in_the_capture_reply(isolated_config: Non
 
     assert not ok
     assert err == "capture did not store it: drop (x?[2J?ok)"
+
+
+def test_send_masks_control_characters_in_an_http_error(isolated_config: None) -> None:
+    error = requests.HTTPError("502 Server Error: bad\x1b]52;c;clip\x07 for url: https://us.i.posthog.com/")
+    with patch("hogli.telemetry.requests.post") as post:
+        post.return_value.raise_for_status.side_effect = error
+        ok, err = feedback._send("reset was slow", None, {})
+
+    assert not ok
+    assert err == "502 Server Error: bad?]52;c;clip? for url: https://us.i.posthog.com/"
+
+
+def test_send_does_not_follow_redirects(isolated_config: None) -> None:
+    with patch("hogli.telemetry.requests.post") as post:
+        post.return_value.raise_for_status.return_value = None
+        post.return_value.json.return_value = {"results": {}}
+        feedback._send("reset was slow", None, {})
+
+    assert post.call_args.kwargs["allow_redirects"] is False

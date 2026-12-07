@@ -122,7 +122,7 @@ def _send(message: str, category: str | None, context: dict[str, Any]) -> tuple[
         resp = telemetry.post_events(host, api_key, [entry], timeout=10)
         resp.raise_for_status()
     except Exception as exc:
-        return False, str(exc)
+        return False, telemetry.printable(str(exc))
     if rejected := telemetry.not_stored(resp, [entry["uuid"]]):
         return False, f"capture did not store it: {rejected[0]}"
     return True, ""
