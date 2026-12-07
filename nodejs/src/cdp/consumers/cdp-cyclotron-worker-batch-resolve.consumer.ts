@@ -582,6 +582,10 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
                       defaultVariables,
                   })
         )
+        // The batch was sealed for the flow it started on, so an edit that drops the sensitive step must not unseal it.
+        if (state.sealedVariables !== undefined) {
+            builtInvocations.forEach((invocation) => (invocation.state.sensitive = true))
+        }
 
         // Batch-built invocations skip the event-triggered pipeline entirely, so
         // trigger_masking has to be applied here explicitly — otherwise a workflow

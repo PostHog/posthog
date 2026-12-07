@@ -8,6 +8,7 @@ import { Team } from '~/types'
 import { FixtureHogFlowBuilder } from '../_tests/builders/hogflow.builder'
 import { HOG_FLOW_MASK_EXAMPLES } from '../_tests/examples'
 import { CdpOutput } from '../cdp-services'
+import { openSealedState } from '../services/cyclotron-v2/job-codec'
 import {
     BatchResolverState,
     MAX_RESOLVER_ATTEMPTS,
@@ -392,24 +393,39 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
 
         describe('a batch whose variables are sealed', () => {
             const KEY = '00feed0000feed0000feed0000feed00'
-            const sealed = (): BatchResolverState =>
-                sealResolverVariables({ ...state, variables: { code: 'fake-code-1234' } }, new EncryptedFields(KEY))
-            const processSealedPage = async (readerKey: string): Promise<void> => {
+            const sealed = (hogFlowId: string): BatchResolverState => ({
+                ...sealResolverVariables(
+                    { ...state, hogFlowId, variables: { code: 'fake-code-1234' } },
+                    new EncryptedFields(KEY)
+                ),
+                hogFlowId: state.hogFlowId,
+            })
+            const processSealedPage = async (readerKey: string, sealedFor = state.hogFlowId): Promise<void> => {
                 ;(consumer as any).config = { SITE_URL: 'https://us.posthog.com', CDP_SEALED_STATE_KEYS: readerKey }
-                await (consumer as any).processOnePage({ bulkCreateAndCheckIn, reschedule: jest.fn() }, sealed())
+                await (consumer as any).processOnePage(
+                    { bulkCreateAndCheckIn, reschedule: jest.fn() },
+                    sealed(sealedFor)
+                )
             }
 
-            it('gives each run the variables its batch sealed', async () => {
+            it('gives each run the variables its batch sealed, sealed again though the flow has no sensitive step now', async () => {
                 await processSealedPage(KEY)
 
                 const { newJobs } = bulkCreateAndCheckIn.mock.calls[0][0]
                 for (const job of newJobs) {
-                    expect(parseJSON(job.state.toString()).state.variables).toEqual({ code: 'fake-code-1234' })
+                    const stored = parseJSON(job.state.toString())
+                    expect(stored.sealed).toBeDefined()
+                    expect(openSealedState(stored, job, new EncryptedFields(KEY)).state.variables).toEqual({
+                        code: 'fake-code-1234',
+                    })
                 }
             })
 
-            it('fails the page and queues no run when no key opens them', async () => {
-                await expect(processSealedPage('00dead0000dead0000dead0000dead00')).rejects.toThrow(
+            it.each([
+                ['no key opens them', '00dead0000dead0000dead0000dead00', state.hogFlowId],
+                ['they were sealed for another flow', KEY, 'another-flow'],
+            ])('fails the page and queues no run when %s', async (_, readerKey, sealedFor) => {
+                await expect(processSealedPage(readerKey, sealedFor)).rejects.toThrow(
                     'Could not open the sealed variables'
                 )
                 expect(bulkCreateAndCheckIn).not.toHaveBeenCalled()

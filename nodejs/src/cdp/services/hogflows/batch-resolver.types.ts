@@ -101,7 +101,12 @@ export function serializeResolverState(state: BatchResolverState): Buffer {
 }
 
 export function sealResolverVariables(state: BatchResolverState, sealer: StateSealer): BatchResolverState {
-    const content = { teamId: state.teamId, id: state.batchJobId, variables: state.variables }
+    const content = {
+        teamId: state.teamId,
+        id: state.batchJobId,
+        hogFlowId: state.hogFlowId,
+        variables: state.variables,
+    }
     return { ...state, variables: {}, sealedVariables: sealer.encrypt(JSON.stringify(content)) }
 }
 
@@ -111,7 +116,7 @@ export function openResolverVariables(state: BatchResolverState, opener: StateOp
     }
     const opened = opener.tryDecrypt(state.sealedVariables)
     const content = opened.ok ? parseJSON(opened.value) : undefined
-    if (content?.teamId !== state.teamId || content.id !== state.batchJobId) {
+    if (content?.teamId !== state.teamId || content.id !== state.batchJobId || content.hogFlowId !== state.hogFlowId) {
         throw new Error('Could not open the sealed variables of a batch resolver job')
     }
     return content.variables

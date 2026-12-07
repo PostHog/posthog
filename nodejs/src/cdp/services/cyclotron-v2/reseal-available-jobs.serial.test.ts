@@ -1,9 +1,12 @@
 import { Pool } from 'pg'
 import { v7 as uuidv7 } from 'uuid'
 
+import { parseJSON } from '~/common/utils/json-parse'
+
 import { CyclotronJobInvocation } from '../../types'
 import { EncryptedFields } from '../../utils/encryption-utils'
 import { isSignedIntegrationRef, signIntegrationRef } from '../../utils/integration-input-refs'
+import { BatchResolverState, openResolverVariables, sealResolverVariables } from '../hogflows/batch-resolver.types'
 import { decodeJobState, encodeJob, sealInvocation } from './job-codec'
 import { resealAvailableJobs } from './reseal-available-jobs'
 
@@ -114,6 +117,23 @@ describe('resealAvailableJobs', () => {
             expect(opened.state?.event?.properties).toEqual({ code: '123456' })
             expect(isSignedIntegrationRef(newSalt, TEAM_ID, 'slack', opened.state?.globals?.inputs?.slack)).toBe(true)
         }
+    })
+
+    it("moves a batch resolver's sealed variables to the first key", async () => {
+        const id = uuidv7()
+        const state = { teamId: TEAM_ID, batchJobId: id, hogFlowId: uuidv7(), variables: { code: '123456' } }
+        const sealed = sealResolverVariables(state as BatchResolverState, new EncryptedFields(OLD_SEAL))
+        await pool.query(
+            `INSERT INTO cyclotron_jobs (id, team_id, function_id, queue_name, status, priority, scheduled, created, last_transition, state)
+             VALUES ($1, $2, $3, 'hogflow_batch_resolve', 'available', 0, now() + interval '1 day', now(), now(), $4)`,
+            [id, TEAM_ID, state.hogFlowId, Buffer.from(JSON.stringify(sealed))]
+        )
+
+        const applied = await resealAvailableJobs(pool, ROTATED, { apply: true })
+
+        expect(applied).toMatchObject({ before: { 'variables:key1': 1 }, after: { 'variables:key0': 1 }, written: 1 })
+        const stored = parseJSON((await storedState(id)).toString())
+        expect(openResolverVariables(stored, new EncryptedFields(NEW_SEAL))).toEqual({ code: '123456' })
     })
 
     it('leaves a row alone when it changed between the read and the write', async () => {
