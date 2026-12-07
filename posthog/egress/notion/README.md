@@ -51,7 +51,7 @@ The data warehouse Notion source is excluded, because warehouse sources keep the
 
 Notion documents `Retry-After` on a 429, as an integer number of seconds, and no rate-limit status headers.
 So the domain has no header parser, and its gauges stay empty.
-`notion_retry_after_seconds(response)` reads `Retry-After` for the caller.
+The shared `read_retry_after` in `transport/retry_after.py` reads it, so the domain has no reader of its own.
 A 429 body carries `"code": "rate_limited"` and `additional_data.rate_limit_reason`, which names the limit that was hit.
 A 529 with `"code": "service_overload"` is retryable in the same way.
 

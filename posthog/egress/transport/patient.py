@@ -273,15 +273,15 @@ class PatientCaller:
             try:
                 response = cast(requests.Response, self._admit(request, deadline_at=deadline_at))
             except requests.RequestException as error:
+                status_code = error.response.status_code if error.response is not None else None
                 if not self._is_transient_error(error) or retries >= transient.max_retries:
-                    status_code = error.response.status_code if error.response is not None else None
                     raise PatientCallFailed(error_type=type(error), status_code=status_code) from None
                 retries += 1
                 self._wait(
                     self._backoff_seconds(retries),
                     deadline_at=deadline_at,
                     error_type=type(error),
-                    status_code=error.response.status_code if error.response is not None else None,
+                    status_code=status_code,
                 )
                 continue
 

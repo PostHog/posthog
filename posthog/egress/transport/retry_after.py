@@ -7,7 +7,7 @@ the vendor reads it and passes that reader as ``RateLimitWaits.read_wait_seconds
 The value is not capped here. The caller decides what to do with a wait longer than it will honor.
 
 ``warehouse_sources`` keeps its own parser, which also reads vendor headers. Egress must not import
-from ``products/``, so a fix to the standard forms probably belongs in both.
+from ``products/``, so a fix to the standard forms belongs in both.
 """
 
 import math
