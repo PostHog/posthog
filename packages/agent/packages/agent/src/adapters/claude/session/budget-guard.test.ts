@@ -85,7 +85,7 @@ describe("RunBudgetGuard", () => {
 
   test.each([
     ["claude-fable-5-2", 58.2],
-    ["claude-fable-5-1", 73.5],
+    ["claude-fable-5-1", 72.75],
     ["claude-opus-5-5", 29.2],
   ])("prices %s at its own rates", (model, perMillionEach) => {
     const cost = estimateMessageCostUsd(
@@ -105,14 +105,16 @@ describe("RunBudgetGuard", () => {
   });
 
   test.each([
-    ["@cf/zai-org/glm-5.2", 5.94],
+    ["@cf/zai-org/glm-5.2", 6.06],
     ["zai-org/glm-5.3", 5.94],
     ["zai-org/glm-5.3-flash", 0.68],
     ["moonshotai/kimi-k3", 18.3],
-    ["deepseek-ai/deepseek-v4-flash-0731", 0.418],
+    ["moonshotai/kimi-k3.1-pro", 12.2],
+    ["deepseek-ai/deepseek-v4-flash-0731", 1.507],
     ["deepseek-ai/deepseek-v4.1-flash-1017", 1.507],
     ["deepseek-ai/deepseek-v4.1-flash-1017-fast", 3.014],
     ["claude-haiku-5-5", 3.05],
+    ["claude-sonnet-5-5", 12.1],
   ])(
     "prices %s below opus, the way the gateway bills it",
     (model, perMillionEach) => {
