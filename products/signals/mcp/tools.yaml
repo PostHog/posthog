@@ -602,9 +602,11 @@ tools:
             starts one from the report's actions. `suggested_reviewers` routes the report to the people who should read
             it, and does not claim it for them. The report starts unclaimed, so claim it with inbox-reports-claim if you
             will fix it yourself. A `priority` requires a `priority_explanation`. Each person can file 20 reports per
-            project per day; a 429 says when the limit resets, so do not retry before then. A 403 means the organization
-            has not approved AI data processing: tell the person that an organization admin must turn it on, and do not
-            retry before then.
+            project per day; a 429 says when the limit resets, so do not retry before then. A task a person started
+            files the report as that person, and it counts toward their limit. A 403 means the organization has not
+            approved AI data processing, or that this task cannot file reports because no person started it directly.
+            Read its message: tell the person that an organization admin must turn AI data processing on, or give them
+            your draft to file. Do not retry.
         exclude_params:
             - metrics
         required_when_set:

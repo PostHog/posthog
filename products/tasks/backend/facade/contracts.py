@@ -1267,6 +1267,18 @@ class SandboxRunStarter:
 
 
 @dataclass(frozen=True, kw_only=True)
+class SandboxBoundRun:
+    """The run whose sandbox sent a request, when the credential user created its task."""
+
+    task_id: UUID
+    run_id: UUID
+    origin_product: str
+    # Another task's sandbox started this run, so no person started it directly.
+    started_by_agent: bool
+    source_report_id: UUID | None
+
+
+@dataclass(frozen=True, kw_only=True)
 class RunPlan:
     """The user plan a run bills to in place of PostHog credits."""
 

@@ -3748,15 +3748,108 @@ class TestUserReportCreateAPI(APIBaseTest):
             response = self.client.post(self._url(), self._payload(), format="json")
         assert response.status_code == expected, response.content
 
-    def test_create_refuses_a_task_sandbox_token(self) -> None:
-        _authenticate_as_scout(
-            self, scopes="signals_scout_reports", sandbox_task_id=_make_run(self.team).task_run.task_id
+    def _person_started_task(
+        self, origin: str, *, created_by: User | None = None, run_state: dict | None = None, **task_fields
+    ) -> TaskRun:
+        task = Task.objects.create(
+            team=self.team,
+            title="Look into checkout latency",
+            description="Look into checkout latency",
+            origin_product=origin,
+            created_by=created_by or self.user,
+            **task_fields,
         )
+        return TaskRun.objects.create(task=task, team=self.team, state=run_state or {})
+
+    @parameterized.expand(
+        [
+            ("slack", Task.OriginProduct.SLACK),
+            ("user_created", Task.OriginProduct.USER_CREATED),
+            ("posthog_ai", Task.OriginProduct.POSTHOG_AI),
+        ]
+    )
+    def test_create_files_from_a_task_the_person_started_as_that_person(self, _name: str, origin: str) -> None:
+        task_run = self._person_started_task(origin)
+        _authenticate_as_scout(self, scopes="full", sandbox_task_id=task_run.task_id)
+        with _safe_judge(), patch(EMBED_PATH), patch(CAPTURE_PATH) as capture:
+            response = self.client.post(self._url(), self._payload(), format="json")
+            replay = self.client.post(self._url(), self._payload(), format="json")
+
+        assert response.status_code == status.HTTP_201_CREATED, response.content
+        assert (replay.status_code, replay.json()["report_id"]) == (status.HTTP_200_OK, response.json()["report_id"])
+        report = SignalReport.objects.get(id=response.json()["report_id"])
+        assert (report.user_authored, report.created_by_id) == (True, self.user.id)
+        assert set(
+            SignalReportArtefact.objects.filter(team=self.team, report=report).values_list("actor_kind", "task_id")
+        ) == {("task", task_run.task_id)}
+        event = next(c for c in capture.call_args_list if c.kwargs["event"] == "signals_scout_report_emitted")
+        assert {
+            key: event.kwargs["properties"][key]
+            for key in ("filed_from_task", "task_id", "task_run_id", "task_origin_product")
+        } == {
+            "filed_from_task": True,
+            "task_id": str(task_run.task_id),
+            "task_run_id": str(task_run.id),
+            "task_origin_product": origin,
+        }
+
+    def test_reports_filed_from_a_task_and_by_hand_share_one_daily_cap(self) -> None:
+        SignalReport.objects.bulk_create(
+            [
+                SignalReport(team=self.team, title=f"Filed {i}", user_authored=True, created_by=self.user)
+                for i in range(USER_REPORT_DAILY_LIMIT)
+            ]
+        )
+        task_run = self._person_started_task(Task.OriginProduct.SLACK)
+        _authenticate_as_scout(self, scopes="full", sandbox_task_id=task_run.task_id)
         with _safe_judge() as judge, patch(EMBED_PATH):
             response = self.client.post(self._url(), self._payload(), format="json")
+        assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS, response.content
+        judge.assert_not_awaited()
+
+    @parameterized.expand(
+        [
+            ("scout_run",),
+            ("report_started_task",),
+            ("task_with_a_source_report",),
+            ("run_started_by_another_sandbox",),
+            ("task_another_member_started",),
+            ("origin_not_on_the_allowlist",),
+            ("sandbox_header_without_a_task_token",),
+        ]
+    )
+    def test_create_refuses_a_sandbox_that_no_person_started_directly(self, case: str) -> None:
+        if case == "scout_run":
+            scout_task_id = _make_run(self.team).task_run.task_id
+            Task.objects.filter(id=scout_task_id).update(created_by=self.user)
+            _authenticate_as_scout(self, scopes="signals_scout_reports", sandbox_task_id=scout_task_id)
+        elif case == "sandbox_header_without_a_task_token":
+            self.client.credentials(HTTP_X_POSTHOG_SANDBOX_ORIGIN="1")
+        else:
+            other = User.objects.create_and_join(self.organization, "other@example.com", "password")
+            task_run = {
+                "report_started_task": lambda: self._person_started_task(Task.OriginProduct.SIGNAL_REPORT),
+                "task_with_a_source_report": lambda: self._person_started_task(
+                    Task.OriginProduct.USER_CREATED,
+                    signal_report=SignalReport.objects.create(team=self.team, title="Parent report"),
+                ),
+                "run_started_by_another_sandbox": lambda: self._person_started_task(
+                    Task.OriginProduct.USER_CREATED, run_state={"agent_parent_task_id": str(uuid4())}
+                ),
+                "task_another_member_started": lambda: self._person_started_task(
+                    Task.OriginProduct.SLACK, created_by=other
+                ),
+                "origin_not_on_the_allowlist": lambda: self._person_started_task(Task.OriginProduct.WORKFLOW),
+            }[case]()
+            _authenticate_as_scout(self, scopes="full", sandbox_task_id=task_run.task_id)
+        reports_before = SignalReport.objects.filter(team=self.team).count()
+
+        with _safe_judge() as judge, patch(EMBED_PATH):
+            response = self.client.post(self._url(), self._payload(), format="json")
+
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
         judge.assert_not_awaited()
-        assert not SignalReport.objects.filter(team=self.team).exists()
+        assert SignalReport.objects.filter(team=self.team).count() == reports_before
 
     def test_create_is_refused_when_the_organization_has_not_approved_ai_processing(self) -> None:
         self.organization.is_ai_data_processing_approved = False

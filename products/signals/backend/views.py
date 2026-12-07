@@ -314,6 +314,7 @@ from products.signals.backend.scout_harness.tools.report_author import (
     USER_REPORT_DAILY_LIMIT,
     USER_REPORT_DAILY_LIMIT_REASON,
     UserReportAuthor,
+    task_run_may_file_user_report,
     user_report_limit_resets_at,
 )
 from products.signals.backend.scout_harness.tools.runs import run_id_for_sandbox_task
@@ -461,8 +462,12 @@ from products.signals.backend.tracker_issues import tracker_issue_completion_loc
 from products.signals.backend.transition_credit import TransitionCredit, resolve_transition_credit
 from products.signals.backend.trial.policy import TrialPolicy
 from products.signals.backend.trial.service import TrialService
-from products.tasks.backend.facade import api as tasks_facade
+from products.tasks.backend.facade import (
+    agent_run_starts as tasks_agent_run_starts,
+    api as tasks_facade,
+)
 from products.tasks.backend.facade.access import code_access_required_response, usage_limit_response
+from products.tasks.backend.facade.contracts import SandboxBoundRun
 from products.tasks.backend.facade.repo_selection_types import RepoSelectionResult
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema
 
@@ -3722,6 +3727,27 @@ class SignalReportViewSet(
             raise error
         super().throttled(request, wait)
 
+    def _report_filing_task_run(self, request: Request, user: User) -> SandboxBoundRun:
+        """The task run a sandbox request files a report from, or a 403.
+
+        A task-bound token authenticates as the task's acting member, so the person check in `create`
+        passes it. The task comes from the token, which the server binds at mint time, and must be one
+        that member started directly. A request with the sandbox header and no task-bound token is refused.
+        """
+        token = get_oauth_access_token(request) if is_sandbox_oauth_request(request) else None
+        run = tasks_agent_run_starts.resolve_sandbox_bound_run(
+            self.team.parent_team_id or self.team.id,
+            sandbox_task_id=getattr(token, "sandbox_task_id", None),
+            token_id=getattr(token, "id", None),
+            user_id=user.id,
+        )
+        if run is None or not task_run_may_file_user_report(run):
+            raise exceptions.PermissionDenied(
+                "This task can't file an inbox report, because only a task a person started directly can. "
+                "Give that person your draft to file instead."
+            )
+        return run
+
     @validated_request(
         request_serializer=EmitReportRequestSerializer,
         responses={
@@ -3736,8 +3762,8 @@ class SignalReportViewSet(
             400: OpenApiResponse(description="Invalid report shape (empty title, summary, or evidence)."),
             403: OpenApiResponse(
                 description=(
-                    "The caller is not a person, is a task sandbox, or the organization has not approved AI "
-                    "data processing."
+                    "The caller is not a person, is a task sandbox whose task a person did not start directly, "
+                    "or the organization has not approved AI data processing."
                 )
             ),
             429: OpenApiResponse(description="The caller filed the daily maximum of reports for this project."),
@@ -3748,21 +3774,26 @@ class SignalReportViewSet(
             "passes. The report surfaces at the status `actionability` implies, or is suppressed. It never "
             "starts an implementation run or opens a pull request on its own, now or after a later edit: "
             "start one from the report's actions. Safe to retry: a resend returns the first report with "
-            "`idempotent_replay` true. Each person can file a limited number of reports per project per day."
+            "`idempotent_replay` true. Each person can file a limited number of reports per project per day. "
+            "A task a person started from PostHog Code, Slack, or PostHog AI can file a report as that person, "
+            "and the report counts toward that person's daily limit."
         ),
     )
     def create(self, request: ValidatedRequest, *args, **kwargs) -> Response:
         user = request.user
         if not isinstance(user, User) or user.id is None:
             raise exceptions.PermissionDenied("Only a person can file an inbox report.")
-        # A task-bound token authenticates as its acting member, so the user check above does not refuse it.
-        if is_sandbox_origin_request(request):
-            raise exceptions.PermissionDenied("A task sandbox cannot file an inbox report.")
+        filed_from = self._report_filing_task_run(request, user) if is_sandbox_origin_request(request) else None
         author = UserReportAuthor(
             user_id=user.id,
             user_distinct_id=str(user.distinct_id),
-            request_attribution=resolve_request_attribution(request, self.team.id),
+            request_attribution=(
+                ArtefactAttribution.from_task(str(filed_from.task_id), request_user_id=user.id)
+                if filed_from is not None
+                else resolve_request_attribution(request, self.team.id)
+            ),
             client_name=resolve_external_agent_name(request),
+            filed_from=filed_from,
         )
         result = emit_report_from_validated_data(team=self.team, author=author, data=request.validated_data)
         if result.skipped_reason == AI_PROCESSING_NOT_APPROVED_REASON:

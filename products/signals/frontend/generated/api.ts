@@ -675,7 +675,7 @@ export const getSignalsReportsCreateUrl = (projectId: string) => {
 }
 
 /**
- * File a complete inbox report yourself, with the same validation and safety judge a scout report passes. The report surfaces at the status `actionability` implies, or is suppressed. It never starts an implementation run or opens a pull request on its own, now or after a later edit: start one from the report's actions. Safe to retry: a resend returns the first report with `idempotent_replay` true. Each person can file a limited number of reports per project per day.
+ * File a complete inbox report yourself, with the same validation and safety judge a scout report passes. The report surfaces at the status `actionability` implies, or is suppressed. It never starts an implementation run or opens a pull request on its own, now or after a later edit: start one from the report's actions. Safe to retry: a resend returns the first report with `idempotent_replay` true. Each person can file a limited number of reports per project per day. A task a person started from PostHog Code, Slack, or PostHog AI can file a report as that person, and the report counts toward that person's daily limit.
  * @summary File an inbox report
  */
 export const signalsReportsCreate = async (

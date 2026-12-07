@@ -4,6 +4,8 @@ Function facade for runs that an agent in a task sandbox starts.
 The request layer reads the sandbox credential. This module decides whether the run behind
 that credential may start a run, and caps how many runs one parent run may start. Each child run
 records its parent in its state, which ``run_task`` writes before the workflow starts.
+``resolve_sandbox_bound_run`` tells other products which run sent a sandbox request and whether
+another sandbox started it.
 """
 
 from uuid import UUID
@@ -21,6 +23,7 @@ __all__ = [
     "observe_sandbox_run_start",
     "release_agent_run_slot",
     "reserve_agent_run_slot",
+    "resolve_sandbox_bound_run",
     "resolve_sandbox_run_starter",
 ]
 
@@ -72,6 +75,39 @@ def resolve_sandbox_run_starter(
     if _as_uuid(target_task_id) == sandbox_task_id or AGENT_PARENT_TASK_ID_STATE_KEY in (bound_run.state or {}):
         return contracts.SandboxRunStartDenial.NESTED
     return contracts.SandboxRunStarter(parent_task_id=sandbox_task_id, parent_run_id=bound_run.id)
+
+
+def resolve_sandbox_bound_run(
+    team_id: int, *, sandbox_task_id: UUID | None, token_id: int | None, user_id: int | None
+) -> contracts.SandboxBoundRun | None:
+    """The run whose sandbox sent the request, or None when the credential does not tie it to one.
+
+    None also covers a task the credential user did not create, so a caller that acts for the
+    task's creator never acts for someone else.
+    """
+    if sandbox_task_id is None or user_id is None or token_id is None:
+        return None
+    task = Task.objects.filter(id=sandbox_task_id, team_id=team_id, deleted=False, created_by_id=user_id).first()
+    if task is None:
+        return None
+    bound_run = (
+        TaskRun.objects.filter(
+            task_id=sandbox_task_id,
+            team_id=team_id,
+            state__sandbox_oauth_token_ids__contains=[str(token_id)],
+        )
+        .only("id", "state")
+        .first()
+    )
+    if bound_run is None:
+        return None
+    return contracts.SandboxBoundRun(
+        task_id=task.id,
+        run_id=bound_run.id,
+        origin_product=task.origin_product,
+        started_by_agent=AGENT_PARENT_TASK_ID_STATE_KEY in (bound_run.state or {}),
+        source_report_id=task.signal_report_source_id,
+    )
 
 
 def reserve_agent_run_slot(parent_run_id: UUID) -> bool:

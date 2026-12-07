@@ -23,6 +23,8 @@ from products.signals.backend.scout_harness.tools.emit import (
     _preflight_emit_gates,
     _resolve_task_id,
 )
+from products.tasks.backend.facade import api as tasks_facade
+from products.tasks.backend.facade.contracts import SandboxBoundRun
 
 
 class ReportAuthor(Protocol):
@@ -142,6 +144,23 @@ USER_REPORT_DAILY_LIMIT = 20
 USER_REPORT_DAILY_LIMIT_REASON = "user_daily_report_limit"
 AI_PROCESSING_NOT_APPROVED_REASON = "ai_processing_not_approved"
 
+# Origins of tasks a person starts directly and waits on. A report such a task files is the person's own
+# act, so it counts as theirs. Every other origin is refused, including one added to tasks later, so
+# scouts keep their own report tool and a report cannot start a run that files more reports.
+REPORT_FILING_TASK_ORIGINS = frozenset(
+    {
+        tasks_facade.TaskOriginProduct.SLACK,
+        tasks_facade.TaskOriginProduct.USER_CREATED,
+        tasks_facade.TaskOriginProduct.POSTHOG_AI,
+    }
+)
+
+
+def task_run_may_file_user_report(run: SandboxBoundRun) -> bool:
+    return (
+        run.origin_product in REPORT_FILING_TASK_ORIGINS and not run.started_by_agent and run.source_report_id is None
+    )
+
 
 def user_reports_created_today(team: Team, user_id: int) -> int:
     """Reports this member filed by hand since the start of the project's day. Suppressed and deleted
@@ -160,12 +179,14 @@ class UserReportAuthor:
     """A project member who files a report through `POST /signals/reports/`.
 
     The scout source toggle and scout configs do not apply: they control scouts, not a person.
-    Ownership needs no check, because the viewset already scopes the request to the team."""
+    Ownership needs no check, because the viewset already scopes the request to the team.
+    `filed_from` is the task run the member asked to file the report, when one did."""
 
     user_id: int
     user_distinct_id: str
     request_attribution: ArtefactAttribution
     client_name: str | None = None
+    filed_from: SandboxBoundRun | None = None
 
     @property
     def scout_run(self) -> SignalScoutRun | None:
@@ -185,13 +206,20 @@ class UserReportAuthor:
         return self.user_distinct_id
 
     def event_properties(self) -> dict[str, Any]:
-        properties: dict[str, Any] = {"author_type": "user"}
+        properties: dict[str, Any] = {"author_type": "user", "filed_from_task": self.filed_from is not None}
         if self.client_name:
             properties["mcp_client_name"] = self.client_name
+        if self.filed_from is not None:
+            properties["task_id"] = str(self.filed_from.task_id)
+            properties["task_run_id"] = str(self.filed_from.run_id)
+            properties["task_origin_product"] = self.filed_from.origin_product
         return properties
 
     def log_extra(self) -> dict[str, Any]:
-        return {"author_type": "user", "user_id": self.user_id}
+        extra: dict[str, Any] = {"author_type": "user", "user_id": self.user_id}
+        if self.filed_from is not None:
+            extra["task_run_id"] = str(self.filed_from.run_id)
+        return extra
 
     def assert_owned_by(self, team: Team) -> None:
         return None
