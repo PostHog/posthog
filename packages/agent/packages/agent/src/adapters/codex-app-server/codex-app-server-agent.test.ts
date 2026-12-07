@@ -9,7 +9,7 @@ import type {
   PromptRequest,
 } from "@agentclientprotocol/sdk";
 import { RequestError } from "@agentclientprotocol/sdk";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   AppServerClientHandlers,
   AppServerRpc,
@@ -2796,14 +2796,6 @@ describe("CodexAppServerAgent", () => {
       turnCompletes: ["refusal"],
     },
     {
-      scenario: "fails the turn when the rollout mixes in another thread",
-      fork: "foreign later",
-      continuationRejected: false,
-      outcome: "rejects",
-      turnStarts: 1,
-      turnCompletes: ["refusal"],
-    },
-    {
       scenario: "fails the turn when the fork never answers",
       fork: "times out",
       continuationRejected: false,
@@ -2832,6 +2824,7 @@ describe("CodexAppServerAgent", () => {
       vi.stubEnv("CODEX_HOME", dir);
       const threadId = "0190a000-0000-7000-8000-000000000001";
       const forkId = "0190a000-0000-7000-8000-000000000002";
+      const otherId = "0190a000-0000-7000-8000-000000000009";
       const sessionsDir = path.join(dir, "sessions");
       fs.mkdirSync(sessionsDir);
       const rolloutPath = path.join(
@@ -2889,9 +2882,7 @@ describe("CodexAppServerAgent", () => {
             role: "assistant",
             content: [{ type: "output_text", text: "first answer" }],
           }),
-          ...(fork === "foreign later"
-            ? [entry("session_meta", { id: forkId, session_id: forkId })]
-            : []),
+          entry("session_meta", { id: otherId, session_id: otherId }),
         ].join("\n")}\n`,
       );
       let forkedRollout = "";
@@ -2949,6 +2940,9 @@ describe("CodexAppServerAgent", () => {
       await vi.waitFor(() => expect(turns).toBe(1));
       if (fork === "times out") {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        onTestFinished(() => {
+          vi.useRealTimers();
+        });
       }
       stub.emit("error", rejectedReasoningError);
       if (fork === "succeeds") {
@@ -2968,8 +2962,7 @@ describe("CodexAppServerAgent", () => {
         await expect(done).resolves.toMatchObject({ stopReason: outcome });
       }
       expect(turns).toBe(turnStarts);
-      vi.useRealTimers();
-      expect(forkRequests).toBe(fork.startsWith("foreign") ? 0 : 1);
+      expect(forkRequests).toBe(fork === "foreign" ? 0 : 1);
       if (fork === "cancelled at start") {
         expect(
           stub.requests.filter((r) => r.method === "turn/interrupt").at(-1)
@@ -2987,6 +2980,7 @@ describe("CodexAppServerAgent", () => {
       if (fork === "succeeds") {
         expect(forkedRollout).toContain("compacted question");
         expect(forkedRollout).toContain("first answer");
+        expect(forkedRollout).toContain(otherId);
         expect(forkedRollout).toContain("call_1");
         expect(forkedRollout).not.toMatch(/rs_example|rs_compacted/);
         expect(
