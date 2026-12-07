@@ -7,11 +7,12 @@ import structlog
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
 from posthog.hogql.parser import parse_select
-from posthog.hogql.query import execute_hogql_query
 
-from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
+from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.clickhouse.workload import Workload
 from posthog.models import Team
+
+from products.replay_vision.backend.queries.execution import run_query
 
 logger = structlog.get_logger(__name__)
 
@@ -39,24 +40,24 @@ def has_recent_recordings(team: Team) -> bool | None:
         return cached
     if cached == _CHECK_FAILED:
         return None
-    tag_queries(team_id=team.id, product=Product.REPLAY_VISION, feature=Feature.QUERY)
     query = parse_select(
         "SELECT 1 FROM raw_session_replay_events WHERE min_first_timestamp >= {since} LIMIT 1",
         placeholders={"since": ast.Constant(value=dt.datetime.now(dt.UTC) - dt.timedelta(days=RECENT_RECORDINGS_DAYS))},
     )
     try:
-        response = execute_hogql_query(
-            query=query,
+        rows = run_query(
+            query,
             team=team,
             query_type="ReplayVisionHasRecentRecordingsQuery",
             # A person waits on the scanner list and page that read this.
             workload=Workload.ONLINE,
             settings=HogQLGlobalSettings(max_execution_time=_MAX_EXECUTION_SECONDS, timeout_overflow_mode="throw"),
+            ch_user=ClickHouseUser.DEFAULT,
         )
     except Exception:
         logger.warning("replay_vision.has_recent_recordings_failed", team_id=team.id, exc_info=True)
         cache.set(_cache_key(team.id), _CHECK_FAILED, timeout=_FAILED_CHECK_TTL_S)
         return None
-    found = bool(response.results)
+    found = bool(rows)
     cache.set(_cache_key(team.id), found, timeout=_HAS_RECORDINGS_TTL_S if found else _NO_RECORDINGS_TTL_S)
     return found

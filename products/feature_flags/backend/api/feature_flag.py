@@ -7,6 +7,7 @@ import math
 import logging
 import builtins
 import functools
+import collections
 from collections.abc import (
     Callable,
     Collection,
@@ -96,7 +97,7 @@ from posthog.models.person.point_in_time_properties import (
 )
 from posthog.models.property import Property
 from posthog.models.tag import tagify_filter
-from posthog.permissions import get_authenticator_scopes, is_service_auth
+from posthog.permissions import get_authenticator_scopes, is_service_auth, request_subject
 from posthog.ph_client import feature_enabled_or_false
 from posthog.rate_limit import (
     ClickHouseBurstRateThrottle,
@@ -126,6 +127,10 @@ from products.approvals.backend.models import ApprovalPolicy
 from products.approvals.backend.ownership import scope_by_owner_enabled
 from products.approvals.backend.policies import lock_approval_policies
 from products.approvals.backend.presentation.mixins import ApprovalHandlingMixin
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.cohorts.backend.models.cohort import Cohort, CohortType
 from products.cohorts.backend.models.util import get_all_cohort_dependencies
 from products.dashboards.backend.facade import api as dashboards_api
@@ -144,6 +149,7 @@ from products.feature_flags.backend.api.filters_schema import (
     PRESERVE_UNKNOWN_KEYS_CONTEXT_KEY,
     FeatureFlagFiltersSerializer,
     FinitePercentageField,
+    FlagPropertySerializer,
     PropertyKeyField,
 )
 from products.feature_flags.backend.api.remote_config_shadow import shadow_compare_remote_config
@@ -629,37 +635,40 @@ def _describe_behavioral_properties(behavioral_props: list[Property]) -> str | N
 
 
 def _validate_behavioral_cohort_for_feature_flag(
-    cohort: Cohort, behavioral_props: list[Property], *, allow_realtime_backfilled: bool = False
+    cohort: Cohort, behavioral_props: list[Property], *, allow_realtime_backfilled: bool = False, request: Any = None
 ) -> None:
     """
     Raises a validation error unless the cohort is flag-compatible.
 
     When allow_realtime_backfilled is True, realtime cohorts that have been backfilled
-    are permitted. Otherwise all behavioral cohorts are rejected.
+    are permitted. Otherwise all behavioral cohorts are rejected. The error names the cohort
+    only when the request's user can view it.
     """
-    condition_description = _describe_behavioral_properties(behavioral_props)
+    if allow_realtime_backfilled and cohort.is_flag_compatible:
+        return
+    viewable = bool(_viewable_cohort_ids([cohort], request))
+    condition_description = _describe_behavioral_properties(behavioral_props) if viewable else None
     condition_clause = f" on {condition_description}" if condition_description else ""
+    label = f"'{cohort.name}'" if viewable else f"with id {cohort.pk}"
 
     if allow_realtime_backfilled:
-        if cohort.is_flag_compatible:
-            return
         if cohort.cohort_type != CohortType.REALTIME:
             raise serializers.ValidationError(
-                detail=f"Cohort '{cohort.name}' has an event-based condition{condition_clause} and isn't a real-time cohort, so feature flags can't target it. Open the cohort's page to see why it isn't real-time.",
+                detail=f"Cohort {label} has an event-based condition{condition_clause} and isn't a real-time cohort, so feature flags can't target it. Open the cohort's page to see why it isn't real-time.",
                 code=BEHAVIOURAL_COHORT_FOUND_ERROR_CODE,
             )
         if not cohort.realtime_enabled:
             raise serializers.ValidationError(
-                detail=f"Real-time is off for cohort '{cohort.name}', so feature flags can't target it. Open the cohort's page to turn real-time on, or to see why it can't be turned on.",
+                detail=f"Real-time is off for cohort {label}, so feature flags can't target it. Open the cohort's page to turn real-time on, or to see why it can't be turned on.",
                 code=REALTIME_COHORT_NOT_READY_ERROR_CODE,
             )
         raise serializers.ValidationError(
-            detail=f"Cohort '{cohort.name}' isn't ready for feature flags yet. Preparing a cohort usually takes under 30 minutes. Open the cohort to see whether PostHog is still preparing it, and try again once it shows as real-time.",
+            detail=f"Cohort {label} isn't ready for feature flags yet. Preparing a cohort usually takes under 30 minutes. Open the cohort to see whether PostHog is still preparing it, and try again once it shows as real-time.",
             code=REALTIME_COHORT_NOT_READY_ERROR_CODE,
         )
 
     raise serializers.ValidationError(
-        detail=f"Cohort '{cohort.name}' has an event-based condition{condition_clause} and cannot be used in feature flags.",
+        detail=f"Cohort {label} has an event-based condition{condition_clause} and cannot be used in feature flags.",
         code=BEHAVIOURAL_COHORT_FOUND_ERROR_CODE,
     )
 
@@ -1712,22 +1721,101 @@ def _condition_cohort_id(value: Any) -> int | None:
     return None
 
 
-def _validate_cohort_reference(cohort_id: Any, project_id: int) -> Cohort:
+# The evaluator parses these fields and keeps every other key, display keys included, without checking it.
+_EVALUATED_PROPERTY_FIELDS = ("key", "value", "type", "operator", "negation", "group_type_index")
+
+
+def _cohort_condition_effect(prop: Mapping[str, Any]) -> tuple[str, bool]:
+    """Return how the evaluator applies a cohort condition: its operator effect and its negation.
+
+    The evaluator rejects a property that FlagPropertySerializer rejects, and an ORM write can store one.
+    It reads an absent operator as `in`, and any operator except `in` or `not_in` matches nobody.
+    """
+    operator = prop.get("operator")
+    if operator not in (None, "in", "not_in"):
+        return "matches_nobody", False
+    evaluated = {field: prop[field] for field in _EVALUATED_PROPERTY_FIELDS if field in prop}
+    if not FlagPropertySerializer(data=evaluated).is_valid():
+        return "matches_nobody", False
+    return operator or "in", bool(prop.get("negation"))
+
+
+def _aggregation_key(aggregation: Any) -> Any:
+    # Python hashes False like 0 and can't hash a list, but the evaluator accepts only an int or null.
+    if aggregation is None or (isinstance(aggregation, int) and not isinstance(aggregation, bool)):
+        return aggregation
+    return f"invalid:{json.dumps(aggregation, sort_keys=True, default=str)}"
+
+
+def _cohort_references(filters: Mapping[str, Any]) -> collections.Counter:
+    """Count the cohort conditions in `filters`.
+
+    Two conditions count as one reference when the evaluator applies them to the same cohort the same way.
+    """
+    groups = filters.get("groups") or []
+    flag_aggregation = filters.get("aggregation_group_type_index")
+    references: collections.Counter = collections.Counter()
+    for located in _iter_flag_filter_properties(groups):
+        prop = located.prop
+        cohort_id = _condition_cohort_id(prop.get("value"))
+        if prop.get("type") != "cohort" or cohort_id is None:
+            continue
+        aggregation = flag_filters.condition_aggregation(groups[located.group_index], flag_aggregation)
+        references[(cohort_id, *_cohort_condition_effect(prop), _aggregation_key(aggregation))] += 1
+    return references
+
+
+def _cohort_access_denied(cohort_id: int) -> serializers.ValidationError:
+    return serializers.ValidationError(
+        detail=f"You don't have access to cohort with id {cohort_id}. Choose another cohort or remove this condition.",
+        code="cohort_access_denied",
+    )
+
+
+def _load_condition_cohort_objects(values: Iterable[Any], project_id: int) -> dict[int, Cohort]:
+    """Return the project's cohorts that the condition values name, deleted cohorts included."""
+    ids = {cohort_id for cohort_id in map(_condition_cohort_id, values) if cohort_id is not None}
+    # A batched lookup would be a new query shape into the cohorts product, which the boundary check refuses.
+    cohorts = (Cohort.objects.filter(pk=cohort_id, team__project_id=project_id).first() for cohort_id in ids)
+    return {cohort.pk: cohort for cohort in cohorts if cohort is not None}
+
+
+def _viewable_cohort_ids(cohorts: Iterable[Cohort], request: Any) -> set[int]:
+    """Return the ids of the cohorts that the request's user can view.
+
+    A request without a user, such as a facade system write or a restore check that names no user,
+    can view every cohort.
+    """
+    cohorts = list(cohorts)
+    if not cohorts or getattr(request, "user", None) is None:
+        return {cohort.pk for cohort in cohorts}
+    subject = request_subject(request)
+    viewable = authorization.check(
+        [CheckRequest(resource=resource_for_object(cohort), action=Action.VIEW, subject=subject) for cohort in cohorts]
+    )
+    return {cohort.pk for cohort, ok in zip(cohorts, viewable, strict=True) if ok}
+
+
+def _validate_cohort_reference(cohort_id: Any, cohorts_by_id: Mapping[int, Cohort], viewable_ids: set[int]) -> Cohort:
     """Return the cohort a release condition targets, or raise if the flag cannot evaluate it.
 
     The flag evaluator loads only non-deleted cohorts. A request that reaches a condition on a
     deleted cohort therefore fails the whole flag. The lookup includes deleted cohorts so that the
-    error can name the cohort.
+    error can name the cohort. The error names a cohort only when the user can view it.
     """
     parsed_id = _condition_cohort_id(cohort_id)
-    cohort = Cohort.objects.filter(pk=parsed_id, team__project_id=project_id).first() if parsed_id is not None else None
+    cohort = cohorts_by_id.get(parsed_id) if parsed_id is not None else None
     if cohort is None:
         raise serializers.ValidationError(
             detail=f"Cohort with id {cohort_id} does not exist",
             code="cohort_does_not_exist",
         )
     if cohort.deleted:
-        label = f"Cohort '{cohort.name}' (ID {cohort.pk})" if cohort.name else f"Cohort with id {cohort.pk}"
+        label = (
+            f"Cohort '{cohort.name}' (ID {cohort.pk})"
+            if cohort.name and cohort.pk in viewable_ids
+            else f"Cohort with id {cohort.pk}"
+        )
         raise serializers.ValidationError(
             detail=f"{label} has been deleted. Restore the cohort, choose another cohort, or remove this condition.",
             code="cohort_does_not_exist",
@@ -1742,13 +1830,22 @@ def _cohort_properties(groups: Any) -> Iterator[dict[str, Any]]:
             yield located.prop
 
 
-def validate_stored_cohort_references(flag: FeatureFlag) -> None:
-    """Raise if a stored release condition targets a cohort the flag cannot evaluate."""
+def validate_stored_cohort_references(flag: FeatureFlag, request: Any = None) -> None:
+    """Raise if a stored release condition targets a cohort the flag cannot evaluate.
+
+    The error names a cohort only when the request's user can view it.
+    """
     # Only config version 1 can reference a cohort.
     if detect_config_format(flag.filters).kind != "v1":
         return
-    for prop in _cohort_properties(flag.conditions):
-        _validate_cohort_reference(prop.get("value"), flag.team.project_id)
+    values = [prop.get("value") for prop in _cohort_properties(flag.conditions)]
+    if not values:
+        return
+    cohorts_by_id = _load_condition_cohort_objects(values, flag.team.project_id)
+    # View access only decides whether a deleted cohort's error names it.
+    viewable_ids = _viewable_cohort_ids([cohort for cohort in cohorts_by_id.values() if cohort.deleted], request)
+    for value in values:
+        _validate_cohort_reference(value, cohorts_by_id, viewable_ids)
 
 
 class FeatureFlagCreateRequestSchemaSerializer(serializers.Serializer):
@@ -2269,7 +2366,7 @@ class FeatureFlagSerializer(
         """
         # A v2 document cannot be walked as v1; enabling one validates the stored document
         # strictly under the lock instead, and that validator admits no flag or cohort reference.
-        if self.instance is None or self.initial_data.get("filters") or self._v2_write:
+        if self.instance is None or self._checked_filter_cohorts or self._v2_write:
             return
 
         if not self._reactivates_flag(attrs, self.instance):
@@ -2278,7 +2375,7 @@ class FeatureFlagSerializer(
         try:
             if attrs.get("active", self.instance.active):
                 self._validate_dependency_formats(self.instance.filters or {}, traverse=True)
-            validate_stored_cohort_references(self.instance)
+            validate_stored_cohort_references(self.instance, self.context.get("request"))
         except serializers.ValidationError as exc:
             raise serializers.ValidationError({"filters": exc.detail}) from exc
 
@@ -2689,6 +2786,10 @@ class FeatureFlagSerializer(
                 code="unsupported_config_version",
             )
 
+    # Whether _validate_filters_inner checked the cohorts of the request's filters. A form-encoded `filters`
+    # value parses as empty and keeps the stored filters unchecked.
+    _checked_filter_cohorts = False
+
     @functools.cached_property
     def _v2_write(self) -> bool:
         """Whether this write takes the config version 2 path.
@@ -2980,6 +3081,7 @@ class FeatureFlagSerializer(
                 # update() restores ciphertext for this sentinel without encrypting it again.
                 stored["payloads"] = dict.fromkeys(stored["payloads"], REDACTED_PAYLOAD_VALUE)
             return stored
+        self._checked_filter_cohorts = True
 
         # `filters` arrives as the raw request dict, so the structural tier runs once below,
         # on the merged state.
@@ -3205,51 +3307,120 @@ class FeatureFlagSerializer(
                     if p.get("operator") in ("regex", "not_regex") and isinstance(p.get("value"), str):
                         existing_patterns.add(p["value"])
 
+        cohort_conditions: list[_FlagFilterProperty] = []
         for located in _iter_flag_filter_properties(merged.get("groups")):
             if located.prop.get("operator") in ("regex", "not_regex"):
                 pattern = located.prop.get("value")
                 if isinstance(pattern, str) and pattern not in existing_patterns and not is_valid_regex(pattern):
                     raise serializers.ValidationError(f"{located.path}.value: invalid regex pattern")
-
             if located.prop.get("type") == "cohort":
-                initial_cohort = _validate_cohort_reference(located.prop.get("value"), self.context["project_id"])
-                # Static cohorts (including one-time snapshots) hold a
-                # materialised person list.  The populating criteria may
-                # still be stored on the record, but they are inert – the
-                # cohort no longer re-evaluates them, and the Rust engine's
-                # extract_dependencies returns an empty set for them.  Skip
-                # both the behavioural property check and the dependency walk
-                # so snapshot cohorts can be used in flags without an extra
-                # export step, even when their inert criteria reference
-                # another cohort.  See #65270.
-                dependency_cohorts = (
-                    []
-                    if initial_cohort.is_static
-                    else get_all_cohort_dependencies(initial_cohort, stop_traversal_at_static=True)
-                )
-                for cohort in [initial_cohort, *dependency_cohorts]:
-                    # Static cohorts have materialized membership, any preserved behavioral
-                    # filters are display-only and never evaluated, so skip them.
-                    if cohort.is_static:
-                        continue
-                    behavioral_props = [
-                        cohort_prop for cohort_prop in cohort.properties.flat if cohort_prop.type == "behavioral"
-                    ]
-                    # Gate on both signals: cohort.properties.flat parses each leaf into a
-                    # Property() object, so a leaf shape the parser doesn't recognize would
-                    # silently vanish from it and defeat this guard; _has_filter_type walks
-                    # the raw filters JSON instead, so it can't miss an unparsable leaf. But
-                    # _has_filter_type only reads `filters` — legacy cohorts that store their
-                    # condition in the deprecated `groups` field instead (see Cohort.properties)
-                    # would defeat *that* check, so behavioral_props still needs to cover them.
-                    if cohort._has_filter_type("behavioral") or behavioral_props:
-                        _validate_behavioral_cohort_for_feature_flag(
-                            cohort, behavioral_props, allow_realtime_backfilled=self._allow_realtime_backfilled
-                        )
+                cohort_conditions.append(located)
+
+        for initial_cohort in self._validate_condition_cohorts(cohort_conditions, merged, stored_filters):
+            # Static cohorts (including one-time snapshots) hold a
+            # materialised person list.  The populating criteria may
+            # still be stored on the record, but they are inert – the
+            # cohort no longer re-evaluates them, and the Rust engine's
+            # extract_dependencies returns an empty set for them.  Skip
+            # both the behavioural property check and the dependency walk
+            # so snapshot cohorts can be used in flags without an extra
+            # export step, even when their inert criteria reference
+            # another cohort.  See #65270.
+            dependency_cohorts = (
+                []
+                if initial_cohort.is_static
+                else get_all_cohort_dependencies(initial_cohort, stop_traversal_at_static=True)
+            )
+            for cohort in [initial_cohort, *dependency_cohorts]:
+                # Static cohorts have materialized membership, any preserved behavioral
+                # filters are display-only and never evaluated, so skip them.
+                if cohort.is_static:
+                    continue
+                behavioral_props = [
+                    cohort_prop for cohort_prop in cohort.properties.flat if cohort_prop.type == "behavioral"
+                ]
+                # Gate on both signals: cohort.properties.flat parses each leaf into a
+                # Property() object, so a leaf shape the parser doesn't recognize would
+                # silently vanish from it and defeat this guard; _has_filter_type walks
+                # the raw filters JSON instead, so it can't miss an unparsable leaf. But
+                # _has_filter_type only reads `filters` — legacy cohorts that store their
+                # condition in the deprecated `groups` field instead (see Cohort.properties)
+                # would defeat *that* check, so behavioral_props still needs to cover them.
+                if cohort._has_filter_type("behavioral") or behavioral_props:
+                    _validate_behavioral_cohort_for_feature_flag(
+                        cohort,
+                        behavioral_props,
+                        allow_realtime_backfilled=self._allow_realtime_backfilled,
+                        request=self.context.get("request"),
+                    )
 
         self._reject_oversized_filters(merged)
 
         return merged
+
+    @functools.cached_property
+    def _cohort_viewable(self) -> dict[int, bool]:
+        """Whether the user can view each cohort that this write has looked up."""
+        return {}
+
+    def _added_hidden_cohort(self, filters: Mapping[str, Any], baseline: Mapping[str, Any]) -> int | None:
+        """Return a cohort the user can't view that `filters` references more often than `baseline` does.
+
+        A write may keep the references to such a cohort, but it may not add one. Changing the operator,
+        the negation, or the aggregation of a reference counts as adding one.
+        """
+        added = _cohort_references(filters) - _cohort_references(baseline)
+        unknown = {key[0] for key in added} - self._cohort_viewable.keys()
+        if unknown:
+            cohorts = _load_condition_cohort_objects(unknown, self.context["project_id"])
+            viewable_ids = _viewable_cohort_ids(cohorts.values(), self.context.get("request"))
+            # A missing cohort fails with its own error, so it counts as viewable here and is not looked up again.
+            self._cohort_viewable.update({pk: pk not in cohorts or pk in viewable_ids for pk in unknown})
+        return next((key[0] for key in added if self._cohort_viewable.get(key[0]) is False), None)
+
+    def _recheck_cohort_references(self, locked: FeatureFlag, write: Mapping[str, Any]) -> None:
+        """Repeat the hidden-cohort check against the locked row.
+
+        Validation compares with the flag loaded before the lock. Another writer can remove a reference
+        in between, and a write that resends it, or that keeps the stored filters, then adds it back.
+        """
+        if "filters" not in write:
+            return
+        cohort_id = self._added_hidden_cohort(write["filters"] or {}, locked.filters or {})
+        if cohort_id is not None:
+            raise serializers.ValidationError({"filters": _cohort_access_denied(cohort_id).detail})
+
+    def _validate_condition_cohorts(
+        self,
+        cohort_conditions: list[_FlagFilterProperty],
+        merged: Mapping[str, Any],
+        stored_filters: Mapping[str, Any],
+    ) -> list[Cohort]:
+        """Return the cohort each cohort condition targets, or raise if a condition can't be saved."""
+        if not cohort_conditions:
+            return []
+        cohorts_by_id = _load_condition_cohort_objects(
+            [located.prop.get("value") for located in cohort_conditions], self.context["project_id"]
+        )
+        viewable_ids = _viewable_cohort_ids(cohorts_by_id.values(), self.context.get("request"))
+        self._cohort_viewable.update({pk: pk in viewable_ids for pk in cohorts_by_id})
+        # update() does not write the filters of a stale save that equal its `original_flag`'s, so they add
+        # nothing. It reads a null stored version as 0. It also checks the filters it writes against the locked row.
+        version = self.initial_data.get("version", -1)
+        original_flag = self.initial_data.get("original_flag")
+        unwritten = (
+            self.instance is not None
+            and version not in (-1, self.instance.version or 0)
+            and isinstance(original_flag, dict)
+            and _unchanged_from_original("filters", merged, original_flag)
+        )
+        added = None if unwritten else self._added_hidden_cohort(merged, stored_filters)
+        if added is not None:
+            raise _cohort_access_denied(added)
+        return [
+            _validate_cohort_reference(located.prop.get("value"), cohorts_by_id, viewable_ids)
+            for located in cohort_conditions
+        ]
 
     def _reject_unreadable_targeting(
         self,
@@ -3913,6 +4084,8 @@ class FeatureFlagSerializer(
                 evaluation_contexts = validated_data.pop("evaluation_contexts", None)
 
                 if not self._v2_write:
+                    # Runs after the version check, which drops the stale fields this write leaves unchanged.
+                    self._recheck_cohort_references(locked_instance, validated_data)
                     rollback = rollback_input.validated_data
                     rollback_change = self._classify_for_rollback_reason(locked_instance, validated_data, rollback)
                     if rollback_change is not None:
@@ -4645,7 +4818,10 @@ class FeatureFlagTestEvaluationRequestSerializer(serializers.Serializer):
 class FeatureFlagConditionPropertyAnalysisSerializer(serializers.Serializer):
     key = serializers.CharField(help_text="Property key")
     operator = serializers.CharField(help_text="Comparison operator")
-    value = serializers.JSONField(help_text="Expected property value")
+    value = serializers.JSONField(
+        allow_null=True,
+        help_text="Expected property value. Null for operators that take no value, such as `is_set` and `is_not_set`.",
+    )
     type = serializers.CharField(help_text="Property type (person, group, etc.)")
     actual_value = serializers.JSONField(
         allow_null=True,
