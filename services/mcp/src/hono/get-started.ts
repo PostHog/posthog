@@ -125,6 +125,10 @@ export async function resolveGetStartedExperiment(
     if (!isGetStartedVariant(flag) || !isExperimentCaller(caller)) {
         return undefined
     }
+    // An organization that limits the MCP server to reads gets no setup steps. A read that fails leaves it out.
+    if ((await context.stateManager.getMcpReadOnly()) !== false) {
+        return undefined
+    }
     return { variant: flag, awaitingFirstEvent: !(await organizationHasData(context)) }
 }
 

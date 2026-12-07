@@ -1455,6 +1455,18 @@ describe('StateManager', () => {
         })
     })
 
+    describe('getMcpReadOnly', () => {
+        it.each([true, false])('reads read_only_mcp_access %s from the fetched org', async (readOnly) => {
+            vi.spyOn(stateManager, 'getCachedOrFetchOrg').mockResolvedValue({
+                id: 'org-1',
+                name: 'Org 1',
+                read_only_mcp_access: readOnly,
+            } as any)
+
+            expect(await stateManager.getMcpReadOnly()).toBe(readOnly)
+        })
+    })
+
     describe('getAvailableFeatures', () => {
         it('returns available_product_features keys from the fetched org when the org is resolvable', async () => {
             vi.spyOn(stateManager, 'getCachedOrFetchOrg').mockResolvedValue({

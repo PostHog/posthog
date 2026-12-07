@@ -67,6 +67,7 @@ const INBOX_FOR_YOU_COUNT_CACHE_TTL_MS = 30 * 60 * 1000
 type OrgEntitlementFields = {
     is_ai_data_processing_approved?: boolean | null
     available_product_features?: Array<{ key: string }> | null
+    read_only_mcp_access?: boolean | null
 }
 
 export class StateManager {
@@ -1121,6 +1122,10 @@ export class StateManager {
             return !!project.is_ai_data_processing_approved
         }
         return this.getOrgField((org) => !!org.is_ai_data_processing_approved)
+    }
+
+    async getMcpReadOnly(): Promise<boolean | undefined> {
+        return this.getOrgField((org) => org.read_only_mcp_access === true)
     }
 
     async getAvailableFeatures(): Promise<string[] | undefined> {

@@ -16,6 +16,7 @@ const {
     mockAiConsent,
     mockProject,
     mockOrgDataFreshness,
+    mockMcpReadOnly,
     flagsBoundary,
     mockContextApi,
 } = vi.hoisted(() => ({
@@ -36,6 +37,7 @@ const {
     mockAiConsent: { current: undefined as boolean | undefined },
     mockProject: { current: undefined as { ingested_event: boolean } | undefined },
     mockOrgDataFreshness: { current: undefined as { team_id: number; freshness: string }[] | undefined },
+    mockMcpReadOnly: { current: false as boolean | undefined },
     mockSessionStore: new Map<string, unknown>(),
     mockTokenStore: new Map<string, unknown>(),
     mockApiKey: {
@@ -195,6 +197,7 @@ vi.mock('@/hono/request-context', async () => {
                             }),
                             getCachedOrFetchProject: vi.fn(async () => mockProject.current),
                             getOrFetchOrgDataFreshness: vi.fn(async () => mockOrgDataFreshness.current),
+                            getMcpReadOnly: vi.fn(async () => mockMcpReadOnly.current),
                         },
                     }
                 }),
@@ -285,6 +288,7 @@ describe('RequestStateResolver MCP client contexts', () => {
         mockAiConsent.current = undefined
         mockProject.current = undefined
         mockOrgDataFreshness.current = undefined
+        mockMcpReadOnly.current = false
         mockGetApiKey.mockReset().mockImplementation(async () => mockApiKey)
         mockApiKey.scopes = ['*']
         mockApiKey.scoped_organizations = []
@@ -473,6 +477,21 @@ describe('RequestStateResolver MCP client contexts', () => {
             exposures: [],
         },
         {
+            caller: 'Cursor in an organization whose MCP access is read-only',
+            variant: 'text',
+            props: { clientUserAgent: 'Cursor/1.0', mcpClientName: 'cursor' },
+            mcpReadOnly: true,
+            listed: false,
+            exposures: [],
+        },
+        {
+            caller: 'an org MCP setting that could not be read',
+            variant: 'text',
+            mcpReadOnly: null,
+            listed: false,
+            exposures: [],
+        },
+        {
             caller: 'Codex through the ChatGPT app in the text arm',
             variant: 'text',
             props: { clientUserAgent: 'openai-mcp/1.0.0 (Codex)', mcpClientName: 'openai-mcp' },
@@ -516,10 +535,22 @@ describe('RequestStateResolver MCP client contexts', () => {
         },
     ])(
         'lists get-started and reports exposure only to the experiment audience: $caller',
-        async ({ caller, variant, ingestedEvent, orgDataFreshness, impersonated, props, listed, card, exposures }) => {
+        async ({
+            caller,
+            variant,
+            ingestedEvent,
+            orgDataFreshness,
+            mcpReadOnly,
+            impersonated,
+            props,
+            listed,
+            card,
+            exposures,
+        }) => {
             mockDistinctId.current = `distinct-id for ${caller}`
             mockApiKey.is_impersonated = impersonated
             mockProject.current = { ingested_event: ingestedEvent ?? false }
+            mockMcpReadOnly.current = mcpReadOnly === null ? undefined : (mcpReadOnly ?? false)
             mockOrgDataFreshness.current =
                 orgDataFreshness === null ? undefined : (orgDataFreshness ?? [{ team_id: 1, freshness: 'never' }])
             const actual = await vi.importActual<typeof import('@/lib/posthog/flags')>('@/lib/posthog/flags')
