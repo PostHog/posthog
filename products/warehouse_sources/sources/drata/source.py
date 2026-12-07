@@ -99,8 +99,8 @@ You can create an API key under **Settings → API keys** in [Drata](https://app
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        # Only events exposes a server-side timestamp filter (createdAtStartDate), so it is the
-        # only endpoint that supports incremental sync.
+        # Only events and vendor security reviews expose a server-side timestamp filter, so they
+        # are the only endpoints that support incremental sync.
         schemas = [
             SourceSchema(
                 name=endpoint,

@@ -8,6 +8,7 @@ QUERY_PATH = "/v1/data/objects/query/{object_name}"
 DESCRIBE_PATH = "/v1/meta/services/objects/{object_name}/describe"
 PICKLIST_PATH = "/v2/cockpit/admin/picklist/lite"
 TASK_LIST_PATH = "/v2/cockpit/task/list/{cta_gsid}"
+GOAL_FETCH_PATH = "/v1/csgoal/external/fetch"
 
 # The Read API returns at most 5000 records per call and pages with limit/offset carried in the
 # POST body rather than the query string.
@@ -15,6 +16,25 @@ MAX_PAGE_SIZE = 5000
 
 # The Fetch Task List API pages with pn/ps query params and returns at most 1000 tasks per call.
 TASK_PAGE_SIZE = 1000
+
+# The Fetch Goals API pages with pageSize/pageNumber in the POST body. Its docs state no maximum
+# page size, so the size their own samples use is kept: a larger size the API silently capped would
+# end the walk after one short page.
+GOAL_PAGE_SIZE = 100
+
+# The Fetch Goals API rejects the whole call when the select names a field it doesn't know, so only
+# fields that its docs select or return are named.
+GOAL_SELECT = (
+    "Gsid",
+    "Name",
+    "Description",
+    "DueDate",
+    "CompanyId",
+    "RelationshipId",
+    "OpportunityId",
+    "StatusId",
+    "GoalTypeId",
+)
 
 # CTA_TYPE is documented to return its dependent picklists as well, so a value can arrive twice and
 # rows are deduped on category and gsid.
@@ -109,17 +129,24 @@ CTA_TASK = "cta_task"
 # source adds the CTA Gsid it requested under Gainsight's own field name.
 TASK_CTA_ID = "CtaId"
 CTA_OBJECT_NAME = "call_to_action"
+CUSTOMER_GOAL = "customer_goal"
 
-# Cockpit tables read through dedicated v2 Cockpit routes instead of the Read API, so they carry no
-# object name and can't be described.
-COCKPIT_PRIMARY_KEYS: dict[str, list[str]] = {
+# Cockpit and Customer Goals tables read through dedicated routes instead of the Read API, so they
+# carry no object name and can't be described. Success Plans need no route of their own: they are
+# the cta_group object.
+DEDICATED_ROUTE_PRIMARY_KEYS: dict[str, list[str]] = {
     CTA_CONFIGURATION: ["picklistCategory", "gsid"],
     CTA_TASK: [TASK_CTA_ID, GSID],
+    CUSTOMER_GOAL: [GSID],
 }
 
-ENDPOINTS = (*GAINSIGHT_CS_OBJECTS.keys(), *COCKPIT_PRIMARY_KEYS.keys())
+ENDPOINTS = (*GAINSIGHT_CS_OBJECTS.keys(), *DEDICATED_ROUTE_PRIMARY_KEYS.keys())
+
+# Customer Goals is a separately licensed module, and discovery only probes the company object, so
+# the table starts unselected rather than failing for tenants without it.
+SHOULD_SYNC_DEFAULT: dict[str, bool] = {CUSTOMER_GOAL: False}
 
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     **{name: list(config.incremental_fields) for name, config in GAINSIGHT_CS_OBJECTS.items()},
-    **{name: [] for name in COCKPIT_PRIMARY_KEYS},
+    **{name: [] for name in DEDICATED_ROUTE_PRIMARY_KEYS},
 }

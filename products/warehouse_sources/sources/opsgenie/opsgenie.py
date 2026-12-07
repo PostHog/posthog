@@ -267,8 +267,8 @@ def opsgenie_source(
                     params["query"] = f"createdAt >= {start_ms}"
         paginator = OpsgeniePaginator(limit=PAGE_SIZE, supports_search_window=config.supports_search_window)
     else:
-        # teams, schedules, escalations, integrations, heartbeats and maintenance return their full
-        # collection at once.
+        # teams, schedules, escalations, integrations, heartbeats, maintenance and alert policies return
+        # their full collection at once.
         paginator = SinglePagePaginator()
 
     rest_config: RESTAPIConfig = {

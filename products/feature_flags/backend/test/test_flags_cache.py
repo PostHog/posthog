@@ -708,7 +708,7 @@ class TestOmitUnsupportedFlags(BaseTest):
     def test_supported_v2_row_is_dropped_over_the_deployed_limit(self):
         flag = FeatureFlag.objects.create(team=self.team, key="v2-flag", created_by=self.user, filters={})
         FeatureFlag.objects.filter(id=flag.id).update(
-            filters={"version": 2, "return_type": "boolean", "default_value": None, "rules": []}
+            filters={"version": 2, "return_type": "boolean", "default_value": False, "rules": []}
         )
 
         assert [f["key"] for f in _get_feature_flags_for_service(self.team)["flags"]] == ["v2-flag"]

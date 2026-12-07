@@ -39,6 +39,7 @@ export const CreditCTAHero = (): JSX.Element | null => {
                     onClick={() => toggleCreditCTAHeroDismissed(false)}
                 >
                     <span className="flex items-center gap-1.5">
+                        {/* oxlint-disable-next-line react-doctor/no-inline-bounce-easing */}
                         <HedgehogBurningMoney
                             className="w-8 h-8 group-hover:animate-bounce"
                             style={{ animationDuration: '0.75s' }}

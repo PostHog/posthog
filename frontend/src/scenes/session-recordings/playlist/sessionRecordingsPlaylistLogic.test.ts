@@ -271,7 +271,6 @@ describe('sessionRecordingsPlaylistLogic', () => {
             })
             clearMemoizedListResponses()
             featureFlagLogic.mount()
-            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.REPLAY_WATCH_LAYOUT]: 'compact' })
             logic = sessionRecordingsPlaylistLogic({ logicKey: `live-pages-${requests}`, watchLayout })
             logic.mount()
             await expectLogic(logic).toDispatchActions(['loadSessionRecordingsSuccess'])

@@ -103,6 +103,10 @@ class CommunitySkillPublishValidationError(CommunitySkillPublishError):
     """
 
 
+def community_skill_name_taken_message(slug: str) -> str:
+    return f"A community skill named '{slug}' already exists. Rename your skill to publish it as a new one."
+
+
 class _CommunitySkillsPublisher(GitHubIntegration):
     """Publisher client whose Integration row is transient and belongs to no team.
 
@@ -729,6 +733,7 @@ def publish_skill_to_community(
 
     branch = f"{COMMUNITY_SKILLS_BRANCH_PREFIX}{slug}-{publisher_branch_key(publisher_id)}"
     try:
+        _refuse_skill_already_on_base_branch(publisher, slug)
         return _write_branch_and_pull_request(
             publisher, rendered=rendered, slug=slug, name=name, author_handle=author_handle, branch=branch
         )
@@ -739,6 +744,17 @@ def publish_skill_to_community(
         raise CommunitySkillPublishError(
             "Could not reach GitHub to publish this skill. Try again in a few minutes."
         ) from err
+
+
+def _refuse_skill_already_on_base_branch(publisher: GitHubIntegration, slug: str) -> None:
+    """Refuse a publish whose skill directory the base branch already holds.
+
+    The catalog table is filled by a periodic sync, so it does not list a skill that merged after the
+    last sync or an entry that sync skipped. The base branch is what the publish commit replaces.
+    """
+    skill_md = f"{SKILLS_DIR}/{slug}/SKILL.md"
+    if publisher.get_file_entry(settings.COMMUNITY_SKILLS_GITHUB_REPO, skill_md, ref=COMMUNITY_SKILLS_PR_BASE_BRANCH):
+        raise CommunitySkillPublishValidationError(community_skill_name_taken_message(slug))
 
 
 def _write_branch_and_pull_request(
