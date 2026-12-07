@@ -14,6 +14,7 @@ export interface InsightAsk {
 
 const ASK_TOOLTIPS: Partial<Record<InsightAsk['state'], string>> = {
     sent: 'Check the chat',
+    copied: 'Paste it in a chat',
     refused: "Couldn't send this to the chat",
     unconfirmed: "Check the chat. If the message isn't there, ask again.",
 }
@@ -22,6 +23,7 @@ const ASK_LABELS: Record<InsightAsk['state'], string> = {
     ready: 'Ask about this',
     sending: 'Ask about this',
     sent: 'Sent',
+    copied: 'Copied',
     refused: 'Try again',
     unconfirmed: 'Ask again',
 }
@@ -92,7 +94,7 @@ export function InsightCard({
                             }
                             onClick={onAsk}
                         >
-                            {ask.state === 'sent' ? <Check /> : <MessageSquare />}
+                            {ask.state === 'sent' || ask.state === 'copied' ? <Check /> : <MessageSquare />}
                             {ASK_LABELS[ask.state]}
                         </Button>
                     ) : null}

@@ -63,19 +63,30 @@ function homePart(structuredContent: Record<string, unknown>): CallToolResult {
 
 describe('home view', () => {
     it.each([
-        { host: 'accepts the message', sendMessage: async () => ({}), delivery: 'sent', failed: false },
+        {
+            host: 'accepts the message',
+            sendMessage: async () => ({}),
+            canCopy: true,
+            delivery: 'sent',
+            clipboard: [],
+            failed: false,
+        },
         {
             host: 'answers with an error',
             sendMessage: async () => ({ isError: true }),
-            delivery: 'refused',
-            failed: true,
+            canCopy: true,
+            delivery: 'copied',
+            clipboard: ['Which pages get the most views?'],
+            failed: false,
         },
         {
             host: 'stops answering before the request times out',
             sendMessage: async () => {
                 throw new McpError(ErrorCode.RequestTimeout, 'Request timed out')
             },
+            canCopy: true,
             delivery: 'unconfirmed',
+            clipboard: [],
             failed: false,
         },
         {
@@ -83,12 +94,32 @@ describe('home view', () => {
             sendMessage: async () => {
                 throw new McpError(ErrorCode.MethodNotFound, 'No chat box is open')
             },
+            canCopy: true,
+            delivery: 'copied',
+            clipboard: ['Which pages get the most views?'],
+            failed: false,
+        },
+        {
+            host: 'has nowhere to put the message and the browser blocks copying',
+            sendMessage: async () => {
+                throw new McpError(ErrorCode.MethodNotFound, 'No chat box is open')
+            },
+            canCopy: false,
             delivery: 'refused',
+            clipboard: [],
             failed: true,
         },
-    ])('reports $delivery when the host $host', async ({ sendMessage, delivery, failed }) => {
-        const sent = await sendToChat({ sendMessage }, 'Which pages get the most views?')
+    ])('reports $delivery when the host $host', async ({ sendMessage, canCopy, delivery, clipboard, failed }) => {
+        const copied: string[] = []
+        const copy = async (text: string): Promise<boolean> => {
+            if (canCopy) {
+                copied.push(text)
+            }
+            return canCopy
+        }
+        const sent = await sendToChat({ sendMessage }, 'Which pages get the most views?', copy)
         expect(sent).toBe(delivery)
+        expect(copied).toEqual(clipboard)
         expect(askStatus('message', sent).failed).toBe(failed)
     })
 

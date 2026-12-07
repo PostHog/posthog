@@ -1,7 +1,7 @@
 import type { App } from '@modelcontextprotocol/ext-apps'
 import { useCallback, useState } from 'react'
 
-import { type ChatDelivery, type HomeSendMode, homeSendMode, sendToChat } from './home-view'
+import { type ChatDelivery, copyText, type HomeSendMode, homeSendMode, sendToChat } from './home-view'
 
 export interface AskOutcome {
     target: string
@@ -15,15 +15,6 @@ export interface AskInChat {
     ask: (target: string, text: string) => Promise<ChatDelivery>
 }
 
-async function copyText(text: string): Promise<boolean> {
-    try {
-        await navigator.clipboard.writeText(text)
-        return true
-    } catch {
-        return false
-    }
-}
-
 export function useAskInChat(app: App | null): AskInChat {
     const mode = homeSendMode(app?.getHostCapabilities())
     const [pending, setPending] = useState<string | null>(null)
@@ -34,7 +25,7 @@ export function useAskInChat(app: App | null): AskInChat {
             setPending(target)
             setOutcome(null)
             const delivery: ChatDelivery =
-                mode === 'message' ? await sendToChat(app, text) : (await copyText(text)) ? 'sent' : 'refused'
+                mode === 'message' ? await sendToChat(app, text) : (await copyText(text)) ? 'copied' : 'refused'
             setPending(null)
             setOutcome({ target, delivery })
             return delivery

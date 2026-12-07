@@ -20,9 +20,33 @@ export function homeSendMode(capabilities: McpUiHostCapabilities | undefined): H
     return capabilities?.message ? 'message' : 'copy'
 }
 
-export type ChatDelivery = 'sent' | 'refused' | 'unconfirmed'
+export type ChatDelivery = 'sent' | 'copied' | 'refused' | 'unconfirmed'
 
-export async function sendToChat(app: Pick<App, 'sendMessage'> | null, text: string): Promise<ChatDelivery> {
+export async function copyText(text: string): Promise<boolean> {
+    try {
+        await navigator.clipboard.writeText(text)
+        return true
+    } catch {
+        return false
+    }
+}
+
+export async function sendToChat(
+    app: Pick<App, 'sendMessage'> | null,
+    text: string,
+    copy: (text: string) => Promise<boolean> = copyText
+): Promise<ChatDelivery> {
+    const delivery = await messageChat(app, text)
+    if (delivery !== 'refused') {
+        return delivery
+    }
+    return (await copy(text)) ? 'copied' : 'refused'
+}
+
+async function messageChat(
+    app: Pick<App, 'sendMessage'> | null,
+    text: string
+): Promise<Exclude<ChatDelivery, 'copied'>> {
     if (!app) {
         return 'refused'
     }
@@ -104,16 +128,25 @@ export interface HomeStatus {
 }
 
 export function askStatus(mode: HomeSendMode, delivery: ChatDelivery): HomeStatus {
-    if (mode === 'copy') {
-        return delivery === 'sent'
-            ? { text: 'Copied. Paste it in the chat.', failed: false }
-            : { text: "Couldn't copy that. The browser blocked it.", failed: true }
-    }
     switch (delivery) {
         case 'sent':
             return { text: 'Sent. Check the chat.', failed: false }
+        case 'copied':
+            return {
+                text:
+                    mode === 'copy'
+                        ? 'Copied. Paste it in the chat.'
+                        : "Couldn't send that to the chat, so it's copied. Paste it in a chat.",
+                failed: false,
+            }
         case 'refused':
-            return { text: "Couldn't send that to the chat. Try again.", failed: true }
+            return {
+                text:
+                    mode === 'copy'
+                        ? "Couldn't copy that. The browser blocked it."
+                        : "Couldn't send that to the chat. Try again.",
+                failed: true,
+            }
         case 'unconfirmed':
             return { text: "Check the chat. If the message isn't there, ask again.", failed: false }
     }

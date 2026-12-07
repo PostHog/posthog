@@ -146,7 +146,7 @@ export function HomeView({
         void chat
             .ask(target, text)
             .then((delivery) =>
-                trackAction(track, action, { ...properties, via: chat.mode, sent: delivery === 'sent' })
+                trackAction(track, action, { ...properties, via: chat.mode, sent: delivery === 'sent', delivery })
             )
     }
 

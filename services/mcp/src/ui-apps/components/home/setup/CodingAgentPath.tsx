@@ -16,6 +16,7 @@ type SendState = 'idle' | 'sending' | ChatDelivery
 
 const SEND_NOTES: Partial<Record<SendState, string>> = {
     sent: 'Check the chat to follow the setup.',
+    copied: "Couldn't send the prompt to the chat, so it's copied. Paste it in a chat.",
     refused: "Couldn't send the prompt to the chat. Copy it and send it yourself.",
     unconfirmed: "Check the chat. If the prompt isn't there, copy it and send it yourself.",
 }
@@ -38,7 +39,7 @@ export function CodingAgentPath({
         setSend('sending')
         const delivery = await sendToChat(app, prompt)
         setSend(delivery)
-        trackAction(track, 'set_up_here', { sent: delivery === 'sent' })
+        trackAction(track, 'set_up_here', { sent: delivery === 'sent', delivery })
     }
 
     return (

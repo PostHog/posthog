@@ -21,6 +21,7 @@ const DELIVERY_NOTES: Record<Delivery, string | null> = {
     ready: null,
     sending: null,
     sent: 'Sent. Check the chat.',
+    copied: "Couldn't send the message to the chat, so it's copied. Paste it in a chat.",
     refused: "Couldn't send the message to the chat. Try again.",
     unconfirmed: "Check the chat. If the message isn't there, send it again.",
 }
@@ -44,7 +45,7 @@ export function FirstEventBanner({
         setDelivery('sending')
         const delivery = await sendToChat(app, firstEventMessage(projectId))
         setDelivery(delivery)
-        trackAction(track, 'continue_in_chat', { sent: delivery === 'sent' })
+        trackAction(track, 'continue_in_chat', { sent: delivery === 'sent', delivery })
     }
 
     return (

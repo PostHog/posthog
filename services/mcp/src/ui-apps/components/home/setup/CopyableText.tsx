@@ -3,6 +3,8 @@ import { type ReactNode, useRef, useState } from 'react'
 
 import { Button, Field, Text, Textarea } from '@posthog/quill'
 
+import { copyText } from '../home-view'
+
 export function CopyableText({
     text,
     label,
@@ -22,12 +24,7 @@ export function CopyableText({
     const [copyState, setCopyState] = useState<'idle' | 'copied' | 'blocked'>('idle')
 
     const copy = async (): Promise<void> => {
-        let copied = true
-        try {
-            await navigator.clipboard.writeText(text)
-        } catch {
-            copied = false
-        }
+        const copied = await copyText(text)
         setCopyState(copied ? 'copied' : 'blocked')
         if (!copied) {
             textRef.current?.focus()
