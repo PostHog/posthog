@@ -199,6 +199,11 @@ export interface SendPushApi {
     distinct_id: string
     /** Values for the template's {{ variables.* }} placeholders, keyed by variable name. */
     message_data?: SendPushApiMessageData
+    /**
+     * Digest of the push template that a person reviewed before sending. The send is refused with the code `template_changed` when the template has changed since, and nothing is sent.
+     * @maxLength 64
+     */
+    confirmed_digest?: string
 }
 
 export interface SendTransactionalPushResponseApi {

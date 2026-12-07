@@ -197,6 +197,7 @@ export const MessagingSendEmailCreateBody = /* @__PURE__ */ zod.object({
  * @summary Send a transactional push notification
  */
 export const messagingSendPushCreateBodyDistinctIdMax = 400
+export const messagingSendPushCreateBodyConfirmedDigestMax = 64
 
 export const MessagingSendPushCreateBody = /* @__PURE__ */ zod.object({
     template_id: zod
@@ -214,6 +215,13 @@ export const MessagingSendPushCreateBody = /* @__PURE__ */ zod.object({
         .record(zod.string(), zod.unknown())
         .optional()
         .describe("Values for the template's {{ variables.\* }} placeholders, keyed by variable name."),
+    confirmed_digest: zod
+        .string()
+        .max(messagingSendPushCreateBodyConfirmedDigestMax)
+        .optional()
+        .describe(
+            'Digest of the push template that a person reviewed before sending. The send is refused with the code `template_changed` when the template has changed since, and nothing is sent.'
+        ),
 })
 
 /**
