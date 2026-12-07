@@ -3,6 +3,7 @@ import { useState } from 'react'
 
 import { IconLetter } from '@posthog/icons'
 
+import { EXCLUSIVE_MEMBERSHIP_CREATE_ORGANIZATION_REASON } from 'lib/components/Account/OrgSwitcher'
 import { pendingInvitesLogic } from 'lib/components/Account/pendingInvitesLogic'
 import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
@@ -44,7 +45,16 @@ export function CreateOrganizationModal({
             }
         }
     }
+    const createDisabledReason =
+        user?.can_create_organization === false
+            ? EXCLUSIVE_MEMBERSHIP_CREATE_ORGANIZATION_REASON
+            : !name
+              ? 'Think of a name!'
+              : null
     const handleSubmit = (): void => {
+        if (createDisabledReason) {
+            return
+        }
         createOrganization(name)
     }
 
@@ -71,7 +81,7 @@ export function CreateOrganizationModal({
                     <LemonButton
                         type="primary"
                         onClick={() => handleSubmit()}
-                        disabledReason={!name ? 'Think of a name!' : null}
+                        disabledReason={createDisabledReason}
                         loading={currentOrganizationLoading}
                         data-attr="create-organization-ok"
                     >
