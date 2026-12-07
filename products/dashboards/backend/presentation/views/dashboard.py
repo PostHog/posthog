@@ -2696,13 +2696,19 @@ class DashboardSerializer(DashboardMetadataSerializer):
             )
 
     @staticmethod
+    def _skips_tile_access_checks(dashboard: Dashboard, user_access_control: UserAccessControl) -> bool:
+        if not dashboard.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
+            return True
+        if user_access_control.is_organization_admin:
+            return True
+        return False
+
+    @staticmethod
     def _check_live_tiles_deliverable(dashboard: Dashboard, user: User, user_access_control: UserAccessControl) -> None:
         """Dashboard filters, variables and tile overrides run inside each tile's query, and can change
         what it reads, so each live tile is compiled as it now renders. Run after the write, inside its
         transaction, so a rejection rolls the write back."""
-        if not dashboard.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
-            return
-        if user_access_control.is_organization_admin:
+        if DashboardSerializer._skips_tile_access_checks(dashboard, user_access_control):
             return
         exposure = DashboardSerializer._delivery_exposure(dashboard)
         if exposure is None:
@@ -3135,9 +3141,7 @@ class DashboardSerializer(DashboardMetadataSerializer):
         An insight can be edited while its dashboard is deleted, so its query may have changed
         since. The exposure is decided once and the queries compile against one schema, so a
         restore costs one check rather than one per tile."""
-        if not instance.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
-            return
-        if user_access_control.is_organization_admin:
+        if DashboardSerializer._skips_tile_access_checks(instance, user_access_control):
             return
         exposure = dashboard_shared_or_subscribed(instance)
         if exposure is None:
