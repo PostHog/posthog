@@ -1011,6 +1011,7 @@ CREDENTIAL_KINDS: Mapping[str, str] = {
     "Poplar": "poplar",
     "PostNord": "post-nord",
     "Postgres": "postgresql",
+    "PosthogBilling": "posthog-billing",
     "Postmark": "postmark",
     "Postscript": "postscript",
     "PowerBiAdmin": "power-bi-admin",
