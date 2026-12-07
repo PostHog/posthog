@@ -502,10 +502,10 @@ def finish_processing(run_id: UUID, error_message: str = "") -> Run:
         applies_reopened = (
             run.repo.baseline_mode == BaselineMode.LEDGER and baseline_approvals.applies_reopened_approval(run)
         )
-    except Exception as exc:
+    except Exception:
         # Terminalize before the exception leaves, for the same reason as the recount above.
         logger.exception("visual_review.reopened_approval_check_failed", run_id=str(run_id))
-        _mark_failed(run, f"Reopened approval check failed: {exc}")
+        _mark_failed(run, "Checking for reopened approvals failed. Re-run the CI job to try again.")
         commit_status.publish_for_run(run)
         raise
     if applies_reopened:
