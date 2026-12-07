@@ -902,8 +902,7 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
         return payload
 
     def _failure_cache_for(self, cache_key: str, *, warming: bool) -> QueryFailureBreaker:
-        # Without the calculation key, the cache key leaves out settings that change the read, such as the CUPED
-        # lookback. A failure under one setting must then not refuse a run under another setting for days.
+        # Key version 1 leaves read settings such as the CUPED lookback out of the cache key, so it keeps the core wait.
         if not self._cache_key_has_calculation_key:
             return super()._failure_cache_for(cache_key, warming=warming)
         failure_cache_class = ExperimentWarmingQueryFailureCache if warming else ExperimentQueryFailureCache

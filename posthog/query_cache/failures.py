@@ -57,8 +57,7 @@ class QueryFailureRecord:
     # carries it the way the first failure did.
     cache_key: Optional[str] = None
     query_scan: Optional[dict[str, Any]] = None
-    # The end of the time range the failed run read, from the breaker that wrote the record. The core policy does not
-    # read it. A subclass's retry_after() can compare it with the range of a later run.
+    # The end of the time range the failed run read. Core only stores it, for a subclass's retry_after() to compare.
     read_until: Optional[datetime] = None
 
     @property

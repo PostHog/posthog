@@ -51,10 +51,9 @@ logger = structlog.get_logger(__name__)
 
 _OUT_OF_TIME_MESSAGE = "The calculation ran out of time."
 
-# A run with one of these triggers clears the remembered query failure of each metric before the metric runs, so a
-# person who asks for a run gets a new scan. Only a browser session or a staff member in PostHog Admin can record these
-# triggers, because the view records a request with any other credential as api, api_retry or agent_mcp. A new path
-# that starts runs without a person must record another trigger, or its runs skip the byte-limit wait.
+# These triggers clear each metric's remembered query failure before it runs, so a person who asks for a run gets a
+# new scan. Only a browser session or a staff run can record them, because the view records any other credential as
+# api, api_retry or agent_mcp. A new path that starts runs without a person must record another trigger.
 QUERY_FAILURE_CLEARING_TRIGGERS = frozenset(
     {
         ExperimentMetricsRecalculation.Trigger.MANUAL,

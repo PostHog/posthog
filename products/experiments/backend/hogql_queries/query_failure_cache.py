@@ -5,8 +5,7 @@ from posthog.query_cache.failures import QueryFailureCache, QueryFailureRecord, 
 
 from products.experiments.backend.hogql_queries.base_query_utils import analysis_window_end
 
-# Longer than a day, so that the daily timeseries job and the scheduled recalculation do not pay a full read every day
-# to reach the same byte limit again.
+# Longer than a day, so that daily runs do not pay a full read every day to reach the same byte limit again.
 BYTE_LIMIT_FAILURE_BACKOFF = timedelta(days=7)
 
 
