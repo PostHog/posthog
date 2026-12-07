@@ -85,11 +85,11 @@ export function chartOptionFields(
         return []
     }
     // A host default counts as set, so an option the chart ignores because of one is left out too.
-    const unused = viz.unusedOptions?.(host ? drawnOptions(host.defaults, options) : options) ?? []
+    const ignored = viz.ignoredOptions?.(host ? drawnOptions(host.defaults, options) : options) ?? []
     const offered = (field: ChartOptionField): boolean =>
         !host || host.shown === 'all' || field.group === DEFAULT_OPTION_GROUP || covers(host.shown, field.key)
     return fieldsOf(viz.optionsSchema.shape as Shape, null, DEFAULT_OPTION_GROUP, viz.optionEditors)
-        .filter((field) => !covers(unused, field.key) && offered(field))
+        .filter((field) => !covers(ignored, field.key) && offered(field))
         .map((field) => {
             const hostDefault = host && optionAt(host.defaults, field.key)
             return hostDefault === undefined ? field : { ...field, default: hostDefault }
