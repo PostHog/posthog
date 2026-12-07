@@ -11,12 +11,14 @@ One file per Workflows feature. Match the change you verify to one or more files
 - the PostHog test sender provisioned for that project
 - one draft workflow: a manual trigger, one test sender step, and an exit
 
-`~/.local/state/verify-workflows/current/state.json` holds the project id, the user's email, a personal API key, the workflow id and the step id.
-The user's password is `12345678`, so a browser can log in at `http://localhost:8010` as that user.
+`~/.local/state/verify-workflows/current/state.json` holds the project id, the user's email and password, a personal API key, the workflow id and the step id.
+A browser can log in at `http://localhost:8010` as that user with the password from the state file.
 
 ## Driving conventions
 
-- Drive the API calls the UI makes, with the run's personal API key as a bearer token, through Django at `http://localhost:8010`.
+- Drive the API calls the UI makes with `control api <method> <path> [--data <json>] [--name <evidence name>]`.
+  It sends the run's API key only to Django processes of the run's own stack, and keeps each answer as evidence.
+  Never put the key in another tool's request: the proxy at `localhost:8010` is not part of the run's stack.
   The UI entry point each call stands for is named in the feature file.
 - Join a send's submission, its SES record and its mail on the SES message id, as `control send` and `control check` do. A send made outside `control` needs a subject unique to the run, so `check --subject` can find it.
 - Keep every artifact under the run's `evidence/` directory, named after the feature and entry point.

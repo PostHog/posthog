@@ -6,8 +6,6 @@ and logs every acceptance to `<evidence-dir>/ses-standin.jsonl`. `control launch
 with this run's token and SES key id; SKILL.md describes its checks and limits.
 """
 
-from __future__ import annotations
-
 import os
 import re
 import sys
@@ -33,7 +31,7 @@ GET_TENANT_PATH = "/v2/email/tenants/get"
 MODES = ("relay", "drop")
 MAX_BODY_BYTES = 10 * 1024 * 1024
 REQUEST_TIMEOUT_S = 30
-MAX_CONCURRENT_REQUESTS = 16
+MAX_CONNECTIONS = 16
 MAX_ACCEPTED = 1000
 MAILDEV_SMTP = ("127.0.0.1", 1025)
 MAX_CLOCK_SKEW_S = 900
@@ -96,7 +94,6 @@ class StandIn:
         self.token = token
         self.key_id = key_id
         self.secret = secret
-        self.slots = threading.BoundedSemaphore(MAX_CONCURRENT_REQUESTS)
         self.accepted = 0
         self.tenant_read_at: float | None = None
         self.lock = threading.Lock()
@@ -154,6 +151,28 @@ class StandIn:
             smtp.send_message(message, from_addr=getaddresses([from_address])[0][1], to_addrs=recipients)
 
 
+class BoundedServer(ThreadingHTTPServer):
+    def __init__(self, address: tuple[str, int], handler: type[BaseHTTPRequestHandler]) -> None:
+        super().__init__(address, handler)
+        self.connections = threading.BoundedSemaphore(MAX_CONNECTIONS)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self.connections.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.connections.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.connections.release()
+
+
 def make_handler(standin: StandIn) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         timeout = REQUEST_TIMEOUT_S
@@ -169,15 +188,6 @@ def make_handler(standin: StandIn) -> type[BaseHTTPRequestHandler]:
             self._reply(404, {"message": f"No such operation: GET {self.path}"}, "UnknownOperationException")
 
         def do_POST(self) -> None:
-            if not standin.slots.acquire(blocking=False):
-                self._reply(503, {"message": "too many concurrent requests"}, "TooManyRequestsException")
-                return
-            try:
-                self._post()
-            finally:
-                standin.slots.release()
-
-        def _post(self) -> None:
             if self.path == "/_standin/mode":
                 allowed = hmac.compare_digest(self.headers.get("X-Standin-Token", ""), standin.token)
             else:
@@ -262,7 +272,7 @@ def main() -> None:
     if not token or not secret or not key_id.startswith("VERIFYWORKFLOWS"):
         parser.error("start the stand-in through `control launch`, which sets its token and the run's SES key")
     standin = StandIn(args.evidence_dir, args.tenant, token, key_id, secret)
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(standin))
+    server = BoundedServer(("127.0.0.1", args.port), make_handler(standin))
     sys.stderr.write(f"ses-standin listening on 127.0.0.1:{args.port}, mode relay\n")
     server.serve_forever()
 

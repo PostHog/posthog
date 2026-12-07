@@ -1,11 +1,12 @@
+import re
 import sys
 import json
+import socket
 import argparse
 import threading
 import subprocess
 import importlib.util
 from collections.abc import Iterator
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -20,7 +21,7 @@ from botocore.credentials import Credentials
 SCRIPTS = Path(__file__).parents[3] / ".agents" / "skills" / "verifying-workflows" / "scripts"
 KEY_ID = "VERIFYWORKFLOWSTESTKEY"
 SECRET = "run-secret"
-SEEDED = {
+SEEDED: dict[str, Any] = {
     "run_id": "20261207T000000Z",
     "team_id": 7,
     "user_id": 9,
@@ -68,7 +69,6 @@ def _load(name: str) -> ModuleType:
     spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -175,18 +175,60 @@ def test_a_seed_that_fails_after_the_call_leaves_a_key_cleanup_can_find(control:
         control.cmd_launch(argparse.Namespace(timeout=1))
 
 
-def test_cleanup_revokes_the_key_when_the_archive_fails(
+def test_cleanup_revokes_the_key_and_the_login_when_the_archive_fails(
     control: ModuleType, start_django: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _seed_state(control)
     start_django({"PATCH /api/projects/7/hog_flows/flow-1/": [500, {}], "GET /api/users/@me/": [401, {}]})
     shells: list[str] = []
-    monkeypatch.setattr(control, "django_shell", lambda code: shells.append(code) or "1 1 0")
+
+    def django_shell(code: str) -> str:
+        shells.append(code)
+        return "1 1 0 1"
+
+    monkeypatch.setattr(control, "django_shell", django_shell)
 
     assert control.cmd_cleanup(argparse.Namespace()) == 1
 
-    assert any("PersonalAPIKey" in code and ".delete()" in code for code in shells)
+    revoked = next(code for code in shells if "PersonalAPIKey" in code)
+    assert ".delete()" in revoked and "is_active=False" in revoked and "make_password(None)" in revoked
     assert control.load_state()["api_keys_revoked"] is True
+
+
+def test_seed_keeps_the_fixture_key_and_the_owner_email_out_of_the_run(
+    control: ModuleType, start_django: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    control.save_state({"run_id": SEEDED["run_id"], "sends": []})
+    fixture_key = "phx_test_api_key_for_playwright_tests_0123"
+    workspace = {
+        "team_id": 7,
+        "organization_id": "org-1",
+        "user_id": 9,
+        "user_email": "test-0123@posthog.com",
+        "personal_api_key": fixture_key,
+    }
+    start_django(
+        {
+            "POST /api/setup_test/organization_with_team/": [200, {"result": workspace}],
+            "POST /api/projects/7/workflow_email_sandbox/provision/": [200, {}],
+            "POST /api/projects/7/hog_flows/": [
+                201,
+                {"id": "flow-1", "created_by": {"email": workspace["user_email"]}},
+            ],
+        }
+    )
+
+    def django_shell(code: str) -> str:
+        recipient = re.search(r"verify-recipient-[0-9a-f]+@example\.com", code)
+        return recipient.group() if recipient else "phx_rotated_key random-password"
+
+    monkeypatch.setattr(control, "django_shell", django_shell)
+
+    assert control.cmd_seed(argparse.Namespace()) == 0
+
+    state = control.load_state()
+    assert (state["api_key"], state["password"]) == ("phx_rotated_key", "random-password")
+    assert workspace["user_email"] not in (control.evidence_dir() / "seed-workflow.json").read_text()
 
 
 @pytest.mark.parametrize(
@@ -210,19 +252,118 @@ def test_cleanup_reports_a_maildev_container_it_could_not_remove(
     assert control.cmd_cleanup(argparse.Namespace()) == code
 
 
-def test_launch_drops_kafka_settings_inherited_from_the_shell() -> None:
-    shared = {"KAFKA_HOSTS": "shared-kafka.example.com:9092", "KAFKA_CONSUMER_SASL_PASSWORD": "shared-secret"}
+def test_launch_drops_queue_settings_inherited_from_the_shell() -> None:
+    shared = {
+        "KAFKA_HOSTS": "shared-kafka.example.com:9092",
+        "KAFKA_CONSUMER_SASL_PASSWORD": "shared-secret",
+        "REDIS_URL": "redis://shared-redis.example.com:6379/",
+        "CELERY_BROKER_REDIS_URL": "redis://shared-broker.example.com:6379/",
+        "CELERY_BROKER_READ_REDIS_URL": "redis://shared-broker.example.com:6379/",
+        "CELERY_BROKER_WRITE_REDIS_URL": "redis://shared-broker.example.com:6379/",
+        "CELERY_REDBEAT_REDIS_URL": "redis://shared-broker.example.com:6379/",
+    }
 
     pinned = _load("control_workflows").pinned_env(shared)
 
     assert {name: pinned.get(name) for name in shared}.items().isdisjoint(shared.items())
 
 
+@pytest.mark.parametrize(
+    "_name,file_name,contents,refused",
+    [
+        ("a broker in .env.local", ".env.local", "REDIS_URL=redis://shared-redis.example.com/\n", True),
+        ("a broker edited in .env.services", ".env.services", "KAFKA_HOSTS=shared-kafka.example.com:9092\n", True),
+        ("a committed broker", ".env.services", "KAFKA_HOSTS=kafka:9092\n", False),
+        ("an unrelated edit", ".env.development", "DEBUG=1\n", False),
+    ],
+)
+def test_launch_refuses_queue_settings_changed_in_an_env_file(
+    _name: str, file_name: str, contents: str, refused: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    control = _load("control_workflows")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".env.services").write_text("KAFKA_HOSTS=kafka:9092\n")
+    (repo / ".env.development").write_text("DEBUG=0\n")
+    for command in (
+        ["init", "-q"],
+        ["add", "."],
+        ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "env"],
+    ):
+        subprocess.run(
+            ["git", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *command], cwd=repo, check=True
+        )
+    (repo / file_name).write_text(contents)
+    monkeypatch.setattr(control, "REPO_ROOT", repo)
+
+    if refused:
+        with pytest.raises(control.ControlError, match=file_name):
+            control.refuse_changed_pinned_settings()
+    else:
+        control.refuse_changed_pinned_settings()
+
+
+@pytest.mark.parametrize(
+    "_name,message_id,verdict,code",
+    [
+        ("a send the SES message id ties to its mail", "standin-1", "DELIVERED", 0),
+        ("a send whose reply carried no message id", None, "UNCORRELATED", 3),
+    ],
+)
+def test_check_claims_delivery_only_for_a_send_tied_to_its_mail(
+    _name: str,
+    message_id: str | None,
+    verdict: str,
+    code: int,
+    control: ModuleType,
+    start_django: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent_at = "2026-12-07T10:00:00+00:00"
+    send = {"send": 1, "subject": "same subject", "sent_at": sent_at, "status": 200, "message_id": message_id}
+    _seed_state(control, sends=[send])
+    accepted = {"message_id": "standin-1", "mode": "relay", "relayed": True, "to": ["r@example.com"]}
+    (control.evidence_dir() / "ses-standin.jsonl").write_text(
+        json.dumps({**accepted, "subject": "same subject", "received_at": "2026-12-07T10:00:03+00:00"}) + "\n"
+    )
+    start_django(
+        {
+            "GET /email": [200, [{"id": "m1", "headers": {"x-ses-message-id": "standin-1"}}]],
+            "GET /email/m1/source": [200, "Subject: same subject"],
+        }
+    )
+    monkeypatch.setattr(control, "MAILDEV", f"http://127.0.0.1:{control.DJANGO_PORT}")
+
+    assert control.cmd_check(argparse.Namespace(subject=None, send=None, wait=0)) == code
+
+    assert json.loads((control.evidence_dir() / "check-1.json").read_text())["verdict"] == verdict
+
+
+@pytest.mark.parametrize(
+    "_name,owned,key_sent", [("this run's django", True, True), ("another listener", False, False)]
+)
+def test_api_sends_the_key_only_to_this_runs_django(
+    _name: str, owned: bool, key_sent: bool, control: ModuleType, start_django: Any
+) -> None:
+    _seed_state(control)
+    log = start_django({"GET /api/projects/7/hog_flows/": [200, {"results": []}]}, owned=owned)
+    call = argparse.Namespace(method="GET", path="/api/projects/7/hog_flows/", data=None, name=None)
+
+    if key_sent:
+        assert control.cmd_api(call) == 0
+    else:
+        with pytest.raises(control.ControlError):
+            control.cmd_api(call)
+
+    keys = [request["authorization"] for request in _requests(log) if request["authorization"]]
+    assert keys == (["Bearer phx_seeded_key"] if key_sent else [])
+
+
 @pytest.fixture
 def standin(tmp_path: Path) -> Iterator[tuple[Any, str]]:
     module = _load("ses_standin")
     instance = module.StandIn(tmp_path, "local-test-sender", "token", KEY_ID, SECRET)
-    server = ThreadingHTTPServer(("127.0.0.1", 0), module.make_handler(instance))
+    server = module.BoundedServer(("127.0.0.1", 0), module.make_handler(instance))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield instance, f"http://127.0.0.1:{server.server_address[1]}"
@@ -302,3 +443,22 @@ def test_standin_holds_its_send_cap_under_concurrent_requests(standin: tuple[Any
         thread.join(10)
 
     assert sorted(statuses) == [200] + [429] * 15
+
+
+@pytest.mark.parametrize("_name,idle,answered", [("below the cap", 15, True), ("at the cap", 16, False)])
+def test_standin_refuses_connections_past_its_cap(
+    _name: str, idle: int, answered: bool, standin: tuple[Any, str]
+) -> None:
+    url = f"{standin[1]}/v2/email/tenants/get"
+    host, port = url.split("/")[2].split(":")
+    held = [socket.create_connection((host, int(port))) for _ in range(idle)]
+    try:
+        try:
+            status: int | None = requests.post(url, data=TENANT, headers=_signed(url, TENANT), timeout=10).status_code
+        except requests.ConnectionError:
+            status = None
+    finally:
+        for connection in held:
+            connection.close()
+
+    assert status == (200 if answered else None)

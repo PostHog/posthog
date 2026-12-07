@@ -18,14 +18,14 @@ Run every command from the repository root.
 
 Prerequisites: a Linux devbox or worktree box with Docker and Flox, and the checkout's dependencies installed, as for `hogli start`.
 Run it only on a machine you alone use, such as a devbox or worktree box. Another user on the machine could read the run's mail on maildev, or answer on its ports and receive its API key.
-Keep shared infrastructure settings, such as a shared database, broker, queue or CDP API, out of your shell and `.env.local`: the run pins only database and Kafka settings, and its email-sandbox worker takes every job in the queue it reaches.
+Keep shared infrastructure settings, such as a shared database, broker, queue or CDP API, out of your shell and the env files: the run pins only database, Kafka, Redis and Celery settings, and its workers take every job in the queues they reach.
 Nothing else may hold ports 8000, 6738, 6760, 4566, 1080 or 1025: stop another stack with `hogli down` first, and stop a maildev left over from `debug_tools`.
 
 ```bash
 .agents/skills/verifying-workflows/scripts/control launch
 ```
 
-`launch` does four things. It refuses to start when the ports are taken, when `.env.local` sets a database or Kafka setting, or while the previous run still has an unrevoked API key, a seed that did not finish included: run `control cleanup` for it first. Since the run's email-sandbox worker takes every job in its queue, the run pins every database setting: any name that starts with `PG` or has a `DATABASE`, `DB`, `POSTGRES`, `POSTGRESQL`, `CLICKHOUSE`, `PG` or `RDS` word. It drops them, and every `KAFKA_` setting, from your environment and uses the dev stack's values from `.env.development` and `.env.services`, for the stack and for every Django shell that `seed` and `cleanup` run. The run state keeps the values launch used, so the Django shells reuse them even after an edit of the env files. `posthog/test/repo_invariants/test_verify_workflows_pins_database_settings.py` fails when the code reads a database setting this rule misses.
+`launch` does four things. It refuses to start when the ports are taken, when `.env.local` sets a pinned setting or `.env.development` or `.env.services` changes one from its committed value, or while the previous run still has an unrevoked API key, a seed that did not finish included: run `control cleanup` for it first. Since the run's email-sandbox worker takes every job in its queue, the run pins every database setting: any name that starts with `PG` or has a `DATABASE`, `DB`, `POSTGRES`, `POSTGRESQL`, `CLICKHOUSE`, `PG` or `RDS` word. It drops them, every `KAFKA_` and `CELERY_` setting, and every setting with a `REDIS` word, from your environment and uses the dev stack's values from `.env.development` and `.env.services`, for the stack and for every Django shell that `seed` and `cleanup` run. The run state keeps the values launch used, so the Django shells reuse them even after an edit of the env files. `posthog/test/repo_invariants/test_verify_workflows_pins_database_settings.py` fails when the code reads a database setting this rule misses.
 
 1. Writes this run's phrocs config with `hogli dev:apply workflows` into `~/.local/state/verify-workflows/runs/<run id>/phrocs.yaml`. The `workflows` intent brings Django, the CDP API, the `cdp_workflows` Node worker and Cyclotron. It drops the `ngrok` unit, so no tunnel reaches the run's stack.
 2. Adds three units: `maildev`, a container of the compose maildev image bound to 127.0.0.1 only, since the compose one listens on every interface; `ses-standin` (`scripts/ses_standin.py` on port 4566) and `email-sandbox-worker` (Node in `cdp-cyclotron-worker-email-sandbox` mode on port 6760, since push-api holds 6750). No hogli intent starts the email-sandbox worker, and dev has no SES, so without the last two the test sender skips or fails.
@@ -72,13 +72,14 @@ $C send; $C check      # SUBMITTED_NOT_DELIVERED, exit 1
 $C delivery restore
 ```
 
-`seed`, `send` and `cleanup` send the run's API key only to this run's own Django, and `seed` runs once per run.
-`seed` adds a second verified member with a random `example.com` address and no password, and every send goes to it. Nothing in maildev names the seeded owner, whose address shares a suffix with the API key.
+`seed`, `send`, `api` and `cleanup` send the run's API key only to this run's own Django, and `seed` runs once per run.
+`seed` adds a second verified member with a random `example.com` address and no password, and every send goes to it. Nothing in maildev or the evidence names the seeded owner.
+`seed` replaces the `setup_test` fixture's API key, which its owner's address gives away, and its published password with random ones, both kept in the run state.
 Before its first call, `seed` records a random organization name in the run state, so `cleanup` finds and revokes the key of a seed whose answer never arrived.
 `send` posts to `hog_flows/<id>/invocations` with `mock_async_functions: false`, the call behind the editor's Test tab.
 It sends the workflow as the editor's Test tab does, with any staged draft applied and the variable defaults as variables, and changes only the subject, so each send has a unique subject. `send --subject` takes one line of plain text without braces, and refuses a subject this run already used.
 `send` exits 0 whenever the API answers 200, even when the step did not send: it prints the step's status, its reason and the SES message id.
-`check` checks the last send, or `--send <n>`, by its SES message id, or, when the API reply carried no id, by its subject among the acceptances SES logged within the send's own timeout window. That finds a send whose API call timed out but still went out, and never a later CLI send with the same subject. A browser send made with that subject in the same window can match, so give browser sends their own subjects. A send the API rejected with a 4xx is `NOT_SUBMITTED`, with no match by subject. Only mail for an acceptance the stand-in relayed counts as delivered. It waits up to 30 seconds (`--wait`) for the mail and exits 0 `DELIVERED`, 1 `SUBMITTED_NOT_DELIVERED` or 2 `NOT_SUBMITTED`.
+`check` checks the last send, or `--send <n>`, by its SES message id. When the API reply carried no id, it looks for the send's subject among the acceptances SES logged within the send's own timeout window, and exits 3 `UNCORRELATED` on a match: an acceptance with that subject exists, such as from a send whose API call timed out, but nothing ties it to this send, since a browser send with the same subject matches too. A send the API rejected with a 4xx is `NOT_SUBMITTED`, with no match by subject. Only mail for an acceptance the stand-in relayed counts as delivered. It waits up to 30 seconds (`--wait`) for the mail and exits 0 `DELIVERED`, 1 `SUBMITTED_NOT_DELIVERED`, 2 `NOT_SUBMITTED` or 3 `UNCORRELATED`.
 Exit 1 is the expected result with delivery broken: in a `set -e` script, write `$C check || test $? -eq 1`.
 On `NOT_SUBMITTED`, match the printed reason in the test sender's Gotchas.
 For a send made outside `control`, such as from the browser, `check --subject <subject>` finds its one SES acceptance by subject instead; it takes no `--send`.
@@ -98,6 +99,7 @@ The state directory and each run directory are private to your user (mode 0700),
 | `check-<n>.json`, `check-ses-<id>.json`     | The verdict for send n, or for a `--subject` check by SES message id, joining submission and mail      |
 | `mail-<n>.eml`, `mail-ses-<id>.eml`         | The delivered message's full source, with its `X-SES-Message-ID` header                                |
 | `delivery-<action>-<time>.json`             | When delivery was broken or restored                                                                   |
+| `api-<time>.json`, `<name>.json`            | A `control api` call: method, path, request body, status and answer                                    |
 
 Proof standards:
 
@@ -113,7 +115,7 @@ Proof standards:
 .agents/skills/verifying-workflows/scripts/control cleanup
 ```
 
-It archives the run's workflow (a workflow already deleted counts as archived), deletes the seeded user's API keys from the database the stack used, checks that the key now gets a 401, stops phrocs and the run's maildev when it runs this run's config, and lists the evidence it kept.
+It archives the run's workflow (a workflow already deleted counts as archived), deletes the seeded user's API keys from the database the stack used, deactivates the user and drops its password, checks that the key now gets a 401, stops phrocs and the run's maildev when it runs this run's config, and lists the evidence it kept.
 It revokes the key even when the archive fails. A later `cleanup` then archives the workflow in the database, since the key no longer works.
 It exits 1 when a step failed, when `docker rm` cannot remove the run's maildev, or when the stack is not this run's, and a second `cleanup` can finish; on success it drops the key from the run state.
 When a step fails it leaves the stack running, since the retry may need Django.
@@ -126,4 +128,4 @@ Run it after every failed attempt too, so the next `launch` finds the ports free
 
 - `scripts/control`: runs `control_workflows.py` inside Flox, so `hogli` and the repository's Python are on the path.
 - `scripts/control_workflows.py`: the CLI behind `control`; `SANDBOX_ENV`, the ports and the payloads live here.
-- `scripts/ses_standin.py`: answers SES `SendEmail` and relays to maildev over SMTP, or in `drop` mode accepts and relays nothing. It also answers `GetTenant` with an enabled tenant, and counts only a read of the run's tenant as the sync. `GET /_standin/health` and `POST /_standin/mode` drive it; the second needs the run's token, and `control delivery` wraps it. It answers only calls whose SigV4 signature checks out with the run's SES key and is at most 15 minutes old, 16 at a time, and keeps at most 1000 sends, counting sends in flight.
+- `scripts/ses_standin.py`: answers SES `SendEmail` and relays to maildev over SMTP, or in `drop` mode accepts and relays nothing. It also answers `GetTenant` with an enabled tenant, and counts only a read of the run's tenant as the sync. `GET /_standin/health` and `POST /_standin/mode` drive it; the second needs the run's token, and `control delivery` wraps it. It answers only calls whose SigV4 signature checks out with the run's SES key and is at most 15 minutes old. It holds at most 16 connections, closing any past that before it reads a byte, and keeps at most 1000 sends, counting sends in flight.

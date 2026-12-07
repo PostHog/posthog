@@ -277,9 +277,13 @@ def extra_procs(run_id: str) -> dict[str, Any]:
     }
 
 
-def env_file_entries(path: Path) -> list[tuple[str, str]]:
-    lines = [line.strip().partition("=") for line in path.read_text().splitlines()] if path.exists() else []
+def env_entries(text: str) -> list[tuple[str, str]]:
+    lines = [line.strip().partition("=") for line in text.splitlines()]
     return [(name.strip(), value) for name, equals, value in lines if equals and name.strip() and name[0] != "#"]
+
+
+def env_file_entries(path: Path) -> list[tuple[str, str]]:
+    return env_entries(path.read_text()) if path.exists() else []
 
 
 def is_database_setting(name: str) -> bool:
@@ -287,15 +291,27 @@ def is_database_setting(name: str) -> bool:
 
 
 def is_pinned_setting(name: str) -> bool:
-    return is_database_setting(name) or name.startswith("KAFKA_")
+    return is_database_setting(name) or name.startswith(("KAFKA_", "CELERY_")) or "REDIS" in name.split("_")
 
 
-def refuse_local_database_settings() -> None:
-    names = sorted({name for name, _ in env_file_entries(REPO_ROOT / ".env.local") if is_pinned_setting(name)})
-    if names:
+def pinned_entries(text: str) -> dict[str, str]:
+    return {name: value for name, value in env_entries(text) if is_pinned_setting(name)}
+
+
+def refuse_changed_pinned_settings() -> None:
+    changed = []
+    for file_name in LAUNCH_ENV_FILES:
+        path = REPO_ROOT / file_name
+        current = pinned_entries(path.read_text()) if path.exists() else {}
+        shown = subprocess.run(["git", "show", f"HEAD:{file_name}"], cwd=REPO_ROOT, capture_output=True, text=True)
+        committed = pinned_entries(shown.stdout) if shown.returncode == 0 else {}
+        names = sorted(name for name in current.keys() | committed.keys() if current.get(name) != committed.get(name))
+        changed += [f"{file_name}: {', '.join(names)}"] if names else []
+    if changed:
         raise ControlError(
-            f".env.local sets {', '.join(names)}. The run pins every database and Kafka setting to the dev stack's, "
-            "since its email-sandbox worker takes every job in its queue: remove these and run the command again."
+            f"These settings differ from the committed env files: {'; '.join(changed)}. The run pins every database, "
+            "Kafka, Redis and Celery setting to the dev stack's committed values, since its workers take every job "
+            "in their queues: undo these changes and run the command again."
         )
 
 
@@ -316,7 +332,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
     previous = load_state() if CURRENT.exists() else {}
     if has_unrevoked_key(previous):
         raise ControlError(f"Run {previous['run_id']} still has an unrevoked API key: run `control cleanup` first.")
-    refuse_local_database_settings()
+    refuse_changed_pinned_settings()
     for port in (8000, 6738, SANDBOX_WORKER_PORT, SES_STANDIN_PORT, *MAILDEV_PORTS):
         if listening(port):
             raise ControlError(
@@ -608,13 +624,25 @@ def cmd_seed(args: argparse.Namespace) -> int:
     save_state(state)
     print(f"workspace: team {state['team_id']}, user {state['user_id']}")
 
-    updated = django_shell(
-        "from posthog.models import User; "
-        f"print(User.objects.filter(id={int(state['user_id'])}, email={state['user_email']!r}, "
-        f"organization_membership__organization_id={state['organization_id']!r}).update(is_email_verified=True))"
+    rotated = (
+        django_shell(
+            "import secrets; from django.utils import timezone; from posthog.models import PersonalAPIKey, User; "
+            "from posthog.models.utils import generate_random_token_personal, hash_key_value, mask_key_value; "
+            f"user = User.objects.get(id={int(state['user_id'])}, email={state['user_email']!r}, "
+            f"organization_membership__organization_id={state['organization_id']!r}); "
+            "PersonalAPIKey.objects.filter(user=user).delete(); key = generate_random_token_personal(); "
+            "PersonalAPIKey.objects.create(user=user, label='verify-workflows', secure_value=hash_key_value(key), "
+            "mask_value=mask_key_value(key), scopes=['*']); password = secrets.token_urlsafe(18); "
+            "user.set_password(password); user.is_email_verified = True; user.credentials_reviewed_at = timezone.now(); "
+            "user.save(); print(key, password)"
+        )
+        .splitlines()[-1]
+        .split()
     )
-    if updated.splitlines()[-1] != "1":
-        raise ControlError(f"could not mark user {state['user_id']} verified: {updated}")
+    if len(rotated) != 2:
+        raise ControlError(f"could not replace the fixture's key and password of user {state['user_id']}")
+    state.update(api_key=rotated[0], password=rotated[1])
+    save_state(state)
 
     recipient = f"verify-recipient-{secrets.token_hex(8)}@example.com"
     joined = django_shell(
@@ -637,7 +665,12 @@ def cmd_seed(args: argparse.Namespace) -> int:
 
     action_id = f"action_email_sandbox_{uuid.uuid4()}"
     status, body = http("POST", f"{django}/api/projects/{team}/hog_flows/", workflow_body(action_id, "seed"), token)
-    write_evidence("seed-workflow.json", {"status": status, "body": body})
+    write_evidence(
+        "seed-workflow.json",
+        {"status": status, "body": {key: value for key, value in body.items() if key != "created_by"}}
+        if isinstance(body, dict)
+        else {"status": status, "body": body},
+    )
     if status not in (200, 201):
         raise ControlError(f"creating the workflow failed: {status} {json.dumps(body)[:1500]}")
     state.update(workflow_id=body["id"], action_id=action_id)
@@ -797,6 +830,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     sent = send or {}
     subject = sent.get("subject", args.subject)
     message_id, since = sent.get("message_id"), sent.get("sent_at")
+    uncorrelated = send is not None and not message_id
     rejected = 400 <= (sent.get("status") or 0) < 500
     until = (
         (datetime.fromisoformat(since) + timedelta(seconds=INVOCATION_TIMEOUT_S + 10)).isoformat() if since else None
@@ -813,7 +847,13 @@ def cmd_check(args: argparse.Namespace) -> int:
 
     label = str(sent["send"]) if send else f"ses-{accepted[0]['message_id']}" if accepted else f"subject-{stamp()}"
     verdict, code = (
-        ("DELIVERED", 0) if delivered else ("SUBMITTED_NOT_DELIVERED", 1) if accepted else ("NOT_SUBMITTED", 2)
+        ("UNCORRELATED", 3)
+        if accepted and uncorrelated
+        else ("DELIVERED", 0)
+        if delivered
+        else ("SUBMITTED_NOT_DELIVERED", 1)
+        if accepted
+        else ("NOT_SUBMITTED", 2)
     )
     result = {
         "verdict": verdict,
@@ -864,15 +904,17 @@ def revoke_api_keys(state: dict[str, Any], django: str | None) -> None:
         users = f"User.objects.filter({organization})"
         keys = f"PersonalAPIKey.objects.filter(user__{organization})"
     counts = django_shell(
-        f"from posthog.models import PersonalAPIKey, User; print({users}.count(), {keys}.delete()[0], {keys}.count())"
+        "from django.contrib.auth.hashers import make_password; from posthog.models import PersonalAPIKey, User; "
+        f"print({users}.count(), {keys}.delete()[0], {keys}.count(), "
+        f"{users}.update(is_active=False, password=make_password(None)))"
     ).splitlines()[-1]
-    found, revoked, left = counts.split()
+    found, revoked, left, deactivated = counts.split()
     if found != "1" and (state.get("user_id") or found != "0"):
         raise ControlError(
             f"the seeded user {state.get('user_id') or state['seed_organization']} is not in the database "
             "`manage.py` reached, so the env differs from the launch's"
         )
-    print(f"API keys of the seeded user revoked: {revoked}, left: {left}")
+    print(f"API keys of the seeded user revoked: {revoked}, left: {left}; users deactivated: {deactivated}")
     if left != "0":
         raise ControlError(f"{left} API keys of the seeded user are still in the database")
     if django and state.get("api_key"):
@@ -889,6 +931,25 @@ def archive_in_database(state: dict[str, Any]) -> None:
         ".update(status='archived'))"
     )
     print("workflow archived in the database, since the run's API key is revoked")
+
+
+def cmd_api(args: argparse.Namespace) -> int:
+    state = load_state()
+    if not state.get("api_key"):
+        raise ControlError("This run has no API key: run `control seed` first.")
+    if not args.path.startswith("/api/"):
+        raise ControlError("the path starts with /api/, such as /api/projects/<project id>/hog_flows/")
+    if args.name and not re.fullmatch(r"[\w-]+", args.name):
+        raise ControlError("--name takes letters, digits, - and _ only")
+    body = json.loads(args.data) if args.data else None
+    django = own_django(run_dir())
+    status, response = http(args.method, f"{django}{args.path}", body, state["api_key"], INVOCATION_TIMEOUT_S)
+    name = args.name or f"api-{stamp()}"
+    record = {"method": args.method, "path": args.path, "request": body, "status": status, "response": response}
+    path = write_evidence(f"{name}.json", record)
+    print(json.dumps(response, indent=2))
+    print(f"HTTP {status}, evidence: {path}")
+    return 0 if 200 <= status < 300 else 1
 
 
 def cmd_delivery(args: argparse.Namespace) -> int:
@@ -980,12 +1041,21 @@ def main() -> None:
     send = sub.add_parser("send", help="Send a test email from the workflow's test sender step.")
     send.add_argument("--subject", help="Subject; unique per send by default.")
     send.set_defaults(func=cmd_send)
-    check = sub.add_parser("check", help="Did the email arrive? Exit 0 delivered, 1 accepted but lost, 2 not sent.")
+    check = sub.add_parser(
+        "check",
+        help="Did the email arrive? Exit 0 delivered, 1 accepted but lost, 2 not sent, 3 matched by subject only.",
+    )
     selector = check.add_mutually_exclusive_group()
     selector.add_argument("--send", type=int, help="Number of the `control send` to check; the last one by default.")
     selector.add_argument("--subject", help="Check a send made outside this CLI, such as from the UI, by subject.")
     check.add_argument("--wait", type=int, default=30, help="Seconds to wait for the mail to arrive.")
     check.set_defaults(func=cmd_check)
+    api = sub.add_parser("api", help="Call this run's Django with the run's API key, and keep the answer.")
+    api.add_argument("method", choices=("GET", "POST", "PATCH", "PUT", "DELETE"))
+    api.add_argument("path", help="Path under /api/, such as /api/projects/<project id>/hog_flows/.")
+    api.add_argument("--data", help="JSON request body.")
+    api.add_argument("--name", help="Evidence file name, without .json; api-<time> by default.")
+    api.set_defaults(func=cmd_api)
     delivery = sub.add_parser("delivery", help="Break or restore delivery behind a successful SES submission.")
     delivery.add_argument("action", choices=("break", "restore"))
     delivery.set_defaults(func=cmd_delivery)
