@@ -754,11 +754,8 @@ export interface ExperimentScannerConfigApi {
     prompt: string
     /** How long each summary runs. */
     length?: LengthEnumApi
-    /**
-     * The experiment the scanner watches.
-     * @minimum 1
-     */
-    experiment_id: number
+    /** The experiment the scanner watches. Omitted when you can't view the experiment. */
+    experiment_id?: number | null
     /** Variant keys to watch; null watches every variant. */
     variants?: string[] | null
     /** Sample each watched variant about evenly instead of in proportion to its rollout. */

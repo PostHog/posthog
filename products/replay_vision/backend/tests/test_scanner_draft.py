@@ -1072,11 +1072,12 @@ class TestGoalEntityMatches(_VisionAPITestCase):
         )
         assert (matches.surveys, matches.actions, matches.cohorts) == ([], [], [])
 
-    def test_no_resource_access_returns_nothing_even_though_the_queryset_filter_would_pass_it(self):
+    @parameterized.expand([("no_grant", False), ("object_grant", True)])
+    def test_resource_access_none_reads_a_kind_only_through_an_object_grant(self, _name: str, granted: bool):
         # `filter_queryset_by_access_level` returns the queryset untouched when the caller has
         # neither resource access nor object grants, and this helper has no viewset permission check
         # behind it, so the resource check is what stops the leak.
-        self._survey("Pricing feedback")
+        survey = self._survey("Pricing feedback")
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
@@ -1085,12 +1086,20 @@ class TestGoalEntityMatches(_VisionAPITestCase):
         self.organization_membership.save()
         for resource in ("survey", "action"):
             AccessControl.objects.create(team=self.team, resource=resource, access_level="none")
-        denied = _access_control(allow=True, user=self.user)
+        if granted:
+            AccessControl.objects.create(
+                team=self.team,
+                resource="survey",
+                resource_id=str(survey.id),
+                access_level="viewer",
+                organization_member=self.organization_membership,
+            )
 
-        # Cohorts have no resource gate, so denial affects only surveys and actions; a cohort by the
-        # same name still comes back, which is correct: cohorts are not resource-access-controlled.
-        matches = _goal_entity_matches(self.team, "the pricing feedback survey", denied)
-        assert matches.surveys == [] and matches.actions == []
+        matches = _goal_entity_matches(
+            self.team, "the pricing feedback survey", _access_control(allow=True, user=self.user)
+        )
+        assert [m.survey_id for m in matches.surveys] == ([str(survey.id)] if granted else [])
+        assert matches.actions == []
 
     def test_a_scoped_token_lacking_survey_read_gets_no_surveys(self):
         # A token with scanner and recording scopes but not survey:read must not learn a survey's

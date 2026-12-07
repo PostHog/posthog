@@ -72,7 +72,11 @@ class ExperimentScannerConfig(_ScannerConfigSchema):
     """`experiment`: summarizes how each watched variant of an experiment is experienced."""
 
     length: SummaryLength = Field(default="medium", description="How long each summary runs.")
-    experiment_id: int = Field(ge=1, description="The experiment the scanner watches.")
+    experiment_id: int | None = Field(
+        default=None,
+        ge=1,
+        description="The experiment the scanner watches. Omitted when you can't view the experiment.",
+    )
     variants: list[str] | None = Field(
         default=None, min_length=1, description="Variant keys to watch; null watches every variant."
     )

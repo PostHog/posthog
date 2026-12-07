@@ -335,7 +335,8 @@ class ReplayObservationSerializer(serializers.ModelSerializer):
 
     @extend_schema_field(serializers.ChoiceField(choices=ObservationErrorKind.choices, allow_null=True))
     def get_error_kind(self, obj: ReplayObservation) -> str | None:
-        kind = parse_error_reason(obj.error_reason).kind if obj.error_reason else None
+        terminal = obj.status in (ObservationStatus.FAILED, ObservationStatus.INELIGIBLE)
+        kind = parse_error_reason(obj.error_reason).kind if terminal and obj.error_reason else None
         return kind.value if kind is not None else None
 
     @extend_schema_field(ScannerSnapshotSerializer(allow_null=True))

@@ -50,8 +50,8 @@ class FailureKind(StrEnum):
 
 
 class ConsentKind(StrEnum):
-    # Kept out of IneligibleSessionKind on purpose: this is a policy abort, not a session-eligibility reason,
-    # so it stays off the DB `error_reason` help text / OpenAPI taxonomy. Surfaced as INELIGIBLE all the same.
+    # Kept out of IneligibleSessionKind on purpose: a policy abort, not a session-eligibility reason, so it stays
+    # off the `error_reason` help text. The `error_kind` enum still lists it, since such rows carry it.
     NO_AI_CONSENT = "no_ai_consent"
 
 

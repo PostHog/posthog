@@ -706,7 +706,12 @@ export const VisionScannersCreateBody = /* @__PURE__ */ zod
                             .enum(['short', 'medium', 'long'])
                             .default(visionScannersCreateBodyScannerConfigOneOneLengthDefault)
                             .describe('How long each summary runs.'),
-                        experiment_id: zod.number().min(1).describe('The experiment the scanner watches.'),
+                        experiment_id: zod
+                            .union([zod.number().min(1), zod.null()])
+                            .optional()
+                            .describe(
+                                "The experiment the scanner watches. Omitted when you can't view the experiment."
+                            ),
                         variants: zod
                             .union([zod.array(zod.string()).min(1), zod.null()])
                             .optional()
@@ -1042,7 +1047,12 @@ export const VisionScannersPartialUpdateBody = /* @__PURE__ */ zod
                             .enum(['short', 'medium', 'long'])
                             .default(visionScannersPartialUpdateBodyScannerConfigOneOneLengthDefault)
                             .describe('How long each summary runs.'),
-                        experiment_id: zod.number().min(1).describe('The experiment the scanner watches.'),
+                        experiment_id: zod
+                            .union([zod.number().min(1), zod.null()])
+                            .optional()
+                            .describe(
+                                "The experiment the scanner watches. Omitted when you can't view the experiment."
+                            ),
                         variants: zod
                             .union([zod.array(zod.string()).min(1), zod.null()])
                             .optional()
