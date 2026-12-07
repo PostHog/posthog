@@ -302,7 +302,7 @@ describe('MessageDelivery', () => {
     it('sends with fractional timeouts', async () => {
         const ses = provider(ACCEPTED)
 
-        const result = await delivery({ attemptTimeoutMs: 9_999.5, statementTimeoutMs: 1_999.5 }).deliverOnce(
+        const result = await delivery({ attemptTimeoutMs: 9_999.5, statementTimeoutMs: 2_000.5 }).deliverOnce(
             attemptOf(uuidv4(), await runningJob()),
             ses.call
         )
@@ -344,7 +344,7 @@ describe('MessageDelivery', () => {
 
         it.each([
             ['its own margin', {}],
-            ['a shorter margin', { observerMarginMs: 3_000, statementTimeoutMs: 1_500 }],
+            ['a shorter margin', { observerMarginMs: 4_000 }],
         ])("waits for the owner's observation cutoff when the observer runs with %s", async (_, observer) => {
             const { messageId, job, answer, owner } = await startedElsewhere()
             const ses = provider(ACCEPTED)
@@ -518,12 +518,12 @@ describe('MessageDelivery', () => {
                     return ses.call()
                 }
             )
-            let observed = false
+            let observed: DeliveryResult | undefined
             const observerFirst = tappedPool({
                 before: async (config) => {
                     if (!observed && (await writesARow(config))) {
-                        observed = true
-                        await ageRow(messageId, `state = 'unknown', unknown_by = 'observer'`)
+                        await ageRow(messageId, `deadline_at = NOW() - interval '1 minute'`)
+                        observed = await delivery().deliverOnce(attemptOf(messageId, job), ses.call)
                     }
                 },
             })
@@ -533,26 +533,10 @@ describe('MessageDelivery', () => {
                 ses.call
             )
 
+            expect(observed).toEqual({ kind: 'already_settled', state: 'unknown' })
             expect(next).toEqual({ kind: 'already_settled', state: 'unknown' })
             expect(ses.calls).toHaveLength(1)
             expect(await rowOf(messageId)).toMatchObject({ state: 'unknown', unknown_by: 'observer' })
-        })
-
-        it.each<[string, PoolConfig]>([
-            ['without a statement timeout', { statement_timeout: false }],
-            ['whose statement timeout outlasts the statement budget', { statement_timeout: 5_000 }],
-        ])('never claims on a database %s', async (_, config) => {
-            const messageId = uuidv4()
-            const ses = provider(ACCEPTED)
-
-            const result = await delivery({ pool: tappedPool({}, config) }).deliverOnce(
-                attemptOf(messageId, await runningJob()),
-                ses.call
-            )
-
-            expect(result).toEqual({ kind: 'not_attempted', reason: 'claim_failed', carry: NO_CARRY })
-            expect(ses.calls).toHaveLength(0)
-            expect(await rowOf(messageId)).toBeUndefined()
         })
 
         it('does not send when the database cannot be reached', async () => {
@@ -594,11 +578,6 @@ describe('MessageDelivery', () => {
             expect(ses.calls).toHaveLength(0)
         })
 
-        const checked = async (ready: MessageDelivery): Promise<MessageDelivery> => {
-            await ready.deliverOnce(attemptOf(uuidv4(), null), provider(ACCEPTED).call)
-            return ready
-        }
-
         const holdFirstStatementOf = (
             messageId: string,
             config: PoolConfig
@@ -632,7 +611,7 @@ describe('MessageDelivery', () => {
                 connectionTimeoutMillis: 10,
                 statement_timeout: 50,
             })
-            const oneSlot = await checked(delivery({ pool, statementSlots: 1, statementTimeoutMs: 50 }))
+            const oneSlot = delivery({ pool, statementSlots: 1, statementTimeoutMs: 50 })
 
             const holder = oneSlot.deliverOnce(attemptOf(holdingMessageId, holdingJob), provider(ACCEPTED).call)
             await holding
@@ -650,9 +629,7 @@ describe('MessageDelivery', () => {
             const job = await runningJob()
             const ses = provider(ACCEPTED)
             const { pool, holding, release } = holdFirstStatementOf(holdingMessageId, { connectionTimeoutMillis: 100 })
-            const oneSlot = await checked(
-                delivery({ pool, statementSlots: 1, statementTimeoutMs: 1_000, observerMarginMs: 2_000 })
-            )
+            const oneSlot = delivery({ pool, statementSlots: 1, statementTimeoutMs: 1_000, observerMarginMs: 2_000 })
             const clock = controlClock()
 
             const holder = oneSlot.deliverOnce(attemptOf(holdingMessageId, holdingJob), provider(ACCEPTED).call)
@@ -857,7 +834,7 @@ describe('MessageDelivery', () => {
         const messageId = uuidv4()
         const job = await runningJob()
         await delivery().deliverOnce(attemptOf(messageId, job), provider(THROTTLED).call)
-        const pool = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 900, statement_timeout: 1_000 })
+        const pool = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 500, statement_timeout: 1_000 })
         tappedPools.push(pool)
         const tight = delivery({ pool, statementTimeoutMs: 1_000, observerMarginMs: 2_000 })
         const rowHolder = await db.connect()
@@ -872,7 +849,7 @@ describe('MessageDelivery', () => {
             jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
             const claiming = tight.deliverOnce(attemptOf(messageId, job), ses.call)
             expect(await someoneWaitsOn(holderPid)).toBe(true)
-            await jest.advanceTimersByTimeAsync(200)
+            await jest.advanceTimersByTimeAsync(600)
             jest.useRealTimers()
             result = await claiming
         } finally {
@@ -1091,6 +1068,17 @@ describe('MessageDelivery', () => {
         [
             'a pool that can wait forever for a connection',
             () => ({ pool: new Pool({ connectionString: SCHEMA_URL, statement_timeout: 1_000 }) }),
+            /connection timeout/,
+        ],
+        [
+            'a pool whose checkout may take most of the statement budget',
+            () => ({
+                pool: new Pool({
+                    connectionString: SCHEMA_URL,
+                    connectionTimeoutMillis: 1_500,
+                    statement_timeout: 1_000,
+                }),
+            }),
             /connection timeout/,
         ],
         [

@@ -128,8 +128,6 @@ UPDATE cyclotron_email_deliveries
    SET state = 'not_sent', attempts = GREATEST(attempts - 1, 0), settled_at = NOW(), unknown_by = NULL
  WHERE message_id = $1 AND attempt_token = $2 AND state = 'attempt_started'`
 
-const SERVER_TIMEOUT_SQL = `SELECT setting::int AS ms FROM pg_settings WHERE name = 'statement_timeout'`
-
 const SETTLE_SQL = `
 UPDATE cyclotron_email_deliveries
    SET state = $3, settled_at = NOW(), unknown_by = NULL, failed_reason = $5,
@@ -225,7 +223,6 @@ export class MessageDelivery {
     private readonly connectTimeoutMs: number
     private readonly statementSlots: Semaphore
     private readonly settleSlots: Semaphore
-    private serverTimeoutChecked: Promise<void> | null = null
 
     constructor(options: MessageDeliveryOptions) {
         this.pool = options.pool
@@ -246,8 +243,8 @@ export class MessageDelivery {
         }
         const pool = (this.pool as Pool & { options: PoolConfig }).options
         this.connectTimeoutMs = pool.connectionTimeoutMillis ?? 0
-        if (this.connectTimeoutMs <= 0 || this.connectTimeoutMs >= this.statementTimeoutMs) {
-            throw new Error('The email delivery pool needs a connection timeout shorter than the statement timeout')
+        if (this.connectTimeoutMs <= 0 || this.connectTimeoutMs * 2 > this.statementTimeoutMs) {
+            throw new Error('The email delivery pool needs a connection timeout of at most half the statement timeout')
         }
         if (statementSlots + settleSlots > (pool.max ?? 10)) {
             throw new Error('The email delivery slots must fit in the pool, so a settle always finds a connection')
@@ -259,11 +256,6 @@ export class MessageDelivery {
 
     async deliverOnce(attempt: DeliveryAttempt, call: ProviderCall): Promise<DeliveryResult> {
         const carry = attempt.carry ?? noCarry()
-        try {
-            await this.checkServerTimeout()
-        } catch (error) {
-            return this.claimFailed(attempt, error, carry)
-        }
         if (carry.uncalledTokens.length + carry.unsentTokens.length >= this.maxCarriedTokens) {
             for (const unsent of carry.unsentTokens) {
                 if (!(await this.write(attempt, SETTLE_SQL, [attempt.messageId, unsent, 'not_sent', null, null]))) {
@@ -302,7 +294,6 @@ export class MessageDelivery {
     }
 
     async sweepExpired(batchSize: number, after: SweepCursor | null = null): Promise<SweepResult> {
-        await this.checkServerTimeout()
         const { rows } = await this.statement<{
             purged: number
             resolved: number
@@ -314,23 +305,6 @@ export class MessageDelivery {
         const next =
             scanned < batchSize || !expires_at || !message_id ? null : { expiresAt: expires_at, messageId: message_id }
         return { purged, resolved, next }
-    }
-
-    private checkServerTimeout(): Promise<void> {
-        this.serverTimeoutChecked ??= this.statement<{ ms: number }>(this.statementSlots, SERVER_TIMEOUT_SQL, []).then(
-            ({ rows }) => {
-                if (!(rows[0].ms > 0 && rows[0].ms <= this.statementTimeoutMs)) {
-                    throw new Error(
-                        'The email delivery database needs a statement timeout within the statement timeout'
-                    )
-                }
-            },
-            (error) => {
-                this.serverTimeoutChecked = null
-                throw error
-            }
-        )
-        return this.serverTimeoutChecked
     }
 
     private claimFailed(attempt: DeliveryAttempt, error: unknown, carry: DeliveryCarry): DeliveryResult {
