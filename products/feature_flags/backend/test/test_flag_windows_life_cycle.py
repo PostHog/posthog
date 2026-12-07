@@ -58,7 +58,6 @@ def _history(
 def _window(entry: str, before: float, after: float, offset: timedelta = timedelta(0)) -> TrackedWindow:
     return TrackedWindow(
         flag_id=FLAG_ID,
-        activity_log_id=entry,
         window=observation_window(
             activity_log_id=entry,
             edited_at=EDITED_AT + offset,

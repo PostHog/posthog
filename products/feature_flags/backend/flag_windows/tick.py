@@ -165,7 +165,6 @@ def _store(team_id: int, plan: TickPlan) -> None:
 def _tracked(row: FlagObservationWindow) -> TrackedWindow:
     return TrackedWindow(
         flag_id=row.feature_flag_id,
-        activity_log_id=str(row.activity_log_id),
         window=observation_window(
             activity_log_id=str(row.activity_log_id),
             edited_at=row.edited_at,

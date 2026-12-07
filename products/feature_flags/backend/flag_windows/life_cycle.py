@@ -35,8 +35,11 @@ class TrackedWindow:
     """A window that is not closed. The activity log entry of the edit that the window watches identifies it."""
 
     flag_id: int
-    activity_log_id: str
     window: ObservationWindow
+
+    @property
+    def activity_log_id(self) -> str:
+        return self.window.edit.id
 
 
 @frozen
@@ -177,7 +180,7 @@ class _Tick:
                 previous=superseded.activity_log_id if superseded is not None else None,
             )
 
-    def _advance(self, flag_id: int, at: datetime, flag: FlagExposureConfig) -> "_Superseded | None":
+    def _advance(self, flag_id: int, at: datetime, flag: FlagExposureConfig) -> _Superseded | None:
         """Ticks the windows of the flag that started before `at`. Returns the window that the version superseded, or
         None when it superseded no window."""
         superseded = None
@@ -228,7 +231,6 @@ class _Tick:
         self.track(
             TrackedWindow(
                 flag_id=flag_id,
-                activity_log_id=activity_log_id,
                 window=observation_window(
                     activity_log_id=activity_log_id,
                     edited_at=edited_at,
