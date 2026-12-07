@@ -10,7 +10,6 @@ import {
     Skeleton,
     TreeItemActions,
     TreeItemIcon,
-    TreeItemLabel,
     TreeItemMeta,
 } from '@posthog/quill'
 
@@ -26,6 +25,8 @@ import { getTableKindLabel } from 'scenes/data-warehouse/editor/sidebar/viewKind
 
 import { MaterializationStatusIcon } from 'products/data_modeling/frontend/MaterializationStatusIcon'
 import { TableCertificationIcon } from 'products/data_warehouse/frontend/shared/components/TableCertificationBadge'
+
+import { SchemaRowLabel } from './SchemaRowLabel'
 
 const formatRowCount = (count: number | undefined): string | null =>
     count
@@ -125,9 +126,13 @@ export function QuillSchemaTreeRow({
                     )}
                 </TreeItemIcon>
             ) : null}
-            <TreeItemLabel highlight={searchText || undefined} className={isColumn ? 'font-mono' : undefined}>
+            <SchemaRowLabel
+                item={item}
+                highlight={searchText || undefined}
+                className={isColumn ? 'font-mono' : undefined}
+            >
                 {label}
-            </TreeItemLabel>
+            </SchemaRowLabel>
             <TableCertificationIcon certification={certification} />
             {meta ? <TreeItemMeta>{meta}</TreeItemMeta> : null}
             {record?.type === 'property-field' ? (

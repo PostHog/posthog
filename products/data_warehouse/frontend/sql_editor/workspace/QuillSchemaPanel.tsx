@@ -22,7 +22,6 @@ import { TreeDataItem } from 'lib/lemon-ui/LemonTree/LemonTree'
 import { queryDatabaseLogic } from 'scenes/data-warehouse/editor/sidebar/queryDatabaseLogic'
 import { QuillSchemaItemMenuItems } from 'scenes/data-warehouse/editor/sidebar/QuillSchemaItemMenuItems'
 import { SchemaItemDialogs } from 'scenes/data-warehouse/editor/sidebar/SchemaItemDialogs'
-import { getSchemaItemTooltip } from 'scenes/data-warehouse/editor/sidebar/schemaTreeData'
 import { useSchemaTreeBehavior } from 'scenes/data-warehouse/editor/sidebar/useSchemaTreeBehavior'
 
 import { MATERIALIZATION_STATUS_FILTER_OPTIONS } from 'products/data_warehouse/frontend/shared/filterMaterializedViewsByStatus'
@@ -175,13 +174,9 @@ export function QuillSchemaPanel({ tabId }: { tabId: string }): JSX.Element {
                     activateItem(node.item)
                     node.item.onClick?.()
                 }}
-                getItemProps={(node) => {
-                    const tooltip = getSchemaItemTooltip(node.item)
-                    return {
-                        title: tooltip ? [tooltip.title, tooltip.description].filter(Boolean).join('\n') : undefined,
-                        'data-attr': `sql-editor-schema-row-${node.item.record?.type ?? 'item'}`,
-                    }
-                }}
+                getItemProps={(node) => ({
+                    'data-attr': `sql-editor-schema-row-${node.item.record?.type ?? 'item'}`,
+                })}
                 renderContextMenu={(node) => {
                     const groups = getActionGroups(node.item)
                     return groups ? <QuillSchemaItemMenuItems groups={groups} type="context" /> : null

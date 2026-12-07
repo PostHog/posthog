@@ -130,7 +130,10 @@ function VariableValueRow({
                         </Text>
                         <Badge className="ms-auto">{variable.type}</Badge>
                     </span>
-                    <span className="w-full min-w-0 truncate font-mono text-xxs text-muted-foreground" translate="no">
+                    <span
+                        className="ph-no-capture w-full min-w-0 truncate font-mono text-xxs text-muted-foreground"
+                        translate="no"
+                    >
                         {formatVariableValue(variable)}
                     </span>
                 </PopoverTrigger>
