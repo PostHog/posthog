@@ -22,21 +22,24 @@ class TestReportQualityChecks(SimpleTestCase):
         ]
     )
     def test_summary_repairs(self, _name: str, summary: str, expected: str, check_ids: list[str]) -> None:
-        result = apply_report_quality_checks(title="Checkout p99 regressed", summary=summary)
+        result = apply_report_quality_checks(title="Checkout p99 regressed", summary=summary, can_edit_report=True)
         assert result.summary == expected
         assert [hint.check_id for hint in result.hints] == check_ids
 
     @parameterized.expand(
         [
-            ("fix(checkout): handle empty cart", ["pr_style_title"]),
-            ("feat!: new flow", ["pr_style_title"]),
-            ("Fix rate for checkout dropped after 4.2", []),
+            ("fix(checkout): handle empty cart", True, ["pr_style_title"]),
+            ("fix(checkout): handle empty cart", False, ["pr_style_title"]),
+            ("feat!: new flow", True, ["pr_style_title"]),
+            ("feat!: new flow", False, ["pr_style_title"]),
+            ("Fix rate for checkout dropped after 4.2", True, []),
         ]
     )
-    def test_pr_style_title_is_a_hint_only(self, title: str, check_ids: list[str]) -> None:
-        result = apply_report_quality_checks(title=title, summary=None)
+    def test_pr_style_title_is_a_hint_only(self, title: str, can_edit_report: bool, check_ids: list[str]) -> None:
+        result = apply_report_quality_checks(title=title, summary=None, can_edit_report=can_edit_report)
         assert result.title == title
         assert [hint.check_id for hint in result.hints] == check_ids
+        assert all(("edit_report" in hint.message) is can_edit_report for hint in result.hints)
 
     @parameterized.expand(
         [

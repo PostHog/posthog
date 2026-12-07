@@ -231,7 +231,7 @@
             "type": "array"
         },
         "title": {
-            "description": "One-line report title the inbox shows. Conventional-commit style (`type(scope): description`, e.g. `fix(insights): missing series color`) renders with type/scope styling.",
+            "description": "One-line report title the inbox shows. Name the problem a reader has and the entity it affects, not the change that fixes it: `Trend export drops the series color`, not `fix(insights): missing series color`.",
             "maxLength": 300,
             "type": "string"
         }
