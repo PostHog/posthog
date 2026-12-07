@@ -260,6 +260,14 @@ const FeatureFlagReplicationSettings = lazy(() =>
     )
 )
 
+const ErrorTrackingPlatformAlerts = lazy(() =>
+    retryImport(() =>
+        import('@posthog/products-error-tracking/frontend/scenes/ErrorTrackingConfigurationScene/platform_alerts/ErrorTrackingPlatformAlerts').then(
+            (m) => ({ default: m.ErrorTrackingPlatformAlerts })
+        )
+    )
+)
+
 export const SETTINGS_MAP: SettingSection[] = [
     // ENVIRONMENT
     {
@@ -973,6 +981,8 @@ export const SETTINGS_MAP: SettingSection[] = [
                     'stack trace',
                     'adaptive',
                     'sampling',
+                    'auto-resolve',
+                    'inactive issues',
                 ],
             },
             {
@@ -981,6 +991,18 @@ export const SETTINGS_MAP: SettingSection[] = [
                 description: 'Configure alerts to get notified when new errors occur or error rates spike.',
                 component: <ErrorTrackingAlerting />,
                 keywords: ['notification', 'alert', 'threshold', 'spike'],
+            },
+            {
+                id: 'error-tracking-platform-alerts',
+                title: 'Alerts',
+                description: 'Get notified when an issue is created, reopened, or assigned.',
+                component: (
+                    <Suspense fallback={<Spinner />}>
+                        <ErrorTrackingPlatformAlerts />
+                    </Suspense>
+                ),
+                flag: 'PLATFORM_ALERTS_SOURCE_ERROR_TRACKING',
+                keywords: ['alert', 'notification', 'created', 'reopened', 'assigned'],
             },
             {
                 id: 'error-tracking-spike-detection',
@@ -1431,8 +1453,8 @@ export const SETTINGS_MAP: SettingSection[] = [
                 description:
                     'Drop matching log lines before storage using ordered rules. Rules run in ingestion order (after optional scrub and JSON parse).',
                 component: <LogsSamplingSection />,
-                // This setting and logs-metric-rules load logs-scoped rules on mount. Hide both from a
-                // member without logs access, because the request returns a 403 for that member.
+                // This setting, logs-metric-rules and logs-alerting load logs-scoped data on mount. Hide them
+                // from a member without logs access, because the request returns a 403 for that member.
                 allowForTeam: () => userHasAccess(AccessControlResourceType.Logs, AccessControlLevel.Viewer),
                 keywords: ['drop', 'exclude', 'filter', 'rules', 'path', 'attribute', 'volume', 'noise'],
             },
@@ -1451,6 +1473,7 @@ export const SETTINGS_MAP: SettingSection[] = [
                 title: 'Alerting',
                 description: 'Configure alerts to get notified when log volumes breach thresholds.',
                 component: <LogsAlertingSection />,
+                allowForTeam: () => userHasAccess(AccessControlResourceType.Logs, AccessControlLevel.Viewer),
                 keywords: ['notification', 'alert', 'threshold', 'logs'],
             },
         ],
@@ -1817,7 +1840,6 @@ export const SETTINGS_MAP: SettingSection[] = [
                 description:
                     'Automatically generate AI-powered reply suggestions grounded in your business knowledge sources.',
                 component: <AISection />,
-                flag: 'PRODUCT_SUPPORT_AI_SUGGESTION_ORGS',
                 allowForTeam: (t) => !!t?.conversations_enabled,
                 keywords: ['ai', 'agent', 'suggestion', 'auto', 'reply', 'support', 'conversation', 'beta'],
             },
@@ -1827,7 +1849,6 @@ export const SETTINGS_MAP: SettingSection[] = [
                 description:
                     'When on, PostHog learns reusable answers from public human replies on resolved support tickets.',
                 component: <LearnFromSupportSection />,
-                flag: 'PRODUCT_SUPPORT_AI_SUGGESTION_ORGS',
                 allowForTeam: (t) => !!t?.conversations_enabled,
                 keywords: ['learn', 'support', 'ticket', 'resolved', 'business', 'knowledge', 'conversation'],
             },

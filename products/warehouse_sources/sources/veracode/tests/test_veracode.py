@@ -193,6 +193,14 @@ class TestGetRowsTopLevel:
                 False,
                 "https://api.veracode.com/api/authn/v2/teams?size=100&all_for_org=true&page=0",
             ),
+            # Without these flags, the Identity API leaves out the inactive and deleted users that older
+            # mitigations can name.
+            (
+                "users_include_inactive_and_deleted",
+                "users",
+                False,
+                "https://api.veracode.com/api/authn/v2/users?size=100&inactive=true&deleted=true&page=0",
+            ),
         ]
     )
     def test_request_url(self, _name: str, endpoint: str, use_incremental: bool, expected_url: str) -> None:
@@ -216,6 +224,25 @@ class TestGetRowsTopLevel:
             )
 
         assert session.get.call_args_list[0].args[0] == expected_url
+
+    def test_users_rows_drop_sign_in_secrets(self) -> None:
+        user = {
+            "user_id": "u-1",
+            "user_name": "dev@example.com",
+            "login_question": "First pet?",
+            "login_answer": "fake-answer",
+            "session_id": "fake-session",
+            "api_credentials": {"api_id": "fake-api-id"},
+        }
+        session = MagicMock()
+        session.get.return_value = _mock_response(200, _page([user, {"user_id": "u-2"}], "users", total_pages=1))
+        manager = MagicMock()
+        manager.can_resume.return_value = False
+
+        with _patched_session(session):
+            batches = list(get_rows("id", "secret", "com", "users", MagicMock(), manager))
+
+        assert batches == [[{"user_id": "u-1", "user_name": "dev@example.com"}, {"user_id": "u-2"}]]
 
 
 class TestGetRowsFanOut:
@@ -280,12 +307,12 @@ class TestGetRowsFanOut:
         )
 
 
-def _report(status: str, scans: list[dict] | None = None, total_pages: int = 0) -> dict:
+def _report(status: str, scans: list[dict] | None = None, total_pages: int = 0, key: str = "scans") -> dict:
     return {
         "_embedded": {
             "id": "report-1",
             "status": status,
-            "scans": scans or [],
+            key: scans or [],
             "page_metadata": {"total_pages": total_pages},
         }
     }
@@ -306,14 +333,20 @@ class TestReportStartDate:
 
 
 class TestGetRowsScansReport:
+    @parameterized.expand(
+        [
+            ("scans", "scans", "scans"),
+            ("findings", "findings_report", "findings"),
+        ]
+    )
     @time_machine.travel(datetime(2026, 11, 14, 12, 0, tzinfo=UTC), tick=False)
-    def test_submits_polls_and_pages_through_report(self) -> None:
+    def test_submits_polls_and_pages_through_report(self, _name: str, endpoint: str, report: str) -> None:
         session = MagicMock()
         session.post.return_value = _mock_response(200, _report("SUBMITTED"))
         session.get.side_effect = [
             _mock_response(200, _report("PROCESSING")),
-            _mock_response(200, _report("COMPLETED", [{"scan_id": "1"}], total_pages=2)),
-            _mock_response(200, _report("COMPLETED", [{"scan_id": "2"}], total_pages=2)),
+            _mock_response(200, _report("COMPLETED", [{"scan_id": "1"}], total_pages=2, key=report)),
+            _mock_response(200, _report("COMPLETED", [{"scan_id": "2"}], total_pages=2, key=report)),
         ]
         manager = MagicMock()
         manager.can_resume.return_value = False
@@ -324,7 +357,7 @@ class TestGetRowsScansReport:
                     "id",
                     "secret",
                     "eu",
-                    "scans",
+                    endpoint,
                     MagicMock(),
                     manager,
                     should_use_incremental_field=True,
@@ -333,12 +366,12 @@ class TestGetRowsScansReport:
             )
 
         assert [row["scan_id"] for batch in batches for row in batch] == ["1", "2"]
-        assert session.post.call_args.args[0] == "https://api.veracode.eu/analytics/scans/report"
+        assert session.post.call_args.args[0] == f"https://api.veracode.eu/analytics/{report}/report"
         assert session.post.call_args.kwargs["json"] == {"last_updated_start_date": "2026-10-31"}
         assert [call.args[0] for call in session.get.call_args_list] == [
-            "https://api.veracode.eu/analytics/scans/report/report-1?page=0",
-            "https://api.veracode.eu/analytics/scans/report/report-1?page=0",
-            "https://api.veracode.eu/analytics/scans/report/report-1?page=1",
+            f"https://api.veracode.eu/analytics/{report}/report/report-1?page=0",
+            f"https://api.veracode.eu/analytics/{report}/report/report-1?page=0",
+            f"https://api.veracode.eu/analytics/{report}/report/report-1?page=1",
         ]
         assert [call.args[0] for call in manager.save_state.call_args_list] == [
             VeracodeResumeConfig(page=0, report_id="report-1"),
@@ -396,8 +429,8 @@ class TestVeracodeSourceResponse:
 
         assert response.name == endpoint
         assert response.primary_keys == config.primary_keys
-        # The scans report order is undocumented, so only the applications read promises ascending order.
-        assert response.sort_mode == (None if endpoint == "scans" else "asc")
+        # The report order is undocumented, so the Reporting API reads make no sort promise.
+        assert response.sort_mode == (None if endpoint in ("scans", "findings_report") else "asc")
         if config.partition_key:
             assert response.partition_keys == [config.partition_key]
             assert response.partition_mode == "datetime"

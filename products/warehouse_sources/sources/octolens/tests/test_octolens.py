@@ -93,6 +93,7 @@ class TestDimensionEndpoints:
             ("feeds", "/api/v2/feeds"),
             ("notifications", "/api/v2/notifications"),
             ("org_members", "/api/v2/org/members"),
+            ("agency_workspaces", "/api/v2/agency/workspaces"),
         ],
     )
     def test_single_get_request_per_endpoint(self, endpoint: str, path: str) -> None:
@@ -178,6 +179,89 @@ class TestFanOut:
         assert resumed.raised is None
         assert resumed.rows == [{"sourceId": "reddit_2", "searchId": "s2"}]
         assert [request.path for request in resumed.requests] == ["/api/v2/search", "/api/v2/search/s2"]
+
+
+class TestAgencyWorkspaceMembers:
+    def test_fetches_each_workspace_and_keeps_only_current_members(self) -> None:
+        def _members(user_id: str) -> ScriptedResponse:
+            return ScriptedResponse(
+                json={
+                    "members": [{"userId": user_id, "email": f"{user_id}@example.com", "role": "admin"}],
+                    "invitations": [{"id": "inv_1", "email": "invited@example.com", "role": "member"}],
+                    "pendingGrants": [{"id": "grant_1", "email": "queued@example.com", "role": "member"}],
+                }
+            )
+
+        result = _driver().run(
+            "agency_workspace_members",
+            [
+                ScriptedResponse(json={"data": [{"organizationId": "org_a"}, {"organizationId": "org_b"}]}),
+                _members("user_1"),
+                _members("user_1"),
+            ],
+        )
+
+        assert result.raised is None
+        # The same user in two workspaces stays two rows, told apart by the workspace id.
+        assert result.rows == [
+            {"userId": "user_1", "email": "user_1@example.com", "role": "admin", "organizationId": "org_a"},
+            {"userId": "user_1", "email": "user_1@example.com", "role": "admin", "organizationId": "org_b"},
+        ]
+        assert [request.path for request in result.requests] == [
+            "/api/v2/agency/workspaces",
+            "/api/v2/agency/workspaces/org_a/members",
+            "/api/v2/agency/workspaces/org_b/members",
+        ]
+        # The workspace list is not paginated, so no page size rides on any request.
+        assert all(request.query == {} for request in result.requests)
+
+    @pytest.mark.parametrize(
+        "workspaces, expected_requests",
+        [
+            ([], 1),
+            ([{"organizationId": "org_a"}], 2),
+        ],
+    )
+    def test_workspaces_without_members_yield_no_rows(
+        self, workspaces: list[dict[str, Any]], expected_requests: int
+    ) -> None:
+        result = _driver().run(
+            "agency_workspace_members",
+            [
+                ScriptedResponse(json={"data": workspaces}),
+                ScriptedResponse(json={"members": [], "invitations": [], "pendingGrants": []}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.rows == []
+        assert len(result.requests) == expected_requests
+
+    def test_resume_skips_completed_workspaces(self) -> None:
+        workspaces = ScriptedResponse(json={"data": [{"organizationId": "org_a"}, {"organizationId": "org_b"}]})
+        first = _driver().run(
+            "agency_workspace_members",
+            [
+                workspaces,
+                ScriptedResponse(json={"members": [{"userId": "user_1"}]}),
+                ScriptedResponse(json={"members": [{"userId": "user_2"}]}),
+            ],
+        )
+        after_first_workspace = first.saved_states[0]
+        assert after_first_workspace.fanout_state is not None
+
+        resumed = _driver().run(
+            "agency_workspace_members",
+            [workspaces, ScriptedResponse(json={"members": [{"userId": "user_2"}]})],
+            resume_state=after_first_workspace,
+        )
+
+        assert resumed.raised is None
+        assert resumed.rows == [{"userId": "user_2", "organizationId": "org_b"}]
+        assert [request.path for request in resumed.requests] == [
+            "/api/v2/agency/workspaces",
+            "/api/v2/agency/workspaces/org_b/members",
+        ]
 
 
 class TestUsage:
