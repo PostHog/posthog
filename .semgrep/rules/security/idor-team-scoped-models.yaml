@@ -103,6 +103,7 @@ rules:
                               |AutoresearchIteration
                               |AutoresearchModel
                               |AutoresearchPipeline
+                              |AutoresearchProjectSettings
                               |AutoresearchRun
                               |AutoresearchSuggestion
                               |AutoresearchTrainingRun
@@ -684,6 +685,7 @@ rules:
                         |AutoresearchIteration
                         |AutoresearchModel
                         |AutoresearchPipeline
+                        |AutoresearchProjectSettings
                         |AutoresearchRun
                         |AutoresearchSuggestion
                         |AutoresearchTrainingRun
