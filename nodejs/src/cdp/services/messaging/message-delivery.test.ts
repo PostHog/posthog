@@ -477,6 +477,84 @@ describe('MessageDelivery', () => {
             expect(await rowOf(messageId)).toMatchObject(row)
         })
 
+        it('keeps the carry when it cannot record a not_sent at the carry limit', async () => {
+            const messageId = uuidv4()
+            const job = await runningJob()
+            const ses = provider(THROTTLED)
+            const options = { maxProviderAttempts: 2, maxCarriedTokens: 1 }
+            let failing = false
+            const settleFails = tappedPool({ before: () => failing && neverSent() })
+            const first = await delivery({ ...options, pool: settleFails }).deliverOnce(
+                attemptOf(messageId, job),
+                () => {
+                    failing = true
+                    return ses.call()
+                }
+            )
+            const writesFail = tappedPool({ before: async (config) => (await writesARow(config)) && neverSent() })
+
+            const kept = await delivery({ ...options, pool: writesFail }).deliverOnce(
+                attemptOf(messageId, job, carryOf(first)),
+                ses.call
+            )
+            const exhausted = await delivery(options).deliverOnce(attemptOf(messageId, job, carryOf(kept)), ses.call)
+
+            expect(kept).toEqual({ kind: 'not_attempted', reason: 'claim_failed', carry: carryOf(first) })
+            expect(exhausted).toEqual({ kind: 'not_attempted', reason: 'retries_exhausted' })
+            expect(ses.calls).toHaveLength(1)
+            expect(await rowOf(messageId)).toMatchObject({ state: 'not_sent', attempts: 1 })
+        })
+
+        it('reports unknown when an observer seals the row before a capped not_sent is recorded', async () => {
+            const messageId = uuidv4()
+            const job = await runningJob()
+            const ses = provider(THROTTLED)
+            let failing = false
+            const settleFails = tappedPool({ before: () => failing && neverSent() })
+            const first = await delivery({ pool: settleFails, maxProviderAttempts: 1 }).deliverOnce(
+                attemptOf(messageId, job),
+                () => {
+                    failing = true
+                    return ses.call()
+                }
+            )
+            let observed = false
+            const observerFirst = tappedPool({
+                before: async (config) => {
+                    if (!observed && (await writesARow(config))) {
+                        observed = true
+                        await ageRow(messageId, `state = 'unknown', unknown_by = 'observer'`)
+                    }
+                },
+            })
+
+            const next = await delivery({ pool: observerFirst, maxProviderAttempts: 1 }).deliverOnce(
+                attemptOf(messageId, job, carryOf(first)),
+                ses.call
+            )
+
+            expect(next).toEqual({ kind: 'already_settled', state: 'unknown' })
+            expect(ses.calls).toHaveLength(1)
+            expect(await rowOf(messageId)).toMatchObject({ state: 'unknown', unknown_by: 'observer' })
+        })
+
+        it.each<[string, PoolConfig]>([
+            ['without a statement timeout', { statement_timeout: false }],
+            ['whose statement timeout outlasts the statement budget', { statement_timeout: 5_000 }],
+        ])('never claims on a database %s', async (_, config) => {
+            const messageId = uuidv4()
+            const ses = provider(ACCEPTED)
+
+            const result = await delivery({ pool: tappedPool({}, config) }).deliverOnce(
+                attemptOf(messageId, await runningJob()),
+                ses.call
+            )
+
+            expect(result).toEqual({ kind: 'not_attempted', reason: 'claim_failed', carry: NO_CARRY })
+            expect(ses.calls).toHaveLength(0)
+            expect(await rowOf(messageId)).toBeUndefined()
+        })
+
         it('does not send when the database cannot be reached', async () => {
             const messageId = uuidv4()
             const job = await runningJob()
@@ -498,7 +576,7 @@ describe('MessageDelivery', () => {
             const messageId = uuidv4()
             const job = await runningJob()
             const ses = provider(ACCEPTED)
-            const pool = tappedPool({ before: neverSent })
+            const pool = tappedPool({ before: async (config) => (await writesARow(config)) && neverSent() })
             const capped = delivery({ pool, maxCarriedTokens: 2 })
 
             let carry: DeliveryCarry | undefined = { uncalledTokens: [], unsentTokens: [uuidv4()] }
@@ -516,6 +594,11 @@ describe('MessageDelivery', () => {
             expect(ses.calls).toHaveLength(0)
         })
 
+        const checked = async (ready: MessageDelivery): Promise<MessageDelivery> => {
+            await ready.deliverOnce(attemptOf(uuidv4(), null), provider(ACCEPTED).call)
+            return ready
+        }
+
         const holdFirstStatementOf = (
             messageId: string,
             config: PoolConfig
@@ -528,7 +611,7 @@ describe('MessageDelivery', () => {
             const pool = tappedPool(
                 {
                     before: async (query) => {
-                        if (!held && query.values?.[0] === messageId) {
+                        if (!held && query.values?.includes(messageId)) {
                             held = true
                             reached()
                             await released
@@ -549,7 +632,7 @@ describe('MessageDelivery', () => {
                 connectionTimeoutMillis: 10,
                 statement_timeout: 50,
             })
-            const oneSlot = delivery({ pool, statementSlots: 1, statementTimeoutMs: 50 })
+            const oneSlot = await checked(delivery({ pool, statementSlots: 1, statementTimeoutMs: 50 }))
 
             const holder = oneSlot.deliverOnce(attemptOf(holdingMessageId, holdingJob), provider(ACCEPTED).call)
             await holding
@@ -567,12 +650,15 @@ describe('MessageDelivery', () => {
             const job = await runningJob()
             const ses = provider(ACCEPTED)
             const { pool, holding, release } = holdFirstStatementOf(holdingMessageId, { connectionTimeoutMillis: 100 })
-            const oneSlot = delivery({ pool, statementSlots: 1, statementTimeoutMs: 1_000, observerMarginMs: 2_000 })
+            const oneSlot = await checked(
+                delivery({ pool, statementSlots: 1, statementTimeoutMs: 1_000, observerMarginMs: 2_000 })
+            )
             const clock = controlClock()
 
             const holder = oneSlot.deliverOnce(attemptOf(holdingMessageId, holdingJob), provider(ACCEPTED).call)
             await holding
             const starving = oneSlot.deliverOnce(attemptOf(uuidv4(), job), ses.call)
+            await new Promise(setImmediate)
             clock.advance(950)
             release()
             const starved = await starving
@@ -636,12 +722,12 @@ describe('MessageDelivery', () => {
     describe('attempt window', () => {
         const WINDOW = 10_000
 
-        const slowDatabase = (queryMs: number, afterWindow: () => unknown = () => undefined): Pool => {
+        const slowDatabase = (queryMs: number, afterClaim?: { messageId: string; run: () => unknown }): Pool => {
             const clock = controlClock()
             return tappedPool({
                 before: async () => {
-                    if (clock.now() >= WINDOW) {
-                        await afterWindow()
+                    if (afterClaim && (await rowOf(afterClaim.messageId))) {
+                        await afterClaim.run()
                     }
                     clock.advance(queryMs)
                 },
@@ -690,9 +776,12 @@ describe('MessageDelivery', () => {
             const job = await runningJob()
             const ses = provider(ACCEPTED)
             let observed: DeliveryResult | undefined
-            const pool = slowDatabase(WINDOW, async () => {
-                await ageRow(messageId, `deadline_at = NOW() - interval '1 minute'`)
-                observed = await delivery().deliverOnce(attemptOf(messageId, job), ses.call)
+            const pool = slowDatabase(WINDOW, {
+                messageId,
+                run: async () => {
+                    await ageRow(messageId, `deadline_at = NOW() - interval '1 minute'`)
+                    observed = await delivery().deliverOnce(attemptOf(messageId, job), ses.call)
+                },
             })
 
             const stalled = await delivery({ pool }).deliverOnce(attemptOf(messageId, job), ses.call)
@@ -709,7 +798,7 @@ describe('MessageDelivery', () => {
             const messageId = uuidv4()
             const job = await runningJob()
             const ses = provider(ACCEPTED)
-            const pool = slowDatabase(WINDOW, neverSent)
+            const pool = slowDatabase(WINDOW, { messageId, run: neverSent })
 
             const stalled = await delivery({ pool, maxProviderAttempts: 1 }).deliverOnce(
                 attemptOf(messageId, job),
@@ -997,6 +1086,7 @@ describe('MessageDelivery', () => {
             () => ({ attemptTimeoutMs: 15_000, observerMarginMs: 5_000 }),
             /must fit in/,
         ],
+        ['an attempt window that is not positive', () => ({ attemptTimeoutMs: -1 }), /must fit in/],
         ['no provider attempt', () => ({ maxProviderAttempts: 0 }), /at least one provider attempt/],
         [
             'a pool that can wait forever for a connection',
@@ -1013,22 +1103,6 @@ describe('MessageDelivery', () => {
                 }),
             }),
             /connection timeout/,
-        ],
-        [
-            'a pool whose server never stops a statement',
-            () => ({ pool: new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 1_000 }) }),
-            /server statement timeout/,
-        ],
-        [
-            'a pool whose server lets a statement outlast its budget',
-            () => ({
-                pool: new Pool({
-                    connectionString: SCHEMA_URL,
-                    connectionTimeoutMillis: 1_000,
-                    statement_timeout: 5_000,
-                }),
-            }),
-            /server statement timeout/,
         ],
         ['more slots than the pool has connections', () => ({ statementSlots: 9 }), /fit in the pool/],
         ['an observer margin shorter than every settle try', () => ({ observerMarginMs: 3_000 }), /observer margin/],

@@ -128,6 +128,8 @@ UPDATE cyclotron_email_deliveries
    SET state = 'not_sent', attempts = GREATEST(attempts - 1, 0), settled_at = NOW(), unknown_by = NULL
  WHERE message_id = $1 AND attempt_token = $2 AND state = 'attempt_started'`
 
+const SERVER_TIMEOUT_SQL = `SELECT setting::int AS ms FROM pg_settings WHERE name = 'statement_timeout'`
+
 const SETTLE_SQL = `
 UPDATE cyclotron_email_deliveries
    SET state = $3, settled_at = NOW(), unknown_by = NULL, failed_reason = $5,
@@ -223,6 +225,7 @@ export class MessageDelivery {
     private readonly connectTimeoutMs: number
     private readonly statementSlots: Semaphore
     private readonly settleSlots: Semaphore
+    private serverTimeoutChecked: Promise<void> | null = null
 
     constructor(options: MessageDeliveryOptions) {
         this.pool = options.pool
@@ -235,7 +238,7 @@ export class MessageDelivery {
         const settleSlots = options.settleSlots ?? 2
         this.statementSlots = new Semaphore(statementSlots)
         this.settleSlots = new Semaphore(settleSlots)
-        if (this.attemptTimeoutMs + this.observerMarginMs > MAX_ATTEMPT_WINDOW_MS) {
+        if (this.attemptTimeoutMs <= 0 || this.attemptTimeoutMs + this.observerMarginMs > MAX_ATTEMPT_WINDOW_MS) {
             throw new Error(`An email delivery attempt and its observer margin must fit in ${MAX_ATTEMPT_WINDOW_MS} ms`)
         }
         if (this.maxProviderAttempts < 1) {
@@ -245,10 +248,6 @@ export class MessageDelivery {
         this.connectTimeoutMs = pool.connectionTimeoutMillis ?? 0
         if (this.connectTimeoutMs <= 0 || this.connectTimeoutMs >= this.statementTimeoutMs) {
             throw new Error('The email delivery pool needs a connection timeout shorter than the statement timeout')
-        }
-        const serverTimeoutMs = pool.statement_timeout || 0
-        if (serverTimeoutMs <= 0 || serverTimeoutMs > this.statementTimeoutMs) {
-            throw new Error('The email delivery pool needs a server statement timeout within the statement timeout')
         }
         if (statementSlots + settleSlots > (pool.max ?? 10)) {
             throw new Error('The email delivery slots must fit in the pool, so a settle always finds a connection')
@@ -260,9 +259,16 @@ export class MessageDelivery {
 
     async deliverOnce(attempt: DeliveryAttempt, call: ProviderCall): Promise<DeliveryResult> {
         const carry = attempt.carry ?? noCarry()
+        try {
+            await this.checkServerTimeout()
+        } catch (error) {
+            return this.claimFailed(attempt, error, carry)
+        }
         if (carry.uncalledTokens.length + carry.unsentTokens.length >= this.maxCarriedTokens) {
             for (const unsent of carry.unsentTokens) {
-                await this.write(attempt, SETTLE_SQL, [attempt.messageId, unsent, 'not_sent', null, null])
+                if (!(await this.write(attempt, SETTLE_SQL, [attempt.messageId, unsent, 'not_sent', null, null]))) {
+                    return this.claimFailed(attempt, 'the carried not_sent could not be recorded', carry)
+                }
             }
             return { kind: 'not_attempted', reason: 'retries_exhausted' }
         }
@@ -296,6 +302,7 @@ export class MessageDelivery {
     }
 
     async sweepExpired(batchSize: number, after: SweepCursor | null = null): Promise<SweepResult> {
+        await this.checkServerTimeout()
         const { rows } = await this.statement<{
             purged: number
             resolved: number
@@ -307,6 +314,23 @@ export class MessageDelivery {
         const next =
             scanned < batchSize || !expires_at || !message_id ? null : { expiresAt: expires_at, messageId: message_id }
         return { purged, resolved, next }
+    }
+
+    private checkServerTimeout(): Promise<void> {
+        this.serverTimeoutChecked ??= this.statement<{ ms: number }>(this.statementSlots, SERVER_TIMEOUT_SQL, []).then(
+            ({ rows }) => {
+                if (!(rows[0].ms > 0 && rows[0].ms <= this.statementTimeoutMs)) {
+                    throw new Error(
+                        'The email delivery database needs a statement timeout within the statement timeout'
+                    )
+                }
+            },
+            (error) => {
+                this.serverTimeoutChecked = null
+                throw error
+            }
+        )
+        return this.serverTimeoutChecked
     }
 
     private claimFailed(attempt: DeliveryAttempt, error: unknown, carry: DeliveryCarry): DeliveryResult {
@@ -333,22 +357,18 @@ export class MessageDelivery {
 
     private async afterLostClaim(attempt: DeliveryAttempt, carry: DeliveryCarry): Promise<DeliveryResult | ClaimAgain> {
         const next = await this.readNextStep(attempt, carry)
-        if (next.kind === 'seal_not_sent') {
-            await this.statement(this.statementSlots, SETTLE_SQL, [
-                attempt.messageId,
-                next.token,
-                'not_sent',
-                null,
-                null,
-            ])
-            return { kind: 'not_attempted', reason: 'attempt_cap' }
-        }
-        if (next.kind !== 'observe') {
+        if (next.kind !== 'observe' && next.kind !== 'seal_not_sent') {
             return next
         }
-        const written = await this.statement(this.statementSlots, OBSERVER_UNKNOWN_SQL, [attempt.messageId, next.token])
+        const sealing = next.kind === 'seal_not_sent'
+        const { text, values } = sealing
+            ? { text: SETTLE_SQL, values: [attempt.messageId, next.token, 'not_sent', null, null] }
+            : { text: OBSERVER_UNKNOWN_SQL, values: [attempt.messageId, next.token] }
+        const written = await this.statement(this.statementSlots, text, values)
         if (written.rowCount === 1) {
-            return { kind: 'already_settled', state: 'unknown' }
+            return sealing
+                ? { kind: 'not_attempted', reason: 'attempt_cap' }
+                : { kind: 'already_settled', state: 'unknown' }
         }
         const reread = await this.readNextStep(attempt, carry)
         return reread.kind === 'observe' || reread.kind === 'seal_not_sent' ? INSERT_AGAIN : reread
