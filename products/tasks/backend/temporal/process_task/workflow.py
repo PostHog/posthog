@@ -1712,8 +1712,16 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                     },
                     capture_analytics=False,
                 )
+            failed_activity = e if isinstance(e, temporalio.exceptions.ActivityError) else None
             await self._update_task_run_status(
-                "failed", error_message=error_message, run_id=run_id, error_type=error_type
+                "failed",
+                error_message=error_message,
+                run_id=run_id,
+                error_type=error_type,
+                failed_activity_type=failed_activity.activity_type if failed_activity else None,
+                failed_activity_retry_state=(
+                    failed_activity.retry_state.name if failed_activity and failed_activity.retry_state else None
+                ),
             )
             if self._context:
                 await self._post_slack_update()
@@ -2955,6 +2963,8 @@ class ProcessTaskWorkflow(PostHogWorkflow):
         timed_out_inactivity: bool = False,
         error_type: Optional[str] = None,
         timeout_marker: Optional[str] = None,
+        failed_activity_type: Optional[str] = None,
+        failed_activity_retry_state: Optional[str] = None,
     ) -> None:
         if (
             status in ("completed", "cancelled", "failed")
@@ -2981,6 +2991,8 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                 ),
                 seconds_since_last_agent_heartbeat=seconds_since_last_agent_heartbeat,
                 sandbox_backend=self._context.sandbox_backend if self._context else None,
+                failed_activity_type=failed_activity_type,
+                failed_activity_retry_state=failed_activity_retry_state,
             ),
             start_to_close_timeout=timedelta(minutes=1),
             retry_policy=RetryPolicy(maximum_attempts=3),
