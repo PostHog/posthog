@@ -35,6 +35,18 @@ class TestParseDuckDBS3Source:
                 ),
             ),
             (
+                "aws_virtual_host_bucket_with_s3_label",
+                "https://my.s3.bucket.s3.us-west-2.amazonaws.com/data/items.parquet",
+                DuckDBS3Source(
+                    uri="s3://my.s3.bucket/data/items.parquet",
+                    scope="s3://my.s3.bucket/data/items.parquet",
+                    endpoint="s3.us-west-2.amazonaws.com",
+                    region="us-west-2",
+                    use_ssl=True,
+                    url_style="vhost",
+                ),
+            ),
+            (
                 "aws_path_style",
                 "https://s3.us-west-1.amazonaws.com/my-bucket/data/*.parquet",
                 DuckDBS3Source(
