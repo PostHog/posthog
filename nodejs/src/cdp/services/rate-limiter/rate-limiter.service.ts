@@ -247,46 +247,28 @@ local requested = tonumber(ARGV[1])
 local capacity = tonumber(ARGV[2])
 local refillPerSecond = tonumber(ARGV[3])
 local ttlSeconds = tonumber(ARGV[4])
-if not (requested and requested > 0) then
-    return 1
-end
 
 local time = redis.call('TIME')
 local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
 
-local existing = redis.call('hmget', key, 'ts', 'pool', 'cap')
-local rawTs = existing[1]
-if rawTs == false then
-    if requested > capacity then
-        return 0
+local existing = redis.call('hmget', key, 'ts', 'pool')
+local available = capacity
+if existing[1] ~= false then
+    local currentTokens = capacity
+    if existing[2] ~= false then
+        currentTokens = tonumber(existing[2])
     end
-    redis.call('hset', key, 'ts', now, 'pool', capacity - requested, 'cap', capacity)
-    redis.call('expire', key, ttlSeconds)
-    return 1
+    local elapsedMs = math.max(0, now - tonumber(existing[1]))
+    available = math.min(math.max(capacity, currentTokens), currentTokens + (elapsedMs / 1000.0) * refillPerSecond)
 end
-
-local currentTokens = capacity
-if existing[2] ~= false then
-    currentTokens = tonumber(existing[2])
-end
-if currentTokens >= requested then
-    redis.call('hset', key, 'pool', currentTokens - requested)
-    redis.call('expire', key, ttlSeconds)
-    return 1
-end
-
-local highestCap = capacity
-if existing[3] ~= false then
-    highestCap = math.max(capacity, tonumber(existing[3]))
-end
-local refilled = currentTokens + (math.max(0, now - tonumber(rawTs)) / 1000.0) * refillPerSecond
-if math.min(highestCap, refilled) < requested then
+if available < requested then
     return 0
 end
-if refilled <= highestCap then
-    redis.call('hset', key, 'pool', currentTokens - requested)
+
+if existing[1] == false then
+    redis.call('hset', key, 'ts', now, 'pool', available - requested, 'cap', capacity)
 else
-    redis.call('hset', key, 'ts', now, 'pool', highestCap - requested, 'cap', highestCap)
+    redis.call('hset', key, 'ts', now, 'pool', available - requested)
 end
 redis.call('expire', key, ttlSeconds)
 return 1
@@ -367,45 +349,15 @@ export class RateLimiterService {
         if (!(req.requested > 0)) {
             return 'granted'
         }
-        const endTimer = claimLatency.startTimer({ limiter: this.config.name })
-        try {
-            const result = await this.valkey.useClient(
-                {
-                    name: `rate-limiter:${this.config.name}:claimAllOrNothingUnreserved`,
-                    timeout: 1000,
-                    deadlineMs: this.config.claimDeadlineMs,
-                },
-                (client) =>
-                    client.eval(
-                        CLAIM_SECONDARY_ALL_OR_NOTHING_LUA,
-                        1,
-                        req.key,
-                        String(req.requested),
-                        String(req.capacity),
-                        String(req.refillPerSecond),
-                        String(req.ttlSeconds ?? 3600)
-                    )
-            )
-            if (result !== 0 && result !== 1) {
-                logger.warn('🪙', `RateLimiterService(${this.config.name}) returned invalid grant`, {
-                    key: req.key,
-                    raw: result,
-                })
-                claimCounter.inc({ limiter: this.config.name, result: 'valkey_error' })
-                return 'unavailable'
-            }
-            claimCounter.inc({ limiter: this.config.name, result: result === 1 ? 'granted_full' : 'denied' })
-            return result === 1 ? 'granted' : 'denied'
-        } catch (err) {
-            logger.warn('🪙', `RateLimiterService(${this.config.name}) claim threw`, {
-                key: req.key,
-                error: String(err),
-            })
-            claimCounter.inc({ limiter: this.config.name, result: 'valkey_error' })
-            return 'unavailable'
-        } finally {
-            endTimer()
-        }
+        return await this.evalGrantOrDeny('claimAllOrNothingUnreserved', [req.key], this.config.claimDeadlineMs, [
+            CLAIM_SECONDARY_ALL_OR_NOTHING_LUA,
+            1,
+            req.key,
+            String(req.requested),
+            String(req.capacity),
+            String(req.refillPerSecond),
+            String(req.ttlSeconds ?? 3600),
+        ])
     }
 
     public async chargeWithDebt(req: ClaimRequest): Promise<boolean> {
@@ -479,33 +431,42 @@ export class RateLimiterService {
         reqs: ClaimRequest[],
         claim: { key: string; attempt: string; ttlSeconds: number }
     ): Promise<'granted' | 'denied' | 'unavailable'> {
+        return await this.evalGrantOrDeny(
+            'claimAllOrNothingAcross',
+            reqs.map((req) => req.key),
+            CLAIM_DEADLINE_MS,
+            [
+                CLAIM_ALL_OR_NOTHING_ACROSS_LUA,
+                reqs.length + 1,
+                ...reqs.map((req) => req.key),
+                claim.key,
+                ...reqs.flatMap((req) => [
+                    String(req.requested),
+                    String(req.capacity),
+                    String(req.refillPerSecond),
+                    String(req.ttlSeconds ?? 3600),
+                ]),
+                claim.attempt,
+                String(claim.ttlSeconds),
+            ]
+        )
+    }
+
+    private async evalGrantOrDeny(
+        operation: string,
+        keys: string[],
+        deadlineMs: number | undefined,
+        [script, numKeys, ...args]: [string, number, ...string[]]
+    ): Promise<'granted' | 'denied' | 'unavailable'> {
         const endTimer = claimLatency.startTimer({ limiter: this.config.name })
         try {
             const result = await this.valkey.useClient(
-                {
-                    name: `rate-limiter:${this.config.name}:claimAllOrNothingAcross`,
-                    timeout: 1000,
-                    deadlineMs: CLAIM_DEADLINE_MS,
-                },
-                (client) =>
-                    client.eval(
-                        CLAIM_ALL_OR_NOTHING_ACROSS_LUA,
-                        reqs.length + 1,
-                        ...reqs.map((req) => req.key),
-                        claim.key,
-                        ...reqs.flatMap((req) => [
-                            String(req.requested),
-                            String(req.capacity),
-                            String(req.refillPerSecond),
-                            String(req.ttlSeconds ?? 3600),
-                        ]),
-                        claim.attempt,
-                        String(claim.ttlSeconds)
-                    )
+                { name: `rate-limiter:${this.config.name}:${operation}`, timeout: 1000, deadlineMs },
+                (client) => client.eval(script, numKeys, ...args)
             )
             if (result !== 0 && result !== 1) {
                 logger.warn('🪙', `RateLimiterService(${this.config.name}) returned invalid grant`, {
-                    keys: reqs.map((req) => req.key),
+                    keys,
                     raw: result,
                 })
                 claimCounter.inc({ limiter: this.config.name, result: 'valkey_error' })
@@ -514,10 +475,7 @@ export class RateLimiterService {
             claimCounter.inc({ limiter: this.config.name, result: result === 1 ? 'granted_full' : 'denied' })
             return result === 1 ? 'granted' : 'denied'
         } catch (err) {
-            logger.warn('🪙', `RateLimiterService(${this.config.name}) claim threw`, {
-                keys: reqs.map((req) => req.key),
-                error: String(err),
-            })
+            logger.warn('🪙', `RateLimiterService(${this.config.name}) claim threw`, { keys, error: String(err) })
             claimCounter.inc({ limiter: this.config.name, result: 'valkey_error' })
             return 'unavailable'
         } finally {

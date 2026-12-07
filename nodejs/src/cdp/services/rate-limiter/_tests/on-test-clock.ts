@@ -1,7 +1,5 @@
 import { RedisV2 } from '~/common/redis/redis-v2'
 
-// The limiter's script reads the time from Redis, which a test cannot freeze. This client answers
-// TIME from Date.now instead, so a test that freezes Date.now also stops the bucket's refill.
 const limiterTimeCall = "redis.call('TIME')"
 
 export const onTestClock = (redis: RedisV2): RedisV2 => ({

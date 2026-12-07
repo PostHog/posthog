@@ -330,8 +330,9 @@ describe('RateLimiterService', () => {
             jest.restoreAllMocks()
         })
 
-        it('takes from the worker balance without clamping it to its own capacity', async () => {
+        it('keeps its debit after the worker has refilled to its capacity', async () => {
             expect(await workerClaims(10)).toBe(10)
+            at(1_000)
 
             expect(await testSendClaims(3)).toBe('granted')
 
@@ -346,7 +347,7 @@ describe('RateLimiterService', () => {
             expect(await workerClaims(200)).toBe(130)
         })
 
-        it('leaves the balance and the refill clock alone when it denies', async () => {
+        it('leaves the bucket alone when it denies', async () => {
             expect(await workerClaims(200)).toBe(200)
             at(10)
 
@@ -355,23 +356,23 @@ describe('RateLimiterService', () => {
             expect(await workerClaims(200)).toBe(4)
         })
 
-        it('grants from refill at its own rate and leaves the refill clock to the worker', async () => {
+        it('grants from refill at its own rate, never at the faster rate of the worker', async () => {
             expect(await workerClaims(199)).toBe(199)
             at(20)
 
             expect(await testSendClaims(3)).toBe('granted')
             expect(await testSendClaims(3)).toBe('denied')
 
-            expect(await workerClaims(200)).toBe(6)
+            expect(await workerClaims(200)).toBe(0)
         })
 
-        it('refills an idle bucket no further than the highest capacity before it takes its share', async () => {
+        it('refills an idle bucket no further than its own capacity before it takes its share', async () => {
             expect(await workerClaims(199)).toBe(199)
             at(10_000)
 
             expect(await testSendClaims(3)).toBe('granted')
 
-            expect(await workerClaims(200)).toBe(197)
+            expect(await workerClaims(200)).toBe(47)
         })
 
         it('cold-starts at its own capacity, and the worker adds the rest of its own', async () => {

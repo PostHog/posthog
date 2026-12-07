@@ -400,13 +400,6 @@ const sesTestSendTokensTotal = new Counter({
 
 const SES_MAX_RECIPIENTS_PER_SEND = 50
 
-class TestSendRateLimitedError extends Error {
-    constructor() {
-        super('The test email was not sent because email sending is at its rate limit. Try again in a few seconds.')
-        this.name = 'TestSendRateLimitedError'
-    }
-}
-
 function sesRecipientCount({ Destination }: SesEmail): number {
     const { ToAddresses = [], CcAddresses = [], BccAddresses = [] } = Destination ?? {}
     return ToAddresses.length + CcAddresses.length + BccAddresses.length
@@ -1107,7 +1100,9 @@ export class EmailService {
         const outcome = { granted: 'charged', denied: 'rejected', unavailable: 'error' }[claim]
         sesTestSendTokensTotal.inc({ outcome }, recipients)
         if (claim === 'denied') {
-            throw new TestSendRateLimitedError()
+            throw new Error(
+                'The test email was not sent because email sending is at its rate limit. Try again in a few seconds.'
+            )
         }
     }
 
