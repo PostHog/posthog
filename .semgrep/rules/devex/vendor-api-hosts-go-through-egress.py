@@ -92,6 +92,19 @@ def ok_lookalike_hosts():
     return lookalike_host, lookalike_path
 
 
+def flagged_loops_api(api_key: str):
+    # ruleid: vendor-api-hosts-go-through-egress
+    return requests.get("https://app.loops.so/api/v1/lists", headers={"Authorization": f"Bearer {api_key}"})
+
+
+def ok_loops_web_app():
+    # ok: vendor-api-hosts-go-through-egress
+    app_page = "https://app.loops.so/settings"
+    # ok: vendor-api-hosts-go-through-egress
+    lookalike_path = "https://app.loops.so/apiary"
+    return app_page, lookalike_path
+
+
 def flagged_host_boundaries(path: str):
     # ruleid: vendor-api-hosts-go-through-egress
     bare_path_prefix = "https://slack.com/api"
@@ -117,6 +130,8 @@ def flagged_explicit_port_before_a_path():
     slack_with_port = "https://slack.com:443/api/chat.postMessage"
     # ruleid: vendor-api-hosts-go-through-egress
     workos_with_port = "https://api.workos.com:443/radar/attempts"
+    # ruleid: vendor-api-hosts-go-through-egress
+    loops_with_port = "https://app.loops.so:443/api/v1/lists"
     return None
 
 
