@@ -9,6 +9,7 @@ again one time.
 
 import copy
 from collections.abc import Collection, Mapping
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
@@ -120,12 +121,7 @@ def refresh_integrations(
         if _stored_access_token(record) == (snapshot.sensitive_config.get("access_token") or ""):
             record = OauthIntegration(record).refresh_access_token()
         snapshots.append(_snapshot(record))
-    return ResolvedConfig(
-        source_type=config.source_type,
-        job_inputs=config.job_inputs,
-        integrations=snapshots,
-        api_version=config.api_version,
-    )
+    return replace(config, integrations=snapshots)
 
 
 def _managed_warehouse_endpoint(organization_id: str, source_type: str | None) -> ManagedWarehouseEndpoint | None:
