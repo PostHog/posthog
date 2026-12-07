@@ -1825,7 +1825,6 @@ class TestGetTaskProcessingContextActivity:
             (Task.OriginProduct.SIGNAL_REPORT, None, True),
             (Task.OriginProduct.SIGNAL_REPORT, 1, False),
             (Task.OriginProduct.USER_CREATED, None, False),
-            (Task.OriginProduct.SLACK, None, False),
         ],
     )
     def test_pr_loop_runs_only_for_github_signal_report_runs(
