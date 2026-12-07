@@ -23,7 +23,7 @@ from posthog.dataclasses import frozen
 
 from products.replay_vision.backend.core.scanners.stored_config import parse_scanner_config
 from products.replay_vision.backend.highlight_feed_groups import feed_group_cache
-from products.replay_vision.backend.highlight_rank.rank_store import current_ranks
+from products.replay_vision.backend.highlight_rank.rank_store import as_uuid, current_ranks
 from products.replay_vision.backend.highlight_themes import ThemeAssignment, ThemeBatch, belongs_in_theme
 from products.replay_vision.backend.models.replay_scanner import PromptValence, ScannerType
 from products.replay_vision.backend.models.replay_scanner_semantics import (
@@ -62,18 +62,6 @@ class SemanticItem:
     now: datetime
 
 
-def assign_semantics(
-    *, team_id: int, scanner_id: str, observation_id: str, vector: list[float], now: datetime
-) -> SemanticAssignment | None:
-    """None when the observation has no current rank, already has its clusters, or is gone."""
-    assigned = assign_semantics_batch(
-        team_id=team_id,
-        scanner_id=scanner_id,
-        items=[SemanticItem(observation_id=observation_id, vector=vector, now=now)],
-    )
-    return assigned.get(observation_id)
-
-
 def assign_semantics_batch(
     *, team_id: int, scanner_id: str, items: Sequence[SemanticItem]
 ) -> dict[str, SemanticAssignment]:
@@ -88,7 +76,7 @@ def assign_semantics_batch(
     )
     if scanner is None or not items:
         return {}
-    keys = [_as_uuid(item.observation_id) for item in items]
+    keys = [as_uuid(item.observation_id) for item in items]
     ids = [key for key in keys if key]
     ungrouped = current_ranks(team_id).filter(observation_id__in=ids, feed_group_id__isnull=True)
     # A redelivered message or a re-run chunk whose ranks all have a group takes no centre lock.
@@ -182,14 +170,6 @@ def assign_semantics_batch(
         feed_group_cache.forget(scanner_id)
         raise
     return assigned
-
-
-def _as_uuid(observation_id: str) -> uuid.UUID | None:
-    # A message's document id is an unchecked string, so its spelling may differ from the UUID Postgres returns.
-    try:
-        return uuid.UUID(observation_id)
-    except ValueError:
-        return None
 
 
 def _valence_unknown_for_row(

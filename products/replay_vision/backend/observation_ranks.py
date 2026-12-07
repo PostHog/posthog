@@ -139,7 +139,8 @@ def set_rank_clusters(team_id: int, clusters: Mapping[str, tuple[uuid.UUID, uuid
 
 def mark_changed(team_id: int) -> None:
     """Ask for a rebuild of the team's highlight feed, in the caller's transaction. Every ask counts, so one that lands
-    while a build ranks is still due after it; a build never holds the state row while it ranks."""
+    while a build ranks is still due after it; a build never holds the state row while it ranks. Inside
+    `one_feed_change_per_team` the ask waits for the block to end."""
     if (coalesced := _coalesced_changes.get()) is not None:
         coalesced.add(team_id)
         return

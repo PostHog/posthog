@@ -192,8 +192,13 @@ class TestHighlightRankConsumer(BaseTest):
         ]
         consumer = MagicMock(**{"store_offsets.side_effect": store_error})
 
-        with patch.object(
-            HighlightRankConsumer, "_handle_team", AsyncMock(side_effect=lambda requests, _: [outcome] * len(requests))
+        with (
+            patch.object(
+                HighlightRankConsumer,
+                "_handle_team",
+                AsyncMock(side_effect=lambda requests, _: [outcome] * len(requests)),
+            ),
+            patch(f"{_CONSUMER}.close_old_connections"),
         ):
             async_to_sync(HighlightRankConsumer(MagicMock()).process_batch)(consumer, messages)
 

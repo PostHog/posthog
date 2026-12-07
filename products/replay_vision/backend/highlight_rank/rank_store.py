@@ -22,6 +22,14 @@ class RankRequest:
     vector: list[float]
 
 
+def as_uuid(observation_id: str) -> uuid.UUID | None:
+    # A message's document id is an unchecked string, so its spelling may differ from the UUID Postgres returns.
+    try:
+        return uuid.UUID(observation_id)
+    except ValueError:
+        return None
+
+
 @frozen
 class RankState:
     current: bool

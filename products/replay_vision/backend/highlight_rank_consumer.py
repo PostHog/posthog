@@ -41,7 +41,13 @@ from products.replay_vision.backend.embeddings import (
 )
 from products.replay_vision.backend.highlight_feed_groups import feed_group_cache
 from products.replay_vision.backend.highlight_rank import classification
-from products.replay_vision.backend.highlight_rank.rank_store import RankRequest, RankState, rank_states, save_ranks
+from products.replay_vision.backend.highlight_rank.rank_store import (
+    RankRequest,
+    RankState,
+    as_uuid,
+    rank_states,
+    save_ranks,
+)
 from products.replay_vision.backend.highlight_rank.taxonomy import HighlightRank
 from products.replay_vision.backend.highlight_semantics import SemanticAssignment, SemanticItem, assign_semantics_batch
 from products.replay_vision.backend.highlight_themes import name_theme
@@ -142,14 +148,6 @@ class _TeamWrite:
     assigned: dict[str, SemanticAssignment]
 
 
-def _as_uuid(observation_id: str) -> uuid.UUID | None:
-    # A message's document id is an unchecked string, so its spelling may differ from the UUID Postgres returns.
-    try:
-        return uuid.UUID(observation_id)
-    except ValueError:
-        return None
-
-
 @contextmanager
 def _resolved_team_scope(team_id: int, canonical_team_id: int) -> Iterator[None]:
     # Every `for_team(team_id)` inside reuses this resolution instead of reading the team row again.
@@ -190,7 +188,7 @@ def _write_team(
                 cursor.execute(
                     "SELECT set_config('lock_timeout', '30s', true), set_config('statement_timeout', '60s', true)"
                 )
-            written = save_ranks(team_id, ranks) if ranks else set()
+            written = save_ranks(team_id, ranks)
             assigned: dict[str, SemanticAssignment] = {}
             # Centres are locked in scanner order, so two transactions that lock the same scanners never deadlock.
             for scanner_id in sorted(items):
@@ -227,6 +225,11 @@ class HighlightRankConsumer:
             return True
         return False
 
+    @staticmethod
+    async def _replace_connection() -> None:
+        # Async ORM calls share one thread, so a broken connection must be replaced, and each call reconnects.
+        await sync_to_async(close_old_connections)()
+
     async def handle(self, value: bytes | None, batch_deadline: float) -> Outcome:
         """Rank the observation in one message, retrying failures until the batch or retry window ends."""
         request = parse_rank_request(value)
@@ -237,8 +240,6 @@ class HighlightRankConsumer:
     async def _handle_request(self, request: RankRequest, batch_deadline: float) -> Outcome:
         backoff = _RETRY_BACKOFF_S
         while True:
-            # Async ORM calls share one thread, so a connection that broke must be replaced before the retry.
-            await sync_to_async(close_old_connections)()
             try:
                 (outcome,) = await self._rank_team([request])
                 self._first_failed_at.pop(request.observation_id, None)
@@ -264,17 +265,18 @@ class HighlightRankConsumer:
                 return "deferred"
             if not await self._wait(backoff):
                 return "interrupted"
+            await self._replace_connection()
             backoff = min(backoff * 2, _RETRY_BACKOFF_MAX_S)
 
     async def _handle_team(self, requests: Sequence[RankRequest], batch_deadline: float) -> list[Outcome]:
         """Outcomes for one team's requests in order, up to the first deferred or interrupted one."""
         if len(requests) > 1:
-            await sync_to_async(close_old_connections)()
             try:
                 outcomes = await self._rank_team(requests)
             except Exception:
                 # Each request then retries alone, so one bad message holds back only itself.
                 logger.exception("replay_vision.highlight_rank_consumer.team_failed", team_id=requests[0].team_id)
+                await self._replace_connection()
             else:
                 for request in requests:
                     self._first_failed_at.pop(request.observation_id, None)
@@ -291,7 +293,7 @@ class HighlightRankConsumer:
     async def _rank_team(self, requests: Sequence[RankRequest]) -> list[Outcome]:
         """Rank one team's requests and put them in feed groups and themes, with outcomes in request order."""
         team_id = requests[0].team_id
-        keys = [_as_uuid(request.observation_id) for request in requests]
+        keys = [as_uuid(request.observation_id) for request in requests]
         team = await sync_to_async(_read_team)(team_id, {key for key in keys if key})
         states = team.states if team else {}
         # A redelivered message whose rank already has a group writes nothing, so it takes no centre lock.
@@ -366,13 +368,15 @@ class HighlightRankConsumer:
             if request is not None:
                 by_team[request.team_id].append((index, request))
         outcomes: dict[int, Outcome] = {}
+        if by_team:
+            await self._replace_connection()
         for team_requests in by_team.values():
             if self._stop.is_set():
                 break
             team_outcomes = await self._handle_team([request for _, request in team_requests], batch_deadline)
             self._liveness.record_heartbeat()
             outcomes.update(zip((index for index, _ in team_requests), team_outcomes))
-            if len(team_outcomes) < len(team_requests) or team_outcomes[-1] in ("deferred", "interrupted"):
+            if team_outcomes[-1] in ("deferred", "interrupted"):
                 break
         for index, message in enumerate(messages):
             if message.error():
