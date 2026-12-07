@@ -2714,6 +2714,21 @@ def create_custom_property_source(
     return _to_custom_property_source_view(source, access)
 
 
+def _assert_source_update_access(
+    team_id: int,
+    source: CustomPropertySource,
+    profile_binding: "WarehouseBinding | None",
+    access: contracts.CustomPropertyAccess | None,
+    *,
+    edits_profile_mapping: bool,
+    will_sync: bool,
+) -> None:
+    if profile_binding is not None and (edits_profile_mapping or will_sync):
+        _assert_warehouse_access(team_id, profile_binding, access, Action.EDIT)
+    if will_sync:
+        _assert_warehouse_access(team_id, _account_binding(source), access, Action.VIEW)
+
+
 @transaction.atomic
 def update_custom_property_source(
     *, team_id: int, source_id: str, fields: dict[str, Any], access: contracts.CustomPropertyAccess | None = None
@@ -2777,10 +2792,14 @@ def update_custom_property_source(
     binding = _profile_binding(source)
     if fields.get("missing_row_behavior") == source.missing_row_behavior:
         profile_mapping_fields.discard("missing_row_behavior")
-    if binding is not None and (profile_mapping_fields or (will_be_enabled and (reenabling or columns_changed))):
-        _assert_warehouse_access(team_id, binding, access, Action.EDIT)
-    if will_be_enabled and (reenabling or columns_changed):
-        _assert_warehouse_access(team_id, _account_binding(source), access, Action.VIEW)
+    _assert_source_update_access(
+        team_id,
+        source,
+        binding,
+        access,
+        edits_profile_mapping=bool(profile_mapping_fields),
+        will_sync=will_be_enabled and (reenabling or columns_changed),
+    )
     for attr, value in fields.items():
         setattr(source, attr, value)
     if reenabling:
