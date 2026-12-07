@@ -188,7 +188,7 @@ class TestMetricsAlertCreate(APIBaseTest):
         assert response.status_code == expected, response.json()
 
     def test_the_group_by_all_labels_flag_gates_moving_into_the_mode_but_not_editing_an_alert_in_it(self) -> None:
-        source_config = {"query": _QUERY, "condition": {"kind": "present"}}
+        source_config: dict[str, object] = {"query": _QUERY, "condition": {"kind": "present"}}
         all_labels = {"mode": "by_all_result_labels"}
         in_mode = self._create(source_config, grouping=all_labels).json()
         single = self._create(source_config).json()
