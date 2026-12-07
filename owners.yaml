@@ -30,6 +30,9 @@ teams:
     conversations:
         slack: '#team-conversations'
         notifications: '#support-conversations'
+    hogql:
+        notifications:
+            flaky_report: '#team-hogql'
     mcp-analytics:
         slack: '#team-mcp-analytics'
     platform-ux:
@@ -56,8 +59,12 @@ teams:
             mcp_tool_health: '#team-warehouse'
     team-warehouse-sources:
         notifications:
+            flaky_report: '#team-warehouse-pipelines'
             mcp_tool_health: '#team-warehouse-pipelines'
             stamphog: false
+    team-wizard-docs:
+        notifications:
+            flaky_report: '#team-wizard-and-docs'
 rules:
     - match: Dockerfile.llm-analytics
       owners: team-ai-observability
