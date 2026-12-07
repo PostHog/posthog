@@ -70,7 +70,9 @@ async def prepare_observation_activity(inputs: PrepareObservationInputs) -> Prep
     Every step is safe to repeat, so a retry of this activity re-runs all of them.
     """
     observation_id, team_id, session_id = inputs.observation_id, inputs.team_id, inputs.session_id
-    await _off_thread(mark_observation_running)(MarkObservationRunningInputs(observation_id=observation_id))
+    await _off_thread(mark_observation_running)(
+        MarkObservationRunningInputs(observation_id=observation_id, attempt_created_at=inputs.attempt_created_at)
+    )
     resolve: Awaitable[ResolveExperimentVariantOutput | None] = (
         resolve_experiment_variant(
             ResolveExperimentVariantInputs(observation_id=observation_id, team_id=team_id, session_id=session_id)
@@ -176,6 +178,7 @@ async def finalize_observation_activity(inputs: FinalizeObservationInputs) -> No
             observation_id=inputs.observation_id,
             scanner_type=inputs.scanner_type,
             scanner_result=scanner_result(call_output.model_output, signal_summaries, inputs.experiment_resolution),
+            attempt_created_at=inputs.attempt_created_at,
         )
     )
 

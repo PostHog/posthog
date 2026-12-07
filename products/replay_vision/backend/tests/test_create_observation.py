@@ -1068,6 +1068,8 @@ class TestCreateObservationActivity:
         assert result.observation_id == existing.id
         existing.refresh_from_db()
         assert existing.status == (ObservationStatus.PENDING if expect_retaken else seeded_status)
+        # The workflow fences its later writes with this, so it must name the retaken attempt.
+        assert (result.attempt_created_at == existing.created_at) is expect_retaken
         # The failed attempt's error would otherwise still show once the re-run succeeds.
         assert (existing.error_reason == "") is expect_retaken
         assert (existing.started_at is None) is expect_retaken

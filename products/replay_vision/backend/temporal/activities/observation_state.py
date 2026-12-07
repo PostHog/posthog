@@ -114,11 +114,17 @@ def _capture_terminal_scan(*, observation_id: UUID, status: ObservationStatus, s
     )
 
 
+def _this_attempt(attempt_created_at: dt.datetime | None) -> dict[str, dt.datetime]:
+    """Narrow a transition to the attempt that owns it; unfenced when the caller predates the field."""
+    return {} if attempt_created_at is None else {"created_at": attempt_created_at}
+
+
 def mark_observation_running(inputs: MarkObservationRunningInputs) -> None:
     """Flip pending → running. Idempotent: an at-least-once retry against the now-RUNNING row is a no-op."""
     ReplayObservation.objects.filter(
         pk=inputs.observation_id,
         status=ObservationStatus.PENDING,
+        **_this_attempt(inputs.attempt_created_at),
     ).update(
         status=ObservationStatus.RUNNING,
         started_at=timezone.now(),
@@ -133,11 +139,13 @@ def mark_observation_terminal(
     scanner_type: str,
     valid_kinds: Container[ErrorKind],
     count_kind: Callable[[str], None],
+    attempt_created_at: dt.datetime | None = None,
 ) -> bool:
     """Flip pending/running → `status` and record metrics/logs; idempotent no-op against already-terminal rows."""
     updated = ReplayObservation.objects.filter(
         pk=observation_id,
         status__in=[ObservationStatus.PENDING, ObservationStatus.RUNNING],
+        **_this_attempt(attempt_created_at),
     ).update(
         status=status,
         error_reason=error_reason,
@@ -175,6 +183,7 @@ def mark_observation_failed_activity(inputs: MarkObservationFailedInputs) -> Non
         scanner_type=inputs.scanner_type,
         valid_kinds=_FAILURE_KINDS,
         count_kind=lambda kind: record_failure_kind(kind, inputs.scanner_type),
+        attempt_created_at=inputs.attempt_created_at,
     )
 
 
@@ -189,6 +198,7 @@ def mark_observation_ineligible_activity(inputs: MarkObservationIneligibleInputs
         scanner_type=inputs.scanner_type,
         valid_kinds=INELIGIBLE_KINDS,
         count_kind=lambda kind: record_ineligible_kind(kind),
+        attempt_created_at=inputs.attempt_created_at,
     )
 
 
@@ -211,6 +221,7 @@ def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
         updated = ReplayObservation.objects.filter(
             pk=inputs.observation_id,
             status__in=[ObservationStatus.PENDING, ObservationStatus.RUNNING],
+            **_this_attempt(inputs.attempt_created_at),
         ).update(
             status=ObservationStatus.SUCCEEDED,
             completed_at=timezone.now(),

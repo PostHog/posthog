@@ -219,6 +219,45 @@ class TestObservationStateActivities:
         assert observation.completed_at is not None
         assert observation.scanner_result == {}  # not overwritten
 
+    def test_a_late_write_from_an_earlier_attempt_cannot_settle_the_retry(self) -> None:
+        # A retry reuses the row, so an earlier attempt's activity that outlived its workflow would
+        # otherwise publish the old result on the re-run.
+        scanner = make_scanner()
+        observation = _make_observation(scanner, status=ObservationStatus.RUNNING, started_at=timezone.now())
+        earlier_attempt = observation.created_at - dt.timedelta(minutes=5)
+        result = ScannerResult(model_output=MonitorOutput(verdict="yes", reasoning="stale", confidence=0.9))
+
+        mark_observation_succeeded(
+            MarkObservationSucceededInputs(
+                observation_id=observation.id,
+                scanner_result=result,
+                scanner_type=ScannerType.MONITOR,
+                attempt_created_at=earlier_attempt,
+            )
+        )
+        mark_observation_failed_activity(
+            MarkObservationFailedInputs(
+                observation_id=observation.id,
+                error_reason="provider_transient:stale",
+                scanner_type=ScannerType.MONITOR,
+                attempt_created_at=earlier_attempt,
+            )
+        )
+        observation.refresh_from_db()
+        assert observation.status == ObservationStatus.RUNNING
+        assert observation.scanner_result == {}
+
+        mark_observation_succeeded(
+            MarkObservationSucceededInputs(
+                observation_id=observation.id,
+                scanner_result=result,
+                scanner_type=ScannerType.MONITOR,
+                attempt_created_at=observation.created_at,
+            )
+        )
+        observation.refresh_from_db()
+        assert observation.status == ObservationStatus.SUCCEEDED
+
     def test_mark_succeeded_writes_usage_receipt(self) -> None:
         scanner = make_scanner()
         observation = _make_observation(scanner, status=ObservationStatus.RUNNING, started_at=timezone.now())

@@ -296,6 +296,7 @@ def _reclaim_own_pending_insert(inputs: CreateObservationInputs) -> CreateObserv
         was_created=True,
         scanner_type=existing_snapshot.scanner_type,
         watches_experiment=experiment_id_of(existing_snapshot) is not None,
+        attempt_created_at=existing.created_at,
     )
 
 
@@ -361,6 +362,7 @@ def _retake_finished_row(
         was_created=True,
         scanner_type=existing_snapshot.scanner_type,
         watches_experiment=experiment_id_of(existing_snapshot) is not None,
+        attempt_created_at=existing.created_at,
     )
 
 
@@ -579,6 +581,7 @@ def _create_observation(inputs: CreateObservationInputs) -> CreateObservationOut
             was_created=reclaimed,
             scanner_type=existing_snapshot.scanner_type,
             watches_experiment=experiment_id_of(existing_snapshot) is not None,
+            attempt_created_at=existing.created_at if reclaimed else None,
         )
 
     # Read off the snapshot this row froze, not the live scanner. A backfill apply runs the frozen
@@ -591,4 +594,5 @@ def _create_observation(inputs: CreateObservationInputs) -> CreateObservationOut
         was_created=True,
         scanner_type=frozen_snapshot.scanner_type,
         watches_experiment=experiment_id_of(frozen_snapshot) is not None,
+        attempt_created_at=observation.created_at,
     )
