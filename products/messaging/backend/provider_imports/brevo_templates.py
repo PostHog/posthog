@@ -6,16 +6,17 @@ value the app sends with a transactional email, `{{ x | default:"there" }}` adds
 `{{ update_profile }}` print Brevo's links.
 
 Each tag converts on its own. A tag PostHog can't convert stays exactly as written and is named in a note, so a person
-decides what it becomes. Conditions convert only when every condition in the text converts and they nest correctly,
-because a half-converted condition would change which parts a recipient sees.
+decides what it becomes. A condition shows its section only to some recipients, so when one can't convert, its whole
+section stays hidden until a person adds the condition back in Liquid.
 """
 
 import re
 from collections.abc import Iterable
+from dataclasses import field
 
 from posthog.dataclasses import frozen
 
-from products.messaging.backend.provider_imports.html_context import HtmlContext
+from products.messaging.backend.provider_imports.html_context import HtmlContext, Place
 
 _MAX_NOTED_TAGS = 5
 # Tag bodies are capped, and stop at the next opening, so an unclosed tag can't swallow a real one after it. The last
@@ -28,7 +29,7 @@ _CONTACT_PATH = re.compile(rf"contact\.({_SEGMENT})")
 _PARAMS_PATH = re.compile(rf"params\.({_SEGMENT}(?:\.{_SEGMENT}){{0,4}})")
 # A quoted value Liquid reads the same way Brevo does: no tag openings, backslashes or HTML entities in it.
 _STRING = re.compile(r"\"([^\"{}%\\&]{0,500})\"|'([^'{}%\\&]{0,500})'")
-_FILTER = re.compile(r"\s*([a-z_]+)\s*(?::\s*(.*?))?\s*")
+_FILTER_NAME = re.compile(r"[a-z_]+")
 _UNSUBSCRIBE = "unsubscribe"
 _PREFERENCES = "update_profile"
 # Brevo's default contact attributes, read from the person properties the contacts step fills. Brevo accounts set up
@@ -53,6 +54,7 @@ class ConvertedText:
     params: tuple[str, ...] = ()
     unsupported: tuple[str, ...] = ()
     has_conditions: bool = False
+    hidden_conditions: tuple[str, ...] = ()
     preferences_link: bool = False
 
 
@@ -62,6 +64,25 @@ class ConvertedEmail:
     html: str
     notes: tuple[str, ...] = ()
     send_notes: tuple[str, ...] = ()
+
+
+@frozen
+class _ConditionTag:
+    # None prints the tag as written, inside a section that never shows.
+    liquid: str | None
+    branch: str
+
+
+@frozen(frozen=False)
+class _Block:
+    """One `{% if %}` up to its `{% endif %}`, which converts or hides as a whole."""
+
+    opening: str
+    tags: list[tuple[int, str, str]] = field(default_factory=list)
+    recorded: list["_Value"] = field(default_factory=list)
+    has_else: bool = False
+    # The first tag that can't convert, which the note names.
+    unconvertible: str | None = None
 
 
 @frozen
@@ -87,6 +108,14 @@ def convert_email(subject: str | None, html: str | None) -> ConvertedEmail:
             if len(unsupported) == 1
             else f"PostHog can't convert {_shown(unsupported)}, so they stay as written. Replace them with Liquid or "
             "remove them."
+        )
+    if hidden := list(dict.fromkeys(tag for part in parts for tag in part.hidden_conditions)):
+        notes.append(
+            f"PostHog can't convert the condition {_shown(hidden)}, so it hid that section. Rewrite the condition in "
+            "Liquid to show the section again."
+            if len(hidden) == 1
+            else f"PostHog can't convert the conditions {_shown(hidden)}, so it hid those sections. Rewrite the "
+            "conditions in Liquid to show the sections again."
         )
     if any(part.has_conditions for part in parts):
         notes.append("PostHog converted the if conditions to Liquid. Send yourself a test to check each one.")
@@ -126,37 +155,70 @@ class _Converter:
         self.contact_attributes: list[str] = []
         self.params: list[str] = []
         self.unsupported: list[str] = []
+        self.hidden_conditions: list[str] = []
+        self.has_conditions = False
         self.preferences_link = False
 
     def convert(self) -> ConvertedText:
         matches = list(_TAG.finditer(self.text))
-        conditions = self._conditions(matches)
+        conditions, unclosed = self._conditions(matches)
         out: list[str] = []
         cursor = 0
+        # For each open condition: where it started, where each branch ended, and whether it has an else.
+        open_branches: list[tuple[Place, list[Place], list[bool]]] = []
         for match in matches:
             self._feed(match.start())
-            liquid = conditions.get(match.start())
-            if liquid is None and match.group(1) is not None:
-                liquid = self._output(match.group(1))
-            if liquid is None:
-                self.unsupported.append(match.group(0))
-                self._feed(match.end())
-                continue
-            if self.html is not None and match.start() not in conditions:
-                self.html.feed("x")
-            self._fed = match.end()
+            condition = conditions.get(match.start())
+            if condition is not None:
+                self._follow_branch(condition.branch, open_branches)
+                self._fed = match.end()
+                if condition.liquid is None:
+                    continue
+                liquid: str | None = condition.liquid
+            else:
+                liquid = self._output(match.group(1)) if match.group(1) is not None else None
+                if liquid is None:
+                    self.unsupported.append(match.group(0))
+                    self._feed(match.end())
+                    continue
+                if self.html is not None:
+                    self.html.feed("x")
+                self._fed = match.end()
             _append(out, _literal(self.text[cursor : match.start()]))
             _append(out, liquid)
             cursor = match.end()
         _append(out, _literal(self.text[cursor:]))
+        _append(out, "{% endif %}" * unclosed)
         return ConvertedText(
             text="".join(out),
             contact_attributes=tuple(dict.fromkeys(self.contact_attributes)),
             params=tuple(dict.fromkeys(self.params)),
             unsupported=tuple(dict.fromkeys(self.unsupported)),
-            has_conditions=bool(conditions),
+            has_conditions=self.has_conditions,
+            hidden_conditions=tuple(dict.fromkeys(self.hidden_conditions)),
             preferences_link=self.preferences_link,
         )
+
+    def _follow_branch(self, branch: str, open_branches: list[tuple[Place, list[Place], list[bool]]]) -> None:
+        """Reads each branch of a condition from where the condition started. Branches that leave the HTML in
+        different places hide where later values sit, so none of them convert."""
+        if self.html is None:
+            return
+        if branch == "if":
+            open_branches.append((self.html.snapshot(), [], [False]))
+            return
+        start, ends, has_else = open_branches[-1]
+        ends.append(self.html.snapshot())
+        if branch != "endif":
+            has_else[0] = has_else[0] or branch == "else"
+            self.html.restore(start)
+            return
+        open_branches.pop()
+        if not has_else[0]:
+            ends.append(start)
+        self.html.restore(ends[0])
+        if any(end != ends[0] for end in ends):
+            self.html.untrusted = True
 
     def _feed(self, end: int) -> None:
         if self.html is not None:
@@ -204,40 +266,61 @@ class _Converter:
         if value.param:
             self.params.append(value.param)
 
-    def _conditions(self, matches: Iterable[re.Match[str]]) -> dict[int, str]:
-        """The Liquid for each condition tag by its position, or nothing when any condition can't convert."""
-        converted: dict[int, str] = {}
-        recorded: list[_Value] = []
-        open_has_else: list[bool] = []
+    def _conditions(self, matches: Iterable[re.Match[str]]) -> tuple[dict[int, _ConditionTag], int]:
+        """Each condition tag that belongs to an `{% if %}` block, by its position, and how many blocks never close.
+
+        A block whose conditions all convert becomes the same Liquid block. Any other block becomes `{% if false %}`,
+        so its sections never show, and its other tags stay as written inside it. A tag outside any block stays as
+        written and is named in a note."""
+        tags: dict[int, _ConditionTag] = {}
+        blocks: list[_Block] = []
         for match in matches:
             statement = match.group(2)
             if statement is None:
                 continue
             keyword, _, argument = statement.strip().partition(" ")
+            argument = argument.strip()
+            if keyword not in ("if", "elif", "else", "endif"):
+                continue
+            if keyword == "if":
+                blocks.append(_Block(opening=match.group(0)))
+            elif not blocks:
+                continue
+            block = blocks[-1]
+            block.tags.append((match.start(), keyword, match.group(0)))
             if keyword in ("if", "elif"):
-                if keyword == "elif" and (not open_has_else or open_has_else[-1]):
-                    return {}
-                test = self._test(argument.strip(), recorded)
+                test = None if block.has_else else self._test(argument, block.recorded)
                 if test is None:
-                    return {}
-                if keyword == "if":
-                    open_has_else.append(False)
-                converted[match.start()] = f"{{% {'if' if keyword == 'if' else 'elsif'} {test} %}}"
+                    block.unconvertible = block.unconvertible or match.group(0)
+                else:
+                    block.tags[-1] = (match.start(), keyword, f"{{% {'if' if keyword == 'if' else 'elsif'} {test} %}}")
             elif keyword == "else":
-                if argument.strip() or not open_has_else or open_has_else[-1]:
-                    return {}
-                open_has_else[-1] = True
-                converted[match.start()] = "{% else %}"
-            elif keyword == "endif":
-                if argument.strip() or not open_has_else:
-                    return {}
-                open_has_else.pop()
-                converted[match.start()] = "{% endif %}"
-        if open_has_else:
-            return {}
-        for value in recorded:
-            self._record(value)
-        return converted
+                if argument or block.has_else:
+                    block.unconvertible = block.unconvertible or match.group(0)
+                block.has_else = True
+            else:
+                if argument:
+                    block.unconvertible = block.unconvertible or match.group(0)
+                self._close(blocks.pop(), tags)
+        for block in blocks:
+            block.unconvertible = block.unconvertible or block.opening
+            self._close(block, tags)
+        return tags, len(blocks)
+
+    def _close(self, block: _Block, tags: dict[int, _ConditionTag]) -> None:
+        if block.unconvertible is None:
+            self.has_conditions = True
+            for value in block.recorded:
+                self._record(value)
+            for position, keyword, liquid in block.tags:
+                tags[position] = _ConditionTag(
+                    liquid={"else": "{% else %}", "endif": "{% endif %}"}.get(keyword, liquid), branch=keyword
+                )
+            return
+        self.hidden_conditions.append(block.unconvertible)
+        for position, keyword, _ in block.tags:
+            liquid = {"if": "{% if false %}", "endif": "{% endif %}"}.get(keyword)
+            tags[position] = _ConditionTag(liquid=liquid, branch=keyword)
 
     def _test(self, argument: str, recorded: list[_Value]) -> str | None:
         negate = argument.startswith("not ")
@@ -249,9 +332,10 @@ class _Converter:
             return None
         recorded.append(value)
         if comparison.operator is None:
-            # Brevo treats an empty string, false and 0 as false, where Liquid treats all but false as true. The contacts
-            # step stores an attribute as text, so a person property can also hold "false" or "0" for those.
-            falsy = ("false", '""', "0", '"false"', '"0"') if value.contact_attribute else ("false", '""', "0")
+            # Brevo treats an empty string or list, false and 0 as false, where Liquid treats all but false as true.
+            # Liquid's `empty` matches an empty string or list. The contacts step stores an attribute as text, so a
+            # person property can also hold "false" or "0" for those.
+            falsy = ("false", "empty", "0", '"false"', '"0"') if value.contact_attribute else ("false", "empty", "0")
             if negate:
                 return " or ".join([f"{value.liquid} == nil", *(f"{value.liquid} == {x}" for x in falsy)])
             return " and ".join([value.liquid, *(f"{value.liquid} != {x}" for x in falsy if x != "false")])
@@ -302,10 +386,13 @@ def _split_filters(body: str) -> list[str]:
 def _filters(filters: list[str], *, allows_raw: bool) -> str | None:
     out = ""
     for source in filters:
-        match = _FILTER.fullmatch(source)
-        if match is None:
+        # Split at the first colon rather than with one pattern, because a pattern with two optional runs of spaces
+        # backtracks for a long time on a long argument.
+        name, colon, argument_text = source.partition(":")
+        name = name.strip()
+        argument = argument_text.strip() if colon else None
+        if not _FILTER_NAME.fullmatch(name) or (argument is not None and "\n" in argument):
             return None
-        name, argument = match.group(1), match.group(2)
         if name == "default" and argument is not None:
             string = _STRING.fullmatch(argument)
             if string is None:

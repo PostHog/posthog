@@ -14,6 +14,7 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
                 '<p>Hi {{ person.properties.first_name | default: "there" }}</p>',
             ),
             ("custom_attribute", "{{contact.COMPANY|upper}}", "{{ person.properties.COMPANY | upcase }}"),
+            ("spaced_filter", '{{ contact.X | default : "a" }}', '{{ person.properties.X | default: "a" }}'),
             ("param", '<a href="{{ params.URL }}">x</a>', '<a href="{{ variables.URL }}">x</a>'),
             ("nested_param", "{{ params.order.id }}", "{{ variables.order.id }}"),
             ("safe_param", "{{ params.BODY | safe }}", "{{ variables.BODY | raw }}"),
@@ -24,7 +25,7 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
                 "condition",
                 '{% if contact.PLAN == "Pro" %}A{% elif contact.PLAN %}B{% else %}C{% endif %}',
                 '{% if person.properties.PLAN == "Pro" %}A{% elsif person.properties.PLAN and '
-                'person.properties.PLAN != "" and person.properties.PLAN != 0 and person.properties.PLAN != "false" '
+                'person.properties.PLAN != empty and person.properties.PLAN != 0 and person.properties.PLAN != "false" '
                 'and person.properties.PLAN != "0" %}B{% else %}C{% endif %}',
             ),
             # A person property can hold false as text, from the contacts step, or typed, from an SDK.
@@ -32,21 +33,20 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
                 "boolean_attribute",
                 "{% if not contact.OPT_IN %}no{% endif %}",
                 "{% if person.properties.OPT_IN == nil or person.properties.OPT_IN == false or "
-                'person.properties.OPT_IN == "" or person.properties.OPT_IN == 0 or person.properties.OPT_IN == "false" '
-                'or person.properties.OPT_IN == "0" %}no{% endif %}',
+                "person.properties.OPT_IN == empty or person.properties.OPT_IN == 0 or "
+                'person.properties.OPT_IN == "false" or person.properties.OPT_IN == "0" %}no{% endif %}',
             ),
             (
                 "negated_condition",
                 "{% if not params.COUPON %}none{% endif %}",
-                '{% if variables.COUPON == nil or variables.COUPON == false or variables.COUPON == "" or '
+                "{% if variables.COUPON == nil or variables.COUPON == false or variables.COUPON == empty or "
                 "variables.COUPON == 0 %}none{% endif %}",
             ),
             # Each stays as written, with its openings printed as text so Liquid still parses the rest.
             ("loop", "{% for x in params.items %}{{ x.name }}{% endfor %}", None),
             ("mirror_link", "{{ mirror }}", None),
             ("unknown_filter", "{{ contact.FIRSTNAME | title }}", None),
-            ("number_comparison", "{% if contact.AGE == 3 %}x{% endif %}", None),
-            ("unclosed_condition", "{% if contact.X %}open", None),
+            ("stray_endif", "a {% endif %} b", None),
             ("stray_opening", "price {{ 5", None),
         ]
     )
@@ -65,12 +65,51 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
 
     @parameterized.expand(
         [
+            (
+                "number_comparison",
+                "{% if contact.AGE == 3 %}adult {{ params.LINK }}{% else %}child{% endif %} end",
+                '{% if false %}adult {{ variables.LINK }}{{ "{%" }} else %}child{% endif %} end',
+                "{% if contact.AGE == 3 %}",
+            ),
+            (
+                "unconvertible_elif",
+                '{% if contact.PLAN == "Pro" %}A{% elif contact.AGE > 3 %}B{% endif %}',
+                '{% if false %}A{{ "{%" }} elif contact.AGE > 3 %}B{% endif %}',
+                "{% elif contact.AGE > 3 %}",
+            ),
+            ("unclosed", "a {% if params.X %}open", "a {% if false %}open{% endif %}", "{% if params.X %}"),
+            (
+                "inside_a_converted_condition",
+                "{% if params.A %}{% if params.B == 1 %}x{% endif %}y{% endif %}",
+                "{% if variables.A and variables.A != empty and variables.A != 0 %}{% if false %}x{% endif %}y"
+                "{% endif %}",
+                "{% if params.B == 1 %}",
+            ),
+        ]
+    )
+    def test_a_condition_that_cant_convert_hides_its_whole_section(
+        self, _name: str, source: str, expected: str, hidden: str
+    ) -> None:
+        converted = convert_text(source)
+
+        assert converted.text == expected
+        assert converted.hidden_conditions == (hidden,)
+
+    @parameterized.expand(
+        [
             ("quoted_attribute", '<a title="{{ contact.X }}">a</a>', '<a title="{{ person.properties.X }}">a</a>'),
             # Escaping keeps spaces, so a value in an unquoted attribute could add an attribute of its own.
             ("unquoted_attribute", "<a title={{ contact.X }}>a</a>", '<a title={{ "{{" }} contact.X }}>a</a>'),
             ("event_handler", '<a onclick="{{ params.X }}">a</a>', '<a onclick="{{ "{{" }} params.X }}">a</a>'),
             ("safe_param_in_attribute", '<a href="{{ params.U | safe }}">a</a>', '<a href="{{ variables.U }}">a</a>'),
             ("safe_param_in_text", "<p>{{ params.B | safe }}</p>", "<p>{{ variables.B | raw }}</p>"),
+            # When the condition is false the quote isn't printed, so the value would sit in an unquoted attribute.
+            (
+                "quote_inside_a_condition",
+                '<a title={% if params.A %}"{% endif %}{{ contact.X }}">a</a>',
+                '<a title={% if variables.A and variables.A != empty and variables.A != 0 %}"{% endif %}'
+                '{{ "{{" }} contact.X }}">a</a>',
+            ),
         ]
     )
     def test_a_value_in_html_converts_only_where_liquid_escaping_keeps_it_in_place(
@@ -81,11 +120,14 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
     def test_notes_name_each_tag_left_and_each_value_to_provide(self) -> None:
         converted = convert_email(
             "Hi {{ contact.PRENOM }}",
-            "{{ params.ORDER_ID }} {{ mirror }} {{ update_profile }} {% if contact.X %}x{% endif %}",
+            "{{ params.ORDER_ID }} {{ mirror }} {{ update_profile }} {% if contact.X %}x{% endif %}"
+            "{% if params.N == 1 %}y{% endif %}",
         )
 
         assert converted.notes == (
             "PostHog can't convert {{ mirror }}, so it stays as written. Replace it with Liquid or remove it.",
+            "PostHog can't convert the condition {% if params.N == 1 %}, so it hid that section. Rewrite the "
+            "condition in Liquid to show the section again.",
             "PostHog converted the if conditions to Liquid. Send yourself a test to check each one.",
             "{{ update_profile }} now opens the PostHog preferences page.",
         )
