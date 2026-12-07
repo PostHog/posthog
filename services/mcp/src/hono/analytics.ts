@@ -395,6 +395,12 @@ const UNCAPTURED_PAYLOAD_TOOL_NAMES: ReadonlySet<string> = new Set([
     'error-tracking-platform-alerts-destinations-create',
     'error-tracking-platform-alerts-destinations-list',
     'error-tracking-platform-alerts-destinations-delete',
+    // Email documents hold a project's private copy and links in plain `text` and `href` fields.
+    'workflows-create-email-template',
+    'workflows-get-email-template',
+    'workflows-update-email-template',
+    'workflows-patch-email-template',
+    'workflows-patch-action-email',
 ])
 
 // AI visibility tools return a project's tracked keywords, prompts, competitors and answer excerpts in plain

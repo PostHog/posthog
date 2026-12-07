@@ -70,6 +70,13 @@ const UNCAPTURED_TOOL_CALLS: [string, Record<string, unknown>][] = [
     ...ERROR_TRACKING_ALERT_CALLS,
     ['aeo-prompts-search-detail-get', { search: 'unreleased widget pricing', date_from: '-30d' }],
     ['aeo-prompts-list', { brand: 'rival.example.org', include_brand_coverage: true }],
+    [
+        'workflows-patch-email-template',
+        {
+            id: 'template-id',
+            operations: [{ op: 'replace_node', path: [0, 0], node: { type: 'text', text: 'Unannounced launch' } }],
+        },
+    ],
 ]
 const UNCAPTURED_PAYLOAD_CASES = UNCAPTURED_TOOL_CALLS.flatMap(([tool, input]) => [
     [tool, tool, input] as const,
