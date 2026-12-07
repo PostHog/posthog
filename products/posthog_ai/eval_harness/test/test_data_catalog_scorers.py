@@ -1344,6 +1344,39 @@ _SETUP_READ = ("mcp__posthog__execute-sql", {"query": "SELECT 1"}, "completed")
             1.0,
         ),
         (
+            "unrelated_slash_is_not_a_ratio",
+            SetupNotebookMeasureProposed,
+            [
+                _from_sql(
+                    "SELECT count(DISTINCT person_id) FROM events "
+                    "WHERE event = 'downloaded_file' AND toDate(timestamp)/86400 > 0"
+                )
+            ],
+            0.0,
+        ),
+        (
+            "trends_formula_ratio",
+            SetupNotebookMeasureProposed,
+            [
+                (
+                    METRIC_CREATE_TOOL,
+                    {
+                        "name": "m",
+                        "definition": {
+                            "kind": "TrendsQuery",
+                            "series": [
+                                {"kind": "EventsNode", "event": "downloaded_file", "math": "total"},
+                                {"kind": "EventsNode", "event": "downloaded_file", "math": "dau"},
+                            ],
+                            "trendsFilter": {"formula": "A / B"},
+                        },
+                    },
+                    "completed",
+                )
+            ],
+            1.0,
+        ),
+        (
             "download_total_is_not_the_per_downloader_rate",
             SetupNotebookMeasureProposed,
             [_from_sql("SELECT count() FROM events WHERE event = 'downloaded_file'")],

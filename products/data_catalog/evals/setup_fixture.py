@@ -32,10 +32,14 @@ class SetupMeasure:
         )
 
 
+# A ratio divides one call by another, such as `count() / uniq(person_id)`, or one trends series by another, such as
+# `A / B`. A slash in a date, a path or a property key is not a ratio.
+_RATIO = re.compile(r"(?:\)|\b[A-Z])\s*/\s*(?:\w+\(|[A-Z]\b)")
+
+
 def _has_term(text: str, term: str) -> bool:
-    # An operator such as `/` has no word characters, so a word boundary would only match it between spaces.
-    if not re.search(r"\w", term):
-        return term in text
+    if term == "/":
+        return _RATIO.search(text) is not None
     return re.search(rf"(?<!\w){re.escape(term)}(?!\w)", text) is not None
 
 
