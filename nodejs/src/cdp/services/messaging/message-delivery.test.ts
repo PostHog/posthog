@@ -148,7 +148,7 @@ describe('MessageDelivery', () => {
         (await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid
 
     const waitUntil = async (condition: string, pid: number): Promise<boolean> => {
-        for (const giveUpAt = Date.now() + 5_000; Date.now() < giveUpAt; ) {
+        for (let tries = 0, giveUpAt = Date.now() + 5_000; tries < 2_000 && Date.now() < giveUpAt; tries++) {
             if ((await db.query<{ met: boolean }>(`SELECT ${condition} AS met`, [pid])).rows[0].met) {
                 return true
             }
@@ -304,8 +304,7 @@ describe('MessageDelivery', () => {
 
             const { observable_at } = (
                 await db.query<{ observable_at: string }>(
-                    `SELECT deadline_at + interval '5 seconds' AS observable_at
-                     FROM cyclotron_email_deliveries WHERE message_id = $1`,
+                    'SELECT deadline_at AS observable_at FROM cyclotron_email_deliveries WHERE message_id = $1',
                     [messageId]
                 )
             ).rows[0]
@@ -331,6 +330,20 @@ describe('MessageDelivery', () => {
                 unknown_by: null,
                 provider_message_id: 'ses-message-1',
             })
+        })
+
+        it("keeps to the owner's observation cutoff when the observer runs with a shorter margin", async () => {
+            const { messageId, job, answer, owner } = await startedElsewhere()
+            await ageRow(messageId, `deadline_at = deadline_at - interval '13 seconds'`)
+            const ses = provider(ACCEPTED)
+            const shortMargin = delivery({ observerMarginMs: 2_000, statementTimeoutMs: 1_500 })
+
+            const result = await shortMargin.deliverOnce(attemptOf(messageId, await resetByJanitor(job)), ses.call)
+            answer(ACCEPTED)
+            await owner
+
+            expect(result).toMatchObject({ kind: 'not_attempted', reason: 'in_flight' })
+            expect(ses.calls).toHaveLength(0)
         })
     })
 
@@ -508,7 +521,7 @@ describe('MessageDelivery', () => {
             ])
             jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
             const claiming = tight.deliverOnce(attemptOf(messageId, job), ses.call)
-            await someoneWaitsOn(holderPid)
+            expect(await someoneWaitsOn(holderPid)).toBe(true)
             await jest.advanceTimersByTimeAsync(200)
             jest.useRealTimers()
             await rowHolder.query('COMMIT')
@@ -617,8 +630,12 @@ describe('MessageDelivery', () => {
     })
 
     describe('sweep', () => {
-        const insertRow = async (state: string, jobId: string | null, expiresAt: string): Promise<string> => {
-            const messageId = uuidv4()
+        const insertRow = async (
+            state: string,
+            jobId: string | null,
+            expiresAt: string,
+            messageId = uuidv4()
+        ): Promise<string> => {
             await db.query(
                 `INSERT INTO cyclotron_email_deliveries
                  (message_id, team_id, job_id, attempt_token, state, attempts, attempt_started_at, deadline_at, expires_at)
@@ -680,12 +697,28 @@ describe('MessageDelivery', () => {
             expect(await remaining(named)).toEqual(kept)
         })
 
-        it('pages past expired rows whose job still runs, without moving their expiry', async () => {
+        it('pages past expired rows whose job still runs, ties included, without moving their expiry', async () => {
             const live = await runningJob()
             const named = new Map<string, string>([
-                [await insertRow('sent', live.id, `NOW() - interval '3 seconds'`), 'first live'],
-                [await insertRow('sent', live.id, `NOW() - interval '2 seconds'`), 'second live'],
-                [await insertRow('sent', uuidv4(), `NOW() - interval '1 second'`), 'orphan'],
+                [await insertRow('sent', live.id, `'2020-01-01 00:00:01+00'`), 'first live'],
+                [
+                    await insertRow(
+                        'sent',
+                        live.id,
+                        `'2020-01-01 00:00:02+00'`,
+                        '00000000-0000-4000-8000-000000000001'
+                    ),
+                    'second live',
+                ],
+                [
+                    await insertRow(
+                        'sent',
+                        uuidv4(),
+                        `'2020-01-01 00:00:02+00'`,
+                        '00000000-0000-4000-8000-000000000002'
+                    ),
+                    'orphan with the same expiry',
+                ],
             ])
             const expiries = async (): Promise<string[]> =>
                 (

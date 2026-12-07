@@ -37,7 +37,9 @@ export type MessageDeliveryOptions = {
     settleSlots?: number
 }
 
-export type SweepResult = { purged: number; resolved: number; next: string | null }
+export type SweepCursor = { expiresAt: string; messageId: string }
+
+export type SweepResult = { purged: number; resolved: number; next: SweepCursor | null }
 
 type DeliveryState = 'attempt_started' | 'sent' | 'not_sent' | 'failed' | 'unknown'
 
@@ -98,15 +100,14 @@ RETURNING message_id`
 const READ_SQL = `
 SELECT ${lockHeld('$2', '$3')} AS held, d.state, d.attempt_token, d.attempts, d.provider_message_id,
        d.failed_reason, ${OWNER_GONE} AS owner_gone,
-       d.deadline_at + make_interval(secs => $4::float8 / 1000) <= NOW() AS observable,
-       d.deadline_at + make_interval(secs => $4::float8 / 1000) AS observable_at
+       d.deadline_at <= NOW() AS observable, d.deadline_at AS observable_at
   FROM (SELECT 1) AS one LEFT JOIN cyclotron_email_deliveries d ON d.message_id = $1`
 
 const OBSERVER_UNKNOWN_SQL = `
 UPDATE cyclotron_email_deliveries
    SET state = 'unknown', unknown_by = 'observer', settled_at = NOW()
  WHERE message_id = $1 AND attempt_token = $2 AND state = 'attempt_started'
-   AND deadline_at + make_interval(secs => $3::float8 / 1000) <= NOW()`
+   AND deadline_at <= NOW()`
 
 const SETTLE_SQL = `
 UPDATE cyclotron_email_deliveries
@@ -120,8 +121,9 @@ WITH batch AS (
     SELECT d.message_id, d.expires_at, d.state,
            NOT EXISTS (SELECT 1 FROM cyclotron_jobs j WHERE j.id = d.job_id) AS orphan
       FROM cyclotron_email_deliveries d
-     WHERE d.expires_at <= NOW() AND d.expires_at > COALESCE($2::timestamptz, '-infinity')
-     ORDER BY d.expires_at
+     WHERE d.expires_at <= NOW()
+       AND (d.expires_at, d.message_id) > (COALESCE($2::timestamptz, '-infinity'), COALESCE($3::uuid, '00000000-0000-0000-0000-000000000000'))
+     ORDER BY d.expires_at, d.message_id
      LIMIT $1
        FOR UPDATE OF d SKIP LOCKED
 ), purged AS (
@@ -139,7 +141,10 @@ WITH batch AS (
     RETURNING 1
 )
 SELECT (SELECT count(*) FROM purged)::int AS purged, (SELECT count(*) FROM resolved)::int AS resolved,
-       (SELECT count(*) FROM batch)::int AS scanned, (SELECT max(expires_at)::text FROM batch) AS last`
+       (SELECT count(*) FROM batch)::int AS scanned, last.expires_at, last.message_id
+  FROM (SELECT 1) AS one
+  LEFT JOIN (SELECT expires_at::text, message_id FROM batch ORDER BY batch.expires_at DESC, message_id DESC LIMIT 1) AS last
+    ON TRUE`
 
 const SETTLED_STATE = {
     accepted: 'sent',
@@ -241,15 +246,18 @@ export class MessageDelivery {
         return { kind: 'not_attempted', reason: 'claim_failed', carry: { unsentTokens } }
     }
 
-    async sweepExpired(batchSize: number, after: string | null = null): Promise<SweepResult> {
+    async sweepExpired(batchSize: number, after: SweepCursor | null = null): Promise<SweepResult> {
         const { rows } = await this.pool.query<{
             purged: number
             resolved: number
             scanned: number
-            last: string | null
-        }>(SWEEP_SQL, [batchSize, after])
-        const { purged, resolved, scanned, last } = rows[0]
-        return { purged, resolved, next: scanned < batchSize ? null : last }
+            expires_at: string | null
+            message_id: string | null
+        }>(SWEEP_SQL, [batchSize, after?.expiresAt ?? null, after?.messageId ?? null])
+        const { purged, resolved, scanned, expires_at, message_id } = rows[0]
+        const next =
+            scanned < batchSize || !expires_at || !message_id ? null : { expiresAt: expires_at, messageId: message_id }
+        return { purged, resolved, next }
     }
 
     private claimFailed(attempt: DeliveryAttempt, error: unknown, unsentTokens: string[]): DeliveryResult {
@@ -268,7 +276,7 @@ export class MessageDelivery {
             attempt.job?.id ?? null,
             token,
             attempt.job?.lockId ?? null,
-            this.attemptTimeoutMs,
+            this.attemptTimeoutMs + this.observerMarginMs,
             unsentTokens,
             this.maxProviderAttempts,
         ])
@@ -283,11 +291,7 @@ export class MessageDelivery {
         if (next.kind !== 'observe') {
             return next
         }
-        const written = await this.statement(this.statementSlots, OBSERVER_UNKNOWN_SQL, [
-            attempt.messageId,
-            next.token,
-            this.observerMarginMs,
-        ])
+        const written = await this.statement(this.statementSlots, OBSERVER_UNKNOWN_SQL, [attempt.messageId, next.token])
         if (written.rowCount === 1) {
             return { kind: 'already_settled', state: 'unknown' }
         }
@@ -300,7 +304,6 @@ export class MessageDelivery {
             attempt.messageId,
             attempt.job?.id ?? null,
             attempt.job?.lockId ?? null,
-            this.observerMarginMs,
         ])
         return nextStepAfterLostClaim(result.rows[0], unsentTokens, this.maxProviderAttempts)
     }
