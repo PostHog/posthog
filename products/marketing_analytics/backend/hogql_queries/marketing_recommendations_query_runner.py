@@ -304,8 +304,9 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             return None
         test_accounts = test_account_conditions(self.team, self.team.marketing_analytics_config.filter_test_accounts)
         date_from = self.query_date_range.date_from()
-        rows = self._select(
-            """
+        try:
+            rows = self._select(
+                """
             SELECT visit.campaign, count(), countIf(customer.is_customer = 1 AND customer.since < visit.first_seen)
             FROM (
                 SELECT person_id, `$session_id` AS session, min(timestamp) AS first_seen,
@@ -323,11 +324,15 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             ) AS customer ON customer.person_id = visit.person_id
             GROUP BY visit.campaign
             """,
-            "events",
-            customer=ast.Or(exprs=conditions) if len(conditions) > 1 else conditions[0],
-            lookback=ast.Constant(value=date_from - timedelta(days=CUSTOMER_LOOKBACK_DAYS)),
-            test_accounts=ast.And(exprs=test_accounts) if test_accounts else ast.Constant(value=True),
-        )
+                "events",
+                customer=ast.Or(exprs=conditions) if len(conditions) > 1 else conditions[0],
+                lookback=ast.Constant(value=date_from - timedelta(days=CUSTOMER_LOOKBACK_DAYS)),
+                test_accounts=ast.And(exprs=test_accounts) if test_accounts else ast.Constant(value=True),
+            )
+        except Exception as error:
+            # The customer query scans a year of goal events, so a slow or failing query skips only this card.
+            capture_exception(error)
+            return None
         return tuple(
             CampaignVisits(campaign=row[0], visits=int(row[1]), customer_visits=int(row[2])) for row in rows if row[0]
         )

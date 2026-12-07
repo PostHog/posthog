@@ -22,6 +22,8 @@ from posthog.schema import (
     MarketingAnalyticsTableQueryResponse,
 )
 
+from posthog.hogql.query import execute_hogql_query
+
 from posthog.api.query_access_check import denied_query_resources
 from posthog.constants import AvailableFeature
 from posthog.models import User
@@ -1088,7 +1090,10 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             ),
         ]
 
-    def test_existing_customers_counts_ad_visits_from_people_who_already_converted_to_customer(self) -> None:
+    @parameterized.expand([("customer_query_runs", False), ("customer_query_fails", True)])
+    def test_existing_customers_counts_ad_visits_from_people_who_already_converted_to_customer(
+        self, _name: str, query_fails: bool
+    ) -> None:
         self.team.marketing_analytics_config.conversion_goals = [
             {
                 "kind": "EventsNode",
@@ -1138,17 +1143,30 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
         visit("no-session", session=False)
         flush_persons_and_events()
 
-        response = MarketingAnalyticsRecommendationsQueryRunner(
-            query=MarketingAnalyticsRecommendationsQuery(
-                dateRange=DateRange(date_from="2026-01-01", date_to="2026-01-30"), sources=[source]
-            ),
-            team=self.team,
-            user=self.user,
-        ).calculate()
+        module = MarketingAnalyticsRecommendationsQueryRunner.__module__
 
-        assert [rec.reason.split(". ")[0] for rec in response.results if rec.rule == "existing_customers"] == [
-            "94% of Google Ads visits in the selected dates came from people who were already customers (30 of 32)"
-        ]
+        def execute_or_time_out(*args: object, **kwargs: object) -> object:
+            if query_fails and "is_customer" in repr(kwargs.get("query")):
+                raise TimeoutError
+            return execute_hogql_query(*args, **kwargs)
+
+        with patch(f"{module}.execute_hogql_query", side_effect=execute_or_time_out):
+            response = MarketingAnalyticsRecommendationsQueryRunner(
+                query=MarketingAnalyticsRecommendationsQuery(
+                    dateRange=DateRange(date_from="2026-01-01", date_to="2026-01-30"), sources=[source]
+                ),
+                team=self.team,
+                user=self.user,
+            ).calculate()
+
+        assert [rec.reason.split(". ")[0] for rec in response.results if rec.rule == "existing_customers"] == (
+            []
+            if query_fails
+            else [
+                "94% of Google Ads visits in the selected dates came from people who were already customers (30 of 32)"
+            ]
+        )
+        assert any(rec.rule != "existing_customers" for rec in response.results)
 
     def test_marking_a_goal_as_customer_changes_the_cache_key(self) -> None:
         def cache_key() -> str:
