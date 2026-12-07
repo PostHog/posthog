@@ -52,7 +52,8 @@ PUSH_DEVICE_COUNT_LABELS = (
     ("fid", "Skipped because they have a Firebase installation ID, which PostHog can't send to"),
     (
         "marketing_opt_outs",
-        "People opted out of marketing push because they unsubscribed. Their devices still get transactional push",
+        "People opted out of marketing push because they unsubscribed or turned off push. Their devices still get "
+        "transactional push",
     ),
     ("topic_opt_outs", "People opted out of the topics they left under each of their PostHog IDs"),
     (
@@ -186,9 +187,13 @@ def fetch_push_devices(
     for index in range(int(checkpoint.get("part", 0)) if checkpoint else 0, len(parts)):
         plan, part = parts[index]
         people = read_staged_contacts(plan.storage_prefix, part)
+        devices = read_devices(people)
+        # The page saves in a transaction while its devices already go to capture, so the opt-outs commit here
+        # first. A page that fails after capture still leaves no device without its person's opt-out.
+        opt_outs = write_push_opt_outs(context, devices)
         yield ImportPage(
             processed=len(people),
-            save=partial(save_push_devices, context, channels, read_devices(people), people_checked=len(people)),
+            save=partial(save_push_devices, context, channels, devices, opt_outs, people_checked=len(people)),
             checkpoint={"part": index + 1} if index + 1 < len(parts) else None,
         )
 
@@ -219,28 +224,48 @@ def _only(channels: Mapping[str, IntegrationRecord]) -> _Routed:
     return _Routed(channel=next(iter(channels.values())))
 
 
+@frozen
+class PushOptOutsWritten:
+    # By distinct ID of each person who unsubscribed, every ID of theirs that got the opt-out. Empty when the person
+    # turned off only push and has an email address as an ID, so their devices are skipped.
+    marketing: Mapping[str, tuple[str, ...]]
+    marketing_opt_outs: int
+    topic_opt_outs: int
+
+
+def write_push_opt_outs(context: ImportContext, devices: Sequence[ImportedPushDevice]) -> PushOptOutsWritten:
+    choices = _choices(devices)
+    ids = _person_ids(context.team_id, choices)
+    opt_outs = _opt_outs(choices, ids)
+    return PushOptOutsWritten(
+        marketing=opt_outs,
+        marketing_opt_outs=_import_opt_outs(
+            context,
+            {distinct_id: (ids, (ALL_MESSAGE_PREFERENCE_CATEGORY_ID,)) for distinct_id, ids in opt_outs.items()},
+        ),
+        topic_opt_outs=_import_opt_outs(
+            context,
+            {
+                distinct_id: (ids[distinct_id], choice.left_categories)
+                for distinct_id, choice in choices.items()
+                if choice.left_categories
+            },
+        ),
+    )
+
+
 def save_push_devices(
     context: ImportContext,
     channels: PushChannels,
     devices: Sequence[ImportedPushDevice],
+    opt_outs: PushOptOutsWritten,
     *,
     people_checked: int,
 ) -> SavedPage:
-    counts: Counter[str] = Counter(people_checked=people_checked)
-    choices = _choices(devices)
-    ids = _person_ids(context.team_id, choices)
-    opt_outs = _opt_outs(choices, ids)
-    # Before any device is stored, so no device can get marketing push its person refused.
-    counts["marketing_opt_outs"] = _import_opt_outs(
-        context, {distinct_id: (ids, (ALL_MESSAGE_PREFERENCE_CATEGORY_ID,)) for distinct_id, ids in opt_outs.items()}
-    )
-    counts["topic_opt_outs"] = _import_opt_outs(
-        context,
-        {
-            distinct_id: (ids[distinct_id], choice.left_categories)
-            for distinct_id, choice in choices.items()
-            if choice.left_categories
-        },
+    counts: Counter[str] = Counter(
+        people_checked=people_checked,
+        marketing_opt_outs=opt_outs.marketing_opt_outs,
+        topic_opt_outs=opt_outs.topic_opt_outs,
     )
     other_apps: set[str] = set()
     by_channel: dict[str, tuple[IntegrationRecord, list[dict[str, str]]]] = {}
@@ -249,7 +274,7 @@ def save_push_devices(
         if (device.distinct_id, device.token) in seen:
             continue
         seen.add((device.distinct_id, device.token))
-        if opt_outs.get(device.distinct_id) == ():
+        if opt_outs.marketing.get(device.distinct_id) == ():
             counts["push_off_email_id"] += 1
             continue
         routed = route_device(device, channels)

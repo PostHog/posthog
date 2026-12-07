@@ -648,6 +648,25 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
         assert not {"marketing_opt_outs", "topic_opt_outs"} & rerun.progress["push_devices"]["counts"].keys()
         assert self._preferences() == preferences
 
+    def test_opt_outs_stay_when_storing_the_devices_fails(self) -> None:
+        Integration.objects.create(team=self.team, kind="firebase", config={"project_id": "example-project"})
+        _create_person(
+            team=self.team, distinct_ids=["left-id", "left-app-id"], properties={"email": "left@example.com"}
+        )
+        flush_persons_and_events()
+        self.workspace.people = [person(6, "left@example.com", unsubscribed=True, devices=[device(FCM_TOKEN + "-6")])]
+        self.enterContext(
+            patch(
+                "posthog.api.integration_push_tokens.capture_batch_internal", side_effect=RuntimeError("capture down")
+            )
+        )
+
+        with self.assertRaises(Exception):
+            self._run()
+
+        preferences = self._preferences()
+        assert preferences.get("left-id") == preferences.get("left-app-id") == {"$all": "OPTED_OUT"}
+
     def test_without_a_push_channel_the_step_is_skipped_and_asks_for_one(self) -> None:
         self.workspace.people = [person(1, devices=[device(APNS_TOKEN)])]
 
