@@ -637,7 +637,9 @@ class TestNotebookSharingGrantsInsightAccess(APIBaseTest):
 
     def setUp(self) -> None:
         super().setUp()
-        self.referenced_insight = Insight.objects.create(team=self.team, name="Referenced", short_id="ref0001")
+        self.referenced_insight = Insight.objects.create(
+            team=self.team, name="Referenced", short_id="ref0001", created_by=self.user, last_modified_by=self.user
+        )
         self.unreferenced_insight = Insight.objects.create(team=self.team, name="Unreferenced", short_id="unr0001")
         self.notebook = Notebook.objects.create(
             team=self.team,
@@ -696,6 +698,7 @@ class TestNotebookSharingGrantsInsightAccess(APIBaseTest):
         body = response.json()
         self.assertEqual(len(body["results"]), 1)
         self.assertEqual(body["results"][0]["short_id"], self.referenced_insight.short_id)
+        self.assertNotIn(self.user.email, response.content.decode())
 
     def test_shared_notebook_renders_when_inline_query_execution_fails(self) -> None:
         """If a single inline query fails server-side it must NOT 404 the whole notebook payload.
