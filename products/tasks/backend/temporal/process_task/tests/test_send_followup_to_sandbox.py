@@ -213,14 +213,24 @@ class TestRefreshSandboxMcp:
             "headers": [{"name": "Authorization", "value": "Bearer x"}],
         }
 
+    @parameterized.expand(
+        [
+            ("sandbox_auth_rejection", CommandResult(success=False, status_code=401, error="Sandbox returned 401")),
+            (
+                "agent_error_quoting_a_dns_failure",
+                CommandResult(
+                    success=False,
+                    status_code=200,
+                    error="MCP server failed: Temporary failure resolving hostname 'mcp.example.com'",
+                ),
+            ),
+        ]
+    )
     def test_confirmed_rejection_fails_closed_without_retrying(
-        self, mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh, _sleep
+        self, mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh, _sleep, _name, rejection
     ):
         _arm_success(mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh)
-        mock_send_refresh.side_effect = [
-            CommandResult(success=False, status_code=401, error="Sandbox returned 401"),
-            CommandResult(success=True, status_code=200),
-        ]
+        mock_send_refresh.side_effect = [rejection, CommandResult(success=True, status_code=200)]
 
         actor = MagicMock(id=42)
         failure = _refresh_sandbox_mcp(_make_task_run_mock(), "read_only", None, actor_user=actor, state=None)
@@ -391,6 +401,28 @@ class TestRefreshSandboxMcpRetryWindow(BaseTest):
 
         assert str(excinfo.value) == RUN_STOPPING_MESSAGE
         assert mock_send_refresh.call_count == 1
+        assert get_sandbox_mcp_session_user(str(self.task_run.id)) is None
+
+    def test_a_stop_recorded_while_the_last_try_runs_withholds_the_rebind(
+        self, mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh, mock_sleep
+    ):
+        _arm_success(mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh)
+        mock_sleep.side_effect = self._wait
+
+        def stop_the_run_then_succeed(*args, **kwargs) -> CommandResult:
+            if mock_send_refresh.call_count == 1:
+                return _SANDBOX_UNREACHABLE
+            TaskRun.objects.filter(id=self.task_run.id).update(
+                state={"cancel_requested_at": "2026-01-01T00:00:00+00:00"}
+            )
+            return CommandResult(success=True, status_code=200)
+
+        mock_send_refresh.side_effect = stop_the_run_then_succeed
+
+        with pytest.raises(ApplicationError) as excinfo:
+            self._refresh()
+
+        assert str(excinfo.value) == RUN_STOPPING_MESSAGE
         assert get_sandbox_mcp_session_user(str(self.task_run.id)) is None
 
 
