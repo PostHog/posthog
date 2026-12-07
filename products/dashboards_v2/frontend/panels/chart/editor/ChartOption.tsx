@@ -2,7 +2,7 @@ import { type ComponentType, useId } from 'react'
 
 import { Field, FieldLabel, FieldLegend, FieldSet, Switch } from '@posthog/quill'
 
-import { type ChartOptionField, optionSlug } from '../chartOptionFields'
+import { type ChartOptionField, optionFallback, optionSlug } from '../chartOptionFields'
 import type { OptionEditorProps, OptionValue } from '../vizTypes'
 import { ChartOptionChoice } from './ChartOptionChoice'
 import { ChartOptionCustom } from './ChartOptionCustom'
@@ -22,6 +22,7 @@ export function ChartOption({
     onChange: (value: OptionValue | undefined) => void
 }): JSX.Element | null {
     const id = useId()
+    const shown = value ?? optionFallback(field)
     if (field.control === 'custom') {
         return Editor ? (
             <FieldSet className="ChartOptions__group">
@@ -37,7 +38,7 @@ export function ChartOption({
                 <Switch
                     id={id}
                     data-attr={`dashboard-v2-chart-editor-option-${optionSlug(field.key)}`}
-                    checked={value === true}
+                    checked={shown === true}
                     onCheckedChange={onChange}
                 />
             ) : field.control === 'choice' ? (
@@ -45,7 +46,8 @@ export function ChartOption({
                     id={id}
                     optionKey={field.key}
                     choices={field.choices}
-                    value={value}
+                    labels={field.labels}
+                    value={shown}
                     onChange={onChange}
                 />
             ) : (
@@ -53,6 +55,7 @@ export function ChartOption({
                     id={id}
                     optionKey={field.key}
                     type={field.control}
+                    placeholder={field.control === 'number' ? String(field.default ?? 'Auto') : undefined}
                     value={value}
                     accepts={accepts}
                     onChange={onChange}
