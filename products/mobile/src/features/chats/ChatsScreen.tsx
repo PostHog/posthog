@@ -9,6 +9,7 @@ import { track } from '@/lib/analytics'
 import { useNow } from '@/lib/useNow'
 import type { ChatListItem } from '@/model/types'
 import { Eyebrow } from '@/ui/Eyebrow'
+import { ArchiveIcon } from '@/ui/icons/ArchiveIcon'
 import { ChatBubbleIcon } from '@/ui/icons/ChatBubbleIcon'
 import { SearchIcon } from '@/ui/icons/SearchIcon'
 import { WarningIcon } from '@/ui/icons/WarningIcon'
@@ -122,7 +123,7 @@ export function ChatsScreen(): ReactElement {
     const archive = (item: ChatListItem): void => {
         setRowMenu(null)
         track('mobile_chat_archived', { origin: item.origin, status: item.status })
-        toasts.show('Chat archived', () => restore(item))
+        toasts.show('Chat archived', () => restore(item), ArchiveIcon)
         archiveActions.archive(item).catch((error: unknown) => {
             track('mobile_chat_archive_failed', { action: 'archive', code: toChatError(error).kind })
             toasts.show("Couldn't archive this chat. Try again.")

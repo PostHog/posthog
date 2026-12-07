@@ -1,4 +1,4 @@
-import { forwardRef, type ReactElement, type ReactNode } from 'react'
+import { forwardRef, type ReactElement, type ReactNode, useState } from 'react'
 import type { TextInputInstance } from 'react-native'
 import { ScrollView, Text, TextInput, View } from 'react-native'
 
@@ -10,9 +10,11 @@ import { createStyles, useColors, useTheme } from '@/ui/theme'
 import { iconSizes, inputReset, radii, type } from '@/ui/tokens'
 
 import { MAX_ATTACHMENTS_PER_MESSAGE } from './attachments/attachmentRules'
+import { ChatComposerChrome, ExpandComposerButton } from './GlassChatComposer'
 
 interface ComposerProps {
     compact?: boolean
+    onExpand?: () => void
     text: string
     onChangeText: (text: string) => void
     chips?: ReactNode
@@ -84,6 +86,7 @@ function OptionChip({
 export const Composer = forwardRef<TextInputInstance, ComposerProps>(function Composer(
     {
         compact = false,
+        onExpand,
         text,
         onChangeText,
         chips,
@@ -108,9 +111,47 @@ export const Composer = forwardRef<TextInputInstance, ComposerProps>(function Co
 ): ReactElement {
     const { colors, shadows, scheme } = useTheme()
     const styles = useStyles()
+    const [focused, setFocused] = useState(false)
+    const floating = onExpand !== undefined
     const typed = text.trim().length > 0
+    const attachButton = (
+        <Pressable44
+            onPress={onAttach}
+            disabled={attachDisabled || attachFull}
+            accessibilityLabel="Attach a file"
+            accessibilityHint={attachFull ? `Up to ${MAX_ATTACHMENTS_PER_MESSAGE} files fit in one message` : undefined}
+            accessibilityState={{ expanded: attachOpen, disabled: attachDisabled || attachFull }}
+            pressedBackground={colors.background}
+            style={[
+                styles.tool,
+                styles.attach,
+                attachOpen && styles.toolActive,
+                (attachDisabled || attachFull) && styles.toolDisabled,
+            ]}
+            testID="chat-attach"
+        >
+            <PaperclipIcon size={iconSizes.control} />
+        </Pressable44>
+    )
+    const sendButton = (
+        <Pressable44
+            onPress={onSend}
+            disabled={!canSend}
+            accessibilityLabel="Send"
+            accessibilityState={{ disabled: !canSend }}
+            style={[styles.send, canSend ? styles.sendReady : styles.sendIdle]}
+            testID="chat-send"
+        >
+            <ArrowUpIcon size={iconSizes.control} color={canSend ? colors.onInk : colors.onDisabled} />
+        </Pressable44>
+    )
     return (
-        <View style={[styles.card, shadows.popover, compact && styles.cardCompact]}>
+        <ChatComposerChrome
+            floating={floating}
+            focused={focused}
+            style={floating ? styles.glassCard : [styles.card, shadows.popover]}
+            contentStyle={floating ? styles.glassContent : [styles.content, compact && styles.contentCompact]}
+        >
             {chips ? (
                 compact ? (
                     <ScrollView
@@ -126,43 +167,33 @@ export const Composer = forwardRef<TextInputInstance, ComposerProps>(function Co
                     <View style={styles.chips}>{chips}</View>
                 )
             ) : null}
-            <TextInput
-                ref={ref}
-                value={text}
-                onChangeText={onChangeText}
-                placeholder="Ask anything…"
-                placeholderTextColor={colors.tertiary}
-                keyboardAppearance={scheme}
-                style={[styles.input, compact && styles.inputCompact]}
-                multiline
-                disableFullscreenUI
-                returnKeyType="send"
-                // Keeps the keyboard up after sending, so a follow-up is one tap away.
-                submitBehavior="submit"
-                onSubmitEditing={onSend}
-                accessibilityLabel="Message"
-                testID="chat-input"
-            />
-            <View style={[styles.toolbar, compact && styles.toolbarCompact]}>
-                <Pressable44
-                    onPress={onAttach}
-                    disabled={attachDisabled || attachFull}
-                    accessibilityLabel="Attach a file"
-                    accessibilityHint={
-                        attachFull ? `Up to ${MAX_ATTACHMENTS_PER_MESSAGE} files fit in one message` : undefined
-                    }
-                    accessibilityState={{ expanded: attachOpen, disabled: attachDisabled || attachFull }}
-                    pressedBackground={colors.background}
-                    style={[
-                        styles.tool,
-                        styles.attach,
-                        attachOpen && styles.toolActive,
-                        (attachDisabled || attachFull) && styles.toolDisabled,
-                    ]}
-                    testID="chat-attach"
-                >
-                    <PaperclipIcon size={iconSizes.control} />
-                </Pressable44>
+            <View style={floating ? styles.glassInputRow : compact && styles.compactInputRow}>
+                {floating ? attachButton : null}
+                <TextInput
+                    ref={ref}
+                    value={text}
+                    onChangeText={onChangeText}
+                    onFocus={floating ? () => setFocused(true) : undefined}
+                    onBlur={floating ? () => setFocused(false) : undefined}
+                    placeholder={floating ? 'Ask PostHog anything…' : 'Ask anything…'}
+                    placeholderTextColor={colors.tertiary}
+                    selectionColor={floating ? colors.accent : undefined}
+                    cursorColor={floating ? colors.accent : undefined}
+                    keyboardAppearance={scheme}
+                    style={[styles.input, compact && styles.inputCompact, floating && styles.inputFloating]}
+                    multiline
+                    disableFullscreenUI
+                    returnKeyType="send"
+                    // Keeps the keyboard up after sending, so a follow-up is one tap away.
+                    submitBehavior="submit"
+                    onSubmitEditing={onSend}
+                    accessibilityLabel="Message"
+                    testID="chat-input"
+                />
+                {floating ? sendButton : null}
+            </View>
+            <View style={[styles.toolbar, compact && !floating && styles.toolbarCompact]}>
+                {!floating ? attachButton : null}
                 <Pressable44
                     onPress={onToggleMention}
                     accessibilityLabel="Add a report"
@@ -192,6 +223,7 @@ export const Composer = forwardRef<TextInputInstance, ComposerProps>(function Co
                     testID="chat-mode"
                 />
                 <View style={styles.spacer} />
+                {onExpand ? <ExpandComposerButton onPress={onExpand} /> : null}
                 {isStreaming ? (
                     <Pressable44
                         onPress={onStop}
@@ -204,20 +236,9 @@ export const Composer = forwardRef<TextInputInstance, ComposerProps>(function Co
                     </Pressable44>
                 ) : null}
                 {/* While the agent works, Send queues the message, so it shows beside Stop once there is text. */}
-                {!isStreaming || typed ? (
-                    <Pressable44
-                        onPress={onSend}
-                        disabled={!canSend}
-                        accessibilityLabel="Send"
-                        accessibilityState={{ disabled: !canSend }}
-                        style={[styles.send, canSend ? styles.sendReady : styles.sendIdle]}
-                        testID="chat-send"
-                    >
-                        <ArrowUpIcon size={iconSizes.control} color={canSend ? colors.onInk : colors.onDisabled} />
-                    </Pressable44>
-                ) : null}
+                {!floating && (!isStreaming || typed) ? sendButton : null}
             </View>
-        </View>
+        </ChatComposerChrome>
     )
 })
 
@@ -229,12 +250,38 @@ const useStyles = createStyles(({ colors }) => ({
         borderColor: colors.hairline,
         borderRadius: radii.softCard,
         backgroundColor: colors.surface,
+    },
+    content: {
         paddingTop: 12,
         paddingHorizontal: 12,
         paddingBottom: 10,
         gap: 10,
     },
-    cardCompact: {
+    glassCard: {
+        marginHorizontal: 12,
+        marginBottom: 8,
+    },
+    glassContent: {
+        paddingHorizontal: 10,
+        paddingTop: 8,
+        paddingBottom: 6,
+    },
+    glassInputRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+    },
+    inputFloating: {
+        flex: 1,
+        minWidth: 0,
+        paddingHorizontal: 4,
+        paddingVertical: 8,
+    },
+    compactInputRow: {
+        flex: 1,
+        minWidth: 100,
+    },
+    contentCompact: {
         flexDirection: 'row',
         flexWrap: 'nowrap',
         alignItems: 'center',
@@ -247,11 +294,7 @@ const useStyles = createStyles(({ colors }) => ({
         flexGrow: 0,
         maxHeight: 36,
     },
-    inputCompact: {
-        flex: 1,
-        minWidth: 100,
-        maxHeight: 40,
-    },
+    inputCompact: { maxHeight: 40 },
     chips: {
         flexDirection: 'row',
         flexWrap: 'wrap',

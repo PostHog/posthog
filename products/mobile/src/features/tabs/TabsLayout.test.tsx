@@ -533,7 +533,8 @@ describe.each(['ios', 'android'] as const)('TabsLayout (%s)', (platform) => {
         ])
     })
 
-    test('keeps the separate Chat button opening compose from the inbox', async () => {
+    test.each([false, true])('opens compose from the Inbox with Liquid Glass %s', async (glass) => {
+        setFeatureFlags({ [FEATURE_FLAGS.liquidGlass]: glass })
         const router = await renderRouter(
             {
                 '(tabs)/_layout': TabsLayout,
@@ -549,7 +550,9 @@ describe.each(['ios', 'android'] as const)('TabsLayout (%s)', (platform) => {
         fireEvent.press(screen.getByTestId('inbox-chat'))
 
         expect(router.getPathname()).toBe('/chat')
-        expect(router.getSearchParams()).toMatchObject({ entry: 'compose' })
+        expect(router.getSearchParams()).toEqual(
+            glass ? { entry: 'compose', presentation: 'composer' } : { entry: 'compose' }
+        )
     })
 
     test('draws a screen overlay outside the tab scene, so it covers the bar', async () => {

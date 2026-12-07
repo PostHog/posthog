@@ -16,6 +16,8 @@ interface FloatingCardProps {
     style?: ComponentProps<typeof Animated.View>['style']
     transformOrigin?: string
     accessory?: ReactNode
+    surface?: ReactNode
+    initialScale?: number
     accessibilityLabel?: string
     testID?: string
 }
@@ -27,6 +29,8 @@ export function FloatingCard({
     style,
     transformOrigin = 'top',
     accessory,
+    surface,
+    initialScale = 0.92,
     accessibilityLabel,
     testID,
 }: FloatingCardProps): ReactElement | null {
@@ -36,7 +40,10 @@ export function FloatingCard({
     useOverlayBack(visible, onClose)
     const cardStyle = useAnimatedStyle(() => ({
         opacity: progress.value,
-        transform: [{ scale: 0.92 + 0.08 * progress.value }, { translateY: -6 * (1 - progress.value) }],
+        transform: [
+            { scale: initialScale + (1 - initialScale) * progress.value },
+            { translateY: -6 * (1 - progress.value) },
+        ],
     }))
     if (!mounted) {
         return null
@@ -48,8 +55,15 @@ export function FloatingCard({
                 <Animated.View
                     accessibilityViewIsModal
                     accessibilityLabel={accessibilityLabel}
-                    style={[styles.card, shadows.floatingSheet, { transformOrigin }, style, cardStyle]}
+                    style={[
+                        styles.card,
+                        surface ? styles.transparent : shadows.floatingSheet,
+                        { transformOrigin },
+                        style,
+                        cardStyle,
+                    ]}
                 >
+                    {surface}
                     {children}
                 </Animated.View>
                 {accessory}
@@ -67,6 +81,7 @@ const useStyles = createStyles(({ colors }) => ({
         left: 0,
         zIndex: 30,
     },
+    transparent: { backgroundColor: 'transparent' },
     card: {
         position: 'absolute',
         backgroundColor: colors.surface,

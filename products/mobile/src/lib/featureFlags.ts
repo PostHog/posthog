@@ -12,6 +12,7 @@ export const FEATURE_FLAGS = {
     replayVideo: 'mobile-replay-video',
     replayFeed: 'mobile-replay-feed',
     experiments: 'mobile-experiments',
+    liquidGlass: 'mobile-liquid-glass',
 } as const
 
 export type FeatureFlagKey = (typeof FEATURE_FLAGS)[keyof typeof FEATURE_FLAGS]
@@ -67,4 +68,9 @@ export function useMobileProductFlags(): { errors: boolean; replay: boolean; exp
         replay: replay || mode === 'demo',
         experiments: useFeatureFlag(FEATURE_FLAGS.experiments),
     }
+}
+
+export function useMobileLiquidGlass(): boolean {
+    const enabled = useFeatureFlag(FEATURE_FLAGS.liquidGlass)
+    return useDataMode() === 'demo' || enabled
 }

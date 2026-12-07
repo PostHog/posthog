@@ -17,7 +17,9 @@ import { pickReusableExport } from '@/api/replayVideo'
 import { formatRelativeAgo } from '@/lib/dates'
 import { haptic } from '@/lib/haptics'
 import { FadeEdge } from '@/ui/FadeEdge'
+import { GlassSurface } from '@/ui/GlassSurface'
 import { ExternalLinkIcon } from '@/ui/icons/ExternalLinkIcon'
+import { PauseIcon } from '@/ui/icons/PauseIcon'
 import { PlayIcon } from '@/ui/icons/PlayIcon'
 import { WarningIcon } from '@/ui/icons/WarningIcon'
 import { Pressable44 } from '@/ui/Pressable44'
@@ -28,7 +30,7 @@ import type { SessionSummary } from '../replayModel'
 import { countryFlag, formatOffset } from '../sessionAdapters'
 import { sessionSecondsForVideoSeconds, videoSecondsForSessionSeconds } from '../video/videoTime'
 import { ReplayWebView } from '../web/ReplayWebView'
-import { FeedRail } from './FeedRail'
+import { FeedRail, speedLabel } from './FeedRail'
 import { FeedScrubber } from './FeedScrubber'
 import { itemTitle, type RenderSpec, renderKey, renderViewport, sessionStartSeconds } from './feedAdapters'
 import {
@@ -116,6 +118,7 @@ interface FeedCardProps {
     pool: PoolPlayer | null
     /** Plays the recording's snapshots in a WebView: no render, no export. */
     webPlayer: boolean
+    glass: boolean
     demo: boolean
     unit: FeedUnit
     source: FeedSource
@@ -181,6 +184,7 @@ function FeedCardBody({
     near,
     pool,
     webPlayer,
+    glass,
     demo,
     unit,
     source,
@@ -978,9 +982,9 @@ function FeedCardBody({
     }, [seekSession, play])
     const advance = useCallback((): void => onAdvance(index), [onAdvance, index])
 
-    const scrubberBottom = Math.max(insets.bottom - 8, 10)
+    const scrubberBottom = glass ? Math.max(insets.bottom, 12) : Math.max(insets.bottom - 8, 10)
     // Room for the time labels that show above the bar when it is paused, ended or dragged.
-    const captionBottom = scrubberBottom + 52
+    const captionBottom = scrubberBottom + (glass ? 68 : 52)
     const flag = countryFlag(recording.countryCode)
     const ago = recording.startedAt ? formatRelativeAgo(recording.startedAt, new Date()) : null
     const anchorColor =
@@ -988,6 +992,8 @@ function FeedCardBody({
     const hasMoment = moment.kind !== 'start'
     const [scrubbingUI, setScrubbingUI] = useState(false)
     const chromeHidden = holding || scrubbingUI
+    const speed = playbackRate(settings.speed, holdNow, lock)
+    const rateLabel = speedLabel(speed)
     // A hold or a scrub hides the chrome. A vertical drag of the feed dims it to half, through `scrollFade`.
     const shown = useSharedValue(1)
     useEffect(() => {
@@ -1001,6 +1007,35 @@ function FeedCardBody({
             trackFeedLoadFailed({ sessionId, message: webError })
         }
     }, [webError, sessionId])
+
+    const scrubber = (
+        <FeedScrubber
+            start={domain.start}
+            end={domain.end}
+            rangeStart={rangeStart}
+            rangeEnd={rangeEnd}
+            position={position}
+            ticks={ticks}
+            marksShown={marksShown}
+            measured={active}
+            expanded={(paused && active) || ended}
+            showPlaybackTime={glass}
+            leftLabel={unit === 'moment' ? signed(domain.start - moment.anchorSeconds) : formatOffset(0)}
+            rightLabel={
+                unit === 'moment' ? signed(domain.end - moment.anchorSeconds) : formatOffset(durationSeconds * 1000)
+            }
+            onScrubStart={() => {
+                setScrubbingUI(true)
+                onScrubStart()
+            }}
+            onScrub={onScrub}
+            onScrubCancel={cancelScrub}
+            onScrubEnd={(seconds, tick) => {
+                setScrubbingUI(false)
+                onScrubEnd(seconds, tick)
+            }}
+        />
+    )
 
     return (
         <View style={[styles.card, { width, height }]} testID={`feed-card-${index}`}>
@@ -1146,12 +1181,13 @@ function FeedCardBody({
                 pointerEvents={chromeHidden ? 'none' : 'box-none'}
             >
                 <FeedRail
-                    speed={playbackRate(settings.speed, holdNow, lock)}
+                    speed={speed}
                     speedOn={holding}
                     speedOnly={holding}
-                    onSpeed={onSpeed}
+                    onSpeed={glass ? undefined : onSpeed}
                     onChat={demo ? undefined : () => onChat(item)}
                     onShare={demo ? undefined : () => onShare(item, Math.max(0, Math.floor(position.value)))}
+                    glass={glass}
                 />
             </Animated.View>
 
@@ -1191,33 +1227,39 @@ function FeedCardBody({
             </Animated.View>
 
             <View style={[styles.scrubber, { bottom: scrubberBottom }]} pointerEvents="box-none">
-                <FeedScrubber
-                    start={domain.start}
-                    end={domain.end}
-                    rangeStart={rangeStart}
-                    rangeEnd={rangeEnd}
-                    position={position}
-                    ticks={ticks}
-                    marksShown={marksShown}
-                    measured={active}
-                    expanded={(paused && active) || ended}
-                    leftLabel={unit === 'moment' ? signed(domain.start - moment.anchorSeconds) : formatOffset(0)}
-                    rightLabel={
-                        unit === 'moment'
-                            ? signed(domain.end - moment.anchorSeconds)
-                            : formatOffset(durationSeconds * 1000)
-                    }
-                    onScrubStart={() => {
-                        setScrubbingUI(true)
-                        onScrubStart()
-                    }}
-                    onScrub={onScrub}
-                    onScrubCancel={cancelScrub}
-                    onScrubEnd={(seconds, tick) => {
-                        setScrubbingUI(false)
-                        onScrubEnd(seconds, tick)
-                    }}
-                />
+                {glass ? (
+                    <GlassSurface radius={28} variant="clear" style={styles.playbackControls}>
+                        <Pressable44
+                            onPress={ended ? replay : togglePause}
+                            accessibilityLabel={ended ? 'Replay' : paused ? 'Play' : 'Pause'}
+                            disabled={!player || chromeHidden}
+                            pressedBackground={feedColors.glassPressed}
+                            style={styles.playbackButton}
+                            testID="feed-play-pause"
+                        >
+                            {paused || ended ? (
+                                <PlayIcon size={20} color={feedColors.text} />
+                            ) : (
+                                <PauseIcon size={20} color={feedColors.text} />
+                            )}
+                        </Pressable44>
+                        <View style={styles.playbackProgress}>{scrubber}</View>
+                        <Pressable44
+                            onPress={onSpeed}
+                            accessibilityLabel={`Speed, ${rateLabel}`}
+                            accessibilityState={{ selected: holding }}
+                            disabled={chromeHidden}
+                            pressedStyle={styles.playbackSpeedPressed}
+                            style={styles.playbackSpeed}
+                            haptic="selection"
+                            testID="feed-speed"
+                        >
+                            <Text style={styles.playbackSpeedText}>{rateLabel}</Text>
+                        </Pressable44>
+                    </GlassSurface>
+                ) : (
+                    scrubber
+                )}
             </View>
 
             {active && ended ? (
@@ -1296,7 +1338,7 @@ export const FeedCard = memo(FeedCardBody, (previous, next) => {
     return true
 })
 
-const useStyles = createStyles(() => ({
+const useStyles = createStyles(({ colors }) => ({
     card: {
         backgroundColor: feedColors.stage,
         overflow: 'hidden',
@@ -1480,6 +1522,33 @@ const useStyles = createStyles(() => ({
         left: 16,
         right: 16,
     },
+    playbackControls: {
+        minHeight: 56,
+        padding: 6,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+    },
+    playbackButton: {
+        width: 44,
+        height: 44,
+        borderRadius: 22,
+        backgroundColor: feedColors.glassPressed,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    playbackProgress: { flex: 1, minWidth: 0 },
+    playbackSpeed: {
+        minWidth: 44,
+        minHeight: 34,
+        paddingHorizontal: 8,
+        borderRadius: 24,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: colors.accent,
+    },
+    playbackSpeedPressed: { backgroundColor: colors.accentHover },
+    playbackSpeedText: { fontSize: 15, fontWeight: '700', color: colors.onAccent },
     upNext: {
         position: 'absolute',
         top: 0,

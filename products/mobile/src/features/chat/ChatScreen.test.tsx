@@ -102,6 +102,23 @@ test.each([null, 'task-1'])('shows the regional AI incident for chat %s', (taskI
     expect(screen.getByLabelText('PostHog AI incident (monitoring) · Elevated latency')).toBeTruthy()
 })
 
+test('opens the full chat from the floating composer without replacing its draft or refocusing', () => {
+    mockReadyChat()
+    render(<ChatScreen source={{ entry: 'compose', origin: null }} autoFocus floatingComposer onBack={jest.fn()} />)
+
+    expect(screen.getByPlaceholderText('Ask PostHog anything…').props.value).toBe('First message')
+    expect(screen.getByTestId('chat-attach')).toBeTruthy()
+    expect(screen.getByTestId('chat-model')).toBeTruthy()
+    expect(screen.getByTestId('chat-mode')).toBeTruthy()
+    expect(screen.getByTestId('chat-composer-dismiss')).toBeTruthy()
+
+    fireEvent.press(screen.getByTestId('chat-composer-expand'))
+
+    expect(screen.getByPlaceholderText('Ask anything…').props.value).toBe('First message')
+    expect(screen.queryByTestId('chat-composer-dismiss')).toBeNull()
+    expect(TextInput.prototype.focus).toHaveBeenCalledTimes(1)
+})
+
 describe('chat send preparation', () => {
     test('focuses the composer only when the route is ready', () => {
         mockReadyChat()

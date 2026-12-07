@@ -41,6 +41,7 @@ jest.mock('@/auth/authStore', () => {
 })
 jest.mock('@/auth/useAuthRedirect', () => ({ useAuthRedirect: jest.fn() }))
 jest.mock('@/demo/demoMode', () => ({
+    useDataMode: () => 'live',
     useDemoHydrated: () => true,
     useDemoMode: (selector: (state: { enabled: boolean }) => boolean) => selector({ enabled: false }),
 }))

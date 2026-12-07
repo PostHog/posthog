@@ -17,7 +17,7 @@ import { ClassicChatScreen } from './classic/ClassicChatScreen'
 
 type ChatEntryScreenProps = ComponentProps<typeof ChatScreen> & { conversationId?: string }
 
-export function ChatEntryScreen({ conversationId, ...props }: ChatEntryScreenProps): ReactElement {
+export function ChatEntryScreen({ conversationId, floatingComposer, ...props }: ChatEntryScreenProps): ReactElement {
     const styles = useStyles()
     const scope = useProjectScope()
     const mode = useDataMode()
@@ -45,6 +45,7 @@ export function ChatEntryScreen({ conversationId, ...props }: ChatEntryScreenPro
                 initialRunId={newChat ? undefined : props.initialRunId}
                 initialReportId={newChat ? undefined : props.initialReportId}
                 initialObject={newChat ? null : props.initialObject}
+                floatingComposer={floatingComposer && !newChat}
                 onNewChat={restart}
             />
         )
@@ -96,6 +97,7 @@ export function ChatEntryScreen({ conversationId, ...props }: ChatEntryScreenPro
             initialRunId={undefined}
             initialReportId={undefined}
             initialObject={null}
+            floatingComposer={floatingComposer && !newChat}
             onNewChat={restart}
         />
     ) : (
@@ -103,6 +105,7 @@ export function ChatEntryScreen({ conversationId, ...props }: ChatEntryScreenPro
             key={generation}
             source={props.source}
             autoFocus={props.autoFocus ?? false}
+            floatingComposer={floatingComposer && !newChat}
             onBack={props.onBack}
             onNewChat={restart}
         />

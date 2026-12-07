@@ -1,11 +1,12 @@
 import { type ComponentType, type ReactElement, useEffect, useState } from 'react'
-import { ScrollView, Text, View } from 'react-native'
+import { ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useAuthStore } from '@/auth/authStore'
 import { ProjectSheet } from '@/features/projects/ProjectSheet'
 import { InternalUsersToggle } from '@/features/settings/InternalUsersToggle'
 import type { PostHogStatus } from '@/features/status/usePostHogStatus'
 import { track } from '@/lib/analytics'
 import { FloatingCard } from '@/ui/FloatingCard'
+import { GlassSurface } from '@/ui/GlassSurface'
 import { ChevronUpDownIcon } from '@/ui/icons/ChevronUpDownIcon'
 import { ExternalLinkIcon } from '@/ui/icons/ExternalLinkIcon'
 import { GlobeIcon } from '@/ui/icons/GlobeIcon'
@@ -15,6 +16,7 @@ import { SettingsIcon } from '@/ui/icons/SettingsIcon'
 import { SignOutIcon } from '@/ui/icons/SignOutIcon'
 import type { IconProps } from '@/ui/icons/types'
 import { Pressable44 } from '@/ui/Pressable44'
+import { useScreenBlurTarget } from '@/ui/ScreenBlur'
 import { createStyles, useColors } from '@/ui/theme'
 import { iconSizes, radii, type } from '@/ui/tokens'
 import { useFloatingMenuStyle } from '@/ui/useFloatingMenuStyle'
@@ -22,10 +24,12 @@ import { useSceneDimensions } from '@/ui/useSceneDimensions'
 import { topOffset, useScreenInsets } from '@/ui/useScreenInsets'
 
 import { SignOutConfirm } from '../settings/SignOutConfirm'
+import { TABS_MENU_TOP } from './TabsHeader'
 import type { TabHeaderSlot } from './tabHeaderStore'
 
 interface NavMenuProps {
     visible: boolean
+    glass?: boolean
     projectName: string
     organizationName: string
     /** The focused tab's Edit pins row, in its own section above Settings. Null leaves the section out. */
@@ -79,6 +83,7 @@ function MenuRow({ label, Icon, disabled = false, onPress, testID }: MenuRowProp
 
 export function NavMenu({
     visible,
+    glass = false,
     projectName,
     organizationName,
     editPins,
@@ -97,10 +102,12 @@ export function NavMenu({
     const colors = useColors()
     const styles = useStyles()
     const insets = useScreenInsets()
+    const blurTarget = useScreenBlurTarget()
     const { width: windowWidth } = useSceneDimensions()
-    // The handoff's 75% width is the content box; padding and border add 22pt.
-    const width = Math.min(400, Math.round(windowWidth * 0.75) + 22)
-    const cardStyle = useFloatingMenuStyle(topOffset(insets, 60), width)
+    const width = glass
+        ? Math.min(360, Math.max(250, Math.round(windowWidth * 0.65)))
+        : Math.min(400, Math.round(windowWidth * 0.75) + 22)
+    const cardStyle = useFloatingMenuStyle(topOffset(insets, glass ? TABS_MENU_TOP : 60), width)
     const [pickingProject, setPickingProject] = useState(false)
 
     useEffect(() => {
@@ -128,9 +135,22 @@ export function NavMenu({
                 visible={visible && !pickingProject}
                 onClose={onClose}
                 transformOrigin="top right"
+                initialScale={glass ? 0.45 : undefined}
                 accessibilityLabel="Menu"
                 testID="nav-menu"
-                style={[styles.card, cardStyle]}
+                style={[styles.card, glass && styles.glassCard, cardStyle]}
+                surface={
+                    glass ? (
+                        <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+                            <GlassSurface
+                                variant="thick"
+                                radius={28}
+                                style={StyleSheet.absoluteFill}
+                                blurTarget={blurTarget}
+                            />
+                        </View>
+                    ) : undefined
+                }
             >
                 <ScrollView keyboardShouldPersistTaps="handled">
                     <Pressable44
@@ -263,6 +283,7 @@ const useStyles = createStyles(({ colors }) => ({
         paddingHorizontal: 10,
         paddingBottom: 12,
     },
+    glassCard: { borderWidth: 0, borderRadius: 28 },
     header: {
         minHeight: 52,
         paddingVertical: 12,

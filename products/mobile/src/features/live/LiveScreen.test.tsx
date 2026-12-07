@@ -148,7 +148,7 @@ describe('LiveScreen', () => {
         expect(view.getByText('Paths starting with /docs/')).toBeTruthy()
         expect(view.getByLabelText('Web')).toBeSelected()
         fireEvent.press(view.getByTestId('live-filters-clear'))
-        fireEvent.press(view.getByText('Cancel'))
+        fireEvent.press(view.getByRole('button', { name: 'Cancel' }))
         expect(useTabHeaderStore.getState().slots.live?.filter?.count).toBe(8)
         open()
         fireEvent.press(view.getByTestId('live-filters-clear'))
@@ -228,7 +228,7 @@ describe('LiveScreen', () => {
         expect(view.getByLabelText('Mobile')).toBeSelected()
         expect(view.getByLabelText('Show filter banner')).toHaveProp('value', false)
         fireEvent(view.getByLabelText('Show filter banner'), 'valueChange', true)
-        fireEvent.press(view.getByText('Cancel'))
+        fireEvent.press(view.getByRole('button', { name: 'Cancel' }))
         expect(view.queryByTestId('live-filter-summary')).toBeNull()
 
         open()

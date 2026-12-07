@@ -26,6 +26,7 @@ const STATUS_TOP = (HEADER_ROW_HEIGHT + TITLE_HEIGHT) / 2
 const STATUS_BOTTOM = HEADER_TOP + STATUS_TOP + STATUS_HEIGHT
 /** Design-frame offset where a tab's content starts at rest, with or without a status line. */
 export const TABS_HEADER_BOTTOM = HEADER_ROW_BOTTOM + 12
+export const TABS_MENU_TOP = HEADER_TOP + HEADER_ROW_HEIGHT / 2 + 4
 const STATUS_PADDING = STATUS_BOTTOM - HEADER_ROW_BOTTOM + HEADER_FADE
 
 const FILTER_DOT = 8
@@ -49,6 +50,8 @@ interface TabsHeaderProps {
     status: PostHogStatus
     onMore: () => void
     nativeRail?: boolean
+    glass?: boolean
+    menuOpen?: boolean
 }
 
 /**
@@ -62,6 +65,8 @@ export function TabsHeader({
     status: { summary: statusUpdate, indicatorColor },
     onMore,
     nativeRail = false,
+    glass = false,
+    menuOpen = false,
 }: TabsHeaderProps): ReactElement {
     const colors = useColors()
     const styles = useStyles()
@@ -119,7 +124,7 @@ export function TabsHeader({
                     <Text style={styles.doneText}>Done</Text>
                 </Pressable44>
             ) : (
-                <PillControl height={HEADER_ROW_HEIGHT}>
+                <PillControl height={HEADER_ROW_HEIGHT} glass={glass}>
                     {filter?.count !== undefined ? (
                         <LiveFilterButton count={filter.count} onPress={filter.onPress} />
                     ) : filter ? (
@@ -144,7 +149,8 @@ export function TabsHeader({
                             statusUpdate ? { text: `PostHog status update: ${statusUpdate}` } : undefined
                         }
                         pressedBackground={colors.background}
-                        style={styles.button}
+                        accessibilityState={glass ? { expanded: menuOpen } : undefined}
+                        style={[styles.button, glass && menuOpen && styles.openMenuButton]}
                         testID="tabs-more"
                     >
                         <View>
@@ -213,6 +219,7 @@ const useStyles = createStyles(({ colors }) => ({
         alignItems: 'center',
         justifyContent: 'center',
     },
+    openMenuButton: { backgroundColor: colors.pressed },
     filterDot: {
         position: 'absolute',
         top: -1,

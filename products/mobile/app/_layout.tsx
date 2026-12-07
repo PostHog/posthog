@@ -2,7 +2,7 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider, useSegments } from 'expo-router'
 import * as SplashScreen from 'expo-splash-screen'
 import { StatusBar } from 'expo-status-bar'
-import { type ReactElement, useEffect, useMemo, useState } from 'react'
+import { type ReactElement, useEffect, useMemo, useRef, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { GestureHandlerRootView } from 'react-native-gesture-handler'
 import { KeyboardProvider } from 'react-native-keyboard-controller'
@@ -16,6 +16,7 @@ import { useAuthRedirect } from '@/auth/useAuthRedirect'
 import { useDemoHydrated, useDemoMode } from '@/demo/demoMode'
 import '@/features/chat/draftPersistence'
 import { AiApprovalDialog } from '@/features/ai/AiApprovalDialog'
+import { isFloatingComposeRoute } from '@/features/chat/chatPresentation'
 import { useHedgehogWidgetSync } from '@/features/hedgehog/useHedgehogWidgetSync'
 import { useLivePreferencesHydrated } from '@/features/live/livePreference'
 import { configureNotifications } from '@/features/notifications/pushRegistration'
@@ -27,6 +28,7 @@ import { useAutomaticUpdates } from '@/features/updates/useAutomaticUpdates'
 import { useViewRangeStore, viewRangesLoaded } from '@/features/views/rangeStore'
 import { useChartWidgetSync } from '@/features/widgets/useChartWidgetSync'
 import { track } from '@/lib/analytics'
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import { initAnalytics } from '@/lib/posthogClient'
 import { useScreenTracking } from '@/lib/useScreenTracking'
 import { useAppearanceHydrated } from '@/ui/appearanceStore'
@@ -70,6 +72,8 @@ export default function RootLayout(): ReactElement {
         demoHydrated && appearanceHydrated && livePreferencesHydrated && rangesReady && authStatus !== 'loading'
     const firstScreenReady = useBootGate((state) => state.firstScreenReady)
     const segments = useSegments()
+    const liquidGlass = useMobileLiquidGlass()
+    const chatPresentation = useRef<{ key: string | undefined; floating: boolean } | null>(null)
     const { colors, scheme } = useTheme()
     const navigationTheme = useMemo(() => {
         const base = scheme === 'dark' ? DarkTheme : DefaultTheme
@@ -159,8 +163,25 @@ export default function RootLayout(): ReactElement {
                                             <Stack.Screen
                                                 name="chat"
                                                 dangerouslySingular={(): string => 'chat'}
-                                                options={{
-                                                    presentation: 'card',
+                                                options={({ route }) => {
+                                                    // The singular route can receive new params while its native screen is still mounted.
+                                                    let presentation = chatPresentation.current
+                                                    if (!presentation || presentation.key !== route.key) {
+                                                        presentation = {
+                                                            key: route.key,
+                                                            floating:
+                                                                liquidGlass && isFloatingComposeRoute(route.params),
+                                                        }
+                                                        chatPresentation.current = presentation
+                                                    }
+                                                    return presentation.floating
+                                                        ? {
+                                                              presentation: 'transparentModal',
+                                                              animation: 'none',
+                                                              gestureEnabled: false,
+                                                              contentStyle: { backgroundColor: 'transparent' },
+                                                          }
+                                                        : { presentation: 'card' }
                                                 }}
                                             />
                                         </Stack>

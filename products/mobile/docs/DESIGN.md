@@ -75,6 +75,17 @@ Scheme-independent values live in `src/ui/tokens.ts`. Colors and everything deri
   bezier curves. `usePresence` sets every duration to 0 when reduce motion is on.
 - `inputReset`, `prettyWrap`: web-only fixes, see below.
 
+## Liquid Glass
+
+Demo mode shows Liquid Glass on phone chrome. For signed-in use, the `mobile-liquid-glass` feature flag turns it on.
+The custom navigation capsule keeps its icon slots, unread dot and separate Chat button. The capsule is 64pt tall
+with 7pt of horizontal padding, the accent-tinted selection is 50pt tall and the Chat pill is 58pt tall.
+The bottom scroll edge fades in blur over the content from 28pt above the bar.
+
+`GlassSurface` uses native glass on supported iOS versions. Older iOS and Android use blur or a themed fill
+when blur is unavailable. The tabs header uses the same material, and More opens from the header capsule with
+the existing project, status, and account actions. Rows, cards, charts and messages keep their solid surfaces.
+
 ## Proportions
 
 Body text, picker labels, menu rows and text inputs use 16pt. Sheet titles use 18pt, including
@@ -240,7 +251,7 @@ In Live filters, dragging down from an editor returns to the filter list with th
   The native rail uses a light or dark icon image with the same 8pt dot and a clear gap around it.
   The dot fits inside the 24pt icon, so the system does not set its size as a tab badge.
   Chats in the pill opens the Chats
-  screen; the Chat button opens a new chat sheet. A long press on a row (or the screen
+  screen. The Chat button opens the new chat composer or sheet, depending on the chrome. A long press on a row (or the screen
   reader's "Show report actions") opens a menu with Hand off to the saved agent (PostHog,
   Claude Code or Codex), Reassign, Resolve, Dismiss, Chat and Mark as read (for an unread report) or Mark as unread.
   A full swipe on a row changes its read state: swipe right past 30% of the row marks the report read (blue),

@@ -1,10 +1,12 @@
 import { type ReactElement, type ReactNode, useState } from 'react'
-import { type LayoutChangeEvent, View } from 'react-native'
+import { type LayoutChangeEvent, StyleSheet, View } from 'react-native'
 import { GestureDetector } from 'react-native-gesture-handler'
 import Animated, { type SharedValue, useAnimatedStyle } from 'react-native-reanimated'
 import type { NativeGesture } from '@/ui/gestureTypes'
 
+import { GlassSurface } from './GlassSurface'
 import { OverlayPortal } from './OverlayPortal'
+import { useScreenBlurTarget } from './ScreenBlur'
 import { Scrim } from './Scrim'
 import { SceneDimensionsContext } from './sceneDimensions'
 import { createStyles, useTheme } from './theme'
@@ -27,6 +29,8 @@ interface BottomSheetProps {
     keyboardHeight?: SharedValue<number>
     /** Defaults to `surface`. Sheets that hold surface cards use the screen background. */
     backgroundColor?: string
+    glass?: boolean
+    maxHeight?: number
     accessibilityLabel?: string
     testID?: string
 }
@@ -41,6 +45,8 @@ export function BottomSheet({
     dragResetKey,
     keyboardHeight,
     backgroundColor,
+    glass = false,
+    maxHeight,
     accessibilityLabel,
     testID,
 }: BottomSheetProps): ReactElement | null {
@@ -49,10 +55,11 @@ export function BottomSheet({
     const insets = useScreenInsets()
     const pane = useOverlayPane()
     const frame = useOverlayFrame()
+    const blurTarget = useScreenBlurTarget()
     const sceneHeight = pane.height
     const width = pane.width
     const topInset = pane.y === 0 ? insets.top : 0
-    const bottomMargin = width >= 600 ? insets.bottom + 16 : 0
+    const bottomMargin = width >= 600 ? insets.bottom + 16 : glass ? 8 : 0
     const bottomPadding = bottomOffset(insets, 40)
     const { mounted, progress } = usePresence(visible, motion.sheet)
     const [height, setHeight] = useState(480)
@@ -65,10 +72,11 @@ export function BottomSheet({
         const keyboard = Math.max(pane.y + pane.height - frame.height - (keyboardHeight?.value ?? 0), 0)
         const compactKeyboard = keyboard > 0 && sceneHeight < 480
         const marginBottom = keyboard > 0 ? Math.max(bottomMargin, keyboard + (compactKeyboard ? 4 : 8)) : bottomMargin
+        const availableHeight = Math.max(0, sceneHeight - topInset - (compactKeyboard ? 4 : 12) - marginBottom)
         return {
             transform: [{ translateY: (1 - progress.value) * height + drag.value }],
             marginBottom,
-            maxHeight: Math.max(0, sceneHeight - topInset - (compactKeyboard ? 4 : 12) - marginBottom),
+            maxHeight: Math.min(availableHeight, maxHeight ?? availableHeight),
             paddingBottom: compactKeyboard ? 8 : keyboard > 0 ? layout.minBottomPadding : bottomPadding,
         }
     })
@@ -101,10 +109,10 @@ export function BottomSheet({
                             onLayout={onLayout}
                             style={[
                                 styles.sheet,
-                                shadows.bottomSheet,
+                                !glass && shadows.bottomSheet,
                                 {
                                     paddingHorizontal,
-                                    width: '100%',
+                                    width: glass ? Math.max(0, width - 16) : '100%',
                                     maxWidth: 600,
                                     alignSelf: 'center',
                                     ...(width >= 600
@@ -113,11 +121,21 @@ export function BottomSheet({
                                               borderBottomRightRadius: radii.sheet,
                                           }
                                         : {}),
-                                    backgroundColor: backgroundColor ?? colors.surface,
+                                    backgroundColor: glass ? 'transparent' : (backgroundColor ?? colors.surface),
                                 },
                                 sheetStyle,
                             ]}
                         >
+                            {glass ? (
+                                <View style={StyleSheet.absoluteFill} pointerEvents="none">
+                                    <GlassSurface
+                                        radius={42}
+                                        variant="thick"
+                                        style={StyleSheet.absoluteFill}
+                                        blurTarget={blurTarget}
+                                    />
+                                </View>
+                            ) : null}
                             <View style={styles.grabber} />
                             <SceneDimensionsContext.Provider
                                 value={{ width: Math.min(width, 600), height: sceneHeight }}
