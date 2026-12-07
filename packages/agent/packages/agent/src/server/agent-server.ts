@@ -605,6 +605,7 @@ export class AgentServer {
   // Keyed by the sanitized `mcp__<server>__<tool>` name the SDK reports in permission requests.
   private mcpToolPolicies = new Map<string, McpToolPolicy>();
   private refreshSessionGeneration = 0;
+  private refreshSessionQueue: Promise<unknown> = Promise.resolve();
   private contextSelectionAPI: PostHogAPIClient;
   private contextSelectionApiKey: string;
   private eventStreamSender: TaskRunEventStreamSender | null = null;
@@ -2005,90 +2006,8 @@ export class AgentServer {
 
       case POSTHOG_METHODS.REFRESH_SESSION:
       case "posthog/refresh_session":
-      case "refresh_session": {
-        const generation = ++this.refreshSessionGeneration;
-        const mcpServers = Array.isArray(params.mcpServers)
-          ? params.mcpServers
-          : [];
-        const refreshedCredentials = Array.isArray(params.refreshedCredentials)
-          ? (params.refreshedCredentials as string[])
-          : [];
-        const authorship =
-          typeof params.authorship === "string" ? params.authorship : "";
-
-        if (mcpServers.length > 0) {
-          const posthog = toAcpMcpServers(mcpServers).find(
-            (server) => server.name === "posthog" && "headers" in server,
-          );
-          const authorization =
-            posthog && "headers" in posthog
-              ? posthog.headers.find(
-                  (header) => header.name.toLowerCase() === "authorization",
-                )?.value
-              : undefined;
-          this.contextSelectionApiKey = authorization?.startsWith("Bearer ")
-            ? authorization.slice(7)
-            : "";
-        }
-
-        if (refreshedCredentials.length > 0) {
-          const owner = authorship ? ` (${authorship})` : "";
-          this.logger.debug(
-            `Refreshed sandbox credentials${owner}: ${refreshedCredentials.join(", ")}`,
-          );
-        }
-
-        // The backend refreshes the session when the acting user changes, and
-        // the store skills on disk are that user's. Resync them so the previous
-        // actor's skill names and descriptions do not outlive their turn.
-        await this.refreshStoreSkills("refresh_session");
-
-        if (mcpServers.length === 0) {
-          return { refreshed: true };
-        }
-
-        // refresh_session replaces the session's MCP server list wholesale, and
-        // Django's refresh rebuilds it from posthog + user + imported configs —
-        // it can't include the relay loopback entries, whose URL and per-run
-        // bearer live only here. Re-append them so a mid-run refresh (token
-        // rotation, follow-up past the refresh window) doesn't silently drop
-        // every relayed server from the session.
-        const relayServers = this.mcpRelayServer?.mcpServers ?? [];
-        const refreshedMcpServers = [
-          ...mcpServers,
-          ...relayServers.filter(
-            (relay) =>
-              !mcpServers.some(
-                (s: { name?: unknown }) => s?.name === relay.name,
-              ),
-          ),
-        ];
-
-        this.logger.debug("Refresh session requested", {
-          serverCount: refreshedMcpServers.length,
-          relayServerCount: relayServers.length,
-        });
-
-        const policies = await this.loadMcpToolPolicies(
-          mcpServers as McpServerConnection[],
-          this.mcpToolPolicies,
-        );
-        if (generation !== this.refreshSessionGeneration) {
-          throw new RequestError(
-            -32002,
-            "Cannot refresh session after a newer refresh started",
-          );
-        }
-        const refreshed = await this.session.clientConnection.extMethod(
-          POSTHOG_METHODS.REFRESH_SESSION,
-          {
-            mcpServers: toAcpMcpServers(refreshedMcpServers),
-            mcpToolApprovals: mcpToolApprovalsFrom(policies),
-          },
-        );
-        this.mcpToolPolicies = policies;
-        return refreshed;
-      }
+      case "refresh_session":
+        return await this.queueSessionRefresh(this.session, params);
 
       case POSTHOG_METHODS.SIDE_QUESTION:
       case "side_question": {
@@ -4751,12 +4670,122 @@ export class AgentServer {
     );
   }
 
+  private queueSessionRefresh(
+    session: ActiveSession,
+    params: Record<string, unknown>,
+  ): Promise<unknown> {
+    const generation = ++this.refreshSessionGeneration;
+    const refresh = this.refreshSessionQueue.then(() =>
+      this.refreshSession(session, params, generation),
+    );
+    this.refreshSessionQueue = refresh.catch(() => undefined);
+    return refresh;
+  }
+
+  private assertLatestSessionRefresh(generation: number): void {
+    if (generation !== this.refreshSessionGeneration) {
+      throw new RequestError(
+        -32002,
+        "Cannot refresh session after a newer refresh started",
+      );
+    }
+  }
+
+  private async refreshSession(
+    session: ActiveSession,
+    params: Record<string, unknown>,
+    generation: number,
+  ): Promise<unknown> {
+    this.assertLatestSessionRefresh(generation);
+    const mcpServers = Array.isArray(params.mcpServers)
+      ? params.mcpServers
+      : [];
+    const refreshedCredentials = Array.isArray(params.refreshedCredentials)
+      ? (params.refreshedCredentials as string[])
+      : [];
+    const authorship =
+      typeof params.authorship === "string" ? params.authorship : "";
+
+    if (mcpServers.length > 0) {
+      const posthog = toAcpMcpServers(mcpServers).find(
+        (server) => server.name === "posthog" && "headers" in server,
+      );
+      const authorization =
+        posthog && "headers" in posthog
+          ? posthog.headers.find(
+              (header) => header.name.toLowerCase() === "authorization",
+            )?.value
+          : undefined;
+      this.contextSelectionApiKey = authorization?.startsWith("Bearer ")
+        ? authorization.slice(7)
+        : "";
+    }
+
+    if (refreshedCredentials.length > 0) {
+      const owner = authorship ? ` (${authorship})` : "";
+      this.logger.debug(
+        `Refreshed sandbox credentials${owner}: ${refreshedCredentials.join(", ")}`,
+      );
+    }
+
+    // The backend refreshes the session when the acting user changes, and
+    // the store skills on disk are that user's. Resync them so the previous
+    // actor's skill names and descriptions do not outlive their turn.
+    await this.refreshStoreSkills(
+      "refresh_session",
+      () => generation === this.refreshSessionGeneration,
+    );
+    this.assertLatestSessionRefresh(generation);
+
+    if (mcpServers.length === 0) {
+      return { refreshed: true };
+    }
+
+    // refresh_session replaces the session's MCP server list wholesale, and
+    // Django's refresh rebuilds it from posthog + user + imported configs —
+    // it can't include the relay loopback entries, whose URL and per-run
+    // bearer live only here. Re-append them so a mid-run refresh (token
+    // rotation, follow-up past the refresh window) doesn't silently drop
+    // every relayed server from the session.
+    const relayServers = this.mcpRelayServer?.mcpServers ?? [];
+    const refreshedMcpServers = [
+      ...mcpServers,
+      ...relayServers.filter(
+        (relay) =>
+          !mcpServers.some((s: { name?: unknown }) => s?.name === relay.name),
+      ),
+    ];
+
+    this.logger.debug("Refresh session requested", {
+      serverCount: refreshedMcpServers.length,
+      relayServerCount: relayServers.length,
+    });
+
+    const policies = await this.loadMcpToolPolicies(
+      mcpServers as McpServerConnection[],
+      this.mcpToolPolicies,
+    );
+    this.assertLatestSessionRefresh(generation);
+    const refreshed = await session.clientConnection.extMethod(
+      POSTHOG_METHODS.REFRESH_SESSION,
+      {
+        mcpServers: toAcpMcpServers(refreshedMcpServers),
+        mcpToolApprovals: mcpToolApprovalsFrom(policies),
+      },
+    );
+    this.mcpToolPolicies = policies;
+    return refreshed;
+  }
+
   /**
    * Re-read the run and bring the stubs on disk in line with it. The worker
    * rewrites `store_skills` when the acting user changes, after this session
    * started, and refreshes the session right after.
    */
-  private async refreshStoreSkills(reason: string): Promise<void> {
+  private async refreshStoreSkills(
+    reason: string,
+    isCurrent: () => boolean = () => true,
+  ): Promise<void> {
     if (!this.session) {
       return;
     }
@@ -4769,6 +4798,9 @@ export class AgentServer {
         reason,
         error,
       });
+      return;
+    }
+    if (!isCurrent()) {
       return;
     }
     await this.installStoreSkills(taskId, runId, state ?? null);
