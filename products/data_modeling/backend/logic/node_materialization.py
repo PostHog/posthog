@@ -229,7 +229,7 @@ def _assert_user_can_run_nodes(node: Node, node_ids: set[str], user: User) -> di
     trace.get_current_span().set_attribute("node_count", len(node_ids))
     # A run materializes every node it touches, so it needs the same edit and data access checks as
     # enabling materialization for each view.
-    database = Database.create_for(team_id=node.team_id, user=user, trigger="node_run_access_check")
+    databases: dict[str | None, Database] = {}
     access_control = UserAccessControl(user=user, team=node.team)
     nodes = Node.objects.filter(team_id=node.team_id, id__in=node_ids, saved_query__isnull=False).select_related(
         "saved_query"
@@ -241,7 +241,12 @@ def _assert_user_can_run_nodes(node: Node, node_ids: set[str], user: User) -> di
         if not access_control.check_access_level_for_object(saved_query, "editor"):
             raise MaterializationForbiddenError(RELATED_RUN_EDIT_ACCESS_REFUSAL)
         try:
-            assert_user_can_read_saved_query(saved_query, user, database=database)
+            connection_id = saved_query.engine.connection_id
+            if connection_id not in databases:
+                databases[connection_id] = Database.create_for(
+                    team_id=node.team_id, user=user, connection_id=connection_id, trigger="node_run_access_check"
+                )
+            assert_user_can_read_saved_query(saved_query, user, database=databases[connection_id])
         except exceptions.ValidationError as error:
             # Resolution stops at the first error, so the sources after it stay unchecked. A denial can
             # also look like a compile error, because a saved expression the user is denied is left out

@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING, Any
 from posthog.hogql import ast
 from posthog.hogql.constants import LimitContext
 from posthog.hogql.context import HogQLContext
+from posthog.hogql.database.database import Database
 from posthog.hogql.errors import ExposedHogQLError
 from posthog.hogql.query import HogQLQueryExecutor
 
@@ -29,11 +30,13 @@ def compile_for_connection(
     *,
     user: "User | None",
     connection_metadata: dict[str, Any] | None,
+    database: Database | None = None,
 ) -> DirectCompilation:
     context = HogQLContext(
         team_id=team.pk,
         user=user,
         bypass_warehouse_access_control=user is None,
+        database=database,
         direct_postgres_connection_metadata=_with_built_in_functions_only(connection_metadata),
     )
     executor = HogQLQueryExecutor(

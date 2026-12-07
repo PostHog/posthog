@@ -398,7 +398,7 @@ class HogQLQueryExecutor:
         self._resolve_direct_source()
 
         database = self.context.database
-        if database is None or self.connection_id is not None:
+        if database is None or (self.connection_id is not None and database._connection_id != self.connection_id):
             database = Database.create_for(
                 team=self.team,
                 user=self.user,
