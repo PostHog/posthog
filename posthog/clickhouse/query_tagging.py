@@ -106,6 +106,7 @@ class Feature(StrEnum):
     QUERY = "query"  # customer-facing queries only
     DEBUG_QUERY = "debug_query"  # /debug/query and related internal engineering tooling
     DIGEST = "digest"
+    SUBSCRIPTION = "subscription"  # a delivery recalculates its insights before an export renders them
     INSIGHT = "insight"
     DASHBOARD = "dashboard"
     CACHE_WARMUP = "cache_warmup"

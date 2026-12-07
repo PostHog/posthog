@@ -19,7 +19,7 @@ WHOLE_DOCUMENT_USE_ERROR = (
     "Select it as a column, or use the properties you need, like properties.$current_url."
 )
 
-_UNATTENDED_FEATURES = frozenset({Feature.ALERTING, Feature.CACHE_WARMUP, Feature.DATA_MODELING})
+_UNATTENDED_FEATURES = frozenset({Feature.ALERTING, Feature.CACHE_WARMUP, Feature.DATA_MODELING, Feature.SUBSCRIPTION})
 # A subscription delivers a rendered export. A data export stays rejected, because a script can request one.
 _RENDERED_EXPORT_FORMATS = frozenset({"image/png", "application/pdf"})
 
@@ -106,10 +106,7 @@ def _leaf_types(select_type: ast.SelectQueryType | ast.SelectSetQueryType) -> li
 def _leaf_selects(node: ast.SelectQuery | ast.SelectSetQuery) -> list[ast.SelectQuery]:
     if isinstance(node, ast.SelectQuery):
         return [node]
-    selects = _leaf_selects(node.initial_select_query)
-    for branch in node.subsequent_select_queries:
-        selects.extend(_leaf_selects(branch.select_query))
-    return selects
+    return [leaf for branch in node.select_queries() for leaf in _leaf_selects(branch)]
 
 
 def _reads_one_key(call: ast.Call) -> bool:

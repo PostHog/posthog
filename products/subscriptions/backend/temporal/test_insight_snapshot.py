@@ -1,13 +1,17 @@
 import json
 import datetime as dt
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from unittest.mock import MagicMock, patch
 
+from posthog.hogql.transforms.whole_document_use import may_calculate_on_whole_document
+
 from posthog.caching.insight_result import InsightResult
 
 from products.subscriptions.backend.temporal.insight_snapshot import (
+    _execute_and_serialize_insight_query,
     _has_comparison_enabled,
     _serialize_insight_result,
     build_insight_delivery_snapshot,
@@ -154,3 +158,24 @@ def test_snapshot_records_the_effective_interval_of_time_series(query: dict, exp
         )
 
     assert snapshot.get("interval") == expected
+
+
+def test_snapshot_calculation_may_calculate_on_the_whole_properties_column() -> None:
+    exempt: list[bool] = []
+
+    def calculate(*args: Any, **kwargs: Any) -> InsightResult:
+        exempt.append(may_calculate_on_whole_document())
+        return _build_insight_result()
+
+    with (
+        patch("products.subscriptions.backend.temporal.insight_snapshot.assert_creator_can_run"),
+        patch(
+            "products.subscriptions.backend.temporal.insight_snapshot.calculate_for_query_based_insight",
+            side_effect=calculate,
+        ),
+    ):
+        _execute_and_serialize_insight_query(
+            insight=MagicMock(id=1), team=MagicMock(id=1), dashboard=None, user=None, query_json={"kind": "HogQLQuery"}
+        )
+
+    assert exempt == [True]

@@ -23,6 +23,7 @@ from pydantic_core import to_jsonable_python
 from posthog.api.services.query import ExecutionMode
 from posthog.caching.calculate_results import calculate_cache_key, calculate_for_query_based_insight
 from posthog.caching.insight_result import InsightResult, NothingInCacheResult
+from posthog.clickhouse.query_tagging import Feature, tags_context
 from posthog.models import Team, User
 from posthog.models.utils import strip_null_bytes
 from posthog.query_creator_access import CreatorLeftOrganizationError, assert_creator_can_run
@@ -202,14 +203,17 @@ def _execute_and_serialize_insight_query(
             "query_error": {"type": type(error).__name__, "message": str(error), "human_readable_error": str(error)},
         }
     try:
-        insight_result = calculate_for_query_based_insight(
-            insight,
-            team=team,
-            dashboard=dashboard,
-            execution_mode=ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE,
-            user=user,
-            query_override=query_json,
-        )
+        # The tag exempts the query from HogQL's rejection of calculations on the whole properties column, because
+        # nobody reads an error during a delivery.
+        with tags_context(feature=Feature.SUBSCRIPTION):
+            insight_result = calculate_for_query_based_insight(
+                insight,
+                team=team,
+                dashboard=dashboard,
+                execution_mode=ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE,
+                user=user,
+                query_override=query_json,
+            )
     except Exception as e:
         logger.exception(
             "subscription_insight_snapshot.query_failed",

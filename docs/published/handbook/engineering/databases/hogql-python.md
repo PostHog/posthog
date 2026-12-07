@@ -362,11 +362,12 @@ A key computed per row and a call with no key rebuild the whole document for eve
 On the native table HogQL therefore rejects a calculation on the whole document: a filter, a sort key, DISTINCT, an aggregate, or a function such as `toString(properties)`, a JSON function with no key and a JSON function with a key computed per row.
 A query can still return the document: as a column, under an alias or inside a tuple, and through a subquery, a CTE, a view or `UNION ALL`.
 The check follows the document through aliases, tuples and subqueries.
-A calculation in the select around a subquery that returns the document is rejected as well, and so is a column number in ORDER BY that points at the document.
+A calculation in the select around a subquery that returns the document is rejected as well, and so is a column number in ORDER BY or LIMIT BY that points at the document.
 The rejection is the default, and `may_calculate_on_whole_document` lists the queries that are exempt.
 A query that a person runs in the app or through a shared link is exempt, because a person runs it a few times and sees the result.
-A saved item that runs unattended is exempt, because it would stop working with nobody there to read the error: an alert check, a dashboard cache refresh, a view build and a rendered export for a subscription.
-A query signed in with an API key or an OAuth token, an endpoint call and a PostHog AI query are rejected, and so is a query that a test compiles directly, which keeps PostHog's own queries checked in CI.
+A saved item that runs unattended is exempt, because it would stop working with nobody there to read the error: an alert check, a dashboard cache refresh, a view build, a subscription delivery, and an export rendered as an image or a PDF.
+A query signed in with an API key or an OAuth token is rejected, and that includes a call to an endpoint.
+A PostHog AI query is rejected too, and so is a query that a test compiles directly, which keeps PostHog's own queries checked in CI.
 A test of how an exempt calculation prints or reads marks itself with the `as_app_query` decorator.
 Grouping keys and expressions evaluated after grouping use the general property reader so conversions reference the same expression as GROUP BY.
 This includes window inputs, HAVING, ORDER BY and LIMIT BY; ordinary aggregate inputs and row-level predicates retain direct-path optimizations.
