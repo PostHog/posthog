@@ -61,6 +61,7 @@ from posthog.rate_limit import (
     team_is_allowed_to_bypass_throttle,
 )
 from posthog.token_bucket import BucketUnavailable, Budget, consume
+from posthog.utils import flag_identity
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
@@ -1217,9 +1218,21 @@ def require_email_impact(team: Any) -> None:
     _require_flag(team, EMAIL_IMPACT_FLAG)
 
 
-def require_email_impact_or_messaging_home(team: Any) -> None:
-    if not (_flag_enabled(team, EMAIL_IMPACT_FLAG) or _flag_enabled(team, MESSAGING_HOME_FLAG)):
-        raise NotFound()
+def require_email_impact_or_messaging_home(team: Any, user: Any = None, organization: Any = None) -> None:
+    if _flag_enabled(team, EMAIL_IMPACT_FLAG) or _flag_enabled(team, MESSAGING_HOME_FLAG):
+        return
+    # The hub flag rolls out per user on the frontend, so session requests also check user identity.
+    identity = flag_identity(user, team, organization) if isinstance(user, User) and organization is not None else None
+    if identity is not None and posthoganalytics.feature_enabled(
+        MESSAGING_HOME_FLAG,
+        identity.distinct_id,
+        groups=identity.groups,
+        group_properties=identity.group_properties,
+        person_properties=identity.person_properties,
+        send_feature_flag_events=False,
+    ):
+        return
+    raise NotFound()
 
 
 def _require_flag(team: Any, flag: str) -> None:

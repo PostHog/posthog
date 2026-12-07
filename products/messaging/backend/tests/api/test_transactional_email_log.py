@@ -1896,6 +1896,15 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
 
         assert response.status_code == expected
 
+    def test_impact_sessions_allows_user_targeted_messaging_home_flag(self, flag):
+        flag.side_effect = lambda key, distinct_id, *args, **kwargs: (
+            key == "email-messaging-home" and distinct_id == self.user.distinct_id
+        )
+
+        response = self.client.get(self._url("impact_sessions/"), {"workflow_id": self.workflow_id})
+
+        assert response.status_code == status.HTTP_200_OK
+
     def test_counts_conversions_only_with_query_access(self, _flag):
         clicked_id = self._send(30, "jane@example.com", [("sent", 1, ""), ("delivered", 2, ""), ("clicked", 60, "")])
         self._land("jane", "jane-session", clicked_id)

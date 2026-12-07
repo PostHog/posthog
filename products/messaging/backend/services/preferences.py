@@ -48,7 +48,7 @@ def opted_out(
     if identifiers is not None:
         # Matches the (team, lower(identifier)) index.
         opt_outs = opt_outs.alias(lower_identifier=Lower("identifier")).filter(
-            lower_identifier__in=[identifier.lower() for identifier in identifiers]
+            lower_identifier__in=[identifier.strip().lower() for identifier in identifiers]
         )
     return opt_outs.order_by("-updated_at")  # Order by most recently updated first
 

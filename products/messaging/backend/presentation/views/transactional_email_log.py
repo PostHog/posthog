@@ -719,7 +719,7 @@ class TransactionalEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     )
     @action(detail=False, methods=["GET"])
     def impact_sessions(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
-        require_email_impact_or_messaging_home(self.team)
+        require_email_impact_or_messaging_home(self.team, user=request.user, organization=self.organization)
         query = request.validated_query_data
         workflow_id = str(query["workflow_id"]) if query.get("workflow_id") else None
         access = self._workflow_access()
