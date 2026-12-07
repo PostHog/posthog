@@ -227,6 +227,11 @@ async fn test_slow_worker_yields_deadline_exceeded_at_the_deadline() {
             Code::DeadlineExceeded,
             "{behavior:?} {budget_header}: {status:?}"
         );
+        assert_eq!(
+            attempt_header(&status).as_deref(),
+            Some("possibly_applied"),
+            "{behavior:?} {budget_header}"
+        );
         assert!(
             elapsed >= Duration::from_millis(280) && elapsed < ONE_SECOND,
             "{behavior:?} {budget_header}: took {elapsed:?}"
@@ -258,15 +263,34 @@ async fn test_worker_refusals_and_failures_are_classified() {
     // (worker behavior, code the caller sees, x-connector-attempt, counts against the worker)
     let cases = [
         (
-            Behavior::Fail(Code::ResourceExhausted),
+            Behavior::Refuse(Code::Unavailable, "busy"),
             Code::ResourceExhausted,
             Some("bounced"),
             false,
         ),
         (
-            Behavior::Fail(Code::Unavailable),
+            Behavior::Refuse(Code::Unavailable, "draining"),
             Code::Unavailable,
             Some("bounced"),
+            false,
+        ),
+        (
+            Behavior::Refuse(Code::ResourceExhausted, "busy"),
+            Code::ResourceExhausted,
+            Some("bounced"),
+            false,
+        ),
+        // Without the marker, nothing shows the worker did not start the call.
+        (
+            Behavior::Fail(Code::Unavailable),
+            Code::Unavailable,
+            Some("possibly_applied"),
+            true,
+        ),
+        (
+            Behavior::Fail(Code::ResourceExhausted),
+            Code::ResourceExhausted,
+            None,
             false,
         ),
         (
@@ -345,6 +369,7 @@ async fn test_size_limits() {
         .await
         .unwrap_err();
     assert_eq!(status.code(), Code::ResourceExhausted);
+    assert_eq!(attempt_header(&status).as_deref(), Some("possibly_applied"));
     a.set(Behavior::Big {
         count: 15,
         size: 1024 * 1024,
@@ -440,46 +465,68 @@ async fn test_list_actions_passes_through_and_other_methods_are_unimplemented() 
 
 #[tokio::test]
 async fn test_caller_that_stops_reading_frees_the_worker_at_the_deadline() {
-    let a = FakeWorker::start("a").await;
-    // 100 MiB cannot fit in the relay buffer and the HTTP/2 windows, so the
-    // relay is still sending when the caller stops reading.
-    let options = Options {
-        settings: RouterSettings {
-            max_response_bytes: 256 * 1024 * 1024,
-            ..RouterSettings::default()
-        },
-        ..Options::default()
-    };
-    let router = Harness::start_with(&[&a], options).await;
-    a.set(Behavior::Big {
-        count: 200,
-        size: 512 * 1024,
-    });
+    // (worker behavior, response limit): the worker is still sending when the
+    // caller stops (100 MiB fits in no buffer), or it already finished (12 MiB
+    // waits in the router's queue and the HTTP/2 windows).
+    let cases = [
+        (
+            Behavior::Big {
+                count: 200,
+                size: 512 * 1024,
+            },
+            256 * 1024 * 1024,
+        ),
+        (
+            Behavior::Big {
+                count: 3,
+                size: 4 * 1024 * 1024,
+            },
+            16 * 1024 * 1024,
+        ),
+    ];
+    for (behavior, max_response_bytes) in cases {
+        let a = FakeWorker::start("a").await;
+        let options = Options {
+            settings: RouterSettings {
+                max_response_bytes,
+                ..RouterSettings::default()
+            },
+            ..Options::default()
+        };
+        let router = Harness::start_with(&[&a], options).await;
+        a.set(behavior.clone());
 
-    let mut request = router.action(b"{}".to_vec());
-    request
-        .metadata_mut()
-        .insert("x-connector-deadline-ms", "2000".parse().unwrap());
-    let mut client = router.client.clone();
-    let mut stream = client.do_action(request).await.unwrap().into_inner();
-    stream.message().await.unwrap().unwrap();
-    assert_eq!(router.pool.backends().in_flight(&a.url), 1);
+        let mut request = router.action(b"{}".to_vec());
+        request
+            .metadata_mut()
+            .insert("x-connector-deadline-ms", "2000".parse().unwrap());
+        let mut client = router.client.clone();
+        let mut stream = client.do_action(request).await.unwrap().into_inner();
+        stream.message().await.unwrap().unwrap();
 
-    assert!(
-        eventually(Duration::from_secs(5), || router
-            .pool
-            .backends()
-            .in_flight(&a.url)
-            == 0)
-        .await,
-        "the relay must release the worker at the deadline"
-    );
-    let status = loop {
-        match stream.message().await {
-            Ok(Some(_)) => continue,
-            Ok(None) => panic!("the stream must not end as if it were complete"),
-            Err(status) => break status,
-        }
-    };
-    assert_eq!(status.code(), Code::DeadlineExceeded);
+        assert!(
+            eventually(Duration::from_secs(5), || router
+                .pool
+                .backends()
+                .in_flight(&a.url)
+                == 0)
+            .await,
+            "{behavior:?}: the relay must release the worker"
+        );
+        // Wait past the deadline before reading on.
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        let status = loop {
+            match stream.message().await {
+                Ok(Some(_)) => continue,
+                Ok(None) => panic!("{behavior:?}: the stream must not end as if it were complete"),
+                Err(status) => break status,
+            }
+        };
+        assert_eq!(status.code(), Code::DeadlineExceeded, "{behavior:?}");
+        assert_eq!(
+            attempt_header(&status).as_deref(),
+            Some("possibly_applied"),
+            "{behavior:?}"
+        );
+    }
 }

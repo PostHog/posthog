@@ -1,3 +1,4 @@
+import socket
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
@@ -52,3 +53,21 @@ def test_metrics_endpoint_serves_the_worker_metrics(probe: tuple[ProbeServer, Wo
         "connector_gateway_busy_total",
     ):
         assert f"# TYPE {name}" in body
+
+
+def test_idle_and_excess_connections_do_not_block_probes() -> None:
+    state = WorkerState(capacity=1)
+    state.mark_ready()
+    server = ProbeServer("127.0.0.1", 0, state, max_connections=1, request_timeout_seconds=0.2)
+    server.start()
+    idle = socket.create_connection(("127.0.0.1", server.port), timeout=10)
+    try:
+        # The idle connection holds the only slot, so the server closes the next one at once.
+        with pytest.raises((urllib.error.URLError, ConnectionError)):
+            _get(server, "/_readiness")
+        # The server drops the idle connection after its read timeout and frees the slot.
+        assert idle.recv(1) == b""
+        assert _get(server, "/_readiness") == (200, "ready")
+    finally:
+        idle.close()
+        server.stop()

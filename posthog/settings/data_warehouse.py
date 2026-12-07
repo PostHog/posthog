@@ -3,7 +3,7 @@ import os
 from posthog.settings import TEST
 from posthog.settings.base_variables import DEBUG
 from posthog.settings.data_stores import DATABASE_URL, PRODUCT_DB_WRITER_URLS
-from posthog.settings.utils import get_from_env, str_to_bool
+from posthog.settings.utils import get_from_env, get_list, str_to_bool
 
 DATAWAREHOUSE_LOCAL_BUCKET_REGION = os.getenv("DATAWAREHOUSE_LOCAL_BUCKET_REGION", "us-east-1")
 DATAWAREHOUSE_LOCAL_ACCESS_KEY = os.getenv("DATAWAREHOUSE_LOCAL_ACCESS_KEY", "object_storage_root_user")
@@ -314,3 +314,8 @@ DATA_WAREHOUSE_DESTINATION_PAUSE_AFTER_CONFIGURATION_FAILURES = get_from_env(
 # PostHog's broker role for warehouse sources that connect with a customer's IAM role. PostHog assumes it,
 # then the customer's role with the external ID `posthog-<organization id>`. Empty turns role connections off.
 WAREHOUSE_SOURCES_AWS_ROLE_ARN: str = os.getenv("WAREHOUSE_SOURCES_AWS_ROLE_ARN", "")
+
+# Keys that sign the token Django sends with each connector gateway call. Comma-separated, newest first: the first
+# key signs, and the gateway verifies against every key, so a key rotates without a coordinated deploy. Empty
+# disables the gateway: minting a token raises.
+CONNECTOR_GATEWAY_JWT_SECRETS: list[str] = get_list(os.getenv("CONNECTOR_GATEWAY_JWT_SECRETS", ""))

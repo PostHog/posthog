@@ -25,6 +25,7 @@ from .actions import ActionFailed, ActionRegistry, Deadline
 logger = structlog.get_logger(__name__)
 
 DJANGO_SETTINGS_MODULE = "posthog.settings.connector_gateway"
+UNEXPECTED_FAILURE_MESSAGE = "the worker failed to run the action"
 
 
 class Dispatcher(Protocol):
@@ -68,7 +69,7 @@ class InlineDispatcher:
         self._registry = registry
         self._setup_django = setup_django
         self._django_lock = threading.Lock()
-        self._django_ready = False
+        self._django_ready = threading.Event()
 
     def actions(self) -> Sequence[ConnectorAction]:
         return self._registry.actions()
@@ -86,6 +87,15 @@ class InlineDispatcher:
             )
         try:
             self._ensure_django()
+            # Django setup or a wait for the lock can use up the budget. Nothing has run yet, so the caller may retry.
+            if deadline.expired() or deadline.is_cancelled():
+                return error_response(
+                    GatewayErrorKind.TIMEOUT,
+                    f"the deadline of {request.action} passed before its handler started",
+                    retry_safe=True,
+                    expected=True,
+                    duration_ms=_elapsed_ms(started),
+                )
             result = handler(request, deadline)
         except ActionFailed as failure:
             return error_response(
@@ -98,13 +108,14 @@ class InlineDispatcher:
                 duration_ms=_elapsed_ms(started),
             )
         except Exception as error:
-            # The message can hold config values, so the log gets the type only. The caller gets both.
+            # The message of an unexpected exception can hold config values, so neither the log nor the caller gets
+            # it. A handler reports a failure it understands with `ActionFailed`, whose message it controls.
             logger.warning(
                 "connector_gateway_handler_failed", action=str(request.action), error_type=type(error).__name__
             )
             return error_response(
                 GatewayErrorKind.INTERNAL,
-                str(error),
+                UNEXPECTED_FAILURE_MESSAGE,
                 retry_safe=False,
                 expected=False,
                 exception_type=type(error).__name__,
@@ -122,16 +133,16 @@ class InlineDispatcher:
         return ActionResponse(ok=True, result=result, error=None, duration_ms=_elapsed_ms(started))
 
     def _ensure_django(self) -> None:
-        if not self._setup_django or self._django_ready:
+        if not self._setup_django or self._django_ready.is_set():
             return
         with self._django_lock:
-            if self._django_ready:
+            if self._django_ready.is_set():
                 return
             import django  # noqa: PLC0415 - the Flight process loads Django only when an inline handler needs it
 
             os.environ.setdefault("DJANGO_SETTINGS_MODULE", DJANGO_SETTINGS_MODULE)
             django.setup()
-            self._django_ready = True
+            self._django_ready.set()
 
 
 def _elapsed_ms(started: float) -> int:

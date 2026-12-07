@@ -15,6 +15,9 @@ use crate::service::RouterSettings;
 /// How the router checks that a worker is ready.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProbeMode {
+    /// `Flight` when the router dials workers over TLS, else `Http`: the
+    /// Flight probe then checks the same certificate the calls rely on.
+    Auto,
     /// `GET http://{worker ip}:{HEALTH_PROBE_PORT}{HEALTH_PROBE_PATH}`.
     Http,
     /// The `health` Flight action on the worker's Flight port.
@@ -26,10 +29,11 @@ impl FromStr for ProbeMode {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_lowercase().as_str() {
+            "auto" => Ok(ProbeMode::Auto),
             "http" => Ok(ProbeMode::Http),
             "flight" => Ok(ProbeMode::Flight),
             other => Err(format!(
-                "unknown health probe mode '{other}' (expected 'http' or 'flight')"
+                "unknown health probe mode '{other}' (expected 'auto', 'http' or 'flight')"
             )),
         }
     }
@@ -37,8 +41,10 @@ impl FromStr for ProbeMode {
 
 #[derive(Envconfig, Clone, Debug)]
 pub struct Config {
-    /// Address of the Flight server.
-    #[envconfig(default = "0.0.0.0:8815")]
+    /// Address of the Flight server. Loopback by default, so a local run in
+    /// insecure mode is not reachable from the network; a deployment sets
+    /// `0.0.0.0:8815`.
+    #[envconfig(default = "127.0.0.1:8815")]
     pub grpc_address: SocketAddr,
 
     /// Port of `/_readiness`, `/_liveness` and `/metrics`.
@@ -71,8 +77,8 @@ pub struct Config {
     #[envconfig(default = "8")]
     pub worker_slots: NonZeroU64,
 
-    /// `http` or `flight`.
-    #[envconfig(default = "http")]
+    /// `auto`, `http` or `flight`.
+    #[envconfig(default = "auto")]
     pub health_probe_mode: ProbeMode,
 
     /// Worker HTTP port that serves the readiness path. HTTP probe only.
@@ -118,8 +124,11 @@ pub struct Config {
     #[envconfig(default = "1000")]
     pub worker_connect_timeout_ms: u64,
 
-    /// HTTP/2 keepalive interval to the workers (0 = off).
-    #[envconfig(default = "30")]
+    /// HTTP/2 keepalive interval to the workers (0 = off). Off by default:
+    /// a gRPC C++ server, such as pyarrow's, answers frequent pings on a call
+    /// that sends no data with `GOAWAY: too_many_pings`. TCP keepalive and the
+    /// call deadline still detect a dead worker.
+    #[envconfig(default = "0")]
     pub worker_keepalive_interval_secs: u64,
 
     #[envconfig(default = "10")]
@@ -167,6 +176,47 @@ pub struct Config {
     /// grace period.
     #[envconfig(default = "75")]
     pub global_shutdown_timeout_secs: u64,
+
+    /// PEM certificate chain of the Flight server. Required, with the key,
+    /// unless `CONNECTOR_GATEWAY_INSECURE_DEV` is set.
+    #[envconfig(default = "")]
+    pub grpc_tls_cert_path: String,
+
+    /// PEM private key of the Flight server.
+    #[envconfig(default = "")]
+    pub grpc_tls_key_path: String,
+
+    /// PEM CA bundle that signs the worker certificates. Required unless
+    /// `CONNECTOR_GATEWAY_INSECURE_DEV` is set.
+    #[envconfig(default = "")]
+    pub worker_tls_ca_path: String,
+
+    /// Name every worker certificate must carry. The router dials workers by
+    /// pod IP, so it checks this name rather than the address.
+    #[envconfig(default = "")]
+    pub worker_tls_server_name: String,
+
+    /// `1` or `true` lets the router start without TLS and without a call
+    /// gate that checks callers. For local development only.
+    #[envconfig(default = "false")]
+    pub connector_gateway_insecure_dev: Flag,
+}
+
+/// A boolean environment flag: `1`, `true` or `yes` is on, `0`, `false`,
+/// `no` or empty is off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Flag(pub bool);
+
+impl FromStr for Flag {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_lowercase().as_str() {
+            "1" | "true" | "yes" => Ok(Flag(true)),
+            "0" | "false" | "no" | "" => Ok(Flag(false)),
+            other => Err(format!("unknown flag value '{other}' (expected 1 or 0)")),
+        }
+    }
 }
 
 fn non_zero(secs: u64) -> Option<Duration> {
@@ -253,6 +303,7 @@ impl Config {
             keepalive_timeout: Duration::from_secs(self.worker_keepalive_timeout_secs),
             max_request_bytes: self.max_request_bytes,
             max_response_bytes: self.max_response_bytes,
+            tls: None,
         }
     }
 
@@ -308,7 +359,7 @@ mod tests {
         let c = config(&[]).unwrap();
         assert!(c.validate().is_ok());
         assert_eq!(c.worker_discovery_mode, DiscoveryMode::EndpointSlice);
-        assert_eq!(c.health_probe_mode, ProbeMode::Http);
+        assert_eq!(c.health_probe_mode, ProbeMode::Auto);
         assert_eq!(c.health_probe_port, 8001);
         assert_eq!(c.health_probe_path, "/_readiness");
         assert_eq!(c.grpc_max_connection_age(), Some(Duration::from_secs(300)));
