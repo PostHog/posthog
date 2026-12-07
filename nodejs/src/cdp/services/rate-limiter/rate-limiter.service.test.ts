@@ -7,6 +7,7 @@ import { closeHub, createHub } from '~/common/utils/db/hub'
 import { waitForExpect } from '~/tests/helpers/expectations'
 import { Hub } from '~/types'
 
+import { onTestClock } from './_tests/on-test-clock'
 import { RateLimiterService } from './rate-limiter.service'
 
 const KEY = `@posthog-test/ses-rate-limiter/${randomUUID()}/bucket`
@@ -303,6 +304,86 @@ describe('RateLimiterService', () => {
                 2_000,
                 10
             )
+        })
+    })
+
+    describe('claimAllOrNothingUnreserved beside a worker on a larger, faster bucket', () => {
+        const T0 = 1_700_000_000_000
+        let key: string
+        let clocked: RateLimiterService
+
+        const at = (ms: number): void => {
+            jest.spyOn(Date, 'now').mockReturnValue(T0 + ms)
+        }
+        const workerClaims = (requested: number): Promise<number> =>
+            clocked.claimUpTo({ key, requested, capacity: 200, refillPerSecond: 400 })
+        const testSendClaims = (requested: number): Promise<'granted' | 'denied' | 'unavailable'> =>
+            clocked.claimAllOrNothingUnreserved({ key, requested, capacity: 50, refillPerSecond: 100 })
+
+        beforeEach(() => {
+            key = `${KEY}/unreserved/${randomUUID()}`
+            clocked = new RateLimiterService(onTestClock(redis), { name: 'ses-test-sends' })
+            at(0)
+        })
+
+        afterEach(() => {
+            jest.restoreAllMocks()
+        })
+
+        it('takes from the worker balance without clamping it to its own capacity', async () => {
+            expect(await workerClaims(10)).toBe(10)
+
+            expect(await testSendClaims(3)).toBe('granted')
+
+            expect(await workerClaims(200)).toBe(187)
+        })
+
+        it('grants more than its own capacity when the worker balance covers it', async () => {
+            expect(await workerClaims(10)).toBe(10)
+
+            expect(await testSendClaims(60)).toBe('granted')
+
+            expect(await workerClaims(200)).toBe(130)
+        })
+
+        it('leaves the balance and the refill clock alone when it denies', async () => {
+            expect(await workerClaims(200)).toBe(200)
+            at(10)
+
+            expect(await testSendClaims(3)).toBe('denied')
+
+            expect(await workerClaims(200)).toBe(4)
+        })
+
+        it('grants from refill at its own rate and leaves the refill clock to the worker', async () => {
+            expect(await workerClaims(199)).toBe(199)
+            at(20)
+
+            expect(await testSendClaims(3)).toBe('granted')
+            expect(await testSendClaims(3)).toBe('denied')
+
+            expect(await workerClaims(200)).toBe(6)
+        })
+
+        it('refills an idle bucket no further than the highest capacity before it takes its share', async () => {
+            expect(await workerClaims(199)).toBe(199)
+            at(10_000)
+
+            expect(await testSendClaims(3)).toBe('granted')
+
+            expect(await workerClaims(200)).toBe(197)
+        })
+
+        it('cold-starts at its own capacity, and the worker adds the rest of its own', async () => {
+            expect(await testSendClaims(3)).toBe('granted')
+
+            expect(await workerClaims(200)).toBe(197)
+        })
+
+        it('denies a cold claim above its own capacity without starting the bucket', async () => {
+            expect(await testSendClaims(51)).toBe('denied')
+
+            expect(await workerClaims(200)).toBe(200)
         })
     })
 

@@ -70,6 +70,7 @@ import { HogInvocationResultsService } from './services/monitoring/hog-invocatio
 import { HogWatcherService } from './services/monitoring/hog-watcher.service'
 import { WorkflowsActivationReporter } from './services/monitoring/workflows-activation-reporter'
 import { NativeDestinationExecutorService } from './services/native-destination-executor.service'
+import { OPTIONAL_VALKEY_TIMEOUT_MS } from './services/rate-limiter/rate-limiter-valkey-pool'
 import { CLAIM_DEADLINE_MS, RateLimiterService } from './services/rate-limiter/rate-limiter.service'
 import { SegmentDestinationExecutorService } from './services/segment-destination-executor.service'
 import { CdpUsageReporterService } from './services/usage/cdp-usage-reporter.service'
@@ -227,6 +228,7 @@ export type CdpCoreServicesConfig = Pick<
         | 'CDP_EMAIL_FLUID_COLUMNS_TEAMS'
         | 'CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS'
         | 'CDP_SES_RATE_LIMIT_CHARGE_COPIES'
+        | 'CDP_SES_RATE_LIMIT_METER_TEST_SENDS'
         | 'CDP_SES_RATE_LIMIT_CAPACITY'
         | 'CDP_SES_RATE_LIMIT_REFILL_PER_SECOND'
         | 'CDP_EMAIL_SOFT_BOUNCE_EVENT_TIME_TEAMS'
@@ -596,6 +598,16 @@ export function createCdpCoreServices(
                   })
               )
             : null
+    const sesTestSendBucket =
+        config.CDP_SES_RATE_LIMIT_METER_TEST_SENDS && deps.emailValidationValkey
+            ? sesGlobalBucket(
+                  config,
+                  new RateLimiterService(deps.emailValidationValkey, {
+                      name: 'ses-test-sends',
+                      claimDeadlineMs: OPTIONAL_VALKEY_TIMEOUT_MS,
+                  })
+              )
+            : null
     const attachmentStore = buildAttachmentStore(config)
     const emailService = new EmailService(
         {
@@ -627,7 +639,8 @@ export function createCdpCoreServices(
         workflowEmailRateLimiter,
         teamEmailRateLimiter,
         attachmentStore,
-        sesCopyBucket
+        sesCopyBucket,
+        sesTestSendBucket
     )
     const recipientTokensService = new RecipientTokensService(config.ENCRYPTION_SALT_KEYS, config.SITE_URL)
     const hogInputsService = new HogInputsService(deps.integrationManager, recipientTokensService, deps.encryptedFields)

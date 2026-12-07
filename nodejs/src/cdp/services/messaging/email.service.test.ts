@@ -6,7 +6,7 @@ import { DateTime } from 'luxon'
 import { KafkaConsumer, Message, Metadata, TopicPartitionOffset } from 'node-rdkafka'
 import { randomUUID } from 'node:crypto'
 import { createServer, request as httpRequest } from 'node:http'
-import { AddressInfo } from 'node:net'
+import { AddressInfo, Socket, createServer as createTcpServer } from 'node:net'
 import { register } from 'prom-client'
 import supertest from 'supertest'
 import { v5 as uuidv5 } from 'uuid'
@@ -70,6 +70,8 @@ import { RecipientsManagerService } from '../managers/recipients-manager.service
 import { TeamWorkflowsConfigService } from '../managers/team-workflows-config.service'
 import { HogFunctionMonitoringService } from '../monitoring/hog-function-monitoring.service'
 import { MAX_PENDING_EMAIL_REPORTS, WorkflowsActivationReporter } from '../monitoring/workflows-activation-reporter'
+import { onTestClock } from '../rate-limiter/_tests/on-test-clock'
+import { OPTIONAL_VALKEY_TIMEOUT_MS, createSesRateLimiterValkeyPool } from '../rate-limiter/rate-limiter-valkey-pool'
 import { RateLimiterService } from '../rate-limiter/rate-limiter.service'
 import { AttachmentStore } from './attachment-store'
 import { selectEmailSenderIntegrationId } from './email-sender-selection'
@@ -260,6 +262,7 @@ describe('EmailService', () => {
             workflowEmailRateLimiter?: RateLimiterService
             teamEmailRateLimiter?: RateLimiterService
             sesCopyBucket?: SesBucket
+            sesTestSendBucket?: SesBucket
         } = {},
         collaborators: {
             attachmentStore?: AttachmentStore
@@ -291,32 +294,9 @@ describe('EmailService', () => {
             limiters.workflowEmailRateLimiter ?? null,
             limiters.teamEmailRateLimiter ?? null,
             collaborators.attachmentStore ?? null,
-            limiters.sesCopyBucket ?? null
+            limiters.sesCopyBucket ?? null,
+            limiters.sesTestSendBucket ?? null
         )
-    // The limiter's script reads the time from Redis, which a test cannot freeze. This client answers
-    // TIME from Date.now instead, so a test that freezes Date.now also stops the bucket's refill.
-    const limiterTimeCall = "redis.call('TIME')"
-    const onTestClock = (redis: RedisV2): RedisV2 => ({
-        ...redis,
-        useClient: (options, callback) =>
-            redis.useClient(options, (client) =>
-                callback(
-                    new Proxy(client, {
-                        get: (target, property, receiver) =>
-                            property === 'eval'
-                                ? (script: string, ...args: [number, ...string[]]) => {
-                                      if (!script.includes(limiterTimeCall)) {
-                                          throw new Error('The limiter script no longer reads the time from Redis')
-                                      }
-                                      const nowMs = Date.now()
-                                      const time = `{'${Math.floor(nowMs / 1000)}', '${(nowMs % 1000) * 1000}'}`
-                                      return target.eval(script.replace(limiterTimeCall, time), ...args)
-                                  }
-                                : Reflect.get(target, property, receiver),
-                    })
-                )
-            ),
-    })
     const limiterValkeyPool = (poolMaxSize: number): RedisV2 =>
         createRedisV2PoolFromConfig({
             connection: hub.CDP_REDIS_HOST
@@ -1925,6 +1905,173 @@ describe('EmailService', () => {
                 failValkey(new Error('connection lost'))
                 await new Promise((resolve) => setImmediate(resolve))
                 expect(await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'error' })).toBe(before + 1)
+            })
+
+            describe('live test sends', () => {
+                const testSendTokens = (outcome: string): Promise<number> =>
+                    metricValue('cdp_email_ses_test_send_tokens_total', { outcome })
+
+                beforeEach(async () => {
+                    await new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv()).recordHardBounces(
+                        team.id,
+                        ['bounced@example.com']
+                    )
+                    invocation.queueParameters = createEmailParams({
+                        from: { integrationId: 1 },
+                        cc: 'bounced@example.com, a@example.com',
+                        bcc: 'b@example.com',
+                    })
+                })
+
+                it.each([
+                    { name: 'charges each to, cc and bcc recipient SES gets', spent: 0, outcome: 'charged', left: 7 },
+                    {
+                        name: 'refuses the send and takes nothing when the bucket is short',
+                        spent: 8,
+                        outcome: 'rejected',
+                        left: 2,
+                    },
+                ])('$name', async ({ spent, outcome, left }) => {
+                    await bucket.limiter.claimUpTo({ ...bucket, requested: spent })
+                    const before = await testSendTokens(outcome)
+
+                    const result = await createService({}, { sesTestSendBucket: bucket }).executeSendEmail(
+                        invocation,
+                        true
+                    )
+
+                    expect(ses.sent).toHaveLength(outcome === 'charged' ? 1 : 0)
+                    expect(result.error).toBe(
+                        outcome === 'charged'
+                            ? undefined
+                            : 'The test email was not sent because email sending is at its rate limit. Try again in a few seconds.'
+                    )
+                    expect(await tokensLeft()).toBe(left)
+                    expect(await testSendTokens(outcome)).toBe(before + 3)
+                })
+
+                it('counts the recipients without touching the bucket when metering is off', async () => {
+                    const before = await testSendTokens('shadow')
+
+                    const result = await createService({}, { sesCopyBucket: bucket }).executeSendEmail(invocation, true)
+
+                    expect(result.error).toBeUndefined()
+                    expect(ses.sent).toHaveLength(1)
+                    expect(await tokensLeft()).toBe(10)
+                    expect(await testSendTokens('shadow')).toBe(before + 3)
+                })
+
+                const valkeyThatNeverAnswers = async (
+                    answer: 'refuses' | 'stays silent'
+                ): Promise<{ port: number; close: () => Promise<void> }> => {
+                    const sockets = new Set<Socket>()
+                    const server = createTcpServer((socket) => sockets.add(socket))
+                    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+                    const { port } = server.address() as AddressInfo
+                    const close = async (): Promise<void> => {
+                        sockets.forEach((socket) => socket.destroy())
+                        await new Promise((resolve) => server.close(resolve))
+                    }
+                    if (answer === 'refuses') {
+                        await close()
+                    }
+                    return { port, close }
+                }
+
+                it.each(['refuses', 'stays silent'] as const)(
+                    'sends and counts an error when Valkey %s',
+                    async (answer) => {
+                        const valkey = await valkeyThatNeverAnswers(answer)
+                        try {
+                            const pool = createSesRateLimiterValkeyPool(
+                                {
+                                    SES_RATE_LIMITER_VALKEY_HOST: '127.0.0.1',
+                                    SES_RATE_LIMITER_VALKEY_PORT: valkey.port,
+                                    SES_RATE_LIMITER_VALKEY_PASSWORD: '',
+                                    SES_RATE_LIMITER_VALKEY_TLS: false,
+                                    REDIS_POOL_MIN_SIZE: 0,
+                                    REDIS_POOL_MAX_SIZE: 1,
+                                },
+                                'ses-test-sends-outage',
+                                { optional: true }
+                            )!
+                            const before = await testSendTokens('error')
+                            const sender = createService(
+                                {},
+                                {
+                                    sesTestSendBucket: {
+                                        ...bucket,
+                                        limiter: new RateLimiterService(pool, {
+                                            name: 'ses-test-sends',
+                                            claimDeadlineMs: OPTIONAL_VALKEY_TIMEOUT_MS,
+                                        }),
+                                    },
+                                }
+                            )
+
+                            const result = await sender.executeSendEmail(invocation, true)
+
+                            expect(result.error).toBeUndefined()
+                            expect(ses.sent).toHaveLength(1)
+                            expect(await testSendTokens('error')).toBe(before + 3)
+                        } finally {
+                            await valkey.close()
+                        }
+                    }
+                )
+
+                it('takes nothing for a production send', async () => {
+                    const before = await testSendTokens('charged')
+
+                    await createService({}, { sesTestSendBucket: bucket }).executeSendEmail(invocation, false)
+
+                    expect(ses.sent).toHaveLength(1)
+                    expect(await tokensLeft()).toBe(10)
+                    expect(await testSendTokens('charged')).toBe(before)
+                })
+
+                it.each([
+                    { name: 'sends a test send that exactly empties the bucket', copyCount: 9, sent: 1, left: 0 },
+                    {
+                        name: 'refuses a send to more recipients than the bucket holds',
+                        copyCount: 10,
+                        sent: 0,
+                        left: 10,
+                    },
+                ])('$name', async ({ copyCount, sent, left }) => {
+                    invocation.queueParameters = createEmailParams({
+                        from: { integrationId: 1 },
+                        cc: copies(copyCount),
+                    })
+
+                    const result = await createService({}, { sesTestSendBucket: bucket }).executeSendEmail(
+                        invocation,
+                        true
+                    )
+
+                    expect(ses.sent).toHaveLength(sent)
+                    expect(result.error).toBe(
+                        sent
+                            ? undefined
+                            : 'The test email was not sent because email sending is at its rate limit. Try again in a few seconds.'
+                    )
+                    expect(await tokensLeft()).toBe(left)
+                })
+
+                it('takes nothing for more recipients than SES takes in one send', async () => {
+                    ses.failWith({ status: 400, type: 'MessageRejected', message: 'Recipient count exceeds 50.' })
+                    invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc: copies(50) })
+
+                    const largeBucket = { ...bucket, capacity: 60 }
+
+                    const result = await createService({}, { sesTestSendBucket: largeBucket }).executeSendEmail(
+                        invocation,
+                        true
+                    )
+
+                    expect(result.error).toContain('Recipient count exceeds 50.')
+                    expect(await tokensLeft(60)).toBe(60)
+                })
             })
         })
 
