@@ -31,10 +31,10 @@ def test_watcher_checks_new_packs_without_clickhouse(
     monkeypatch.setattr("hogli_commands.watch.docker_is_local", lambda: False)
     monkeypatch.setattr("hogli_commands.watch.WorktreeCleanup.is_due", lambda _: False)
     monkeypatch.setattr("hogli_commands.watch.MainCheckoutRefresh.is_due", lambda _: False)
-    commands: list[tuple[list[str], Path]] = []
+    commands: list[list[str]] = []
 
-    def start_repair(cmd: list[str], *, cwd: Path) -> SimpleNamespace:
-        commands.append((cmd, cwd))
+    def start_repair(cmd: list[str]) -> SimpleNamespace:
+        commands.append(cmd)
         return SimpleNamespace(poll=lambda: repair_status)
 
     monkeypatch.setattr("hogli_commands.watch.subprocess.Popen", start_repair)
@@ -44,20 +44,20 @@ def test_watcher_checks_new_packs_without_clickhouse(
     def advance(_: float) -> None:
         nonlocal now
         now += 600
-        if now == 600:
-            (linked / ".git").unlink()
-            linked.rmdir()
-        elif now == 1200:
+        if now == 1200:
             for i in range(3):
                 (pack_dir / f"pack-{i}.pack").touch()
         elif now == 1800:
-            common_dir.rename(tmp_path / "removed")
+            (linked / ".git").unlink()
+            linked.rmdir()
+        elif now > 1800:
+            pytest.fail("the watcher kept running after its checkout was removed")
 
     monkeypatch.setattr("hogli_commands.watch.time.sleep", advance)
 
     run_watcher()
 
-    assert commands == [([sys.executable, "-P", "-m", "hogli", "doctor:git", "--wait"], tmp_path)] * expected_runs
+    assert commands == [[sys.executable, "-P", "-m", "hogli", "doctor:git", "--wait"]] * expected_runs
 
 
 def _idle_usage(tick: int) -> ClickHouseUsage:

@@ -1728,6 +1728,21 @@ def test_doctor_git_configures_safe_partial_clone_maintenance(
     assert _git(repo, "config", "--type=bool", "maintenance.geometric-repack.enabled") == "false"
 
 
+def test_doctor_git_fails_when_it_cannot_turn_off_unsafe_maintenance(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, isolated_git_config: None
+) -> None:
+    repo = tmp_path / "repo"
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "config", "remote.origin.promisor", "true")
+    (repo / ".git" / "config.lock").touch()
+    _mock_git_health(monkeypatch, repo, packs_high=False, has_promisor=False)
+
+    result = CliRunner().invoke(doctor_git, [])
+
+    assert result.exit_code == 1, result.output
+    assert "Could not set maintenance.gc.enabled to false" in result.output
+
+
 @pytest.mark.skipif(
     not _supports_geometric_repack(),
     reason="Geometric repacking of promisor packs requires Git 2.53: https://github.com/git/git/blob/v2.53.0/Documentation/RelNotes/2.53.0.adoc",

@@ -427,7 +427,7 @@ Flox activation starts `hogli watch`, and one copy runs per machine.
 It runs the daily worktree cleanup above, and it stops the local ClickHouse container after 30 minutes with no queries, no connected clients, and no `hogli start` stack.
 A test that needs ClickHouse starts the container again, which takes a few seconds, so ClickHouse runs only while something uses it.
 For blobless clones, the watcher checks the shared Git object store every 10 minutes, even when ClickHouse is stopped.
-It starts a background repack when the pack count exceeds 50 with Git 2.53 or later, or 1,000 with older Git, and stays running while the clone exists.
+It starts a background repack when the pack count exceeds 50 with Git 2.53 or later, or 1,000 with older Git, and stays running while the checkout it started from exists.
 
 At flox activation and every 20 minutes while it runs, it also keeps the main checkout current, because worktrees reuse its `node_modules` and venv only while their lockfiles match.
 It fetches the default branch and fast-forwards the main checkout when it is on that branch, has no uncommitted or unpushed changes, and no process works in it.

@@ -25,7 +25,6 @@ from .doctor import (
     _STOP_GRACE_SECONDS,
     _compose_project_name,
     _git_health,
-    _git_main_worktree,
     _git_pack_warning_threshold,
     _is_partial_clone,
     _supports_geometric_repack,
@@ -241,8 +240,6 @@ class GitHousekeeping:
 
     def __init__(self, repo_root: Path) -> None:
         self.common_dir = git_common_dir(repo_root)
-        # The watcher can start in a linked worktree that is removed later, so it works from the main checkout.
-        self.main_worktree = repo_root if self.common_dir is None else _git_main_worktree(repo_root, self.common_dir)
         self.next_check = 0.0
         self.configured = False
         self.repair: subprocess.Popen[bytes] | None = None
@@ -255,7 +252,6 @@ class GitHousekeeping:
             and self.partial_clone
             and self.common_dir is not None
             and self.common_dir.is_dir()
-            and self.main_worktree.is_dir()
         )
 
     def is_due(self, now: float) -> bool:
@@ -279,9 +275,7 @@ class GitHousekeeping:
             if health.pack_count <= self.pack_threshold and health.stale_lock is None:
                 return
         try:
-            self.repair = subprocess.Popen(
-                [sys.executable, "-P", "-m", "hogli", "doctor:git", "--wait"], cwd=self.main_worktree
-            )
+            self.repair = subprocess.Popen([sys.executable, "-P", "-m", "hogli", "doctor:git", "--wait"])
         except OSError as error:
             _log(f"doctor:git failed: {error}")
             self.next_check = now + GIT_HOUSEKEEPING_RETRY_SECONDS
@@ -348,6 +342,11 @@ def run_watcher() -> None:
     _log(f"watcher started (pid {os.getpid()}, ClickHouse idle stop after {idle_minutes} min)")
     try:
         while True:
+            # The interpreter and hogli can live in the checkout's own venv. A watcher that outlives
+            # its checkout can run none of its jobs and keeps the lock from a watcher that can.
+            if not REPO_ROOT.is_dir():
+                _log(f"{REPO_ROOT} is gone, exiting")
+                return
             now = time.monotonic()
             if git_housekeeping.is_due(now):
                 git_housekeeping.run(now)

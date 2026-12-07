@@ -3392,25 +3392,28 @@ def _git_pack_warning_threshold(geometric: bool) -> int:
     return _GIT_PACK_WARNING_THRESHOLD if geometric else _GIT_LEGACY_PACK_WARNING_THRESHOLD
 
 
-def _configure_partial_clone_maintenance(main_worktree: Path) -> bool:
-    """Returns True when it changed a setting or could not change one."""
+def _configure_partial_clone_maintenance(main_worktree: Path, common_dir: Path) -> bool:
+    """Returns True when it changed a setting. Exits when it cannot, so that maintenance is not registered with the tasks on."""
     # Auto-maintenance ignores promisor packs; scheduled geometric maintenance
     # can perform a full repack even when no new packs exist.
     config = ["git", "-C", str(main_worktree), "config", "--local"]
     acted = False
-    for key in (
-        "maintenance.gc.enabled",
-        "maintenance.incremental-repack.enabled",
-        "maintenance.geometric-repack.enabled",
-    ):
-        if _run_output([*config, "--type=bool", "--get", key]) == "false":
-            continue
-        acted = True
-        # A concurrent `doctor:git` can hold the config lock. The next run sets the key.
-        if _run_ok([*config, key, "false"]):
+    # `hogli start` and the watcher can run this at the same time, and git refuses
+    # a config write while another process holds `config.lock`.
+    with (common_dir / "hogli-config.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for key in (
+            "maintenance.gc.enabled",
+            "maintenance.incremental-repack.enabled",
+            "maintenance.geometric-repack.enabled",
+        ):
+            if _run_output([*config, "--type=bool", "--get", key]) == "false":
+                continue
+            if not _run_ok([*config, key, "false"]):
+                click.secho(f"Could not set {key} to false. Run `git config {key} false` yourself.", fg="red", err=True)
+                raise SystemExit(1)
             click.echo(f"Set {key} to false.")
-        else:
-            click.secho(f"Could not set {key} to false. Run `git config {key} false` yourself.", fg="yellow")
+            acted = True
     return acted
 
 
@@ -3551,7 +3554,7 @@ def doctor_git(fix: bool, wait: bool) -> None:
             click.echo(f"Scheduled git maintenance stays disabled until {health.stale_lock} is gone.")
             acted = True
 
-    if _is_partial_clone(main_worktree) and _configure_partial_clone_maintenance(main_worktree):
+    if _is_partial_clone(main_worktree) and _configure_partial_clone_maintenance(main_worktree, common_dir):
         acted = True
 
     # A fresh clone has no registration, so none of git's own scheduled tasks run
