@@ -215,6 +215,7 @@ const answerFields = (
 })
 
 const EXAMPLE_CHECK: AEOPromptCheckApi = {
+    notice: null,
     id: '00000000-0000-4000-8000-000000000401',
     run_id: '00000000-0000-4000-8000-000000000501',
     engine: 'claude-web-search',
@@ -1196,12 +1197,26 @@ export const EXAMPLE_KEYWORD_MODIFIERS: AEOKeywordModifierReportApi = {
 }
 
 export const EXAMPLE_ENGINE_SETTINGS: AEOEngineSettingApi[] = [
-    { engine: 'claude-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
-    { engine: 'openai-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
+    {
+        engine: 'claude-web-search',
+        notice: null,
+        mode: 'web_search',
+        available: true,
+        enabled: true,
+        frequency: 'daily',
+    },
+    {
+        engine: 'openai-web-search',
+        notice: null,
+        mode: 'web_search',
+        available: true,
+        enabled: true,
+        frequency: 'daily',
+    },
 ]
 
 // Rows the overview's two HogQL tiles read. Rates follow a fixed pattern, so every render draws the same chart.
-const CITATION_ENGINES = ['ChatGPT', 'Claude', 'Exa']
+const CITATION_ENGINES = ['OpenAI API', 'Anthropic API', 'Exa']
 const CITATION_DAYS = Array.from({ length: 30 }, (_, index) => `2026-09-${String(index + 1).padStart(2, '0')}`)
 
 export const EXAMPLE_PROMPT_SET_CITATION_RESPONSE = {
@@ -1253,7 +1268,21 @@ export const EXAMPLE_SETUP_CONTEXT: AEOSetupContextApi = {
     website_days: 7,
     first_run_checks: [],
     engines: [
-        { engine: 'claude-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
-        { engine: 'openai-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
+        {
+            engine: 'claude-web-search',
+            notice: null,
+            mode: 'web_search',
+            available: true,
+            enabled: true,
+            frequency: 'daily',
+        },
+        {
+            engine: 'openai-web-search',
+            notice: null,
+            mode: 'web_search',
+            available: true,
+            enabled: true,
+            frequency: 'daily',
+        },
     ],
 }

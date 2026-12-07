@@ -117,6 +117,11 @@ export const ContentAutopilotBrandSentiment = ({
                                 <Text size="sm" render={<blockquote className="m-0" />}>
                                     {example.sentence}
                                 </Text>
+                                {example.notice ? (
+                                    <Text size="xs" variant="muted" className="m-0">
+                                        {example.notice}
+                                    </Text>
+                                ) : null}
                             </li>
                         ))}
                     </ul>
