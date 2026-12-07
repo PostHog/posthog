@@ -8,6 +8,8 @@ import { cn } from './lib/utils'
 function ResizablePanelGroup({ className, ...props }: ResizablePrimitive.GroupProps): React.ReactElement {
     return (
         <ResizablePrimitive.Group
+            // The library swaps in directional resize cursors mid-drag; resizable.css draws ours instead.
+            disableCursor
             data-quill
             data-slot="resizable-panel-group"
             className={cn(

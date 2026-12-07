@@ -4,6 +4,12 @@
         background-color: var(--border);
     }
 
+    /* The pointer leaves the handle during a drag, so every element shows the grabbing cursor until release. */
+    :root:has(.quill-resizable__handle[data-separator='active']),
+    :root:has(.quill-resizable__handle[data-separator='active']) * {
+        cursor: grabbing !important;
+    }
+
     /* Expanded hit target via ::after */
     .quill-resizable__handle::after {
         position: absolute;
@@ -13,6 +19,7 @@
     /* Orientation: vertical (default) — 1px wide column, hit target is 4px wide centered */
     .quill-resizable__handle[aria-orientation='vertical'] {
         width: 1px;
+        cursor: col-resize;
     }
 
     .quill-resizable__handle[aria-orientation='vertical']::after {
@@ -30,6 +37,7 @@
     .quill-resizable__handle[aria-orientation='horizontal'] {
         width: 100%;
         height: 1px;
+        cursor: row-resize;
     }
 
     .quill-resizable__handle[aria-orientation='horizontal']::after {
