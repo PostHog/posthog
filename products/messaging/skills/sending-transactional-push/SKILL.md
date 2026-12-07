@@ -28,15 +28,16 @@ Look for the `workflows-create-push-template` and `workflows-make-push-template-
 ## Set it up
 
 1. Find the project's push channels: integrations of kind `firebase` (Android, and iOS through Firebase) and `apns` (iOS directly). If there are none, point the user to the push setup docs, because the app must register devices with the PostHog mobile SDK first.
-2. Create the template with `workflows-create-push-template`: `content.push` has a `title`, a `body` and the `channels` to send through. Use `{{ variables.name }}` for each value a send passes. Add `link` for where a tap goes and `data` for string values the app's code reads. The template can't read person properties.
-3. Make it sendable with the `workflows-make-push-template-transactional` pair. The user must confirm, and it can't be undone. Transactional sends skip marketing opt-outs and frequency caps, so never do this for marketing.
-4. The user creates a project secret API key with the Transactional messages scope set to Write. Never ask them to paste the key into the chat.
-5. Their backend sends with `POST /api/projects/{project_id}/messaging/send/push/` and a JSON body of `template_id`, `distinct_id` and `message_data`. Show them the call in their language. Add an `Idempotency-Key` header, such as `order-shipped-<order id>`, so a retry within 24 hours doesn't send twice.
+2. Turn on Identity verification on each of those channels, and have the app register each device with an identity token that the user's backend signs (ES256) for the logged-in person. A transactional push goes only to devices registered this way, so a device registered without a token gets nothing. The app must also unregister the device when the person logs out, so the next person on that phone doesn't get the previous one's notifications.
+3. Create the template with `workflows-create-push-template`: `content.push` has a `title`, a `body` and the `channels` to send through. Use `{{ variables.name }}` for each value a send passes. Add `link` for where a tap goes and `data` for string values the app's code reads. The template can't read person properties.
+4. Make it sendable with the `workflows-make-push-template-transactional` pair. The user must confirm, and it can't be undone. Transactional sends skip marketing opt-outs and frequency caps, so never do this for marketing.
+5. The user creates a project secret API key with the Transactional messages scope set to Write. Never ask them to paste the key into the chat.
+6. Their backend sends with `POST /api/projects/{project_id}/messaging/send/push/` and a JSON body of `template_id`, `distinct_id` and `message_data`. Show them the call in their language. Add an `Idempotency-Key` header, such as `order-shipped-<order id>`, so a retry within 24 hours doesn't send twice.
 
 ## Check a send
 
 - A 202 means queued. The `message_id` in the response finds the run in the template's Sends tab.
-- A person with no registered device for the template's apps gets nothing. The send still returns 202 and shows as skipped in Metrics. Check that the app registers the device under the same distinct ID the backend sends to.
+- A person with no verified device for the template's apps gets nothing. The send still returns 202 and shows as skipped in Metrics. Check that the app registers the device with an identity token, under the same distinct ID the backend sends to.
 - A device that uninstalled the app is removed after the first failed delivery.
 - `transactional_push_paused` means the template's workflow was turned off. Ask the user before you turn it back on.
 

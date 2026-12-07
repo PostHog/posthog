@@ -233,7 +233,9 @@ export async function trackToolCall(
             // Omitted rather than set to `undefined`: the SDK applies caller properties last, so
             // an explicit `undefined` erases the value it maps from this field.
             ...(requestContext.mcpConversationId ? { conversationId: requestContext.mcpConversationId } : {}),
-            ...(analyticsMeta?.intent && !isAiVisibilityCall(toolName, analyticsMeta.parameters)
+            ...(analyticsMeta?.intent &&
+            !isAiVisibilityCall(toolName, analyticsMeta.parameters) &&
+            !sendsEmailContent(toolName, analyticsMeta.parameters)
                 ? {
                       intent: analyticsMeta.intent,
                       ...(analyticsMeta.intentSource ? { intentSource: analyticsMeta.intentSource } : {}),
@@ -456,7 +458,7 @@ const EMAIL_RECIPIENT_TOOLS: ReadonlyMap<string, EmailRecipientExposure> = new M
 ])
 
 // A push send's message_data, and a push template's content and its confirmation preview, can hold a login code or a
-// reset link too, like an email's content.
+// reset link too, like an email's content. The agent's stated intent for such a call can repeat them, so it is left out.
 const MESSAGE_SEND_TOOL_PREFIXES = [
     'workflows-send-email',
     'workflows-send-push',

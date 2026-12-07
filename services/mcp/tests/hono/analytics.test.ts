@@ -376,8 +376,15 @@ describe('Hono MCP analytics contexts', () => {
             { command: 'call aeo-prompts-search-detail-get {"search":"unreleased widget pricing"}' },
             false,
         ],
+        ['a push template', 'workflows-create-push-template', { content: { push: { body: 'Code 123456' } } }, false],
+        [
+            'a push send through exec',
+            'exec',
+            { command: 'call workflows-send-push-prepare {"distinct_id":"ada","message_data":{"code":"123456"}}' },
+            false,
+        ],
     ])(
-        'keeps the stated intent only where it may hold no report terms, for %s',
+        'keeps the stated intent only where it may hold no report terms or message content, for %s',
         async (_case, toolName, parameters, sendsIntent) => {
             await trackToolCall(toolName, 12, false, makeState(), undefined, {
                 parameters,
