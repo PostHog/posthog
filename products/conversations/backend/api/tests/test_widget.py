@@ -19,6 +19,7 @@ from posthog.models.comment import Comment
 from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.rate_limit import WidgetTeamPollThrottle
 from posthog.test.authentication_checks import covers_authentication
+from posthog.test.persons import create_person
 
 from products.conversations.backend.api.serializers import WidgetMessageSerializer, WidgetTicketsQuerySerializer
 from products.conversations.backend.api.widget import WidgetTicketsTeamThrottle
@@ -1474,6 +1475,29 @@ class TestWidgetIdentityVerification(BaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         ticket.refresh_from_db()
         self.assertTrue(ticket.identity_verified)
+
+    @parameterized.expand([("with_the_ticket_session", True), ("without_the_ticket_session", False)])
+    def test_merged_signed_id_takes_an_anonymous_ticket_only_with_its_session(self, _name, sends_session):
+        ticket = self._create_ticket(distinct_id="anonymous_456")
+        create_person(team=self.team, distinct_ids=[self.distinct_id, "anonymous_456"])
+        session = {"widget_session_id": self.widget_session_id} if sends_session else {}
+
+        response = self.client.post(
+            "/api/conversations/v1/widget/message",
+            {
+                "identity_distinct_id": self.distinct_id,
+                "identity_hash": self.identity_hash,
+                "message": "Now signed in",
+                "ticket_id": str(ticket.id),
+                **session,
+            },
+            **self._get_headers(),
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        ticket.refresh_from_db()
+        self.assertEqual(ticket.distinct_id, self.distinct_id if sends_session else "anonymous_456")
+        self.assertIs(ticket.identity_verified is True, sends_session)
 
     def test_send_message_existing_ticket_ownership_by_distinct_id(self):
         ticket = self._create_ticket()
