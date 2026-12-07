@@ -87,9 +87,11 @@ from products.signals.backend.scout_harness.prompt import (
     HARNESS_PROMPT_VERSION,
     MEMORY_UPKEEP_SCOUT,
     OWN_SCRATCHPAD_STALE_DAYS,
+    OWN_SPEND_WINDOW_DAYS,
     _checkout_section,
     build_run_prompt,
 )
+from products.signals.backend.scout_harness.run_spend import ScoutRunSpend
 from products.signals.backend.scout_harness.runner import (
     SIGNALS_SCOUT_FULL_NETWORK_ENV_NAME,
     SIGNALS_SCOUT_SANDBOX_ENV_NAME,
@@ -101,6 +103,7 @@ from products.signals.backend.scout_harness.runner import (
     _failure_streak_runs_in_window,
     _inbox_reports_search_available,
     _memory_upkeep_is_live,
+    _own_run_spend,
     _own_scratchpad_counts,
     arun_signals_scout,
 )
@@ -525,6 +528,10 @@ class TestPromptCacheablePrefix(SimpleTestCase):
             mcp_server_names=["Datadog (EU)"],
             repositories=["acme-co/service"],
             own_scratchpad=ScratchpadCounts(live=41, without_expiry=29, not_updated_since_cutoff=17),
+            spend_awareness=True,
+            own_spend=ScoutRunSpend(
+                runs=43, total_cents=Decimal("98765.4"), median_cents=Decimal("2297"), quiet_runs=31
+            ),
         )
 
         offsets = [
@@ -539,6 +546,7 @@ class TestPromptCacheablePrefix(SimpleTestCase):
                 "# Messages",
                 "# Your run identity",
                 "# Your scratchpad",
+                "# Your spend",
             )
         ]
         # Per-team values first, the run's own identity last.
@@ -546,6 +554,7 @@ class TestPromptCacheablePrefix(SimpleTestCase):
         head = prompt[: offsets[0]]
         # Every stable section, down to the closing output-format one, sits above the block.
         assert "# Scratchpad upkeep" in head
+        assert "# Spend" in head
         assert "# Output format" in head
         for value in (
             "00000000-0000-0000-0000-000000000abc",
@@ -556,6 +565,7 @@ class TestPromptCacheablePrefix(SimpleTestCase):
             "acme-co/service",
             '"verdict"',
             "outside-team-change",
+            "987.65",
         ):
             assert value not in head, f"{value} interpolated above the per-run block"
 
@@ -692,6 +702,60 @@ class TestPromptCacheablePrefix(SimpleTestCase):
             assert "- live: 41\n- with no expiry: 29\n" in prompt
             assert f"- not updated in the last {OWN_SCRATCHPAD_STALE_DAYS} days: 17" in prompt
 
+    @parameterized.expand(
+        [
+            ("off_custom", False, "custom", None, False, False),
+            ("on_custom_with_figures", True, "custom", "figures", False, True),
+            ("on_canonical_with_figures", True, "canonical", "figures", False, True),
+            ("on_custom_unbilled_or_too_few_runs", True, "custom", None, False, False),
+            ("on_custom_private_trial", True, "custom", "figures", True, False),
+        ]
+    )
+    def test_spend_sections_render_only_with_the_flag_and_figures_only_when_read(
+        self,
+        _name: str,
+        spend_awareness: bool,
+        origin: str,
+        figures: str | None,
+        is_private_trial: bool,
+        figures_rendered: bool,
+    ) -> None:
+        prompt = build_run_prompt(
+            LoadedSkill(
+                name="signals-scout-spender",
+                version=1,
+                body="watch",
+                description="d",
+                allowed_tools=["emit_report", "edit_report"],
+                files=[],
+                skill_id="skill-1",
+                origin=origin,  # type: ignore[arg-type]
+                authors=[],
+            ),
+            run_id="00000000-0000-0000-0000-000000000abc",
+            team_id=1,
+            started_at=datetime(2026, 5, 1, 12, 34, 56, tzinfo=UTC),
+            is_private_trial=is_private_trial,
+            spend_awareness=spend_awareness,
+            own_spend=(
+                ScoutRunSpend(runs=42, total_cents=Decimal("1260.4"), median_cents=Decimal("28.5"), quiet_runs=35)
+                if figures
+                else None
+            ),
+        )
+
+        assert ("# Spend\n" in prompt) is spend_awareness
+        # A canonical scout's skill body is synced from PostHog, so only a custom scout suggests its own changes.
+        assert ("improve:<your-skill-name>:spend" in prompt) is (spend_awareness and origin == "custom")
+        assert ("or to your own config when the change cuts spend" in prompt) is (
+            spend_awareness and origin == "custom"
+        )
+        assert ("# Your spend" in prompt) is figures_rendered
+        if figures_rendered:
+            assert f"in the last {OWN_SPEND_WINDOW_DAYS} days" in prompt
+            assert "- runs: 42\n- total: 1,260 credits ($12.60)\n- median per run: 28 credits ($0.28)\n" in prompt
+            assert "- runs that emitted no finding and authored or edited no report: 35" in prompt
+
 
 class TestMemoryUpkeepSkillGate(BaseTest):
     @parameterized.expand(
@@ -739,6 +803,12 @@ class TestMemoryUpkeepCheck(SimpleTestCase):
                 "own_scratchpad",
                 "count_live_entries_created_by",
                 lambda: _own_scratchpad_counts(MagicMock(parent_team_id=None, id=1), "signals-scout-errors"),
+                None,
+            ),
+            (
+                "own_spend",
+                "own_run_spend",
+                lambda: _own_run_spend(MagicMock(id=1), "signals-scout-errors"),
                 None,
             ),
         ]
@@ -3755,6 +3825,10 @@ async def test_successful_run_captures_run_finished_event(ateam, aerrors_skill):
             "products.signals.backend.scout_harness.runner.team_research_reviewer_selection_enabled",
             return_value=True,
         ),
+        patch(
+            "products.signals.backend.scout_harness.runner.scout_spend_awareness_enabled",
+            return_value=True,
+        ),
     ):
         run_result = await arun_signals_scout(team_id=ateam.id, skill_name="signals-scout-errors")
 
@@ -3777,12 +3851,14 @@ async def test_successful_run_captures_run_finished_event(ateam, aerrors_skill):
     assert props["business_knowledge_maintained"] is False
     # The reviewer-selection trial arm reaches both events and the run row, so the trial can be read per run.
     assert all(c.kwargs["properties"]["strict_reviewer_selection"] is True for c in capture.call_args_list)
+    assert all(c.kwargs["properties"]["spend_awareness"] is True for c in capture.call_args_list)
     run_id = run_result.run_id
     assert run_id is not None
     stamped = await database_sync_to_async(
         lambda: SignalScoutRun.objects.get(id=run_id).metadata or {}, thread_sensitive=False
     )()
     assert stamped["strict_reviewer_selection"] is True
+    assert stamped["spend_awareness"] is True
 
 
 @pytest.mark.asyncio
@@ -5023,11 +5099,12 @@ class TestRunRowProvenanceStamps(BaseTest):
         # default must still be stamped, not omitted.
         assert stamped["business_knowledge_maintained"] is False
         assert stamped["strict_reviewer_selection"] is False
+        assert stamped["spend_awareness"] is False
         # The routing triple stays absent on the default-model path, so its keys can't be
         # confused with the always-present provenance keys.
         assert not any(key in stamped for key in _ROUTED_MODEL_KEYS)
 
-    @parameterized.expand([("business_knowledge_maintained",), ("strict_reviewer_selection",)])
+    @parameterized.expand([("business_knowledge_maintained",), ("strict_reviewer_selection",), ("spend_awareness",)])
     def test_stamps_prompt_fork_when_set(self, fork: str) -> None:
         # The section rides on every run and the flag/source state behind it can change, so the
         # resolved boolean is stamped write-once — an eval or A/B compares only runs given the
@@ -5041,6 +5118,7 @@ class TestRunRowProvenanceStamps(BaseTest):
             skill=self._skill(allowed_tools=["emit_report"], origin="custom"),
             business_knowledge_maintained=fork == "business_knowledge_maintained",
             strict_reviewer_selection=fork == "strict_reviewer_selection",
+            spend_awareness=fork == "spend_awareness",
         )
         assert (run.metadata or {})[fork] is True
 

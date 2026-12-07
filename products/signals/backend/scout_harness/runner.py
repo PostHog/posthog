@@ -79,11 +79,13 @@ from products.signals.backend.scout_harness.prompt import (
     HARNESS_PROMPT_VERSION,
     MEMORY_UPKEEP_SCOUT,
     OWN_SCRATCHPAD_STALE_DAYS,
+    OWN_SPEND_WINDOW_DAYS,
     FirstReportScoutRunSummary,
     SignalScoutRunSummary,
     build_run_prompt,
 )
 from products.signals.backend.scout_harness.run_gates import lane_has_live_run
+from products.signals.backend.scout_harness.run_spend import ScoutRunSpend, own_run_spend, scout_spend_awareness_enabled
 from products.signals.backend.scout_harness.skill_loader import (
     SIGNALS_SCOUT_SKILL_PREFIX,
     LoadedSkill,
@@ -606,6 +608,8 @@ async def _arun_signals_scout(
     strict_reviewer_selection = await database_sync_to_async(
         team_research_reviewer_selection_enabled, thread_sensitive=False
     )(team.id)
+    # Resolved here for the same reason: it adds the *Spend* section to the prompt. Fails closed to off.
+    spend_awareness = await database_sync_to_async(scout_spend_awareness_enabled, thread_sensitive=False)(team)
     # Resolved here for the same reason, so every lifecycle event reports the same cadence. The
     # backoff comes from the lane that runs this config's skill.
     backoff = (
@@ -627,6 +631,7 @@ async def _arun_signals_scout(
             github_guidance=github_guidance,
             business_knowledge_maintained=business_knowledge_maintained,
             strict_reviewer_selection=strict_reviewer_selection,
+            spend_awareness=spend_awareness,
             background_backoff=backoff,
             model=model,
             runtime_adapter=runtime_adapter,
@@ -669,6 +674,7 @@ async def _arun_signals_scout(
             github_guidance=github_guidance,
             business_knowledge_maintained=business_knowledge_maintained,
             strict_reviewer_selection=strict_reviewer_selection,
+            spend_awareness=spend_awareness,
             background_backoff=backoff,
             run_id=run_id,
             task_run_id=task_run_id,
@@ -750,6 +756,7 @@ async def _arun_signals_scout(
                 github_guidance=github_guidance,
                 business_knowledge_maintained=business_knowledge_maintained,
                 strict_reviewer_selection=strict_reviewer_selection,
+                spend_awareness=spend_awareness,
                 background_backoff=backoff,
                 run_id=run_id,
                 task_run_id=cancelled_task_run_id,
@@ -824,6 +831,7 @@ async def _arun_signals_scout(
             github_guidance=github_guidance,
             business_knowledge_maintained=business_knowledge_maintained,
             strict_reviewer_selection=strict_reviewer_selection,
+            spend_awareness=spend_awareness,
             background_backoff=backoff,
             run_id=run_id,
             task_run_id=failed_task_run_id,
@@ -895,6 +903,7 @@ async def _arun_signals_scout(
             github_guidance=github_guidance,
             business_knowledge_maintained=business_knowledge_maintained,
             strict_reviewer_selection=strict_reviewer_selection,
+            spend_awareness=spend_awareness,
             background_backoff=backoff,
             run_id=run_id,
             task_run_id=None,
@@ -1048,6 +1057,18 @@ def _own_scratchpad_counts(team: Team, skill_name: str) -> ScratchpadCounts | No
                 skill_name=skill_name,
                 updated_before=timezone.now() - timedelta(days=OWN_SCRATCHPAD_STALE_DAYS),
             )
+    except Exception as error:
+        capture_exception(error)
+        return None
+
+
+def _own_run_spend(team: Team, skill_name: str) -> ScoutRunSpend | None:
+    """The figures for the prompt's *Your spend* block, or None when the read fails.
+
+    A failed read is None, because the block is optional steering.
+    """
+    try:
+        return own_run_spend(team.id, skill_name, since=timezone.now() - timedelta(days=OWN_SPEND_WINDOW_DAYS))
     except Exception as error:
         capture_exception(error)
         return None
@@ -1249,6 +1270,7 @@ async def _spawn_and_run(
     github_guidance: bool,
     business_knowledge_maintained: bool,
     strict_reviewer_selection: bool,
+    spend_awareness: bool = False,
     model: str | None,
     background_backoff: BackgroundBackoff | None = None,
     runtime_adapter: str | None = None,
@@ -1362,6 +1384,16 @@ async def _spawn_and_run(
         if trial is not None
         else await database_sync_to_async(_own_scratchpad_counts, thread_sensitive=False)(team, skill.name)
     )
+    exempt = trial is not None or await database_sync_to_async(scout_skill_spend_exempt)(
+        team.id, skill.name, skill.version
+    )
+    # Read only for a billed run on a project with the flag on: an exempt run costs the project
+    # nothing, so its figures could only steer it to save credits nobody pays.
+    own_spend = (
+        await database_sync_to_async(_own_run_spend, thread_sensitive=False)(team, skill.name)
+        if spend_awareness and not exempt
+        else None
+    )
     mcp_server_names = await database_sync_to_async(_mcp_server_names_for_run, thread_sensitive=False)(
         team, user_id, config
     )
@@ -1392,6 +1424,7 @@ async def _spawn_and_run(
         project_has_governed_metrics=project_has_governed_metrics,
         memory_upkeep_is_live=memory_upkeep_is_live,
         own_scratchpad=own_scratchpad,
+        own_spend=own_spend,
         activity_summary_search_available=activity_summary_search,
         inbox_reports_search_available=inbox_reports_search,
         # Names the external MCP servers the sandbox will mount, so *How to call tools* can carve
@@ -1399,6 +1432,7 @@ async def _spawn_and_run(
         mcp_server_names=mcp_server_names,
         business_knowledge_maintained=business_knowledge_maintained,
         strict_reviewer_selection=strict_reviewer_selection,
+        spend_awareness=spend_awareness,
         # Renders the structured-output section (schema + `scout-record-output` contract) only
         # when the config carries a schema AND emit is on — records land solely as project
         # events, so a dry-run scout must not be steered at a tool that fails closed.
@@ -1455,6 +1489,7 @@ async def _spawn_and_run(
             github_optional=github_optional,
             business_knowledge_maintained=business_knowledge_maintained,
             strict_reviewer_selection=strict_reviewer_selection,
+            spend_awareness=spend_awareness,
             background_backoff=background_backoff,
             repositories=repositories,
             triggered_by=triggered_by,
@@ -1480,6 +1515,7 @@ async def _spawn_and_run(
                 github_guidance=github_guidance,
                 business_knowledge_maintained=business_knowledge_maintained,
                 strict_reviewer_selection=strict_reviewer_selection,
+                spend_awareness=spend_awareness,
                 background_backoff=background_backoff,
                 run_id=run_id,
                 task_run_id=str(task_run_id),
@@ -1493,9 +1529,6 @@ async def _spawn_and_run(
         )
 
     summary_model = FirstReportScoutRunSummary if skill.name == FIRST_REPORT_SCOUT else SignalScoutRunSummary
-    exempt = trial is not None or await database_sync_to_async(scout_skill_spend_exempt)(
-        team.id, skill.name, skill.version
-    )
     with without_trial_funding(team.id) if exempt else nullcontext():
         session, result = await MultiTurnSession.start(
             prompt=prompt,
@@ -1789,6 +1822,7 @@ def _create_run_row(
     github_optional: bool = False,
     business_knowledge_maintained: bool = False,
     strict_reviewer_selection: bool = False,
+    spend_awareness: bool = False,
     background_backoff: BackgroundBackoff | None = None,
     repositories: list[str] | None = None,
     triggered_by: str = TRIGGERED_BY_SCHEDULE,
@@ -1850,6 +1884,9 @@ def _create_run_row(
     # Which reviewer-routing guidance the run got (evidence-only for the trial arm, legacy otherwise),
     # stamped because the flag can change between runs.
     metadata["strict_reviewer_selection"] = strict_reviewer_selection
+    # Whether the run got the *Spend* section, stamped because the `scouts-spend-awareness` flag can
+    # change between runs and both arms share one prompt build.
+    metadata["spend_awareness"] = spend_awareness
     # Stamped only for background-managed scouts, because a person who edits the config takes it over
     # and deleting it nulls `scout_config`. Reports this run authors keep their background origin.
     if config.managed_by == SignalScoutConfig.ManagedBy.BACKGROUND:
@@ -2126,6 +2163,7 @@ def _capture_run_started(
     github_guidance: bool,
     business_knowledge_maintained: bool,
     strict_reviewer_selection: bool,
+    spend_awareness: bool = False,
     run_id: Any,
     background_backoff: BackgroundBackoff | None = None,
     task_run_id: str,
@@ -2164,6 +2202,7 @@ def _capture_run_started(
         github_guidance=github_guidance,
         business_knowledge_maintained=business_knowledge_maintained,
         strict_reviewer_selection=strict_reviewer_selection,
+        spend_awareness=spend_awareness,
         background_backoff=background_backoff,
         model=model,
         runtime_adapter=runtime_adapter,
@@ -2290,6 +2329,7 @@ def _attach_run_shape_props(
     github_guidance: bool,
     business_knowledge_maintained: bool,
     strict_reviewer_selection: bool,
+    spend_awareness: bool = False,
     model: str | None,
     runtime_adapter: str | None,
     service_tier: str | None,
@@ -2321,6 +2361,7 @@ def _attach_run_shape_props(
     properties["github_guidance"] = github_guidance
     properties["business_knowledge_maintained"] = business_knowledge_maintained
     properties["strict_reviewer_selection"] = strict_reviewer_selection
+    properties["spend_awareness"] = spend_awareness
     properties["managed_by"] = config.managed_by
     if config.managed_by == SignalScoutConfig.ManagedBy.BACKGROUND and config.background_band is not None:
         properties["background_band"] = config.background_band
@@ -2347,6 +2388,7 @@ def _capture_run_finished(
     github_guidance: bool,
     business_knowledge_maintained: bool,
     strict_reviewer_selection: bool,
+    spend_awareness: bool = False,
     run_id: Any,
     background_backoff: BackgroundBackoff | None = None,
     task_run_id: str | None,
@@ -2402,6 +2444,7 @@ def _capture_run_finished(
         github_guidance=github_guidance,
         business_knowledge_maintained=business_knowledge_maintained,
         strict_reviewer_selection=strict_reviewer_selection,
+        spend_awareness=spend_awareness,
         background_backoff=background_backoff,
         model=model,
         runtime_adapter=runtime_adapter,

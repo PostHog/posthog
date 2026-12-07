@@ -78,6 +78,7 @@ Present the result with [references/report-template.md](references/report-templa
 - A scout with a pre-check can have few runs on purpose, because a skipped run leaves no run row.
   Read `last_precheck_at` and `last_precheck_outcome` before you call its runs missing.
 - Scout spend follows the number of runs. Before you recommend a pause, check the three controls that cut runs and keep the scout: a pre-check, a slower or cron schedule, and a workflow trigger with a backstop schedule.
+- Before you recommend a control for a scout, read its own suggestions: `posthog:scout-scratchpad-search` with `key_prefix` set to `improve:<skill-name>:spend`, and inbox reports titled `Scout self-improvement: <skill-name>`. The scout saw where its runs spend for no result.
   [references/controls.md](references/controls.md) says when each one fits.
 - A schedule and a pre-check control scheduled runs only. Runs that a person, a report check, a Monitoring check, or a workflow starts are billed the same way, and neither control reduces them.
   Read "Spend by scout and trigger" before you promise a saving from either one.
