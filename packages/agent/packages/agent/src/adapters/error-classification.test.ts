@@ -72,6 +72,17 @@ describe("classifyAgentError", () => {
       "Claude AI usage limit reached. Your limit will reset at 3pm.",
       "subscription_usage_limit",
     ],
+    ["API Error: 402", "gateway_usage_limit"],
+    [
+      'API Error: 402 {"type":"error","error":{"type":"billing_error","message":"admission rejected"}}',
+      "gateway_usage_limit",
+    ],
+    [
+      "unexpected status 402 Payment Required: attribution budget exceeded: example-scope",
+      "gateway_usage_limit",
+    ],
+    ['{"code":"insufficient_credits","message":"x"}', "gateway_usage_limit"],
+    ["API Error: 4020 unrelated", "agent_error"],
     ["API Error: 400 invalid request", "upstream_request_rejected"],
     [
       '{"error":{"message":"router rejected request","type":"invalid_request_error","param":null,"code":"bad_request"}}',
@@ -105,6 +116,7 @@ describe("isRetryableUpstreamErrorClassification", () => {
     ["content_block_rejection", false],
     ["turn_ended_without_response", false],
     ["subscription_usage_limit", false],
+    ["gateway_usage_limit", false],
     ["upstream_request_rejected", false],
     ["agent_error", false],
   ] as const)("marks %s as retryable: %s", (classification, expected) => {

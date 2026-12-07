@@ -9530,6 +9530,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         [
             ("with_error_type", {"error_type": "agent_declined"}, "agent_declined"),
             ("rate_limited", {"error_type": "upstream_rate_limited"}, "upstream_rate_limited"),
+            ("gateway_usage_limit", {"error_type": "gateway_usage_limit"}, "gateway_usage_limit"),
             ("without_error_type", {}, None),
         ]
     )
