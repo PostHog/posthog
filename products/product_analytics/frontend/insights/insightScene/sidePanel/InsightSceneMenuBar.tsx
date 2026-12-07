@@ -28,6 +28,7 @@ import { captureImageLogic } from 'lib/components/Scenes/InsightOrDashboard/capt
 import { SceneMenuBarActivityItem } from 'lib/components/Scenes/SceneMenuBarActivityItem'
 import { SceneMenuBarAddToNotebook } from 'lib/components/Scenes/SceneMenuBarAddToNotebook'
 import { SceneMenuBarFileItems } from 'lib/components/Scenes/SceneMenuBarFileItems'
+import { SceneMenuBarMetalyticsItem } from 'lib/components/Scenes/SceneMenuBarMetalyticsItem'
 import { SceneMenuBarPinItem } from 'lib/components/Scenes/SceneMenuBarPinItem'
 import { SceneMenuBarTagsItem } from 'lib/components/Scenes/SceneMenuBarTagsItem'
 import { SceneTagsCombobox } from 'lib/components/Scenes/SceneTagsCombobox'
@@ -466,14 +467,7 @@ function InsightSceneMenuBarInner({ insightLogicProps }: { insightLogicProps: In
                 )}
                 {todayRailNav && showMetalytics && (
                     <SceneMenuBarMenu label="View" dataAttr={`${RESOURCE_TYPE}-menubar-view`}>
-                        <SceneMenuBarItem
-                            opensFloatingUi
-                            onClick={() => openSidePanel(SidePanelTab.Activity, 'metalytics')}
-                            data-attr={`${RESOURCE_TYPE}-menubar-metalytics`}
-                        >
-                            <IconPulse />
-                            View metalytics
-                        </SceneMenuBarItem>
+                        <SceneMenuBarMetalyticsItem dataAttrKey={RESOURCE_TYPE} />
                     </SceneMenuBarMenu>
                 )}
                 {showMetadataMenu && todayRailNav && (

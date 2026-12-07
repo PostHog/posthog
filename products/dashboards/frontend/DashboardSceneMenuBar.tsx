@@ -25,6 +25,7 @@ import { exportsLogic } from 'lib/components/ExportButton/exportsLogic'
 import { metalyticsLogic } from 'lib/components/Metalytics/metalyticsLogic'
 import { SceneMenuBarActivityItem } from 'lib/components/Scenes/SceneMenuBarActivityItem'
 import { SceneMenuBarFileItems } from 'lib/components/Scenes/SceneMenuBarFileItems'
+import { SceneMenuBarMetalyticsItem } from 'lib/components/Scenes/SceneMenuBarMetalyticsItem'
 import { SceneMenuBarPinItem } from 'lib/components/Scenes/SceneMenuBarPinItem'
 import { SceneMenuBarTagsItem } from 'lib/components/Scenes/SceneMenuBarTagsItem'
 import { SceneTagsCombobox } from 'lib/components/Scenes/SceneTagsCombobox'
@@ -432,14 +433,7 @@ function DashboardSceneMenuBarInner(): JSX.Element | null {
                 )}
                 {todayRailNav && showMetalytics && (
                     <SceneMenuBarMenu label="View" dataAttr={`${RESOURCE_TYPE}-menubar-view`}>
-                        <SceneMenuBarItem
-                            opensFloatingUi
-                            onClick={() => openSidePanel(SidePanelTab.Activity, 'metalytics')}
-                            data-attr={`${RESOURCE_TYPE}-menubar-metalytics`}
-                        >
-                            <IconPulse />
-                            View metalytics
-                        </SceneMenuBarItem>
+                        <SceneMenuBarMetalyticsItem dataAttrKey={RESOURCE_TYPE} />
                     </SceneMenuBarMenu>
                 )}
                 {showMetadataMenu && todayRailNav && (
