@@ -1,9 +1,9 @@
 import './QuillInboxList.scss'
 
 import { useActions, useValues } from 'kea'
-import { Fragment, ReactNode, Ref } from 'react'
+import { ReactNode, Ref } from 'react'
 
-import { Button, Skeleton, Text } from '@posthog/quill'
+import { Button, Card, CardGroup, Skeleton, Text } from '@posthog/quill'
 
 import 'scenes/project-homepage/today/Today.scss'
 
@@ -31,6 +31,16 @@ function Group({
     if (rows.length === 0) {
         return null
     }
+    const firstUnscoredIndex = rows.findIndex(({ report }) => report.id === firstUnscoredReportId)
+    const renderRows = (groupRows: MergedReportRow[]): JSX.Element | null =>
+        groupRows.length > 0 ? (
+            <CardGroup role="list" className="flex flex-col gap-2">
+                {groupRows.map(({ report, sectionKey }) => (
+                    <QuillReportRow key={report.id} report={report} sectionKey={sectionKey} {...display} />
+                ))}
+            </CardGroup>
+        ) : null
+
     return (
         <section className="flex flex-col" aria-label={title}>
             <h2 className="QuillInboxGroup__heading">
@@ -39,35 +49,34 @@ function Group({
                     {count}
                 </span>
             </h2>
-            <ol className="QuillReportRows">
-                {rows.map(({ report, sectionKey }) => (
-                    <Fragment key={report.id}>
-                        {report.id === firstUnscoredReportId && (
-                            <li className="QuillReportRows__divider" data-attr="inbox-report-list-unscored-divider">
-                                Not scored yet
-                            </li>
-                        )}
-                        <QuillReportRow report={report} sectionKey={sectionKey} {...display} />
-                    </Fragment>
-                ))}
-            </ol>
+            {renderRows(firstUnscoredIndex === -1 ? rows : rows.slice(0, firstUnscoredIndex))}
+            {firstUnscoredIndex !== -1 && (
+                <>
+                    <div className="QuillReportRows__divider" data-attr="inbox-report-list-unscored-divider">
+                        Not scored yet
+                    </div>
+                    {renderRows(rows.slice(firstUnscoredIndex))}
+                </>
+            )}
         </section>
     )
 }
 
 function RowsSkeleton({ count }: { count: number }): JSX.Element {
     return (
-        <div className="flex flex-col gap-5 py-2" aria-busy aria-label="Loading reports">
+        <CardGroup className="flex flex-col gap-2" aria-busy aria-label="Loading reports">
             {Array.from({ length: count }, (_, index) => (
-                <div key={index} className="flex items-start gap-3">
-                    <Skeleton className="size-5.5 rounded-md" />
-                    <div className="flex flex-1 flex-col gap-2">
-                        <Skeleton className="h-4 w-3/5" />
-                        <Skeleton className="h-3 w-2/5" />
+                <Card key={index} size="sm" className="rounded-lg px-3 py-2.5">
+                    <div className="flex items-start gap-3">
+                        <Skeleton className="size-5.5 rounded-md" />
+                        <div className="flex flex-1 flex-col gap-2">
+                            <Skeleton className="h-4 w-3/5" />
+                            <Skeleton className="h-3 w-2/5" />
+                        </div>
                     </div>
-                </div>
+                </Card>
             ))}
-        </div>
+        </CardGroup>
     )
 }
 
