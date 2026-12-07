@@ -7,10 +7,13 @@ is an `ActionResponse` with a `GatewayError`, so the caller always gets a typed 
 Run it with `python -m worker.server`, with `services/connector-gateway` and the repo root on `PYTHONPATH`.
 """
 
+import sys
 import json
 import math
 import time
+import shutil
 import signal
+import tempfile
 import threading
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
@@ -30,6 +33,7 @@ from products.warehouse_sources.backend.facade.connector_gateway import (
     ActionRequest,
     ActionResponse,
     ClaimMismatch,
+    ConnectorAction,
     ContractError,
     GatewayErrorKind,
     InvalidToken,
@@ -37,13 +41,13 @@ from products.warehouse_sources.backend.facade.connector_gateway import (
     check_body_hash,
     check_request_claims,
     decode_request,
-    encode_response,
     verify_request_token,
 )
 
 from . import metrics
-from .actions import REGISTRY, Deadline
-from .dispatch import Dispatcher, InlineDispatcher, error_response
+from .actions import Deadline
+from .dispatch import Dispatcher, ForkserverDispatcher, InlineDispatcher, encode_or_internal, error_response
+from .isolation import FORKSERVER_MODULE, ForkserverConfig, ForkserverProcess, load_actions_registry
 from .probes import ProbeServer
 from .settings import WorkerSettings
 from .state import WorkerState
@@ -209,19 +213,8 @@ class ConnectorGatewayServer(flight.FlightServerBase):
             self._state.release()
 
     def _encode(self, response: ActionResponse) -> tuple[bytes, str]:
-        outcome = "ok" if response.error is None else str(response.error.kind)
-        try:
-            return encode_response(response), outcome
-        except ContractError as error:
-            fallback = error_response(
-                GatewayErrorKind.INTERNAL,
-                f"the worker could not encode the response: {error}",
-                retry_safe=False,
-                expected=False,
-                exception_type=type(error).__name__,
-                duration_ms=response.duration_ms,
-            )
-            return encode_response(fallback), str(GatewayErrorKind.INTERNAL)
+        data, encoded = encode_or_internal(response)
+        return data, "ok" if encoded.error is None else str(encoded.error.kind)
 
     def _health(self) -> bytes:
         status = {
@@ -273,11 +266,45 @@ def _elapsed_ms(started: float) -> int:
     return int((time.monotonic() - started) * 1000)
 
 
-def main() -> None:
+# A forkserver that drains stops once its children end. Draining waited for them already, so this is short.
+_FORKSERVER_STOP_SECONDS = 5.0
+
+
+def start_forkservers(settings: WorkerSettings, socket_dir: str, module: str) -> list[ForkserverProcess]:
+    configs = [
+        ForkserverConfig(
+            socket_path=f"{socket_dir}/forkserver-{index}.sock",
+            load_sources=settings.load_sources,
+            warmups=settings.warmups,
+            memory_headroom_bytes=settings.child_memory_headroom_mb * 1024 * 1024,
+            open_files=settings.child_open_files,
+        )
+        for index in range(settings.forkservers)
+    ]
+    # Every forkserver loads Django and the sources, so they start together.
+    forkservers = [ForkserverProcess.launch(config, module=module) for config in configs]
+    try:
+        for forkserver in forkservers:
+            forkserver.wait_ready()
+    except BaseException:
+        for forkserver in forkservers:
+            forkserver.stop(timeout=_FORKSERVER_STOP_SECONDS)
+        raise
+    return forkservers
+
+
+def main(*, forkserver_module: str = FORKSERVER_MODULE) -> None:
     settings = WorkerSettings.from_env()
     state = WorkerState(settings.capacity)
-    # PR 12 replaces this with the forkserver dispatcher, which runs each call in its own child process.
-    dispatcher = InlineDispatcher(REGISTRY, setup_django=True)
+    socket_dir = tempfile.mkdtemp(prefix="connector-gateway-")
+    forkservers: list[ForkserverProcess] = []
+    dispatcher: Dispatcher
+    if settings.isolation == "forkserver":
+        forkservers = start_forkservers(settings, socket_dir, forkserver_module)
+        actions = [ConnectorAction(action) for action in forkservers[0].describe()["actions"]]
+        dispatcher = ForkserverDispatcher([forkserver.config.socket_path for forkserver in forkservers], actions)
+    else:
+        dispatcher = InlineDispatcher(load_actions_registry(), setup_django=settings.load_sources)
     server = ConnectorGatewayServer(
         f"grpc://{settings.flight_host}:{settings.flight_port}",
         dispatcher=dispatcher,
@@ -287,20 +314,35 @@ def main() -> None:
     probes = ProbeServer(settings.http_host, settings.http_port, state)
     probes.start()
     state.mark_ready()
-    logger.info("connector_gateway_started", flight_port=server.port, http_port=probes.port)
+    logger.info(
+        "connector_gateway_started",
+        flight_port=server.port,
+        http_port=probes.port,
+        isolation=settings.isolation,
+        forkservers=[forkserver.pid for forkserver in forkservers],
+    )
 
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
+    exit_code = 0
     # A short wait timeout lets the main thread run the signal handlers.
     while not stop.wait(timeout=1):
-        pass
+        if not all(forkserver.alive() for forkserver in forkservers):
+            # Calls to a dead forkserver fail, so the pod restarts.
+            logger.error("connector_gateway_forkserver_died")
+            exit_code = 1
+            break
 
     state.begin_drain()
     drained = state.wait_idle(settings.drain_seconds)
     logger.info("connector_gateway_stopping", drained=drained, in_flight=state.in_flight)
+    for forkserver in forkservers:
+        forkserver.stop(timeout=_FORKSERVER_STOP_SECONDS)
     server.shutdown()
     probes.stop()
+    shutil.rmtree(socket_dir, ignore_errors=True)
+    sys.exit(exit_code)
 
 
 if __name__ == "__main__":

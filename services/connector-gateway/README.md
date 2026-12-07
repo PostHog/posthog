@@ -5,7 +5,7 @@ The web process resolves the source config and sends it with each call, so the g
 This gives the web process least privilege: it no longer opens connections to customer hosts.
 
 ```text
-web (Django) -> connector-gateway-router -> worker pod: Flight server -> dispatcher -> action handler
+web (Django) -> connector-gateway-router -> worker pod: Flight process -> forkserver -> one child process per call
 ```
 
 This directory holds the worker.
@@ -33,8 +33,11 @@ The worker checks each call in this order:
 7. A handler exists for the action.
 8. A call slot is free.
 
+Then a forkserver runs the call in a new child process (see [Process layout](#process-layout)).
+
 A failure before the handler runs returns an error with `retry_safe: true`.
 A failure in the handler returns `source_error` (the handler raised `ActionFailed`) or `internal` (any other exception), with `retry_safe: false`.
+A child that goes over a limit, crashes or runs past the deadline returns the error kinds in [Limits](#limits).
 The worker never logs a request body, a response body or a config value.
 
 ### Deadline
@@ -50,21 +53,87 @@ The audience is `posthog:connector_gateway`, the time to live is 60 seconds, and
 The Flight process does not run `django.setup()`, so it verifies with PyJWT in `connector_gateway/token.py`, with the same algorithm and audience.
 It reads the keys from the `CONNECTOR_GATEWAY_JWT_SECRETS` environment variable, which comes from a Kubernetes secret.
 
+## Process layout
+
+```text
+Flight process (gRPC threads, no Django)
+  └─ forkserver process x CONNECTOR_GATEWAY_FORKSERVERS (one thread, Django and every source loaded)
+       └─ one child process per call (resource limits, runs the handler, exits)
+```
+
+- The Flight process starts the forkservers with `python -m worker.isolation` and talks to them over a unix socket in a temporary directory.
+  A message is a JSON header and a raw body, each sent as a 4-byte big-endian length and the bytes.
+  Calls go to the forkservers in turn.
+- A forkserver sets up Django with `posthog.settings.connector_gateway`, imports every source and the handler registry, and runs the warm-ups.
+  Then it runs `gc.freeze()` and checks that `/proc/self/task` has exactly 1 thread.
+  A fork copies only the calling thread, so a lock that another thread held stays locked in the child.
+  When the check fails, the forkserver exits and the worker does not start.
+- For each call, the forkserver forks a child.
+  The child closes the forkserver's sockets and pipes, applies the limits below, runs the handler, writes the response to a pipe and exits with `os._exit`.
+  The forkserver answers as soon as the response is complete, and reaps children when SIGCHLD arrives.
+- The forkserver kills the child (`SIGKILL` to its process group) at the deadline, or when the Flight process closes the call's socket.
+  The Flight process closes it when the caller cancels the call.
+- A child exits with `os._exit`, so it cannot report to error tracking.
+  It returns the error type and message in the response, and the forkserver logs the end of a crashed child's stderr.
+- The Flight process stays light: it does not set up Django or import sources.
+- With `CONNECTOR_GATEWAY_ISOLATION=inline`, `InlineDispatcher` runs handlers in the Flight process instead, for local runs on a machine without Linux.
+
+### Keep the forkserver at one thread
+
+Some libraries start threads when they are imported. The forkserver prevents each of them:
+
+| Source of the thread                                 | Prevention                                                                   |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------- |
+| OpenBLAS, the jemalloc builds in polars and pyarrow  | `OPENBLAS_NUM_THREADS=1`, `_RJEM_MALLOC_CONF` and `JE_ARROW_MALLOC_CONF`     |
+| The Snowflake connector, the posthoganalytics client | `SNOWFLAKE_DISABLE_MINICORE=1`, `OPT_OUT_CAPTURE=1`                          |
+| `import duckdb` (its default connection)             | Modules on the source import path import duckdb in the function that uses it |
+| `import polars` (its spill cleanup thread)           | clickhouse_connect, the only importer, loads while polars is hidden          |
+
+The forkserver sets the environment variables itself.
+A new module-level import of duckdb or polars on the source import path stops the worker at startup.
+The test `test_full_bootstrap_has_one_thread_and_children_cannot_use_the_orm` catches it in CI.
+
+### Limits
+
+| Limit                                                                                                | When the child goes over it                                                            | Error kind       |
+| ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | ---------------- |
+| The call's deadline                                                                                  | The forkserver kills the child                                                         | `timeout`        |
+| `RLIMIT_AS`: the forkserver's mapped size at the fork + `CONNECTOR_GATEWAY_CHILD_MEMORY_HEADROOM_MB` | An allocation raises `MemoryError`                                                     | `resource_limit` |
+| `RLIMIT_CPU`: the deadline rounded up to whole seconds, + 1 (soft) and + 2 (hard)                    | `SIGXCPU`, then `SIGKILL`. Only work on several threads gets there before the deadline | `resource_limit` |
+| The pod's memory limit. A child sets `oom_score_adj` to 1000, so the kernel kills a child first      | The kernel's out-of-memory killer sends `SIGKILL`                                      | `resource_limit` |
+| `RLIMIT_NOFILE`: `CONNECTOR_GATEWAY_CHILD_OPEN_FILES`                                                | Opening a file or socket fails, and the handler sees the error                         | the handler's    |
+| `RLIMIT_CORE` 0, `PR_SET_NO_NEW_PRIVS`, `PR_SET_PDEATHSIG`                                           | No core files, no privileges from setuid binaries, the child dies with the forkserver  | none             |
+
+Another signal, an exit without a response, or a response that does not decode returns `child_crashed`.
+A call whose caller went away gets `timeout` with the message "the caller cancelled the call", and the metrics record it as `cancelled`.
+
+`CONNECTOR_GATEWAY_CAPACITY` limits the calls in flight, so it also limits the children in flight.
+
+### Draining
+
+1. SIGTERM reaches the Flight process. `tini` forwards it.
+2. `/_readiness` returns 503, and new calls get `draining`.
+3. The calls in flight finish, or the forkserver kills them at their deadline. The worker waits up to `CONNECTOR_GATEWAY_DRAIN_SECONDS`.
+4. The Flight process sends SIGTERM to each forkserver. A forkserver stops taking calls, waits for its children, and exits.
+5. The Flight process exits with 0.
+
+Set `terminationGracePeriodSeconds` to about the longest action timeout + 30 seconds (90 today), so that Kubernetes does not kill a draining pod.
+When a forkserver dies, the worker drains and exits with 1, so Kubernetes restarts the container.
+
 ## Layout
 
 | Path                                    | What it holds                                                              |
 | --------------------------------------- | -------------------------------------------------------------------------- |
 | `worker/server.py`                      | The Flight server and `main()`                                             |
 | `worker/actions/__init__.py`            | The handler registry (`REGISTRY`), the `Deadline` and `ActionFailed` types |
-| `worker/dispatch.py`                    | The `Dispatcher` interface and `InlineDispatcher`                          |
+| `worker/dispatch.py`                    | The `Dispatcher` interface, `ForkserverDispatcher` and `InlineDispatcher`  |
+| `worker/isolation.py`                   | The forkserver process, the child setup and `ForkserverProcess`            |
+| `worker/framing.py`                     | The messages between the Flight process, the forkserver and the children   |
 | `worker/probes.py`                      | The HTTP server for `/_liveness`, `/_readiness` and `/metrics`             |
 | `worker/state.py`                       | Readiness, draining and the call slots                                     |
 | `worker/settings.py`                    | The worker's runtime config, read from the environment                     |
 | `worker/metrics.py`                     | The Prometheus metrics                                                     |
 | `posthog/settings/connector_gateway.py` | The Django settings, used where a handler needs Django                     |
-
-The Flight process stays light: it does not set up Django or import sources.
-`InlineDispatcher` runs handlers in the Flight process, for tests and local runs.
 
 ## Run it locally
 
@@ -76,6 +145,8 @@ PYTHONPATH=.:services/connector-gateway \
 python -m worker.server
 ```
 
+The worker needs Linux for the forkserver. On macOS, add `CONNECTOR_GATEWAY_ISOLATION=inline`.
+
 Check it:
 
 ```bash
@@ -85,15 +156,23 @@ python -c "from pyarrow import flight; print(list(flight.FlightClient('grpc://12
 
 ## Environment variables
 
-| Variable                          | Default   | What it sets                                                        |
-| --------------------------------- | --------- | ------------------------------------------------------------------- |
-| `CONNECTOR_GATEWAY_JWT_SECRETS`   | none      | Token verification keys, comma-separated, newest first. Required.   |
-| `CONNECTOR_GATEWAY_FLIGHT_HOST`   | `0.0.0.0` | The Flight server's bind address                                    |
-| `CONNECTOR_GATEWAY_FLIGHT_PORT`   | `8815`    | The Flight server's port                                            |
-| `CONNECTOR_GATEWAY_HTTP_HOST`     | `0.0.0.0` | The probe server's bind address                                     |
-| `CONNECTOR_GATEWAY_HTTP_PORT`     | `8001`    | The probe server's port                                             |
-| `CONNECTOR_GATEWAY_CAPACITY`      | `4`       | Calls that run at the same time. A call over the limit gets `busy`. |
-| `CONNECTOR_GATEWAY_DRAIN_SECONDS` | `30`      | How long the worker waits for calls in flight after SIGTERM         |
+| Variable                                     | Default         | What it sets                                                                                            |
+| -------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------- |
+| `CONNECTOR_GATEWAY_JWT_SECRETS`              | none            | Token verification keys, comma-separated, newest first. Required.                                       |
+| `CONNECTOR_GATEWAY_FLIGHT_HOST`              | `0.0.0.0`       | The Flight server's bind address                                                                        |
+| `CONNECTOR_GATEWAY_FLIGHT_PORT`              | `8815`          | The Flight server's port                                                                                |
+| `CONNECTOR_GATEWAY_HTTP_HOST`                | `0.0.0.0`       | The probe server's bind address                                                                         |
+| `CONNECTOR_GATEWAY_HTTP_PORT`                | `8001`          | The probe server's port                                                                                 |
+| `CONNECTOR_GATEWAY_CAPACITY`                 | `4`             | Calls that run at the same time. A call over the limit gets `busy`.                                     |
+| `CONNECTOR_GATEWAY_DRAIN_SECONDS`            | `60`            | How long the worker waits for calls in flight after SIGTERM. The default is the longest action timeout. |
+| `CONNECTOR_GATEWAY_ISOLATION`                | `forkserver`    | `forkserver` runs each call in a child process. `inline` runs it in the Flight process.                 |
+| `CONNECTOR_GATEWAY_FORKSERVERS`              | `1`             | Forkserver processes. Each one loads Django and every source.                                           |
+| `CONNECTOR_GATEWAY_LOAD_SOURCES`             | `true`          | Set up Django and import every source before the first call. Tests turn it off.                         |
+| `CONNECTOR_GATEWAY_WARMUPS`                  | `http,postgres` | Warm-ups that run in the forkserver before the first fork. Empty turns them off.                        |
+| `CONNECTOR_GATEWAY_CHILD_MEMORY_HEADROOM_MB` | `1024`          | Virtual memory a child can map above the forkserver's mapped size                                       |
+| `CONNECTOR_GATEWAY_CHILD_OPEN_FILES`         | `256`           | `RLIMIT_NOFILE` of a child                                                                              |
+
+The forkserver needs a writable temporary directory (`TMPDIR`, `/tmp` by default) for its sockets.
 
 ## Ports
 
@@ -109,6 +188,9 @@ python -c "from pyarrow import flight; print(list(flight.FlightClient('grpc://12
 - `connector_gateway_in_flight`: calls that run now.
 - `connector_gateway_capacity`: calls that can run at the same time.
 - `connector_gateway_busy_total`: calls refused because every slot was in use.
+- `connector_gateway_child_exit_total{reason}`: child processes by how they ended: `ok`, `timeout`, `child_crashed`, `resource_limit` or `cancelled`. `ok` means the child sent a response, which can hold an error.
+- `connector_gateway_fork_duration_seconds`: the time the forkserver took to fork a child.
+- `connector_gateway_children_in_flight`: child processes that run a call now.
 
 ## Image
 
@@ -120,6 +202,8 @@ It runs as the non-root `posthog` user under `tini`, with this directory as the 
 ```bash
 pytest services/connector-gateway/worker/tests
 ```
+
+The isolation tests need Linux. One of them loads Django and every source in a forkserver, so it takes about 20 seconds.
 
 The `Run connector gateway worker tests` step of `.github/workflows/ci-python.yml` runs them when this directory or the modules it imports change.
 The tests of the contract, the token and the Django settings are in `products/warehouse_sources/backend/connector_gateway/tests/` and run in the product's backend shard.
