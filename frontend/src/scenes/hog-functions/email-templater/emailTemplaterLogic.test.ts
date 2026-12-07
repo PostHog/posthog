@@ -17,6 +17,7 @@ import { Realm } from '~/types'
 import { emailDocumentFromValue } from 'products/workflows/frontend/EmailDocumentEditor/emailDocument'
 import { createEmailEditorAdapter } from 'products/workflows/frontend/EmailDocumentEditor/emailEditorAdapter'
 import { buildEmailExtensions } from 'products/workflows/frontend/EmailDocumentEditor/emailExtensions'
+import { withCheckedHogUrls } from 'products/workflows/frontend/EmailDocumentEditor/emailVariables'
 import { NEW_TEMPLATE } from 'products/workflows/frontend/TemplateLibrary/constants'
 import { MessageTemplate } from 'products/workflows/frontend/TemplateLibrary/types'
 
@@ -479,14 +480,35 @@ describe('emailTemplaterLogic', () => {
                             },
                         ],
                     },
+                    {
+                        type: 'paragraph',
+                        content: [
+                            {
+                                type: 'text',
+                                text: 'Your page',
+                                marks: [{ type: 'link', attrs: { href: '{person.properties.url}' } }],
+                            },
+                            { type: 'text', text: ' ' },
+                            {
+                                type: 'text',
+                                text: 'Our site',
+                                marks: [{ type: 'link', attrs: { href: 'https://example.com' } }],
+                            },
+                        ],
+                    },
                 ],
             })
             await logic.asyncActions.flushPendingDesignEdit()
 
             const saved = onChange.mock.lastCall[0]
             expect(saved.html).toContain("Plan: {person.properties.plan ?? 'it\\'s free'}")
+            expect(saved.html).toContain(
+                `href="{if(match(lower(trim(f'{person.properties.url}')), '^(https?:|mailto:|tel:|#|/)'), f'{person.properties.url}', '')}"`
+            )
+            expect(saved.html).toContain('href="https://example.com"')
+            expect(withCheckedHogUrls(saved.html)).toEqual(saved.html)
             expect(saved.html).not.toContain('{{')
-            expect(saved.text).toEqual("Plan: {person.properties.plan ?? 'it\\'s free'}")
+            expect(saved.text).toContain("Plan: {person.properties.plan ?? 'it\\'s free'}")
             expect(emailDocumentFromValue(saved).document?.doc.content?.[0].content?.[1].type).toEqual('variable')
             editor.destroy()
         })

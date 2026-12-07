@@ -9,7 +9,7 @@ import {
     isEmailDocEmpty,
 } from './emailDocument'
 import { emailDocumentToUnlayer } from './emailDocumentToUnlayer'
-import { EmailVariableSyntax, withHogVariables } from './emailVariables'
+import { EmailVariableSyntax, withCheckedHogUrls, withHogVariables } from './emailVariables'
 import { htmlToEmailText } from './htmlToEmailText'
 import { renderEmailHtml, renderEmailText, safeEmailDoc } from './renderEmailHtml'
 import { unlayerToEmailDocument } from './unlayerToEmailDocument'
@@ -89,7 +89,8 @@ export function createEmailEditorAdapter(
         },
         exportHtml: (callback: (data: { html: string; design: any }) => void) => {
             const doc = editor.getJSON()
-            const html = renderEmailHtml(sentDoc(doc, variableSyntax))
+            const rendered = renderEmailHtml(sentDoc(doc, variableSyntax))
+            const html = variableSyntax === 'hog' ? withCheckedHogUrls(rendered) : rendered
             callback({ html, design: designForDocument(doc, html, variableSyntax) })
         },
         exportPlainText: (callback: (data: { text: string }) => void) => {

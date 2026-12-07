@@ -118,3 +118,26 @@ export function withHogVariables(doc: JSONContent): JSONContent {
     const content = doc.content.map(withHogVariables).filter((node) => node.type !== 'text' || node.text !== '')
     return { ...doc, content }
 }
+
+const URL_STARTING_WITH_TEMPLATE = /\b(href|src|background)="(\s*\{[^"]*)"/g
+const HOG_EXPRESSION = /(\{[^{}]*\})/
+const CHECKED_URL = "{if(match(lower(trim(f'"
+
+/**
+ * A url that starts with a variable takes its scheme from whatever the variable holds, so the send checks it the way
+ * the editor checks a typed url, and leaves the attribute empty when the scheme isn't allowed.
+ */
+export function withCheckedHogUrls(html: string): string {
+    return html.replace(URL_STARTING_WITH_TEMPLATE, (match, attribute: string, url: string) => {
+        if (url.trim().startsWith(CHECKED_URL)) {
+            return match
+        }
+        const template = url
+            .trim()
+            .split(HOG_EXPRESSION)
+            .map((part, index) => (index % 2 === 1 ? part : part.replace(/\\/g, '\\\\').replace(/'/g, "\\'")))
+            .join('')
+        const allowed = attribute === 'href' ? '^(https?:|mailto:|tel:|#|/)' : '^(https?:|/)'
+        return `${attribute}="${CHECKED_URL}${template}')), '${allowed}'), f'${template}', '')}"`
+    })
+}
