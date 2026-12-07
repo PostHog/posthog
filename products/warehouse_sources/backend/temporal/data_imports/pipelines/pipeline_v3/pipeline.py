@@ -1389,6 +1389,18 @@ class PipelineV3(Generic[ResumableData]):
             # no batches the load consumer is never notified. Without this a v3 schema whose
             # source stays quiet could never satisfy `_fast_return_eligible`.
             await self._stamp_full_run()
+            if (
+                self._resource.cdc_write_mode != "scd2_append"
+                and isinstance(self._schema.sync_type_config, dict)
+                and self._schema.sync_type_config.get("mask_rebuild_pending") is True
+            ):
+                from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.load import (
+                    retire_table_for_empty_mask_rebuild,
+                )
+
+                await database_sync_to_async_pool(retire_table_for_empty_mask_rebuild)(
+                    self._schema, self._resource_name
+                )
             # No batch reaches the loader, so nothing would promote a staged cursor. With no rows
             # outstanding the cursor is already safe to store.
             await commit_source_cursor(

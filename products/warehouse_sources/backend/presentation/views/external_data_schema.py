@@ -942,12 +942,14 @@ def canonical_masked_columns(masked_columns: list[str], source_columns: Iterable
 def _stage_mask_rebuild(config: dict[str, Any]) -> None:
     config["reset_pipeline"] = True
     config["mask_rebuild_pending"] = True
+    config["materialization_invalidated_at"] = dt.datetime.now(dt.UTC).isoformat()
 
 
 def _stage_disabled_cdc_mask_snapshot(config: dict[str, Any]) -> None:
     config["cdc_mode"] = "snapshot"
     config["reset_pipeline"] = True
     config["mask_rebuild_pending"] = True
+    config["materialization_invalidated_at"] = dt.datetime.now(dt.UTC).isoformat()
     config.pop(CDC_SNAPSHOT_LANE_KEY, None)
     config.pop(CDC_RESET_PENDING_KEY, None)
 
@@ -955,6 +957,7 @@ def _stage_disabled_cdc_mask_snapshot(config: dict[str, Any]) -> None:
 def _stage_handed_over_mask_reset(config: dict[str, Any]) -> None:
     stage_handed_over_reset(config)
     config["mask_rebuild_pending"] = True
+    config["materialization_invalidated_at"] = dt.datetime.now(dt.UTC).isoformat()
 
 
 def _validate_masked_columns(
@@ -2487,6 +2490,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 instance.initial_sync_complete = False
                 validated_data["initial_sync_complete"] = False
 
+        projection_removed_table_ids: set[uuid.UUID] = set()
         if source.is_direct_query:
             direct_engine_adapter = get_direct_query_engine(source.direct_engine)
             # Direct-mode lifecycle hooks that need a fresh DataWarehouseTable projection:
@@ -2495,11 +2499,22 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             newly_exposed = should_sync is True and instance.should_sync is False
             projection_needs_refresh = enabled_columns_changed and instance.table is not None and instance.should_sync
             if direct_engine_adapter is not None and (newly_exposed or projection_needs_refresh):
-                validated_data["table"] = direct_engine_adapter.reproject_table(
+                previous_columns = set((instance.table.columns or {}).keys()) if instance.table is not None else set()
+                reprojected_table = direct_engine_adapter.reproject_table(
                     instance,
                     source=source,
                     enabled_columns=validated_data.get("enabled_columns", instance.enabled_columns),
                 )
+                validated_data["table"] = reprojected_table
+                if projection_needs_refresh:
+                    new_columns = (
+                        set((reprojected_table.columns or {}).keys()) if reprojected_table is not None else set()
+                    )
+                    if previous_columns - new_columns:
+                        if instance.table is not None:
+                            projection_removed_table_ids.add(instance.table.id)
+                        if reprojected_table is not None:
+                            projection_removed_table_ids.add(reprojected_table.id)
 
             if direct_engine_adapter is not None and should_sync is False and instance.should_sync is True:
                 direct_engine_adapter.hide_table(instance.table)
@@ -2530,6 +2545,12 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                     table.columns = projected_columns
                     table.save(update_fields=["columns"])
                     delete_stale_column_statistics(instance.team_id, table.id, projected_columns.keys())
+                    projection_removed_table_ids.add(table.id)
+
+        if projection_removed_table_ids:
+            validated_data.setdefault("sync_type_config", instance.sync_type_config)[
+                "materialization_invalidated_at"
+            ] = dt.datetime.now(dt.UTC).isoformat()
 
         # CDC publication management: add/remove table when toggling should_sync
         # A reset handed to capture paused the schedule, and capture only finishes a reset for a CDC table,
@@ -2601,12 +2622,16 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         if history_table_to_drop is not None and not masks_rebuild_history:
             self._run_temporal_side_effect(lambda: self._drop_history_table_after_mode_change(updated_instance))
 
+        tables_to_invalidate_materializations: set[uuid.UUID] = set(projection_removed_table_ids)
         if masked_columns_changed:
             # Profiles computed before the mask hold plaintext bounds, and the profiler recomputes them only daily.
             history_table = registered_history_table(updated_instance) or history_table_to_drop
             for table_id in {updated_instance.table_id, history_table.id if history_table else None}:
                 clear_masked_column_bounds(updated_instance.team_id, table_id, updated_instance.masked_columns)
-                data_modeling_api.invalidate_materializations_for_warehouse_table(updated_instance.team_id, table_id)
+                if table_id is not None:
+                    tables_to_invalidate_materializations.add(table_id)
+        for table_id in tables_to_invalidate_materializations:
+            data_modeling_api.invalidate_materializations_for_warehouse_table(updated_instance.team_id, table_id)
 
         # A version repin invalidates any in-flight import: retried/resumed activities re-resolve
         # the version from the DB, so letting the run finish would mix two vendor API versions in

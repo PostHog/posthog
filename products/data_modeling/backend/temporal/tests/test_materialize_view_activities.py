@@ -2024,6 +2024,65 @@ class TestPrepareQueryableTableActivity:
         assert warehouse_table.deleted
         await database_sync_to_async(warehouse_table.delete)()
 
+    async def test_skips_publish_and_clears_incremental_state_when_blocked_by_mask_rebuild(
+        self, activity_environment, ateam, asaved_query, ajob
+    ) -> None:
+        from temporalio.exceptions import ApplicationError
+
+        from products.data_modeling.backend.temporal.activities.materialize_view import (
+            _save_incremental_state_if_unblocked,
+        )
+
+        asaved_query.is_materialized = True
+        asaved_query.incremental_state = {"watermark": "2026-01-01T00:00:00+00:00"}
+        await database_sync_to_async(asaved_query.save)(update_fields=["is_materialized", "incremental_state"])
+        inputs = PrepareQueryableTableInputs(
+            team_id=ateam.pk,
+            job_id=str(ajob.id),
+            saved_query_id=str(asaved_query.id),
+            table_uri="s3://test-bucket/test_table",
+            file_uris=["s3://test-bucket/test_file.parquet"],
+            row_count=10,
+        )
+
+        with (
+            unittest.mock.patch(
+                "products.data_modeling.backend.temporal.activities.prepare_queryable_table.prepare_s3_files_for_querying",
+                return_value="test-bucket/queryable_folder",
+            ),
+            unittest.mock.patch(
+                "products.data_modeling.backend.temporal.activities.prepare_queryable_table.create_table_from_saved_query"
+            ) as mock_create_table,
+            unittest.mock.patch(
+                "products.data_modeling.backend.temporal.activities.prepare_queryable_table.saved_query_blocked_by_mask_rebuild",
+                return_value=True,
+            ),
+        ):
+            await activity_environment.run(prepare_queryable_table_activity, inputs)
+
+        mock_create_table.assert_not_called()
+        await database_sync_to_async(asaved_query.refresh_from_db)()
+        assert asaved_query.table_id is None
+        assert get_incremental_state(asaved_query).watermark is None
+
+        with (
+            unittest.mock.patch(
+                "products.data_modeling.backend.temporal.activities.materialize_view.saved_query_blocked_by_mask_rebuild",
+                return_value=True,
+            ),
+            pytest.raises(ApplicationError) as exc_info,
+        ):
+            await database_sync_to_async(_save_incremental_state_if_unblocked)(
+                asaved_query,
+                job_id=str(ajob.id),
+                watermark="2026-01-02T00:00:00+00:00",
+                fingerprint="fp",
+                mode="incremental",
+            )
+        assert exc_info.value.non_retryable is True
+        await database_sync_to_async(asaved_query.refresh_from_db)()
+        assert get_incremental_state(asaved_query).watermark is None
+
 
 class TestMaterializeViewActivity:
     async def test_rejects_table_node_type(self, activity_environment, ateam, ajob, adag):

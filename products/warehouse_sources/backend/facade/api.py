@@ -1215,12 +1215,16 @@ def warehouse_table_lookup_names(team_id: int, table_id: UUID) -> set[str]:
 
 
 def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[contracts.TableMaskRebuildState]:
-    """Tables with a pending mask rebuild or a recorded mask rebuild completion timestamp."""
+    """Tables with a pending mask rebuild or a recorded mask/projection invalidation timestamp."""
     rows = _ExternalDataSchema.objects.filter(
         team_id=team_id,
         deleted=False,
         table_id__isnull=False,
-        sync_type_config__has_any_keys=["mask_rebuild_pending", "last_mask_rebuild_at"],
+        sync_type_config__has_any_keys=[
+            "mask_rebuild_pending",
+            "last_mask_rebuild_at",
+            "materialization_invalidated_at",
+        ],
     ).values_list("table_id", "sync_type_config")
 
     result: list[contracts.TableMaskRebuildState] = []
@@ -1229,12 +1233,15 @@ def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[contracts.
             continue
         pending = bool(config.get("mask_rebuild_pending"))
         rebuilt_at: datetime | None = None
-        rebuilt_at_raw = config.get("last_mask_rebuild_at")
-        if isinstance(rebuilt_at_raw, str):
-            try:
-                rebuilt_at = datetime.fromisoformat(rebuilt_at_raw)
-            except ValueError:
-                rebuilt_at = None
+        for key in ("last_mask_rebuild_at", "materialization_invalidated_at"):
+            raw = config.get(key)
+            if isinstance(raw, str):
+                try:
+                    parsed = datetime.fromisoformat(raw)
+                except ValueError:
+                    continue
+                if rebuilt_at is None or parsed > rebuilt_at:
+                    rebuilt_at = parsed
         if pending or rebuilt_at is not None:
             result.append(contracts.TableMaskRebuildState(table_id=table_id, pending=pending, rebuilt_at=rebuilt_at))
     return result

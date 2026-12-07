@@ -13,6 +13,7 @@ from posthog.dataclasses import frozen
 from posthog.sync import database_sync_to_async_pool
 
 from products.data_modeling.backend.facade.api import (
+    clear_incremental_state,
     link_table_if_materializing,
     promote_view_nodes_to_matview,
     saved_query_blocked_by_mask_rebuild,
@@ -68,21 +69,28 @@ def _get_saved_query_with_table(inputs: PrepareQueryableTableInputs) -> DataWare
     return saved_query
 
 
+def _reject_if_blocked_by_mask_rebuild(saved_query: DataWarehouseSavedQuery, job_id: str | None) -> bool:
+    if not saved_query_blocked_by_mask_rebuild(saved_query.team_id, saved_query.id, job_id):
+        return False
+    clear_incremental_state(saved_query)
+    return True
+
+
 def _link_or_discard_table(
     saved_query: DataWarehouseSavedQuery, saved_query_table: DataWarehouseTable, *, job_id: str | None = None
 ) -> bool:
-    if saved_query_blocked_by_mask_rebuild(saved_query.team_id, saved_query.id, job_id):
-        with transaction.atomic():
+    with transaction.atomic():
+        if saved_query_blocked_by_mask_rebuild(saved_query.team_id, saved_query.id, job_id):
+            clear_incremental_state(saved_query)
             unlink_table(saved_query.team_id, saved_query.id, saved_query_table.id)
             discard_backing_table(saved_query.team_id, saved_query_table.id)
-        LOGGER.info(
-            "discarded_table_published_during_mask_rebuild",
-            team_id=saved_query.team_id,
-            saved_query_id=str(saved_query.id),
-            table_id=str(saved_query_table.id),
-        )
-        return False
-    with transaction.atomic():
+            LOGGER.info(
+                "discarded_table_published_during_mask_rebuild",
+                team_id=saved_query.team_id,
+                saved_query_id=str(saved_query.id),
+                table_id=str(saved_query_table.id),
+            )
+            return False
         if link_table_if_materializing(saved_query.team_id, saved_query.id, saved_query_table.id):
             return True
         unlink_table(saved_query.team_id, saved_query.id, saved_query_table.id)
@@ -179,6 +187,14 @@ async def _publish_table(
     staged: StageQueryableFilesResult,
     logger: FilteringBoundLogger,
 ) -> PrepareQueryableTableResult:
+    if await database_sync_to_async_pool(_reject_if_blocked_by_mask_rebuild)(saved_query, inputs.job_id):
+        await logger.ainfo(
+            "skipped_publish_during_mask_rebuild",
+            team_id=saved_query.team_id,
+            saved_query_id=str(saved_query.id),
+            job_id=inputs.job_id,
+        )
+        return PrepareQueryableTableResult(storage_delta_mib=None, total_storage_mib=None)
     await logger.ainfo("Preparing table for querying")
     folder_path = staged.staged_folder_path
     create_result = await create_table_from_saved_query(

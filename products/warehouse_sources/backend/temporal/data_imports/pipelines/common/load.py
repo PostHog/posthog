@@ -617,12 +617,91 @@ def _invalidate_masked_materializations_for_schema(schema: ExternalDataSchema) -
     update_sync_type_config_keys(
         schema.id,
         schema.team_id,
-        updates={"last_mask_rebuild_at": rebuilt_at},
+        updates={"last_mask_rebuild_at": rebuilt_at, "materialization_invalidated_at": rebuilt_at},
         removes=["mask_rebuild_pending"],
     )
     if schema.sync_type_config is not None:
         schema.sync_type_config.pop("mask_rebuild_pending", None)
         schema.sync_type_config["last_mask_rebuild_at"] = rebuilt_at
+        schema.sync_type_config["materialization_invalidated_at"] = rebuilt_at
+
+
+def _delete_queryable_snapshot_folders(
+    schema: ExternalDataSchema, resource_name: str, existing_queryable_folder: str | None
+) -> None:
+    from django.conf import settings
+
+    from products.data_warehouse.backend.facade.api import get_s3_client
+
+    folder_name = NamingConvention.normalize_identifier(resource_name)
+    query_prefix = f"{folder_name}__query"
+    s3 = get_s3_client()
+    s3.invalidate_cache()
+    try:
+        entries = s3.ls(f"{settings.BUCKET_URL}/{schema.folder_path()}", detail=False)
+    except FileNotFoundError:
+        return
+
+    targets = [
+        entry
+        for entry in entries
+        if (leaf := entry.rstrip("/").rsplit("/", 1)[-1]).startswith(query_prefix)
+        or (existing_queryable_folder is not None and leaf == existing_queryable_folder)
+    ]
+    if targets:
+        s3.rm(targets, recursive=True)
+
+
+def retire_table_for_empty_mask_rebuild(schema: ExternalDataSchema, resource_name: str) -> None:
+    """Remove pre-mask queryable snapshots when a mask rebuild extracts zero rows."""
+    if not (isinstance(schema.sync_type_config, dict) and schema.sync_type_config.get("mask_rebuild_pending") is True):
+        return
+
+    from django.db import transaction
+    from django.utils import timezone
+
+    from products.data_modeling.backend.facade import api as data_modeling_api
+    from products.warehouse_sources.backend.models.column_statistics import delete_stale_column_statistics
+    from products.warehouse_sources.backend.temporal.data_imports.query_folder_state import QUERY_FOLDER_STATE_KEY
+
+    existing_table = (
+        DataWarehouseTable.objects.filter(team_id=schema.team_id, id=schema.table_id).first()
+        if schema.table_id is not None
+        else None
+    )
+    existing_queryable_folder = existing_table.queryable_folder if existing_table is not None else None
+    _delete_queryable_snapshot_folders(schema, resource_name, existing_queryable_folder)
+
+    rebuilt_at = timezone.now().isoformat()
+    query_folder_key = f"{NamingConvention.normalize_identifier(resource_name)}__query"
+    with transaction.atomic():
+        locked = (
+            ExternalDataSchema.objects.select_for_update(of=("self",))
+            .select_related("table")
+            .get(id=schema.id, team_id=schema.team_id)
+        )
+        table = locked.table
+        if table is not None:
+            data_modeling_api.invalidate_materializations_for_warehouse_table(locked.team_id, table.id)
+            delete_stale_column_statistics(locked.team_id, table.id, ())
+            table.queryable_folder = None
+            table.row_count = 0
+            table.soft_delete(delete_joins=False)
+            locked.table = None
+        config = dict(locked.sync_type_config or {})
+        config.pop("mask_rebuild_pending", None)
+        config["last_mask_rebuild_at"] = rebuilt_at
+        config["materialization_invalidated_at"] = rebuilt_at
+        states = config.get(QUERY_FOLDER_STATE_KEY)
+        if isinstance(states, dict):
+            states = dict(states)
+            states.pop(query_folder_key, None)
+            config[QUERY_FOLDER_STATE_KEY] = states
+        locked.sync_type_config = config
+        locked.save(update_fields=["table", "sync_type_config", "updated_at"], skip_activity_log=True)
+
+    schema.table = None
+    schema.sync_type_config = locked.sync_type_config
 
 
 async def _invalidate_masked_materializations_step(
@@ -634,7 +713,9 @@ async def _invalidate_masked_materializations_step(
     is_cdc_companion: bool,
     logger: FilteringBoundLogger,
 ) -> None:
-    if is_cdc_companion or not (schema.sync_type_config or {}).get("mask_rebuild_pending"):
+    if is_cdc_companion or not (
+        isinstance(schema.sync_type_config, dict) and schema.sync_type_config.get("mask_rebuild_pending") is True
+    ):
         return
 
     await database_sync_to_async_pool(_invalidate_masked_materializations_for_schema)(schema)
@@ -773,14 +854,12 @@ async def run_post_load_operations(
         # initial-synced" on every subsequent run.
         logger.debug("No deltalake table; finalizing bookkeeping for a zero-row run")
         await finalize_sync_bookkeeping(job, schema, resource, last_incremental_field_value, logger)
-        await _invalidate_masked_materializations_step(
-            job=job,
-            schema=schema,
-            source=source,
-            delta_table_ref=None,
-            is_cdc_companion=cdc_write_mode == "scd2_append",
-            logger=logger,
-        )
+        if (
+            cdc_write_mode != "scd2_append"
+            and isinstance(schema.sync_type_config, dict)
+            and schema.sync_type_config.get("mask_rebuild_pending") is True
+        ):
+            await database_sync_to_async_pool(retire_table_for_empty_mask_rebuild)(schema, resource_name)
         return PostLoadResult(queryable_folder=None)
 
     # Detect CDC companion writes — scd2_append writes always go to the companion _cdc resource.
