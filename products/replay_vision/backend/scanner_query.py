@@ -38,7 +38,7 @@ DATE_FIELDS = ("date_from", "date_to")
 # A query can carry the rows it last returned, which may hold person data, and are never part of a filter.
 RESULT_FIELDS = ("response",)
 # Only the replay list API applies these, so a scanner that kept them would watch more than the filter shows.
-REPLAY_LIST_ONLY_FIELDS = ("comment_text", "hide_viewed_recordings")
+REPLAY_LIST_ONLY_FIELDS = ("comment_text", "hide_viewed_recordings", "scope")
 # Copied into every observation's snapshot, so the write boundary caps it.
 MAX_QUERY_BYTES = 50_000
 
