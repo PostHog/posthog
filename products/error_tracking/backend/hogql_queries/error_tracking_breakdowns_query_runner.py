@@ -223,7 +223,7 @@ class ErrorTrackingBreakdownsQueryRunner(
 
         return ast.And(exprs=conditions)
 
-    def _calculate(self):
+    def _calculate(self) -> ErrorTrackingBreakdownsQueryResponse:
         with self.timings.measure("error_tracking_breakdowns_hogql_execute"):
             query_result = execute_hogql_query(
                 query=self.to_query(),
