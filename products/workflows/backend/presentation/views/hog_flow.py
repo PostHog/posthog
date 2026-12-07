@@ -7977,7 +7977,8 @@ class HogFlowViewSet(
     def _send_as_saved_template(self, payload: dict[str, Any], template_id: str | None) -> None:
         if template_id is None:
             return
-        config = _saved_template_test_step(payload).setdefault("config", {})
+        step = _saved_template_test_step(payload)
+        config = step.setdefault("config", {})
         template = self._testable_template(template_id)
         config.pop("message_category_id", None)
         config.pop("message_category_type", None)
@@ -7985,6 +7986,9 @@ class HogFlowViewSet(
             config["message_category_id"] = str(template.message_category_id)
         if template.message_category_type is not None:
             config["message_category_type"] = template.message_category_type
+        if template.message_category_type == "transactional":
+            # The serializer drops unknown fields, so a client can't set this. Node downgrades other claims.
+            payload["verified_transactional_step_id"] = step["id"]
 
     def _testable_template(self, template_id: str) -> TemplateTestCategory:
         try:

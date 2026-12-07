@@ -236,27 +236,29 @@ describe('a transactional email sent from code on the sandbox sender', () => {
         },
     }
 
-    const insertFlow = (email: FlowEmail = codeSendEmail): Promise<HogFlow> =>
-        insertHogFlow(
+    const insertFlow = (email: FlowEmail = codeSendEmail, apiFlow = true): Promise<HogFlow> => {
+        const stepId = apiFlow ? TRANSACTIONAL_EMAIL_ACTION_ID : 'email'
+        return insertHogFlow(
             world.postgres,
             new FixtureHogFlowBuilder()
                 .withTeamId(world.team.id)
                 .withStatus('active')
                 .withExitCondition('exit_only_at_end')
-                .withOriginProduct('transactional_emails')
+                .withOriginProduct(apiFlow ? 'transactional_emails' : null)
                 .withWorkflow({
                     actions: {
                         trigger: { type: 'trigger', config: { type: 'api' } },
-                        [TRANSACTIONAL_EMAIL_ACTION_ID]: email,
+                        [stepId]: email,
                         exit: { type: 'exit', config: {} },
                     },
                     edges: [
-                        { from: 'trigger', to: TRANSACTIONAL_EMAIL_ACTION_ID, type: 'continue' },
-                        { from: TRANSACTIONAL_EMAIL_ACTION_ID, to: 'exit', type: 'continue' },
+                        { from: 'trigger', to: stepId, type: 'continue' },
+                        { from: stepId, to: 'exit', type: 'continue' },
                     ],
                 })
                 .build()
         )
+    }
 
     beforeEach(async () => {
         capturedAnalytics.length = 0
@@ -773,18 +775,21 @@ describe('a transactional email sent from code on the sandbox sender', () => {
         'delivers a rerun of a workflow sandbox email step exactly once after %s',
         async (_desc, firstRun, beforeRerun, sentBeforeRerun) => {
             hub.HOG_INVOCATION_RESULTS_ENABLED = true
-            hogFlow = await insertFlow({
-                type: 'email_sandbox',
-                on_error: 'abort',
-                config: {
-                    inputs: {
-                        email: {
-                            templating: 'liquid',
-                            value: { to: { email: member }, subject: content.subject, text: content.text },
+            hogFlow = await insertFlow(
+                {
+                    type: 'email_sandbox',
+                    on_error: 'abort',
+                    config: {
+                        inputs: {
+                            email: {
+                                templating: 'liquid',
+                                value: { to: { email: member }, subject: content.subject, text: content.text },
+                            },
                         },
                     },
                 },
-            })
+                false
+            )
             const job: CyclotronJobInvocation = {
                 id: new UUIDT().toString(),
                 teamId: world.team.id,

@@ -800,8 +800,7 @@ export class HogFlowExecutorService {
             }
 
             try {
-                // A billing metric's instance id is the step id, and the usage report prices this one as
-                // transactional, so no other flow may run a step under it.
+                // The usage report prices this step id as transactional, so only an API flow may run it.
                 if (runsReservedTransactionalStep(invocation.hogFlow, currentAction)) {
                     throw new Error(RESERVED_TRANSACTIONAL_STEP_ERROR)
                 }

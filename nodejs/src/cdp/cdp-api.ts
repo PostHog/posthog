@@ -1106,7 +1106,14 @@ export class CdpApi {
         const requestOrigins = new Set<string>()
         try {
             const { id, team_id } = req.params
-            const { clickhouse_event, configuration, invocation_id, current_action_id, mock_async_functions } = req.body
+            const {
+                clickhouse_event,
+                configuration,
+                invocation_id,
+                current_action_id,
+                mock_async_functions,
+                verified_transactional_step_id,
+            } = req.body
 
             const invocationID = invocation_id ?? new UUIDT().toString()
 
@@ -1151,17 +1158,18 @@ export class CdpApi {
                 return res.status(400).json({ error: 'Missing event' })
             }
 
-            // We use the provided config if given, otherwise the flow's config. The email send class
-            // reads origin_product and created_at from the stored row, so an override can't make a
-            // step transactional by claiming an older or API-made flow.
-            const compoundConfiguration = withServerEmailSendClass({
-                ...hogFlow,
-                ...configuration,
-                ...(isNewHogFlow && { id: 'new' }),
-                team_id: team.id,
-                origin_product: hogFlow?.origin_product ?? null,
-                created_at: hogFlow?.created_at,
-            })
+            // Exemptions come from the stored row, so a submitted config can't claim another trigger or origin.
+            const compoundConfiguration = withServerEmailSendClass(
+                {
+                    ...hogFlow,
+                    ...configuration,
+                    ...(isNewHogFlow && { id: 'new' }),
+                    team_id: team.id,
+                    origin_product: hogFlow?.origin_product ?? null,
+                },
+                hogFlow ?? {},
+                verified_transactional_step_id
+            )
 
             // Mirror real execution: resolve groups server-side from the event's $groups so test-run
             // conditionals branch on group properties. Only resolve when the caller didn't supply

@@ -2,8 +2,7 @@ import { Counter } from 'prom-client'
 
 import { HogFlow, HogFlowAction, getInternalEventFilterEventIds } from '~/cdp/schema/hogflow'
 
-// The usage report bills email under this step id as transactional. Kept in sync with
-// TRANSACTIONAL_EMAIL_ACTION_ID in products/workflows/backend/facade/contracts.py.
+// The usage report bills email under this step id as transactional. Same id as in workflows' contracts.py.
 export const TRANSACTIONAL_EMAIL_ACTION_ID = 'transactional_email'
 
 // Django refuses new transactional steps outside the API and support classes from this instant on.
@@ -11,8 +10,7 @@ export const LEGACY_TRANSACTIONAL_EMAIL_CUTOFF = new Date('2026-12-14T00:00:00Z'
 
 const TRANSACTIONAL_API_ORIGINS: ReadonlySet<string> = new Set(['transactional_emails', 'transactional_email_keys'])
 
-// Kept in sync with CONVERSATION_ANALYTICS_EVENTS in products/conversations/backend/events.py.
-// Only the server writes the internal events topic, so a support event there is not client-set.
+// Mirrors CONVERSATION_ANALYTICS_EVENTS. Only the server writes the internal events topic, so these aren't client-set.
 const SUPPORT_EVENTS: ReadonlySet<string> = new Set([
     '$conversation_ticket_created',
     '$conversation_ticket_status_changed',
@@ -28,65 +26,67 @@ const BULK_TRIGGER_TYPES: ReadonlySet<HogFlow['trigger']['type']> = new Set(['ba
 
 const counterTransactionalClaimsDenied = new Counter({
     name: 'cdp_hogflow_email_transactional_claims_denied',
-    help: 'Email steps that claim the transactional category outside the API, support and legacy classes, so they send as marketing',
+    help: 'Transactional claims of email steps sent as marketing, counted once per full flow read or test run on each pod',
 })
 
-type EmailSendClass = 'api' | 'support' | 'legacy' | 'marketing'
+export type EmailSendProvenance = Partial<Pick<HogFlow, 'origin_product' | 'created_at' | 'trigger'>>
 
-type EmailAction = Extract<HogFlowAction, { type: 'function_email' | 'email_sandbox' }>
+type EmailStepConfig = { template_id?: string; message_category_type?: string } | null | undefined
 
-function isTransactionalApiFlow(hogFlow: Pick<HogFlow, 'origin_product' | 'trigger'>): boolean {
-    return TRANSACTIONAL_API_ORIGINS.has(hogFlow.origin_product ?? '') && hogFlow.trigger?.type === 'api'
+function isTransactionalApiFlow(provenance: EmailSendProvenance): boolean {
+    return TRANSACTIONAL_API_ORIGINS.has(provenance.origin_product ?? '') && provenance.trigger?.type === 'api'
 }
 
-function isSupportFlow(hogFlow: HogFlow): boolean {
-    if (hogFlow.trigger?.type !== 'internal-event') {
+function isSupportFlow({ trigger }: EmailSendProvenance): boolean {
+    if (trigger?.type !== 'internal-event') {
         return false
     }
-    const eventIds = getInternalEventFilterEventIds(hogFlow.trigger.filters)
+    const eventIds = getInternalEventFilterEventIds(trigger.filters)
     return !!eventIds && eventIds.every((eventId) => SUPPORT_EVENTS.has(eventId))
 }
 
-function isLegacyFlow(hogFlow: HogFlow): boolean {
-    const createdAt = hogFlow.created_at == null ? NaN : new Date(hogFlow.created_at).getTime()
+function isLegacyFlow(provenance: EmailSendProvenance): boolean {
+    const createdAt = provenance.created_at == null ? NaN : new Date(provenance.created_at).getTime()
     return (
         createdAt < LEGACY_TRANSACTIONAL_EMAIL_CUTOFF.getTime() &&
-        hogFlow.origin_product !== 'broadcasts' &&
-        !BULK_TRIGGER_TYPES.has(hogFlow.trigger?.type)
+        provenance.origin_product !== 'broadcasts' &&
+        !(provenance.trigger && BULK_TRIGGER_TYPES.has(provenance.trigger.type))
     )
 }
 
-function emailSendClass(hogFlow: HogFlow, action: EmailAction): EmailSendClass {
-    if (action.id === TRANSACTIONAL_EMAIL_ACTION_ID && isTransactionalApiFlow(hogFlow)) {
-        return 'api'
-    }
-    if (action.config.message_category_type !== 'transactional') {
-        return 'marketing'
-    }
-    if (isSupportFlow(hogFlow)) {
-        return 'support'
-    }
-    return isLegacyFlow(hogFlow) ? 'legacy' : 'marketing'
+function keepsTransactionalClaim(provenance: EmailSendProvenance, stepId: string): boolean {
+    return (
+        (stepId === TRANSACTIONAL_EMAIL_ACTION_ID && isTransactionalApiFlow(provenance)) ||
+        isSupportFlow(provenance) ||
+        isLegacyFlow(provenance)
+    )
 }
 
 // Returns a copy rather than changing the input, because callers can pass a cached flow.
-export function withServerEmailSendClass<T extends HogFlow>(hogFlow: T): T {
+export function withServerEmailSendClass<T extends HogFlow>(
+    hogFlow: T,
+    provenance: EmailSendProvenance = hogFlow,
+    verifiedTransactionalStepId?: string
+): T {
     // Postgres can hand back an empty `actions` array as an empty object, so a row may hold no array.
     if (!Array.isArray(hogFlow.actions)) {
         return hogFlow
     }
     let changed = false
     const actions = hogFlow.actions.map((action) => {
+        const config = action?.config as EmailStepConfig
+        const sendsEmail = action?.type === 'email_sandbox' || config?.template_id === 'template-email'
         if (
-            (action.type !== 'function_email' && action.type !== 'email_sandbox') ||
-            action.config.message_category_type !== 'transactional' ||
-            emailSendClass(hogFlow, action) !== 'marketing'
+            !sendsEmail ||
+            config?.message_category_type !== 'transactional' ||
+            action.id === verifiedTransactionalStepId ||
+            keepsTransactionalClaim(provenance, action.id)
         ) {
             return action
         }
         changed = true
         counterTransactionalClaimsDenied.inc()
-        return { ...action, config: { ...action.config, message_category_type: 'marketing' as const } }
+        return { ...action, config: { ...config, message_category_type: 'marketing' as const } } as HogFlowAction
     })
     return changed ? { ...hogFlow, actions } : hogFlow
 }

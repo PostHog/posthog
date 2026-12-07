@@ -24,6 +24,7 @@ import { CyclotronInputType } from '~/cdp/schema/cyclotron'
 import { HogFlow } from '~/cdp/schema/hogflow'
 import { decodeJobState } from '~/cdp/services/cyclotron-v2/job-codec'
 import { IdempotentJobQueue } from '~/cdp/services/job-queue/job-queue.interface'
+import { RecipientsManagerService } from '~/cdp/services/managers/recipients-manager.service'
 import { EncryptedFields } from '~/cdp/utils/encryption-utils'
 import { PosthogJwtAudience } from '~/cdp/utils/jwt-utils'
 import { ScopedServiceJwt } from '~/cdp/utils/scoped-service-jwt'
@@ -1762,14 +1763,17 @@ describe('CDP API', () => {
             await sandboxApi.stop()
         })
 
-        const testUnsavedSandboxEmail = (member: string, stepConfig: Record<string, unknown> = {}) =>
+        type UnsavedTest = { stepConfig?: object; body?: object; configuration?: object }
+        const testUnsavedSandboxEmail = (member: string, { stepConfig, body, configuration }: UnsavedTest = {}) =>
             supertest(sandboxApp)
                 .post(`/api/projects/${world.team.id}/hog_flows/new/invocations`)
                 .send({
+                    ...body,
                     globals,
                     mock_async_functions: false,
                     current_action_id: 'email_node',
                     configuration: {
+                        ...configuration,
                         name: 'Unsaved flow with a test sender email',
                         actions: [
                             {
@@ -1811,21 +1815,41 @@ describe('CDP API', () => {
             expect(world.ses.delivered.map((email) => email.tags.ph_sbx_flow)).toEqual(['new'])
         })
 
-        it('tests an unsaved step that claims transactional as marketing, so it skips a member who opted out', async () => {
+        it.each([
+            [
+                'a step that claims transactional on a submitted support trigger as marketing',
+                {
+                    configuration: {
+                        trigger: {
+                            type: 'internal-event',
+                            filters: {
+                                source: 'internal-events',
+                                events: [{ id: '$conversation_message_sent', type: 'events' }],
+                            },
+                        },
+                    },
+                },
+                { status: 'skipped', reason: 'opted_out' },
+                0,
+            ],
+            [
+                'a step whose transactional category Django verified from a saved template',
+                { body: { verified_transactional_step_id: 'email_node' } },
+                { status: 'accepted' },
+                1,
+            ],
+        ])('tests %s for a member who opted out', async (_name, test, execResult, deliveries) => {
             const member = `member-${world.team.id}@example.com`
             await world.addMember(member)
-            await world.postgres.query(
-                PostgresUse.COMMON_WRITE,
-                `INSERT INTO posthog_messagerecipientpreference (id, team_id, identifier, preferences, created_at, updated_at, deleted)
-                 VALUES (gen_random_uuid(), $1, $2, $3, NOW(), NOW(), false)`,
-                [world.team.id, member, JSON.stringify({ $all: 'OPTED_OUT' })],
-                'test:opt-out'
-            )
+            await new RecipientsManagerService(world.postgres).optOut(world.team.id, [member])
 
-            const res = await testUnsavedSandboxEmail(member, { message_category_type: 'transactional' })
+            const res = await testUnsavedSandboxEmail(member, {
+                ...test,
+                stepConfig: { message_category_type: 'transactional' },
+            })
 
-            expect(res.status).toBe(200)
-            expect(world.ses.delivered).toEqual([])
+            expect(res.body.execResult).toMatchObject(execResult)
+            expect(world.ses.delivered).toHaveLength(deliveries)
         })
     })
 

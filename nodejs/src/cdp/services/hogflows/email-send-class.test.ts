@@ -29,14 +29,14 @@ const triggers = {
     batch: { type: 'batch', filters: { properties: [] } },
     schedule: { type: 'schedule' },
     api: { type: 'api' },
-} as const
+} satisfies Record<string, HogFlow['trigger']>
 
 type FlowShape = {
     trigger: keyof typeof triggers
     createdAt?: string
     originProduct?: string
     stepId?: string
-    stepType?: 'function_email' | 'email_sandbox'
+    stepType?: 'function_email' | 'function' | 'email_sandbox'
 }
 
 const flowClaimingTransactional = ({
@@ -48,11 +48,11 @@ const flowClaimingTransactional = ({
 }: FlowShape): HogFlow => {
     const builder = new FixtureHogFlowBuilder().withOriginProduct(originProduct ?? null).withWorkflow({
         actions: {
-            trigger: { type: 'trigger', config: triggers[trigger] as any },
+            trigger: { type: 'trigger', config: triggers[trigger] },
             [stepId]:
-                stepType === 'function_email'
+                stepType !== 'email_sandbox'
                     ? {
-                          type: 'function_email',
+                          type: stepType,
                           config: { template_id: 'template-email', inputs: {}, message_category_type: 'transactional' },
                       }
                     : {
@@ -114,6 +114,11 @@ describe('withServerEmailSendClass', () => {
             { trigger: 'event', createdAt: AFTER_CUTOFF, stepType: 'email_sandbox' },
         ],
         [
+            'a generic function step that runs the email template',
+            'marketing',
+            { trigger: 'event', createdAt: AFTER_CUTOFF, stepType: 'function' },
+        ],
+        [
             'the transactional API step',
             'transactional',
             {
@@ -159,7 +164,7 @@ describe('withServerEmailSendClass', () => {
             .withCreatedAt(AFTER_CUTOFF)
             .withWorkflow({
                 actions: {
-                    trigger: { type: 'trigger', config: triggers.supportInternalEvent as any },
+                    trigger: { type: 'trigger', config: triggers.supportInternalEvent },
                     reply: {
                         type: 'function_email',
                         config: { template_id: 'template-email', inputs: {}, message_category_type: 'transactional' },
@@ -181,6 +186,19 @@ describe('withServerEmailSendClass', () => {
             'marketing',
             undefined,
         ])
+    })
+
+    it('classifies a test run by the stored trigger, not the submitted one', () => {
+        const stored = flowClaimingTransactional({ trigger: 'event', createdAt: AFTER_CUTOFF })
+        const submitted = flowClaimingTransactional({ trigger: 'supportInternalEvent', createdAt: AFTER_CUTOFF })
+
+        expect(categoryOfStep(withServerEmailSendClass(submitted, stored), 'email')).toBe('marketing')
+    })
+
+    it('keeps the claim of the step whose category Django verified against a saved template', () => {
+        const unsaved = flowClaimingTransactional({ trigger: 'event' })
+
+        expect(categoryOfStep(withServerEmailSendClass(unsaved, {}, 'email'), 'email')).toBe('transactional')
     })
 
     it('leaves the flow it is given unchanged, because callers pass the cached flow', () => {
