@@ -37,8 +37,9 @@ class KeyCheckLimitsUnavailable(APIException):
     default_detail = "PostHog can't check the import limits right now. Try again in a minute."
 
 
-def spend_person_key_check(user_id: int | None) -> None:
-    _spend(f"messaging_provider_key_check_rate:user:{user_id}", PERSON_BUDGET)
+def spend_person_key_check(user_id: int | None, team_id: int) -> None:
+    # Per project as well, so a key scoped to one project can't use up its owner's budget in another.
+    _spend(f"messaging_provider_key_check_rate:user:{user_id}:team:{team_id}", PERSON_BUDGET)
 
 
 @contextmanager

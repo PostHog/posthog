@@ -199,7 +199,7 @@ class MessageCategoryViewSet(
         Persists the App API key in Integration(kind="customerio-app").
         If no app_api_key is provided, reuses the stored Integration key.
         """
-        spend_person_key_check(request.user.id)
+        spend_person_key_check(request.user.id, self.team_id)
         try:
             with (
                 one_legacy_customerio_import(self.team_id),

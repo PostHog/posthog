@@ -7,6 +7,7 @@ from rest_framework import status
 from posthog.constants import AvailableFeature
 from posthog.models.integration import Integration
 from posthog.models.organization import OrganizationMembership
+from posthog.models.team import Team
 from posthog.token_bucket import BucketUnavailable, Budget
 
 from products.access_control.backend.facade.testing import PropertyAccess, set_member_property_access
@@ -376,6 +377,19 @@ class TestProviderImportsAPI(APIBaseTest):
 
         assert checks == [400, 429]
         assert start.status_code == status.HTTP_400_BAD_REQUEST, start.json()
+
+    @patch.object(provider_key_budget, "PERSON_BUDGET", Budget(burst=1, per_hour=1))
+    def test_a_person_has_a_separate_budget_in_each_project(
+        self, _mock_client_class: MagicMock, _start_workflow: MagicMock
+    ) -> None:
+        other = Team.objects.create_with_data(initiating_user=self.user, organization=self.organization)
+        check = {"provider": "customerio", "api_key": "app-key"}
+
+        here = [self.client.post(f"{self._url()}domain_setup_check/", check).status_code for _ in range(2)]
+        there = self.client.post(f"/api/projects/{other.id}/messaging_provider_imports/domain_setup_check/", check)
+
+        assert here == [400, 429]
+        assert there.status_code == status.HTTP_400_BAD_REQUEST, there.json()
 
     @patch.object(provider_key_budget, "PERSON_BUDGET", Budget(burst=1, per_hour=1))
     def test_a_refused_token_check_does_not_spend_the_person_budget(

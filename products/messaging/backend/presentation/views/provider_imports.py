@@ -366,7 +366,7 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 raise PermissionDenied("You need edit access to integrations to add sending domains.")
         # After the access checks, so a token that lacks a scope hears about the scope, and before any charge.
         self._refuse_key_from_a_token(request, data.get("api_key"))
-        spend_person_key_check(request.user.id)
+        spend_person_key_check(request.user.id, self.team_id)
         provider = next((provider for provider in self._providers() if provider.key == data["provider"]), None)
         if provider is None:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
@@ -434,7 +434,7 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     def domain_setup_check(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         data = request.validated_data
         self._refuse_key_from_a_token(request, data["api_key"])
-        spend_person_key_check(request.user.id)
+        spend_person_key_check(request.user.id, self.team_id)
         self._require_project_access("editor")
         if data["provider"] not in {provider.key for provider in self._providers()}:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
