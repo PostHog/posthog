@@ -54,6 +54,9 @@ const SUBSCRIPTION_USAGE_LIMIT_PATTERN = /usage limit/i;
 const LEADING_STATUS_PATTERN = /\b(?:API Error:|unexpected status)\s*(\d+)/i;
 const PROVIDER_SAFETY_REFUSAL_PATTERN =
   /flagged for potentially high-risk cyber activity/i;
+// Only a status that opens the error is the transport's own; later ones can be echoed prompt text.
+const LEADING_RETRYABLE_STATUS_PATTERN =
+  /^(?:API Error:|unexpected status|exceeded retry limit, last status:)\s*(?:429|5\d\d)\b/i;
 
 /**
  * Classify error strings surfaced by agent adapters. Transient upstream
@@ -97,6 +100,12 @@ export function classifyAgentError(
     return "task_spend_limit";
   }
   if (
+    PROVIDER_SAFETY_REFUSAL_PATTERN.test(text) &&
+    !LEADING_RETRYABLE_STATUS_PATTERN.test(text)
+  ) {
+    return "upstream_request_rejected";
+  }
+  if (
     UPSTREAM_RATE_LIMIT_PATTERN.test(text) ||
     CODEX_SERVER_OVERLOADED_PATTERN.test(text) ||
     UPSTREAM_CAPACITY_UNAVAILABLE_PATTERN.test(text)
@@ -108,9 +117,6 @@ export function classifyAgentError(
     CODEX_PROVIDER_ERROR_STATUS_PATTERN.test(text)
   ) {
     return "upstream_provider_failure";
-  }
-  if (PROVIDER_SAFETY_REFUSAL_PATTERN.test(text)) {
-    return "upstream_request_rejected";
   }
   if (/API Error:\s*Content block\b/i.test(text)) {
     return "content_block_rejection";
