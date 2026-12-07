@@ -1,8 +1,21 @@
 import { deepEqual as equal } from 'fast-equals'
-import { MakeLogicType, actions, connect, kea, key, listeners, path, props, reducers, selectors } from 'kea'
+import {
+    MakeLogicType,
+    actions,
+    connect,
+    kea,
+    key,
+    listeners,
+    path,
+    props,
+    propsChanged,
+    reducers,
+    selectors,
+} from 'kea'
 import { forms } from 'kea-forms'
 import type { DeepPartial, DeepPartialMap, FieldName, ValidationErrorType } from 'kea-forms'
 import { lazyLoaders } from 'kea-loaders'
+import { router } from 'kea-router'
 import posthog from 'posthog-js'
 
 import api from 'lib/api'
@@ -510,7 +523,17 @@ export const tableViewLogic = kea<tableViewLogicType>([
 
     listeners(({ props, actions, values, cache }) => ({
         applyView: ({ view }) => {
+            cache.restoreAfterNavigation = false
             props.setQuery(getQueryFromView(props.query, view))
+        },
+
+        // A link to the list's own URL resets the query the way a fresh load does, but this logic
+        // stays mounted, so `loadViewsSuccess` never gets to restore the picked view. The lists
+        // sync their own query changes with `replace`, which leaves a push or a pop as navigation.
+        [router.actionTypes.locationChanged]: ({ method }) => {
+            if (method !== 'REPLACE') {
+                cache.restoreAfterNavigation = true
+            }
         },
 
         saveCurrentAsViewSuccess: () => {
@@ -578,4 +601,17 @@ export const tableViewLogic = kea<tableViewLogicType>([
             lemonToast.error('Error creating view')
         },
     })),
+
+    propsChanged(({ props, values, actions, cache }, oldProps) => {
+        if (!cache.restoreAfterNavigation || equal(props.query, oldProps.query)) {
+            return
+        }
+        // Only the first query after a navigation counts. A later return to the default is the
+        // user resetting the columns, and applying the view there would undo it.
+        cache.restoreAfterNavigation = false
+
+        if (cache.restoredStoredView && values.currentView && isUntouchedDefaultQuery(props.contextKey, props.query)) {
+            actions.applyView(values.currentView)
+        }
+    }),
 ])
