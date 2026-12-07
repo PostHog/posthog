@@ -22,7 +22,7 @@ from posthog.hogql.database.database import access_controlled_posthog_tables
 from posthog.models.user import User
 
 from products.notebooks.backend.models import KernelRuntime, Notebook, NotebookNodeRun
-from products.notebooks.backend.sql_v2 import _find_running_runtime
+from products.notebooks.backend.sql_v2 import find_running_runtime
 from products.notebooks.backend.sql_v2_concurrency import release_run_slots, renew_run_slots
 from products.notebooks.backend.sql_v2_metrics import OUTCOME_TIMED_OUT, outcome_for_status, record_node_run_terminal
 
@@ -106,17 +106,20 @@ def touch_run_progress(team_id: int, notebook_short_id: str, run_id: str) -> Non
         logger.warning("notebook_run_progress_touch_invalid_run_id", run_id=run_id, team_id=team_id)
 
 
-def record_kernel_read_scopes(team_id: int, run_id: str, read_scopes: set[str]) -> None:
+def record_kernel_read_scopes(team_id: int, run_id: str, read_scopes: set[str]) -> bool:
     """Add what the data plane served `run_id` to its kernel's read scopes, before the rows leave.
 
     Not best effort: a lost write would let the kernel's later outputs reach readers denied these
-    resources, so a failure fails the fetch.
+    resources, so a failure fails the fetch. False when no kernel can be named, and the caller
+    must then refuse the rows.
     """
     kernel_runtime_id = (
         NotebookNodeRun.objects.for_team(team_id).filter(id=run_id).values_list("kernel_runtime_id", flat=True).first()
     )
-    if kernel_runtime_id is not None:
-        add_kernel_read_scopes(team_id, kernel_runtime_id, read_scopes)
+    if kernel_runtime_id is None:
+        return False
+    add_kernel_read_scopes(team_id, kernel_runtime_id, read_scopes)
+    return True
 
 
 def add_kernel_read_scopes(team_id: int, kernel_runtime_id: UUID, read_scopes: set[str]) -> None:
@@ -146,7 +149,7 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[
 
 def running_kernel_read_scopes(notebook: Notebook, user: User | None) -> list[str]:
     """What the live kernel a request would reach has read, so a request that reads its namespace is held to it."""
-    runtime = _find_running_runtime(notebook, user)
+    runtime = find_running_runtime(notebook, user)
     return kernel_read_scopes(notebook.team_id, runtime.id) if runtime else []
 
 

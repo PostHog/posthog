@@ -23,7 +23,7 @@ from posthog.hogql.parser import parse_select
 from posthog.clickhouse.client import connection
 from posthog.clickhouse.client.connection import ClickHouseCredentials, ClickHouseUser
 from posthog.clickhouse.client.execute import _KILL_SWITCH_SETTINGS, KillSwitchLevel
-from posthog.clickhouse.client.execute_async import QueryStatusManager
+from posthog.clickhouse.client.execute_async import QueryStatusManager, get_query_status
 from posthog.errors import ExposedCHQueryError, InternalCHQueryError
 from posthog.exceptions import ClickHouseQueryMemoryLimitExceeded, ClickHouseQuerySizeExceeded, ClickHouseQueryTimeOut
 from posthog.query_status_access import read_scopes_from_labels
@@ -96,8 +96,24 @@ class TestFrameMaterializeEnqueue(APIBaseTest):
             first = self._enqueue(user_id=101, query=query, _test_only_inline=True)
             same_user_again = self._enqueue(user_id=101, query=query, _test_only_inline=True)
             other_user = self._enqueue(user_id=202, query=query, _test_only_inline=True)
+            narrower_key = self._enqueue(
+                user_id=101, query=query, credential_denied_scopes=["tracing"], _test_only_inline=True
+            )
         self.assertEqual(first.id, same_user_again.id)  # same user + query → dedup join
         self.assertNotEqual(first.id, other_user.id)  # different user → separate job
+        self.assertNotEqual(first.id, narrower_key.id)  # a key denied more → separate job
+
+    def test_worker_refuses_a_table_the_runs_credential_is_denied(self):
+        # The worker has no request to read the key's scopes from, so the job carries its denials.
+        status = self._enqueue(
+            user_id=self.user.id,
+            query="select name from posthog.trace_spans",
+            credential_denied_scopes=["tracing"],
+            _test_only_inline=True,
+        )
+        final = get_query_status(self.team.id, status.id)
+        self.assertTrue(final.error)
+        self.assertIn("trace_spans", final.error_message or "")
 
     def test_failed_dispatch_lets_the_retry_enqueue_a_fresh_job(self):
         # A Temporal dispatch failure must roll back the status + dedup mapping. Otherwise a

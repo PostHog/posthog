@@ -30,7 +30,6 @@ from rest_framework.response import Response
 from rest_framework.serializers import BaseSerializer
 from rest_framework.throttling import BaseThrottle
 
-from posthog.hogql.database.database import credential_denied_scopes
 from posthog.hogql.direct_connection import (
     get_direct_connection_source,
     raw_query_uses_organization_grant,
@@ -54,11 +53,7 @@ from posthog.models.activity_logging.activity_log import Change, changes_between
 from posthog.models.activity_logging.activity_page import activity_page_response, parse_activity_page_params
 from posthog.models.utils import UUIDT
 from posthog.permissions import request_subject
-from posthog.query_status_access import (
-    assert_read_scopes_readable,
-    read_scopes_readable,
-    request_credential_denied_scopes,
-)
+from posthog.query_status_access import assert_read_scopes_readable, read_scopes_readable, unreadable_read_scopes
 from posthog.renderers import ServerSentEventRenderer
 from posthog.settings import SERVER_GATEWAY_INTERFACE
 from posthog.utils import relative_date_parse
@@ -235,6 +230,7 @@ from products.notebooks.backend.sql_v2_serializers import (
 )
 from products.notebooks.backend.sql_v2_state import (
     NotebookCellLimitExceeded,
+    NotebookCellState,
     build_notebook_cell_state,
     validate_cell_count,
 )
@@ -2277,11 +2273,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         self._require_query_access()
 
         cells = build_notebook_cell_state(self.team_id, notebook)
-        for cell in cells:
-            if cell.last_run and not read_scopes_readable(
-                cell.last_run.get("read_scopes") or [], self.team, user, self.request
-            ):
-                cell.last_run.update(row_count=None, columns=None, error=None)
+        self._redact_unreadable_last_runs(cells, user)
         runtime = (
             KernelRuntime.objects.filter(
                 team_id=self.team_id,
@@ -2361,13 +2353,12 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
             reuse_results=serializer.validated_data["reuse_results"],
         )
         try:
-            with credential_denied_scopes(request_credential_denied_scopes(request)):
-                dispatch = dispatch_cell_run(
-                    team_id=self.team_id,
-                    notebook_short_id=notebook.short_id,
-                    user_id=user.id if isinstance(user, User) else None,
-                    request=run_request,
-                )
+            dispatch = dispatch_cell_run(
+                team_id=self.team_id,
+                notebook_short_id=notebook.short_id,
+                user_id=user.id if isinstance(user, User) else None,
+                request=run_request,
+            )
         except NodeRunInvalid as e:
             return Response({"detail": str(e)}, status=400)
         except NotebookRunBusy as e:
@@ -2425,15 +2416,14 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
                     variables_update.is_valid(raise_exception=True)
                     notebook = variables_update.save()
 
-                with credential_denied_scopes(request_credential_denied_scopes(request)):
-                    start = start_notebook_run(
-                        team_id=self.team_id,
-                        notebook_short_id=notebook.short_id,
-                        user_id=user.id if isinstance(user, User) else None,
-                        # A session cookie is the editor; anything else is a programmatic client.
-                        trigger=classify_request_source(request)[0],
-                        include_prepared_insights=include_prepared_insights,
-                    )
+                start = start_notebook_run(
+                    team_id=self.team_id,
+                    notebook_short_id=notebook.short_id,
+                    user_id=user.id if isinstance(user, User) else None,
+                    # A session cookie is the editor; anything else is a programmatic client.
+                    trigger=classify_request_source(request)[0],
+                    include_prepared_insights=include_prepared_insights,
+                )
         except (NotebookRunNothingToRun, NotebookCellLimitExceeded, ExposedHogQLError) as e:
             return Response({"detail": str(e)}, status=400)
         except NotebookRunAlreadyRunning as e:
@@ -2507,6 +2497,30 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         self._redact_inaccessible_cell_errors(status["cells"], user)
         return Response(NotebookRunStatusResponseSerializer(status).data)
 
+    def _redact_unreadable_last_runs(self, cells: list[NotebookCellState], user: User | None) -> None:
+        """Blank the metadata and error of each cell whose last run read a resource this caller cannot read."""
+        denied = unreadable_read_scopes(self.team, user, self.request)
+        if not denied:
+            return
+        cells_by_run = {
+            cell.last_run["run_id"]: cell
+            for cell in cells
+            if cell.last_run
+            and (
+                cell.last_run.get("error") or cell.last_run.get("columns") or cell.last_run.get("row_count") is not None
+            )
+        }
+        if not cells_by_run:
+            return
+        for run in (
+            NotebookNodeRun.objects.for_team(self.team_id)
+            .filter(id__in=list(cells_by_run))
+            .only("id", "node_type", "envelope", "code")
+        ):
+            last_run = cells_by_run[str(run.id)].last_run
+            if last_run is not None and not denied.isdisjoint(stored_run_read_scopes(run, self.team)):
+                last_run.update(row_count=None, columns=None, error=None)
+
     def _redact_inaccessible_cell_errors(self, cells: list[dict[str, Any]], user: User | None) -> None:
         """Blank the error of any cell that ran on a data source, or read a gated resource, this caller cannot reach.
 
@@ -2518,22 +2532,22 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         """
         # Only failed cells need their scopes, and only those envelopes are read: this endpoint is
         # polled and the envelopes run to megabytes.
+        denied = unreadable_read_scopes(self.team, user, self.request)
         errored_run_ids = [cell["run_id"] for cell in cells if cell.get("error") and cell.get("run_id")]
-        read_scopes_by_run = (
+        unreadable_runs = (
             {
-                str(run.id): stored_run_read_scopes(run, self.team)
+                str(run.id)
                 for run in NotebookNodeRun.objects.for_team(self.team_id)
                 .filter(id__in=errored_run_ids)
                 .only("id", "node_type", "envelope", "code")
+                if not denied.isdisjoint(stored_run_read_scopes(run, self.team))
             }
-            if errored_run_ids
-            else {}
+            if denied and errored_run_ids
+            else set()
         )
         access_by_source: dict[tuple[str, bool], bool] = {}
         for cell in cells:
-            if cell.get("error") and not read_scopes_readable(
-                read_scopes_by_run.get(cell.get("run_id") or "", []), self.team, user, self.request
-            ):
+            if cell.get("error") and cell.get("run_id") in unreadable_runs:
                 cell["error"] = None
                 continue
             connection_id = cell.get("connection_id")

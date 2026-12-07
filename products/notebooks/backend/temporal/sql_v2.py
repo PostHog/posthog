@@ -62,6 +62,10 @@ def _load_notebook_and_user(team_id: int, notebook_short_id: str, user_id: int |
     return notebook, user
 
 
+class KernelHoldsDeniedData(Exception):
+    pass
+
+
 @activity.defn(name="notebook-sandbox-cmd-dispatch")
 def dispatch_sql_v2_run_activity(input: SQLV2RunInput) -> None:
     notebook, user = _load_notebook_and_user(input.team_id, input.notebook_short_id, input.user_id)
@@ -77,12 +81,15 @@ def dispatch_sql_v2_run_activity(input: SQLV2RunInput) -> None:
     def authorize(runtime: KernelRuntime) -> None:
         # Python and DuckDB code can read every frame the kernel cached and send it elsewhere, so
         # refusing the result afterwards is too late. HogQL only goes through the data plane.
-        if input.node_type not in ("python", "duckdb"):
+        if input.node_type not in (NotebookNodeRun.NodeType.PYTHON, NotebookNodeRun.NodeType.DUCKDB):
             return
         read_scopes = kernel_read_scopes(input.team_id, runtime.id)
-        assert_read_scopes_readable(read_scopes, notebook.team, user)
+        try:
+            assert_read_scopes_readable(read_scopes, notebook.team, user)
+        except PermissionDenied:
+            raise KernelHoldsDeniedData("This notebook's kernel holds data you don't have access to.")
         if not set(read_scopes).isdisjoint(run.credential_denied_scopes or ()):
-            raise PermissionDenied("This API key can't read data this notebook's kernel holds.")
+            raise KernelHoldsDeniedData("This notebook's kernel holds data this API key can't read.")
 
     def dispatch() -> None:
         dispatch_sql_v2_run(
@@ -107,8 +114,8 @@ def dispatch_sql_v2_run_activity(input: SQLV2RunInput) -> None:
             # exhaustion marks the run failed via the workflow's catch.
             get_kernel_runtime(notebook, user).ensure()
             dispatch()
-    except PermissionDenied as err:
-        finish_node_run(run, NotebookNodeRun.Status.FAILED, error=f"{err.detail} Restart the kernel to run this cell.")
+    except KernelHoldsDeniedData as err:
+        finish_node_run(run, NotebookNodeRun.Status.FAILED, error=f"{err} Restart the kernel to run this cell.")
 
 
 @activity.defn(name="notebook-sandbox-cmd-mark-failed")

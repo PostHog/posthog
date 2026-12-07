@@ -191,8 +191,7 @@ def notebook_sql_v2_data_plane(request: HttpRequest) -> HttpResponse:
         # clamped at the async row ceiling. DEBUG stands in for the flag so local dev takes the object
         # path without a flag on whichever project this instance sends analytics to.
         frame_store_configured = frame_store.is_enabled()
-        # The frame worker can't apply a run's credential denials, so such a run takes the inline path.
-        if frame_store_configured and not denied_scopes and (settings.DEBUG or is_frame_store_enabled(user)):
+        if frame_store_configured and (settings.DEBUG or is_frame_store_enabled(user)):
             # Whole-frame materialization: stream the result to object storage via a
             # Temporal worker; the poll answers with a 302 to a presigned URL. The
             # frame_materialize module is imported lazily — it pulls temporalio and the
@@ -209,6 +208,7 @@ def notebook_sql_v2_data_plane(request: HttpRequest) -> HttpResponse:
                         notebook_short_id=claims.notebook_short_id,
                         query=bounded,
                         ch_writes=is_frame_store_ch_writes_enabled(user),
+                        credential_denied_scopes=denied_scopes,
                         _test_only_inline=settings.TEST,
                     )
             except Exception:
@@ -307,8 +307,10 @@ def notebook_sql_v2_data_plane_status(request: HttpRequest, query_id: str) -> Ht
         except PermissionDenied as error:
             return JsonResponse({"error": str(error.detail)}, status=403)
         # The kernel keeps these rows past this response, so its outputs must stay gated on them.
-        if claims.run_id:
-            record_kernel_read_scopes(claims.team_id, claims.run_id, read_scopes)
+        if not claims.run_id or not record_kernel_read_scopes(claims.team_id, claims.run_id, read_scopes):
+            return JsonResponse(
+                {"error": "Couldn't find the notebook kernel this query belongs to. Run the cell again."}, status=403
+            )
 
     results: dict[str, Any] = status.results or {}
 

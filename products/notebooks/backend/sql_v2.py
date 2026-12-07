@@ -239,7 +239,7 @@ def verify_data_plane_token(token: str) -> DataPlaneClaims:
     )
 
 
-def _find_running_runtime(notebook: Notebook, user: User | None) -> KernelRuntime | None:
+def find_running_runtime(notebook: Notebook, user: User | None) -> KernelRuntime | None:
     runtime = (
         KernelRuntime.objects.filter(
             team_id=notebook.team_id,
@@ -377,7 +377,7 @@ def ensure_sql_v2_server(notebook: Notebook, user: User | None) -> KernelRuntime
     matches and from the freshly built tarball when it does not (this is the dev
     loop: edit `kernel/`, next run redeploys, no image rebuild).
     """
-    runtime = _find_running_runtime(notebook, user)
+    runtime = find_running_runtime(notebook, user)
     if runtime is None:
         raise SQLV2KernelNotRunning()
 
@@ -386,7 +386,7 @@ def ensure_sql_v2_server(notebook: Notebook, user: User | None) -> KernelRuntime
         return runtime
 
     sandbox_class = get_sandbox_class_for_backend(runtime.backend)
-    assert runtime.sandbox_id  # _find_running_runtime only returns runtimes with a sandbox
+    assert runtime.sandbox_id  # find_running_runtime only returns runtimes with a sandbox
     sandbox = sandbox_class.get_by_id(runtime.sandbox_id)
     _deploy_kernel_server(sandbox, runtime, package, version)
 
@@ -474,7 +474,7 @@ def fetch_sql_v2_page(notebook: Notebook, user: User | None, run: NotebookNodeRu
     fallback exists for it. Unlike a run this never bootstraps the server (no control
     plane from a web worker); a missing or unreachable server means the user has to re-run.
     """
-    runtime = _find_running_runtime(notebook, user)
+    runtime = find_running_runtime(notebook, user)
     if runtime is None or not runtime.server_url:
         raise SQLV2KernelNotRunning()
 
@@ -522,7 +522,7 @@ def interrupt_sql_v2_run(notebook: Notebook, user: User | None, run: NotebookNod
     when no reachable kernel exists at all, in which case the run's callback can never
     arrive and the caller may mark the run terminal itself.
     """
-    runtime = _find_running_runtime(notebook, user)
+    runtime = find_running_runtime(notebook, user)
     if runtime is None or not runtime.server_url:
         raise SQLV2KernelNotRunning()
 
@@ -555,7 +555,7 @@ def introspect_in_kernel(
     namespace a run already built. An older kernel-server without the route answers 404 until
     the next run redeploys it.
     """
-    runtime = _find_running_runtime(notebook, user)
+    runtime = find_running_runtime(notebook, user)
     if runtime is None or not runtime.server_url:
         return None
     # The command token is bound to an id; an introspection request is not a run, so it gets its own.

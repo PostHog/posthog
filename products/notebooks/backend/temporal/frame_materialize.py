@@ -37,9 +37,9 @@ import time
 import uuid
 import hashlib
 import datetime as dt
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import AbstractContextManager, contextmanager, suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import IO, cast
 
 from django.conf import settings
@@ -56,6 +56,7 @@ from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import (
     READ_SCOPE_QUERY_STATUS_LABEL_PREFIX,
     READ_SCOPES_RECORDED_QUERY_STATUS_LABEL,
+    credential_denied_scopes,
     read_posthog_table_scopes,
 )
 from posthog.hogql.errors import ExposedHogQLError, QueryError
@@ -268,6 +269,9 @@ class FrameMaterializeInputs:
     # decodes to the streaming path on the interactive pool, which keeps in-flight runs
     # replayable across the deploy.
     ch_writes: bool = False
+    # Resources the credential that started the run may not read, whatever its user may. The
+    # worker has no request to read them from, so they travel with the job.
+    credential_denied_scopes: list[str] = field(default_factory=list)
 
 
 @frozen
@@ -869,6 +873,11 @@ def materialize_frame(inputs: FrameMaterializeInputs) -> str:
     Raises on failure so Temporal retries per policy; user-safe HogQL errors are written
     to the query status here (terminal — retrying can't fix a bad query) before raising.
     """
+    with credential_denied_scopes(inputs.credential_denied_scopes):
+        return _materialize_frame(inputs)
+
+
+def _materialize_frame(inputs: FrameMaterializeInputs) -> str:
     # The new flow rides one flag, resolved per user in the web process and carried on the
     # job. Off, this run is the path that has been serving frames all along: interactive
     # pool, default credentials.
@@ -1274,6 +1283,7 @@ def enqueue_frame_materialization(
     notebook_short_id: str,
     query: str,
     ch_writes: bool = False,
+    credential_denied_scopes: Collection[str] = (),
     _test_only_inline: bool = False,
 ) -> QueryStatus:
     """Register a materialize job for `query` and dispatch the workflow; returns its status.
@@ -1289,7 +1299,10 @@ def enqueue_frame_materialization(
     same key). Scoping the hash by user keeps both the dedup mapping and the object key
     per-user within the team.
     """
-    query_hash = hashlib.sha256(f"{user_id}:{query}".encode()).hexdigest()
+    denied = sorted(credential_denied_scopes)
+    # A key's denials narrow what the printed SQL reads, so a narrower run must not join a wider one.
+    hashed = f"{user_id}:{query}" if not denied else f"{user_id}:{','.join(denied)}:{query}"
+    query_hash = hashlib.sha256(hashed.encode()).hexdigest()
     cache_key = f"notebook-frame:{team.id}:{query_hash}"
     query_id = uuid.uuid4().hex
     manager = QueryStatusManager(query_id, team.id)
@@ -1321,6 +1334,7 @@ def enqueue_frame_materialization(
         query_hash=query_hash,
         cache_key=cache_key,
         ch_writes=ch_writes,
+        credential_denied_scopes=denied,
     )
     if _test_only_inline:
         # Tests have no Temporal worker; mirror the workflow's failure handling inline.
