@@ -53,6 +53,16 @@ _ALIGN = {"left", "center", "right"}
 _COLOR = re.compile(r"^#[0-9a-fA-F]{3,8}$")
 _NUMBER = re.compile(r"^\d{1,4}$")
 _HEADINGS = {"H1": "h1", "H2": "h2", "H3": "h3"}
+_ICON_LABELS = {
+    "facebook": "Facebook",
+    "github": "GitHub",
+    "instagram": "Instagram",
+    "linkedin": "LinkedIn",
+    "tiktok": "TikTok",
+    "x-twitter": "X",
+    "twitter": "Twitter",
+    "youtube": "YouTube",
+}
 _INLINE = {"Strong": "strong", "Em": "em", "Underline": "u", "Code": "code", "Strike": "s"}
 
 
@@ -321,11 +331,17 @@ class _Renderer:
 
     def _icons(self, element: Element) -> str:
         links = [
-            f'<a href="{self._href(icon.get("href"))}">{_escaped(icon.get("name") or "link")}</a>'
+            f'<a href="{self._href(icon.get("href"))}">{_escaped(_icon_label(icon.get("name") or ""))}</a>'
             for icon in element
             if icon.tag == "Icon"
         ]
         return f"<p{_align_style(element)}>{' | '.join(links)}</p>"
+
+
+def _icon_label(name: str) -> str:
+    # Loops names icons after Font Awesome, such as square-x-twitter.
+    network = re.sub(r"^(?:square|circle)-", "", name)
+    return _ICON_LABELS.get(network) or network.replace("-", " ").capitalize() or "Link"
 
 
 def _condition(path: str, operation: str, value: str) -> _SectionTags | None:

@@ -65,6 +65,12 @@ class TestLmxToLiquid(SimpleTestCase):
                 '<div style="padding-top:16px"><p>Hi {{ person.properties.first_name }}</p></div>',
             ),
             (
+                "social icons",
+                '<Icons align="center"><Icon name="square-x-twitter" href="https://example.com/x" />'
+                '<Icon name="mastodon" href="https://example.com/m" /></Icons>',
+                '<a href="https://example.com/x">X</a> | <a href="https://example.com/m">Mastodon</a>',
+            ),
+            (
                 "loop inside a loop over the same list",
                 '<For variable="{data.a}"><For variable="{data.a}"><Paragraph>{data.a[].n}</Paragraph></For></For>',
                 "{% for item_2 in variables.a %}<p>{{ item_2.n }}</p>{% endfor %}",
