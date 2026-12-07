@@ -1,8 +1,12 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { hasCodexThreadState } from "./thread-state";
+import {
+  hasCodexThreadState,
+  recordCodexSessionThread,
+  resolveCodexSessionThread,
+} from "./thread-state";
 
 const THREAD_ID = "0199a5c3-2f60-7b21-9c39-1d2e3f4a5b6c";
 
@@ -46,5 +50,57 @@ describe("hasCodexThreadState", () => {
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, `notes-${THREAD_ID}.jsonl`), "");
     await expect(hasCodexThreadState(THREAD_ID)).resolves.toBe(false);
+  });
+});
+
+describe("resolveCodexSessionThread", () => {
+  let codexHome: string;
+
+  beforeEach(async () => {
+    codexHome = await mkdtemp(join(tmpdir(), "codex-home-"));
+  });
+
+  afterEach(async () => {
+    await rm(codexHome, { recursive: true, force: true });
+  });
+
+  it.each([
+    { scenario: "no recovery", links: [], expected: "a" },
+    { scenario: "one recovery", links: [["a", "b"]], expected: "b" },
+    {
+      scenario: "a recovery after resuming a fork",
+      links: [
+        ["a", "b"],
+        ["b", "c"],
+      ],
+      expected: "c",
+    },
+    {
+      scenario: "a cycle",
+      links: [
+        ["a", "b"],
+        ["b", "a"],
+      ],
+      expected: "a",
+    },
+  ])("resolves $scenario", async ({ links, expected }) => {
+    for (const [session, thread] of links) {
+      await recordCodexSessionThread(codexHome, session, thread);
+    }
+    await expect(resolveCodexSessionThread(codexHome, "a")).resolves.toBe(
+      expected,
+    );
+  });
+
+  it("never touches a path outside its folder", async () => {
+    const outside = join(codexHome, "outside");
+    await writeFile(outside, "b");
+    await expect(
+      recordCodexSessionThread(codexHome, "../../escaped", "b"),
+    ).rejects.toThrow();
+    await expect(
+      resolveCodexSessionThread(codexHome, "../../outside"),
+    ).resolves.toBe("../../outside");
+    await expect(access(join(codexHome, "escaped"))).rejects.toThrow();
   });
 });

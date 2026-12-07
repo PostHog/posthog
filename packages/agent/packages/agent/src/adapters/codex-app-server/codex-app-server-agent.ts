@@ -465,6 +465,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
   private threadConfig?: Record<string, unknown>;
   private rejectedReasoningTurn?: "armed" | "rejected" | "cancelled";
   private reasoningFork?: { cancel: () => void };
+  private readonly codexHome?: string;
   /** The in-flight turn's <proposed_plan>, streamed or completed (drives the implement handoff). */
   private planProposal?: { itemId: string; text: string };
   /** Structured plan tool call already emitted while the proposal streams. */
@@ -503,6 +504,9 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     this.contextWiki = options.processOptions.contextWiki;
     this.gatewayConfigured = Boolean(options.processOptions.apiBaseUrl);
     this.toolOnly = options.processOptions.toolOnly === true;
+    this.codexHome = options.processOptions.useMachineAuth
+      ? undefined
+      : options.processOptions.codexHome;
     this.chatgptAuthTokens = options.chatgptAuthTokens;
     this.refreshChatgptAuthTokens = options.refreshChatgptAuthTokens;
 
@@ -854,7 +858,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     }
 
     const sourceThreadId = params.threadId
-      ? await resolveCodexSessionThread(params.threadId)
+      ? await resolveCodexSessionThread(this.codexHome, params.threadId)
       : undefined;
     const result = await this.rpc.request<{ thread?: AppServerThread }>(
       method,
@@ -1292,11 +1296,14 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       this.threadId = forkId;
       this.threadPath = result.thread?.path ?? undefined;
       forked = true;
-      await recordCodexSessionThread(this.sessionId ?? parentId, forkId).catch(
-        (error) =>
-          this.logger.warn("Recording the forked codex thread failed", {
-            error: String(error),
-          }),
+      await recordCodexSessionThread(
+        this.codexHome,
+        this.sessionId ?? parentId,
+        forkId,
+      ).catch((error) =>
+        this.logger.warn("Recording the forked codex thread failed", {
+          error: String(error),
+        }),
       );
       return true;
     } catch (error) {

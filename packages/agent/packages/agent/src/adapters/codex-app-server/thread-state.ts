@@ -1,4 +1,5 @@
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -27,30 +28,48 @@ function codexHome(): string {
   return process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
 }
 
-function sessionThreadFile(sessionId: string): string {
+const THREAD_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
+
+function sessionThreadDir(home: string | undefined): string {
   return path.join(
-    codexHome(),
+    home || codexHome(),
     "sessions",
     "posthog-thread-successors",
-    sessionId,
   );
 }
 
 export async function recordCodexSessionThread(
+  home: string | undefined,
   sessionId: string,
   threadId: string,
 ): Promise<void> {
-  const file = sessionThreadFile(sessionId);
-  await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, threadId);
+  if (!THREAD_ID_PATTERN.test(sessionId) || !THREAD_ID_PATTERN.test(threadId)) {
+    throw new Error("Invalid codex thread id");
+  }
+  const dir = sessionThreadDir(home);
+  await mkdir(dir, { recursive: true });
+  const staging = path.join(dir, `.${sessionId}.${randomUUID()}`);
+  await writeFile(staging, threadId);
+  await rename(staging, path.join(dir, sessionId));
 }
 
 export async function resolveCodexSessionThread(
+  home: string | undefined,
   sessionId: string,
 ): Promise<string> {
-  const threadId = await readFile(sessionThreadFile(sessionId), "utf8").then(
-    (text) => text.trim(),
-    () => "",
-  );
-  return threadId || sessionId;
+  const seen = new Set<string>();
+  let threadId = sessionId;
+  while (THREAD_ID_PATTERN.test(threadId) && !seen.has(threadId)) {
+    seen.add(threadId);
+    const next = await readFile(
+      path.join(sessionThreadDir(home), threadId),
+      "utf8",
+    ).then(
+      (text) => text.trim(),
+      () => "",
+    );
+    if (!THREAD_ID_PATTERN.test(next)) break;
+    threadId = next;
+  }
+  return threadId;
 }

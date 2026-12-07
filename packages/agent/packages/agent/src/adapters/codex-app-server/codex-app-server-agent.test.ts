@@ -2806,7 +2806,7 @@ describe("CodexAppServerAgent", () => {
       turnCompletes,
     }) => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-home-"));
-      vi.stubEnv("CODEX_HOME", dir);
+      vi.stubEnv("CODEX_HOME", path.join(dir, "ambient"));
       const threadId = "0190a000-0000-7000-8000-000000000001";
       const forkId = "0190a000-0000-7000-8000-000000000002";
       const sessionsDir = path.join(dir, "sessions");
@@ -2901,7 +2901,7 @@ describe("CodexAppServerAgent", () => {
       });
       const { client, extNotifications } = makeFakeClient();
       agent = new CodexAppServerAgent(client, {
-        processOptions: { binaryPath: "/x/codex" },
+        processOptions: { binaryPath: "/x/codex", codexHome: dir },
         rpcFactory: stub.factory,
       });
 
@@ -2955,7 +2955,7 @@ describe("CodexAppServerAgent", () => {
             fs.rmSync(path.join(dir, name), { recursive: true });
         }
         const resumed = new CodexAppServerAgent(makeFakeClient().client, {
-          processOptions: { binaryPath: "/x/codex" },
+          processOptions: { binaryPath: "/x/codex", codexHome: dir },
           rpcFactory: stub.factory,
         });
         await resumed.resumeSession({
