@@ -164,6 +164,19 @@ class TestMailtrapTransport(SimpleTestCase):
 
             assert len(mailtrap.calls) == 2
 
+    @override_settings(MAILTRAP_EGRESS_PER_10_SECONDS_BUDGET=1, MAILTRAP_EGRESS_SUPPRESSIONS_PER_MINUTE_BUDGET=2)
+    def test_a_call_one_tokens_budget_sheds_leaves_the_accounts_budget_to_other_tokens(self) -> None:
+        account, busy_token, other_token = str(uuid.uuid4().int % 10**9), uuid.uuid4().hex, uuid.uuid4().hex
+        with responses.RequestsMock() as mailtrap:
+            mailtrap.add(responses.GET, f"{_HOST}/api/suppressions", json=[])
+
+            _get("/api/suppressions", account, busy_token)
+            with self.assertRaises(MailtrapEgressBudgetExhausted):
+                _get("/api/suppressions", account, busy_token)
+            _get("/api/suppressions", account, other_token)
+
+            assert len(mailtrap.calls) == 2
+
     @override_settings(MAILTRAP_EGRESS_PER_10_SECONDS_BUDGET=2)
     def test_a_tokens_calls_share_one_general_budget_before_and_after_its_account_is_known(self) -> None:
         account, token = str(uuid.uuid4().int % 10**9), uuid.uuid4().hex
