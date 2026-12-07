@@ -495,6 +495,73 @@ class RateLimitedView(Protocol):
 
 
 @frozen
+class RecordingPerson:
+    """The person a recording belongs to, with the fields the recordings API shows."""
+
+    id: int
+    uuid: UUID
+    distinct_ids: list[str]
+    properties: dict[str, JsonValue]
+    created_at: datetime
+    last_seen_at: datetime | None
+
+
+@frozen
+class Recording:
+    """A recording as the recordings API shows it: its Postgres row, or a fresh one when it has none yet,
+    with whatever ClickHouse metadata, viewers and person the caller loaded."""
+
+    # A recording with no row gets a fresh id, which no access rule or share names.
+    id: UUID
+    session_id: str
+    team_id: int
+    distinct_id: str | None = None
+    duration: int | None = None
+    active_seconds: int | None = None
+    inactive_seconds: int | None = None
+    start_time: datetime | None = None
+    end_time: datetime | None = None
+    click_count: int | None = None
+    keypress_count: int | None = None
+    mouse_activity_count: int | None = None
+    console_log_count: int | None = None
+    console_warn_count: int | None = None
+    console_error_count: int | None = None
+    start_url: str | None = None
+    retention_period_days: int | None = None
+    expiry_time: datetime | None = None
+    recording_ttl: int | None = None
+    snapshot_source: str | None = "web"
+    snapshot_library: str | None = None
+    ongoing: bool | None = None
+    activity_score: float | None = None
+    total_size: int | None = None
+    event_count: int | None = None
+    viewed: bool = False
+    # None when nobody loaded the other viewers, which the API shows as null rather than an empty list.
+    viewers: list[str] | None = None
+    # None when the person was not loaded or has no row; the API then shows a placeholder for the distinct id.
+    person: RecordingPerson | None = None
+    # False when the recording was asked for by id and is listed although it does not match the filters.
+    matches_filters: bool = True
+
+
+@frozen
+class RecordingsPage:
+    recordings: list[Recording]
+    has_next: bool
+    # Absent when the query does not page by cursor, or there is no next page.
+    next_cursor: str | None
+    timings_header: str
+
+
+@frozen
+class RecordingViewers:
+    viewed: bool
+    other_viewers: list[str] | None
+
+
+@frozen
 class MatchedEvents:
     # Quoted: the generated query schema is too heavy to import with the contracts.
     events: "list[MatchedRecordingEvent]"

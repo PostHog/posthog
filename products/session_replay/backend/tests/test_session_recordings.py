@@ -324,7 +324,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         self.client.get(f"/api/projects/{self.team.id}/session_recordings?{params_string}")
 
         assert len(mock_query_lister.call_args_list) == 1
-        query_passed_to_mock: RecordingsQuery = mock_query_lister.call_args_list[0][0][0]
+        query_passed_to_mock: RecordingsQuery = mock_query_lister.call_args_list[0].kwargs["query"]
         maybe_the_filter = (
             query_passed_to_mock.console_log_filters[0] if query_passed_to_mock.console_log_filters else None
         )

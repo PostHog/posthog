@@ -5,6 +5,7 @@ import json
 import struct
 import asyncio
 import builtins
+from functools import cached_property
 from typing import Any, cast
 from urllib.parse import quote, urlparse
 
@@ -15,7 +16,14 @@ from django.utils import timezone
 import structlog
 import posthoganalytics
 from clickhouse_driver.errors import ServerException
-from drf_spectacular.utils import extend_schema, extend_schema_serializer
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import (
+    OpenApiParameter,
+    extend_schema,
+    extend_schema_field,
+    extend_schema_serializer,
+    extend_schema_view,
+)
 from opentelemetry import trace
 from prometheus_client import Counter, Histogram
 from rest_framework import exceptions, request, serializers, status, viewsets
@@ -55,34 +63,37 @@ from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Detail, log_activity
+from posthog.models.person.missing_person import MissingPerson
+from posthog.models.person.person import Person
 from posthog.models.product_intent.product_intent import ProductIntent
 from posthog.oauth_provenance import get_oauth_access_token
+from posthog.permissions import request_subject
 from posthog.rate_limit import ClickHouseBurstRateThrottle, ClickHouseSustainedRateThrottle
 
-from products.access_control.backend.presentation.access_control import (
-    AccessControlViewSetMixin,
-    UserAccessControlSerializerMixin,
-)
+from products.access_control.backend.facade.contracts import ObjectAccessRef
+from products.access_control.backend.presentation.access_control import AccessControlViewSetMixin
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.session_replay.backend.facade import api as session_replay_api
 from products.session_replay.backend.facade.contracts import (
     MAX_CONSOLE_LOGS_PAGE_SIZE,
     MAX_CONSOLE_MESSAGE_LENGTH,
     ConsoleLogLevel,
+    Recording,
     RecordingBlock,
     RecordingBlockFetchError,
     RecordingDeletedError,
+    RecordingPerson,
+    RecordingsPage,
     RegexSuggestionError,
     ReplayBlocksToken,
 )
-from products.session_replay.backend.logic import recording_listing
-from products.session_replay.backend.models.session_recording import SessionRecording
 from products.session_replay.backend.presentation import rate_limits
 from products.session_replay.backend.presentation.rate_limits import OTEL_PLAYBACK
 from products.session_replay.backend.presentation.views.external_references import (
     SessionRecordingExternalReferenceSerializer,
 )
-from products.session_replay.backend.queries.combine_session_ids_for_filtering import combine_session_id_filters
-from products.session_replay.backend.utils import filter_from_params_to_query
 
 logger = structlog.get_logger(__name__)
 tracer = trace.get_tracer(__name__)
@@ -208,23 +219,66 @@ class SurrogatePairSafeJSONRenderer(JSONRenderer):
     encoder_class = SurrogatePairSafeJSONEncoder
 
 
-class SessionRecordingSerializer(serializers.ModelSerializer, UserAccessControlSerializerMixin):
-    id = serializers.CharField(source="session_id", read_only=True)
-    recording_duration = serializers.IntegerField(source="duration", read_only=True)
-    person = MinimalPersonSerializer(required=False)
-    external_references = serializers.SerializerMethodField()
+def _person_for_serializer(recording: Recording, person: RecordingPerson | None) -> Person | MissingPerson:
+    if person is None:
+        return MissingPerson(team_id=recording.team_id, distinct_id=recording.distinct_id or "")
+    # MinimalPersonSerializer reads a person model, so the contract fills an unsaved one.
+    model = Person(
+        id=person.id,
+        uuid=person.uuid,
+        team_id=recording.team_id,
+        properties=person.properties,
+        created_at=person.created_at,
+        last_seen_at=person.last_seen_at,
+    )
+    model._distinct_ids = person.distinct_ids
+    return model
 
-    ongoing = serializers.SerializerMethodField()
+
+@extend_schema_field(MinimalPersonSerializer)
+class RecordingPersonField(serializers.Field):
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(source="*", **kwargs)
+
+    @cached_property
+    def _person_serializer(self) -> MinimalPersonSerializer:
+        # A listing renders every row through one bound field, so build the person serializer once per page.
+        return MinimalPersonSerializer(context=self.context)
+
+    def to_representation(self, value: Recording) -> dict[str, Any]:
+        return self._person_serializer.to_representation(_person_for_serializer(value, value.person))
+
+
+class SessionRecordingSerializer(serializers.Serializer):
+    id = serializers.CharField(source="session_id", read_only=True)
+    distinct_id = serializers.CharField(read_only=True, allow_null=True)
     viewed = serializers.SerializerMethodField()
     viewers = serializers.SerializerMethodField()
+    recording_duration = serializers.IntegerField(source="duration", read_only=True)
+    active_seconds = serializers.IntegerField(read_only=True, allow_null=True)
+    inactive_seconds = serializers.IntegerField(read_only=True, allow_null=True)
+    start_time = serializers.DateTimeField(read_only=True, allow_null=True)
+    end_time = serializers.DateTimeField(read_only=True, allow_null=True)
+    click_count = serializers.IntegerField(read_only=True, allow_null=True)
+    keypress_count = serializers.IntegerField(read_only=True, allow_null=True)
+    mouse_activity_count = serializers.IntegerField(read_only=True, allow_null=True)
+    console_log_count = serializers.IntegerField(read_only=True, allow_null=True)
+    console_warn_count = serializers.IntegerField(read_only=True, allow_null=True)
+    console_error_count = serializers.IntegerField(read_only=True, allow_null=True)
+    start_url = serializers.CharField(read_only=True, allow_null=True)
+    person = RecordingPersonField(required=False)
+    retention_period_days = serializers.IntegerField(read_only=True, allow_null=True)
+    expiry_time = serializers.DateTimeField(read_only=True, allow_null=True)
+    recording_ttl = serializers.IntegerField(read_only=True, allow_null=True)
+    snapshot_source = serializers.CharField(read_only=True, allow_null=True)
+    snapshot_library = serializers.CharField(read_only=True, allow_null=True)
+    ongoing = serializers.SerializerMethodField()
     activity_score = serializers.SerializerMethodField()
+    external_references = serializers.SerializerMethodField()
     matches_filters = serializers.SerializerMethodField(
         help_text="Whether this recording matched the filters of the listing query that returned it. "
         "False only when a recording requested via session_recording_id was included despite not matching the filters."
     )
-    # Dynamic attrs set on the model instance — not Django fields, so declare explicitly
-    expiry_time = serializers.DateTimeField(read_only=True, allow_null=True)
-    recording_ttl = serializers.IntegerField(read_only=True, allow_null=True)
     total_size = serializers.IntegerField(
         read_only=True,
         allow_null=True,
@@ -238,26 +292,24 @@ class SessionRecordingSerializer(serializers.ModelSerializer, UserAccessControlS
         "Only populated when the recording's metadata is loaded, e.g. on retrieve; null in list responses.",
     )
 
-    def get_ongoing(self, obj: SessionRecording) -> bool:
-        # ongoing is a custom field that we add if loading from ClickHouse
-        return getattr(obj, "ongoing", False)
+    def get_ongoing(self, obj: Recording) -> bool:
+        # The schema says bool, but a recording whose metadata was not loaded returns null.
+        return cast(bool, obj.ongoing)
 
-    def get_matches_filters(self, obj: SessionRecording) -> bool:
-        # matches_filters is a custom field set when a recording requested via
-        # session_recording_id is included in listing results despite not matching the filters
-        return getattr(obj, "matches_filters", None) is not False
+    def get_matches_filters(self, obj: Recording) -> bool:
+        return obj.matches_filters
 
-    def get_viewed(self, obj: SessionRecording) -> bool:
-        # viewed is a custom field that we load from PG Sql and merge into the model
-        return getattr(obj, "viewed", False)
+    def get_viewed(self, obj: Recording) -> bool:
+        return obj.viewed
 
-    def get_viewers(self, obj: SessionRecording) -> list[str]:
-        return getattr(obj, "viewers", [])
+    def get_viewers(self, obj: Recording) -> list[str]:
+        # The schema says a list, but a recording whose viewers were not loaded returns null.
+        return cast(list[str], obj.viewers)
 
-    def get_activity_score(self, obj: SessionRecording) -> float | None:
-        return getattr(obj, "activity_score", None)
+    def get_activity_score(self, obj: Recording) -> float | None:
+        return obj.activity_score
 
-    def get_external_references(self, obj: SessionRecording) -> list[dict]:
+    def get_external_references(self, obj: Recording) -> list[dict]:
         """Load external references (linked issues) for this recording"""
 
         # Skip loading in list views to prevent N+1 queries
@@ -268,74 +320,12 @@ class SessionRecordingSerializer(serializers.ModelSerializer, UserAccessControlS
         references = session_replay_api.list_external_references(team_id=obj.team_id, session_id=obj.session_id)
         return list(SessionRecordingExternalReferenceSerializer(references, many=True).data)
 
-    class Meta:
-        model = SessionRecording
-        fields = [
-            "id",
-            "distinct_id",
-            "viewed",
-            "viewers",
-            "recording_duration",
-            "active_seconds",
-            "inactive_seconds",
-            "start_time",
-            "end_time",
-            "click_count",
-            "keypress_count",
-            "mouse_activity_count",
-            "console_log_count",
-            "console_warn_count",
-            "console_error_count",
-            "start_url",
-            "person",
-            "retention_period_days",
-            "expiry_time",
-            "recording_ttl",
-            "snapshot_source",
-            "snapshot_library",
-            "ongoing",
-            "activity_score",
-            "external_references",
-            "matches_filters",
-            "total_size",
-            "event_count",
-        ]
 
-        read_only_fields = [
-            "id",
-            "distinct_id",
-            "viewed",
-            "recording_duration",
-            "active_seconds",
-            "inactive_seconds",
-            "start_time",
-            "end_time",
-            "click_count",
-            "keypress_count",
-            "mouse_activity_count",
-            "console_log_count",
-            "console_warn_count",
-            "console_error_count",
-            "start_url",
-            "retention_period_days",
-            "expiry_time",
-            "recording_ttl",
-            "snapshot_source",
-            "snapshot_library",
-            "ongoing",
-            "activity_score",
-            "total_size",
-            "event_count",
-        ]
-
-
-class SessionRecordingSharedSerializer(serializers.ModelSerializer):
+class SessionRecordingSharedSerializer(serializers.Serializer):
     id = serializers.CharField(source="session_id", read_only=True)
     recording_duration = serializers.IntegerField(source="duration", read_only=True)
-
-    class Meta:
-        model = SessionRecording
-        fields = ["id", "recording_duration", "start_time", "end_time"]
+    start_time = serializers.DateTimeField(read_only=True, allow_null=True)
+    end_time = serializers.DateTimeField(read_only=True, allow_null=True)
 
 
 class SessionRecordingSnapshotsSourceSerializer(serializers.Serializer):
@@ -525,15 +515,13 @@ class SessionRecordingListResponseSerializer(serializers.Serializer):
     )
 
 
-def list_recordings_response(
-    listing_result: recording_listing.RecordingsListingResult, context: dict[str, Any]
-) -> Response:
+def list_recordings_response(listing_result: RecordingsPage, context: dict[str, Any]) -> Response:
     session_recording_serializer = SessionRecordingSerializer(listing_result.recordings, context=context, many=True)
     results = session_recording_serializer.data
 
     response_data: dict[str, Any] = {
         "results": results,
-        "has_next": listing_result.more_recordings_available,
+        "has_next": listing_result.has_next,
         "version": 4,
     }
     if listing_result.next_cursor is not None:
@@ -563,10 +551,10 @@ def run_recordings_list_query(
     allow_event_property_expansion: bool = False,
 ) -> dict[str, Any]:
     """Fetch and serialize recordings the same way as SessionRecordingViewSet.list."""
-    listing_result = recording_listing.list_recordings_from_query(
-        query=query,
-        user=user,
+    listing_result = session_replay_api.list_recordings(
         team=team,
+        user=user,
+        query=query,
         allow_event_property_expansion=allow_event_property_expansion,
     )
     response = list_recordings_response(listing_result, context=session_recording_list_serializer_context(team))
@@ -635,7 +623,23 @@ class ExportRendererRecordingPermission(BasePermission):
         )
 
 
+# The recording id is a session id. The docs keep the type and description the model's primary key gave it.
+_RECORDING_ID_PARAMETER = OpenApiParameter(
+    "id",
+    OpenApiTypes.UUID,
+    OpenApiParameter.PATH,
+    description="A UUID string identifying this session recording.",
+)
+
+
 @extend_schema(tags=["replay"])
+@extend_schema_view(
+    retrieve=extend_schema(parameters=[_RECORDING_ID_PARAMETER]),
+    update=extend_schema(parameters=[_RECORDING_ID_PARAMETER]),
+    partial_update=extend_schema(parameters=[_RECORDING_ID_PARAMETER]),
+    destroy=extend_schema(parameters=[_RECORDING_ID_PARAMETER]),
+    console_logs=extend_schema(parameters=[_RECORDING_ID_PARAMETER]),
+)
 class SessionRecordingViewSet(
     TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewsets.GenericViewSet, UpdateModelMixin
 ):
@@ -645,9 +649,6 @@ class SessionRecordingViewSet(
     scope_object_read_actions = ["list", "retrieve", "snapshots", "console_logs"]
     throttle_classes = [ClickHouseBurstRateThrottle, ClickHouseSustainedRateThrottle]
     serializer_class = SessionRecordingSerializer
-    # We don't use this
-    queryset = SessionRecording.objects.none()
-
     sharing_enabled_actions = ["retrieve", "snapshots", "snapshot_file"]
 
     def dangerously_get_required_scopes(self, request: Request, view: Any) -> list[str] | None:
@@ -664,8 +665,17 @@ class SessionRecordingViewSet(
         else:
             return SessionRecordingSerializer
 
-    def safely_get_object(self, queryset) -> SessionRecording:
-        return SessionRecording.get_or_build(session_id=self.kwargs["pk"], team=self.team)
+    def read_object(self) -> Recording:
+        recording = session_replay_api.get_recording(team=self.team, session_id=self.kwargs["pk"])
+        # Share tokens and access rules trust the route's team, so a record from any other team is not found.
+        if recording.team_id != self.team_id:
+            raise NotFound("Recording not found")
+        return recording
+
+    def object_access_ref(self, record: Recording) -> ObjectAccessRef:
+        return ObjectAccessRef(
+            resource="session_recording", id=str(record.id), team_id=self.team_id, created_by_id=None
+        )
 
     def get_throttles(self) -> builtins.list[BaseThrottle]:
         if isinstance(
@@ -711,21 +721,18 @@ class SessionRecordingViewSet(
                 allow_event_property_expansion = params.pop("add_events_to_property_queries", "0") == "1"
                 filter_session_ids_by_date = params.pop("filter_session_ids_by_date", "0") == "1"
                 with tracer.start_as_current_span("convert_filters"):
-                    query = filter_from_params_to_query(params)
+                    query = session_replay_api.recordings_query_from_params(params)
 
                 if query.comment_text:
                     with tracer.start_as_current_span("search_comments"):
-                        comment_session_ids = recording_listing.get_session_ids_from_comment_search(
-                            self.team, query.comment_text
-                        )
-                        query.session_ids = combine_session_id_filters(comment_session_ids, query.session_ids)
+                        query.session_ids = session_replay_api.commented_session_ids(team=self.team, query=query)
 
                 self._maybe_report_recording_list_filters_changed(request, team=self.team)
                 with tracer.start_as_current_span("query_for_recordings"):
-                    query_results = recording_listing.list_recordings_from_query(
-                        query,
-                        cast(User, request.user),
+                    query_results = session_replay_api.list_recordings(
                         team=self.team,
+                        user=cast(User, request.user),
+                        query=query,
                         allow_event_property_expansion=allow_event_property_expansion,
                         # Explicit handoffs can include sessions outside the default date window.
                         bypass_date_window_for_session_ids=not filter_session_ids_by_date,
@@ -807,20 +814,15 @@ class SessionRecordingViewSet(
     @action(methods=["GET"], detail=True)
     def viewed(self, request: request.Request, *args: Any, **kwargs: Any) -> JsonResponse:
         tag_queries(product=Product.REPLAY, feature=Feature.QUERY)
-        recording: SessionRecording = self.get_object()
+        recording: Recording = self.get_object()
 
-        if not request.user.is_anonymous:
-            viewed = recording_listing.current_user_viewed(
-                [str(recording.session_id)], cast(User, request.user), self.team
-            )
-            other_viewers = recording_listing.other_users_viewed(
-                [str(recording.session_id)], cast(User, request.user), self.team
-            )
+        if request.user.is_anonymous:
+            return JsonResponse({"viewed": False, "other_viewers": 0})
 
-            recording.viewed = str(recording.session_id) in viewed
-            recording.viewers = other_viewers.get(str(recording.session_id), [])
-
-        return JsonResponse({"viewed": recording.viewed, "other_viewers": len(recording.viewers or [])})
+        viewers = session_replay_api.recording_viewers(
+            team=self.team, user=cast(User, request.user), session_id=recording.session_id
+        )
+        return JsonResponse({"viewed": viewers.viewed, "other_viewers": len(viewers.other_viewers or [])})
 
     @extend_schema(exclude=True)
     @action(methods=["GET"], detail=True, url_path="capture_diagnostics")
@@ -830,7 +832,7 @@ class SessionRecordingViewSet(
         try:
             user = request.user if isinstance(request.user, User) else None
             properties = session_replay_api.latest_session_event_properties(
-                team=self.team, user=user, session_id=str(recording.session_id)
+                team=self.team, user=user, session_id=recording.session_id
             )
         except Exception as e:
             # This panel is supplementary - a ClickHouse blip shouldn't 500 the whole endpoint,
@@ -849,17 +851,17 @@ class SessionRecordingViewSet(
     @action(methods=["GET"], detail=True, url_path="console_logs", pagination_class=None)
     def console_logs(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
         tag_queries(product=Product.REPLAY, feature=Feature.QUERY)
-        recording = self.get_object()
-        if not recording.load_metadata() or recording.start_time is None or recording.end_time is None:
+        loaded = session_replay_api.recording_with_metadata(team=self.team, recording=self.get_object())
+        if loaded is None or loaded.start_time is None or loaded.end_time is None:
             raise exceptions.NotFound("Recording not found")
 
         params = request.validated_query_data
         page = session_replay_api.console_logs(
             team=self.team,
             user=request.user if isinstance(request.user, User) else None,
-            session_id=str(recording.session_id),
-            recording_start=recording.start_time,
-            recording_end=recording.end_time,
+            session_id=loaded.session_id,
+            recording_start=loaded.start_time,
+            recording_end=loaded.end_time,
             now=timezone.now(),
             level=params.get("level"),
             after=params.get("after"),
@@ -883,24 +885,14 @@ class SessionRecordingViewSet(
 
         with tracer.start_as_current_span("retrieve_recording", kind=trace.SpanKind.SERVER):
             with tracer.start_as_current_span("get_recording_object"):
-                recording = self.get_object()
-                loaded = recording.load_metadata()
+                recording = session_replay_api.recording_detail(
+                    team=self.team,
+                    user=None if request.user.is_anonymous else cast(User, request.user),
+                    recording=self.get_object(),
+                )
 
-            if not loaded:
+            if recording is None:
                 raise exceptions.NotFound("Recording not found")
-
-            recording.load_person()
-            if not request.user.is_anonymous:
-                with tracer.start_as_current_span("check_viewed_for_users"):
-                    viewed = recording_listing.current_user_viewed(
-                        [str(recording.session_id)], cast(User, request.user), self.team
-                    )
-                    other_viewers = recording_listing.other_users_viewed(
-                        [str(recording.session_id)], cast(User, request.user), self.team
-                    )
-
-                    recording.viewed = str(recording.session_id) in viewed
-                    recording.viewers = other_viewers.get(str(recording.session_id), [])
 
             with tracer.start_as_current_span("serialize_recording"):
                 serializer = self.get_serializer(recording)
@@ -909,10 +901,9 @@ class SessionRecordingViewSet(
 
     def update(self, request: request.Request, *args: Any, **kwargs: Any) -> Response:
         tag_queries(product=Product.REPLAY, feature=Feature.QUERY)
-        recording = self.get_object()
-        loaded = recording.load_metadata()
+        recording = session_replay_api.recording_with_metadata(team=self.team, recording=self.get_object())
 
-        if recording is None or not loaded:
+        if recording is None:
             raise exceptions.NotFound("Recording not found")
 
         serializer = SessionRecordingUpdateSerializer(data=request.data)
@@ -936,7 +927,9 @@ class SessionRecordingViewSet(
 
         if isinstance(user, User) and not user.is_anonymous:
             if "viewed" in serializer.validated_data:
-                recording.check_viewed_for_user(user, save_viewed=True)
+                session_replay_api.mark_recordings_viewed(
+                    team=self.team, user=user, session_ids=[recording.session_id], bulk_viewed=False
+                )
                 report_user_action(
                     user=user,
                     event="recording viewed",
@@ -1031,13 +1024,26 @@ class SessionRecordingViewSet(
             "limit": len(session_recording_ids),
         }
         query = RecordingsQuery.model_validate(query_data)
-        listing_result = recording_listing.list_recordings_from_query(query, None, self.team)
+        listing_result = session_replay_api.list_recordings(team=self.team, user=None, query=query)
+        # The edit check reads each recording's team while the delete acts on the request's, so they must agree.
+        if any(recording.team_id != self.team.id for recording in listing_result.recordings):
+            raise NotFound("Recording not found")
 
-        user_access_control = self.user_access_control
+        subject = request_subject(request)
+        editable = authorization.check(
+            [
+                CheckRequest(
+                    resource=Resource(
+                        type=ResourceType.SESSION_RECORDING, id=str(recording.id), project_id=recording.team_id
+                    ),
+                    action=Action.EDIT,
+                    subject=subject,
+                )
+                for recording in listing_result.recordings
+            ]
+        )
         accessible_recordings = [
-            recording
-            for recording in listing_result.recordings
-            if user_access_control.check_access_level_for_object(recording, required_level="editor")
+            recording for recording, allowed in zip(listing_result.recordings, editable, strict=True) if allowed
         ]
 
         session_ids = [r.session_id for r in accessible_recordings]
@@ -1114,7 +1120,7 @@ class SessionRecordingViewSet(
         user = cast(User, request.user)
 
         viewed_count = session_replay_api.mark_recordings_viewed(
-            team=self.team, user=user, session_ids=session_recording_ids
+            team=self.team, user=user, session_ids=session_recording_ids, bulk_viewed=True
         )
 
         logger.info(
@@ -1201,7 +1207,7 @@ class SessionRecordingViewSet(
         timer = ServerTimingsGathered()
 
         with timer("get_recording"):
-            recording: SessionRecording = self.get_object()
+            recording: Recording = self.get_object()
 
         trace.get_current_span().set_attribute("team_id", self.team_id)
         trace.get_current_span().set_attribute("session_id", str(recording.session_id))
@@ -1223,7 +1229,7 @@ class SessionRecordingViewSet(
 
         decompress: bool = validated_data.get("decompress", True)
 
-        if not session_replay_api.recording_exists(team=self.team, session_id=str(recording.session_id)):
+        if not session_replay_api.recording_exists(team=self.team, session_id=recording.session_id):
             raise exceptions.NotFound("Recording not found")
 
         SNAPSHOT_SOURCE_REQUESTED.labels(
@@ -1362,7 +1368,7 @@ class SessionRecordingViewSet(
     )
     def _gather_session_recording_sources(
         self,
-        recording: SessionRecording,
+        recording: Recording,
         timer: ServerTimingsGathered,
         auth_type: str = "unknown",
     ) -> Response:
@@ -1372,7 +1378,7 @@ class SessionRecordingViewSet(
             with timer("list_blocks__gather_session_recording_sources"):
                 # Uncached, so a recording deleted a moment ago fails here before the player asks for any block.
                 blocks = session_replay_api.list_recording_blocks_uncached(
-                    team_id=self.team_id, session_id=str(recording.session_id)
+                    team_id=self.team_id, session_id=recording.session_id
                 )
 
             # Only encrypted recordings get refs, so a recording from before encryption has no urls.
@@ -1424,7 +1430,7 @@ class SessionRecordingViewSet(
 
     async def _fetch_and_validate_blocks(
         self,
-        recording: SessionRecording,
+        recording: Recording,
         timer: ServerTimingsGathered,
         min_blob_key: int,
         max_blob_key: int,
@@ -1433,7 +1439,7 @@ class SessionRecordingViewSet(
             timer("list_blocks__stream_blob_v2_to_client"),
             tracer.start_as_current_span("list_blocks__stream_blob_v2_to_client"),
         ):
-            blocks = await session_replay_api.list_recording_blocks(self.team_id, str(recording.session_id))
+            blocks = await session_replay_api.list_recording_blocks(self.team_id, recording.session_id)
             if not blocks:
                 raise exceptions.NotFound("Session recording not found")
 
@@ -1447,7 +1453,7 @@ class SessionRecordingViewSet(
         blocks: builtins.list[RecordingBlock],
         min_blob_key: int,
         max_blob_key: int,
-        recording: SessionRecording,
+        recording: Recording,
         timer: ServerTimingsGathered,
         decompress: bool,
     ) -> builtins.list[bytes]:
@@ -1459,7 +1465,7 @@ class SessionRecordingViewSet(
                 try:
                     return await session_replay_api.fetch_recording_blocks(
                         team_id=self.team.id,
-                        session_id=str(recording.session_id),
+                        session_id=recording.session_id,
                         blocks=blocks,
                         min_blob_key=min_blob_key,
                         max_blob_key=max_blob_key,
@@ -1471,7 +1477,7 @@ class SessionRecordingViewSet(
     @tracer.start_as_current_span("_stream_blob_v2_to_client")
     def _stream_blob_v2_to_client(
         self,
-        recording: SessionRecording,
+        recording: Recording,
         timer: ServerTimingsGathered,
         min_blob_key: int,
         max_blob_key: int,

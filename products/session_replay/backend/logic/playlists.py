@@ -627,7 +627,7 @@ def playlist_recordings(
 
     # No list-view marker in the context, so each recording loads its linked issues as it did from this endpoint.
     response = session_recording_api.list_recordings_response(
-        recording_listing.list_recordings_from_query(query, user, team=team), context={"get_team": lambda: team}
+        recording_listing.list_recordings(query, user, team), context={"get_team": lambda: team}
     )
     return PlaylistRecordingsPage(
         payload=cast(dict[str, JsonValue], response.data), timings_header=response.headers["Server-Timing"]
