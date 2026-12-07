@@ -16,6 +16,11 @@ The user opens the editor's Test tab, picks a person and clicks "Run test". For 
 - API: `POST /api/projects/:id/hog_flows/:id/invocations/`, which Django forwards to the Node CDP API.
 - MCP: `workflows-test-run`.
 
+## Driving it with control
+
+Proven only for a test sender step: `control send` makes the Test tab's call with `mock_async_functions: false` (see [test-sender.md](test-sender.md)).
+Other step types are unproven; reuse `cmd_send`'s payload with another `current_action_id`.
+
 ## Gotchas
 
 - The response's top-level `status` is `success` whenever the run went through; the step's outcome is in `execResult` and `logs`.

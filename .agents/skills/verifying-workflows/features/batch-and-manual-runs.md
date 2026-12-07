@@ -17,6 +17,10 @@ The user runs a workflow once for an audience (batch), or on demand (manual and 
 - Node: `/api/projects/:team_id/hog_flows/:id/manual_invocations` and `.../batch_invocations` (`nodejs/src/cdp/cdp-api.ts`).
 - MCP: `workflows-list-batch-jobs`.
 
+## Driving it with control
+
+Unproven.
+
 ## Gotchas
 
 - `run` needs an active workflow.

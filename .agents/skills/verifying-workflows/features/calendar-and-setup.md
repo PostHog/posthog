@@ -16,6 +16,10 @@ The user sees everything scheduled on the Calendar tab, and follows a setup chec
 - MCP: `workflows-setup-status`, `workflows-data-suggestions-*`.
 - Flags: `workflows-wizard-journey-first`, `workflows-destination-suggestion`.
 
+## Driving it with control
+
+Unproven.
+
 ## Gotchas
 
 - None recorded yet.

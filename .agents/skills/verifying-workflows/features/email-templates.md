@@ -18,6 +18,10 @@ The user keeps reusable email templates and edits them in a designer.
 - MCP: `workflows-create-email-template`, `workflows-get-email-template`, `workflows-list-email-templates`, `workflows-update-email-template` and their siblings.
 - Flags: `email-templates-ai-first-new`, `workflows-email-document-editor` (the TipTap editor instead of Unlayer), `workflows-email-impact`.
 
+## Driving it with control
+
+Unproven.
+
 ## Gotchas
 
 - The designer is Unlayer unless the document editor flag is on.
