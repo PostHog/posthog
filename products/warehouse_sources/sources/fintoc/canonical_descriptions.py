@@ -110,4 +110,68 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "transaction_date": "Time Fintoc recorded the movement in the account.",
         },
     },
+    "payment_links": {
+        "description": "Shareable payment pages, with the requested amount and the link status.",
+        "docs_url": "https://docs.fintoc.com/api/payments-api/payment-links/payment-links-list",
+        "columns": {
+            "id": "Payment link identifier.",
+            "amount": "Amount to charge, in the smallest currency unit.",
+            "status": "Payment link status: active, expired, canceled, or completed.",
+            "max_completed_sessions": "Maximum number of completed checkout sessions. Null means the link is reusable.",
+            "expires_at": "Time the payment link expires. Null means it does not expire.",
+            "created_at": "Time the payment link was created.",
+        },
+    },
+    "events": {
+        "description": "Events of the organization, with the same payload that Fintoc sends to webhook endpoints.",
+        "docs_url": "https://docs.fintoc.com/api/main-resources/events-reference/events-list",
+        "columns": {
+            "id": "Event identifier.",
+            "type": "Event type, such as transfer.outbound.succeeded or invoice.paid.",
+            "data": "The resource that the event is about, as it was when the event occurred.",
+            "created_at": "Time the event was created.",
+        },
+    },
+    "entities": {
+        "description": "Legal holders of the business accounts of the organization.",
+        "docs_url": "https://docs.fintoc.com/api/business-accounts-api/entities/entities-list",
+        "columns": {
+            "id": "Entity identifier.",
+            "holder_id": "Tax ID of the entity owner.",
+            "holder_name": "Legal name of the entity owner.",
+            "is_root": "Whether this entity is the root entity of the organization.",
+            "status": "Entity status, such as draft, under_review, operational, or paused.",
+        },
+    },
+    "fiscal_invoices": {
+        "description": "Sales and purchase documents that the fiscal authority reports for the configured fiscal links.",
+        "docs_url": "https://docs.fintoc.com/api/fiscal-api/fiscal-invoices/fiscal-invoices-list",
+        "columns": {
+            "id": "Fiscal invoice identifier.",
+            "date": "Date of the document.",
+            "issue_type": "Whether the account owner issued or received the document.",
+            "net_amount": "Net amount of the document, in the smallest currency unit.",
+            "total_amount": "Total amount of the document, in the smallest currency unit.",
+            "tax_period": "Tax period of the document, as mm/yyyy.",
+        },
+    },
+    "tax_returns": {
+        "description": "Annual tax returns of the fiscal accounts of the configured fiscal links.",
+        "docs_url": "https://docs.fintoc.com/api/fiscal-api/tax-returns/tax-returns-list",
+        "columns": {
+            "id": "Tax return identifier.",
+            "fiscal_year": "Year of the tax return.",
+            "institution_tax_return": "Tax return details from the fiscal authority.",
+        },
+    },
+    "tax_statements": {
+        "description": "Monthly tax statements of the fiscal accounts of the configured fiscal links.",
+        "docs_url": "https://docs.fintoc.com/api/fiscal-api/tax-statements/tax-statements-list",
+        "columns": {
+            "id": "Tax statement identifier.",
+            "fiscal_year": "Year of the taxes.",
+            "period": "Month of the year of the taxes.",
+            "institution_tax_statement": "Tax statement details from the fiscal authority.",
+        },
+    },
 }
