@@ -10,7 +10,7 @@ from prometheus_client import REGISTRY
 
 from posthog.egress.limiter.policies import Priority, resolve_policy
 from posthog.egress.mailtrap.limiter import mailtrap_account_key
-from posthog.egress.mailtrap.transport import MailtrapEgressBudgetExhausted, mailtrap_request
+from posthog.egress.mailtrap.transport import MailtrapEgressBudgetExhausted, mailtrap_request, mailtrap_token_scope
 
 _TOKEN = "invented0mailtrap0token0value000"
 _HOST = "https://mailtrap.io"
@@ -27,12 +27,12 @@ def _mailtrap_label_values() -> list[str]:
     ]
 
 
-def _request_count(scope: str, status_code: str) -> float:
+def _request_count(scope: str, status_code: str, endpoint: str = "/api/suppressions") -> float:
     labels = {
         "domain": "mailtrap",
         "scope": scope,
         "method": "GET",
-        "endpoint": "/api/suppressions",
+        "endpoint": endpoint,
         "status_code": status_code,
         "source": "test",
     }
@@ -84,6 +84,21 @@ class TestMailtrapTransport(SimpleTestCase):
         assert response.status_code == status
         assert _request_count(scope, str(status)) == before + 1
         assert not any(_TOKEN in value for value in _mailtrap_label_values())
+
+    def test_calls_before_the_account_is_known_share_one_metric_scope(self) -> None:
+        tokens = [uuid.uuid4().hex for _ in range(2)]
+        before = _request_count("token", "401", "/api/accounts")
+        with responses.RequestsMock() as mailtrap:
+            mailtrap.add(responses.GET, f"{_HOST}/api/accounts", status=401)
+
+            for token in tokens:
+                mailtrap_request(
+                    "GET", "/api/accounts", api_token=token, source="test", scope=mailtrap_token_scope(token), timeout=5
+                )
+
+        # A series per made-up token would grow the metrics without limit.
+        assert _request_count("token", "401", "/api/accounts") == before + 2
+        assert not any(mailtrap_token_scope(token) in value for token in tokens for value in _mailtrap_label_values())
 
     @parameterized.expand(
         [

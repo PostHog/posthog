@@ -6,6 +6,7 @@ scripts or the data warehouse Mailtrap source, counts against the same limits, s
 """
 
 from collections.abc import Mapping
+from typing import Any
 
 import requests
 
@@ -31,6 +32,12 @@ class MailtrapClient(EgressClient):
     def _budget_exhausted_error(self, scope: str) -> MailtrapEgressBudgetExhausted:
         return MailtrapEgressBudgetExhausted("Mailtrap egress budget exhausted for this account", scope=scope)
 
+    def _record_response(self, response: requests.Response, *, scope: str | None, **labels: Any) -> None:
+        super()._record_response(response, scope=_metrics_scope(scope), **labels)
+
+    def _record_exception(self, *, scope: str | None, **labels: Any) -> None:
+        super()._record_exception(scope=_metrics_scope(scope), **labels)
+
 
 class _NoRedirectSession(requests.Session):
     # With redirects off, requests still prepares the next request of a 3xx, and reads the whole redirect body to do
@@ -45,9 +52,19 @@ _mailtrap_client = MailtrapClient()
 _API_URL = "https://mailtrap.io"
 
 
+_TOKEN_SCOPE_PREFIX = "token:"
+# Every call made before the token's account is known records under this one scope. A series per submitted token would
+# let anyone add series by sending made-up tokens.
+_TOKEN_METRICS_SCOPE = "token"
+
+
 def mailtrap_token_scope(api_token: str) -> str:
-    """The scope for a token whose account isn't known yet, hashed so the token never reaches a label."""
-    return scope_fingerprint(api_token)
+    """The budget scope for a token whose account isn't known yet, hashed so the token never reaches a key."""
+    return f"{_TOKEN_SCOPE_PREFIX}{scope_fingerprint(api_token)}"
+
+
+def _metrics_scope(scope: str | None) -> str | None:
+    return _TOKEN_METRICS_SCOPE if scope and scope.startswith(_TOKEN_SCOPE_PREFIX) else scope
 
 
 def mailtrap_request(

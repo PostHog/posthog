@@ -11,7 +11,8 @@ So the caller reads `GET /api/accounts` once and keys the gate on the account's 
 The caller refuses a token that lists more than one account, such as an organization token, because PostHog can't tell which account the token's reads count against, and keying them on the token would give one account two budgets.
 The same value is the `scope` label on `egress_api_requests_total`. Imports are rare and short, so the series stay few.
 
-The `GET /api/accounts` read itself comes before PostHog knows the account, so it is keyed on `scope_fingerprint(token)`.
+The `GET /api/accounts` read itself comes before PostHog knows the account, so its budget is keyed on `mailtrap_token_scope(token)`, a hash of the token.
+Its metrics record under the fixed scope `token`, so made-up tokens add no series.
 Every call is gated: no call passes without a scope.
 
 ## Budget
