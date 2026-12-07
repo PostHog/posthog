@@ -73,8 +73,9 @@ def embed_texts(texts: list[str], embedder: Embedder) -> tuple[np.ndarray, list[
 
     distinct = list(dict.fromkeys(texts))
     with ThreadPoolExecutor(max_workers=EMBED_CONCURRENCY) as pool:
-        vectors = dict(zip(distinct, pool.map(embed_or_none, distinct)))
-    valid = [index for index, text in enumerate(texts) if vectors[text] is not None]
+        results = dict(zip(distinct, pool.map(embed_or_none, distinct)))
+    vectors = {text: vector for text, vector in results.items() if vector is not None}
+    valid = [index for index, text in enumerate(texts) if text in vectors]
     if not valid:
         return np.zeros((0, 0), dtype=np.float32), []
     matrix = np.stack([vectors[texts[index]] for index in valid])

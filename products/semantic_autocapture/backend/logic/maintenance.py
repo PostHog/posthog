@@ -259,7 +259,7 @@ def _steps_for(
 
 
 @frozen
-class _Decision:
+class _SignatureCheck:
     """The model's answer on whether one unseen signature belongs to an approved event."""
 
     index: int
@@ -275,7 +275,7 @@ def _check(
     batch: list[tuple[int, float]],
     signatures: list[InteractionSignature],
     interpretations: list[SignatureInterpretation],
-) -> list[_Decision]:
+) -> list[_SignatureCheck]:
     examples = "\n".join(f"- {example.reading.sentence}" for example in event.examples[:EXAMPLES_SHOWN])
     lines = []
     for position, (index, _) in enumerate(batch):
@@ -304,7 +304,7 @@ def _check(
     decisions = {decision.index: decision for decision in parsed.interactions}
     # A missing decision counts as a no, the cautious answer for a step that would change an approved event.
     return [
-        _Decision(
+        _SignatureCheck(
             index=index,
             distance=distance,
             same_event=bool(decisions.get(position) and decisions[position].same_event),

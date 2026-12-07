@@ -396,8 +396,8 @@ def propose_action(
     # steps match, so it stays exact, and a reviewer reads one step instead of one per page.
     by_page: dict[tuple[str | bool | None, ...], list[ProposedActionStep]] = {}
     for step in chosen.values():
-        key = (step.event_type, step.tag_name, step.selector, step.text, step.href, step.url is not None)
-        by_page.setdefault(key, []).append(step)
+        page_key = (step.event_type, step.tag_name, step.selector, step.text, step.href, step.url is not None)
+        by_page.setdefault(page_key, []).append(step)
     steps = [
         group[0]
         if len(group) == 1
