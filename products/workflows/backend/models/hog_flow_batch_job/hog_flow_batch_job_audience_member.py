@@ -17,3 +17,5 @@ class HogFlowBatchJobAudienceMember(TeamScopedRootMixin):
     # No database constraint, so creating the table takes no lock on the hot team table.
     team = models.ForeignKey("posthog.Team", on_delete=models.DO_NOTHING, db_constraint=False, related_name="+")
     person_id = models.UUIDField()
+    # The A/B test arm of an A/B broadcast send: control, test, or held until the pilot is judged.
+    ab_test_arm = models.CharField(max_length=10, null=True, blank=True)

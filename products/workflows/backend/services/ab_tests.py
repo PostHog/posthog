@@ -57,6 +57,17 @@ class ABTestConfigSerializer(serializers.Serializer):
     arms = _ArmSerializer(many=True)
     metric = serializers.ChoiceField(choices=HogFlowABTestMetric.choices)
     goal = serializers.DictField(required=False, allow_null=True)
+    mode = serializers.ChoiceField(
+        choices=["split", "pilot"],
+        required=False,
+        help_text="Broadcasts only. split sends each arm to half the audience. pilot sends each to 10% and the winner to the rest.",
+    )
+    deadline_hours = serializers.IntegerField(
+        min_value=1,
+        max_value=168,
+        required=False,
+        help_text="Broadcasts only. Hours from the pilot's end to judging it. Defaults to 4 for clicks and 24 for a goal.",
+    )
 
     def validate_arms(self, arms: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if len(arms) != AB_TEST_ARM_COUNT:
@@ -462,6 +473,76 @@ def _refuse_go_live(actions: list[dict[str, Any]], edges: list[dict[str, Any]], 
             _refuse_holdout_sends(_arm_actions(actions, edges, step, index), step)
     if config["metric"] == "clicks":
         _refuse_untracked_clicks(actions, edges, step)
+
+
+def start_broadcast_ab_test(
+    *, team_id: int, user_id: int, workflow_id: str, workflow_name: str, actions: list, batch_job_id: str
+) -> dict[str, Any] | None:
+    """Create the experiment of one A/B broadcast send, and return what its run carries, or None without a test."""
+    step = next((action for action in actions or [] if action.get("type") == AB_TEST_ACTION_TYPE), None)
+    if step is None:
+        return None
+    # Imported here because the experiments facade reaches back into workflows while it loads.
+    from products.experiments.backend.facade import api as experiments_api  # noqa: PLC0415
+    from products.experiments.backend.facade.contracts import CreateExperimentInput  # noqa: PLC0415
+
+    team = Team.objects.get(id=team_id)
+    if not ab_tests_enabled(team):
+        raise serializers.ValidationError({"actions": "A/B test steps aren't available for this project."})
+    config = step.get("config") or {}
+    clicks = config.get("metric") == HogFlowABTestMetric.CLICKS
+    deadline_hours = config.get("deadline_hours") or (4 if clicks else 24)
+    days = max(1, math.ceil(deadline_hours / 24))
+    send_events = [
+        {"key": "$workflow_id", "value": workflow_id, "operator": "exact", "type": "event"},
+        {"key": "$workflow_batch_run_id", "value": batch_job_id, "operator": "exact", "type": "event"},
+    ]
+    experiment = experiments_api.create_experiment(
+        team=team,
+        user=User.objects.get(id=user_id),
+        input_dto=CreateExperimentInput(
+            name=f"{workflow_name}: send {batch_job_id}"[:400],
+            feature_flag_key=f"broadcast-ab-{batch_job_id}",
+            # The send stores each person's arm, so the flag only names the variants and serves nobody.
+            feature_flag_config={
+                "filters": {
+                    "groups": [{"properties": [], "rollout_percentage": 0}],
+                    "multivariate": {
+                        "variants": [
+                            {"key": "control", "rollout_percentage": 50},
+                            {"key": "test", "rollout_percentage": 50},
+                        ]
+                    },
+                }
+            },
+            metrics=[
+                _funnel("Link clicks", _workflow_events(_CLICK_EVENT, workflow_id), days)
+                if clicks
+                else _funnel("Goal", _goal_series(config.get("goal") or {}), days)
+            ],
+            metrics_secondary=[
+                _funnel(name, _workflow_events(event, workflow_id), days, goal="decrease")
+                for event, name in _GUARDRAIL_EVENTS
+            ],
+            exposure_criteria={
+                "exposure_config": {
+                    "kind": "ExperimentEventExposureConfig",
+                    "event": AB_TEST_ASSIGNED_EVENT,
+                    "properties": send_events,
+                }
+            },
+            only_count_matured_users=False,
+            allow_unknown_events=True,
+            start_date=timezone.now(),
+        ),
+    )
+    return {
+        "mode": config.get("mode") or "split",
+        "flag_key": f"broadcast-ab-{batch_job_id}",
+        "experiment_id": experiment.id,
+        "metric": config.get("metric"),
+        "deadline_hours": deadline_hours,
+    }
 
 
 def launch_ab_tests(

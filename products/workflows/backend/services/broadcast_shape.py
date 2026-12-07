@@ -11,6 +11,7 @@ from posthog.models.team import Team
 from posthog.ph_client import feature_enabled_or_false
 
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
+from products.workflows.backend.services.ab_tests import AB_TESTS_FLAG
 from products.workflows.backend.services.hog_flow_reads import BROADCAST_TRIGGER_TYPE
 
 BROADCAST_MESSAGE_ACTION_TYPES: Final = frozenset({"function_email", "function_push"})
@@ -51,13 +52,32 @@ def has_broadcast_shape(
     exits = [step for step in steps if step.get("type") == "exit"]
     if len(steps) != 3 or len(triggers) != 1 or len(messages) != 1 or len(exits) != 1:
         return False
-    config = triggers[0].get("config")
+    if not _is_batch_trigger(triggers[0]):
+        return False
+    return joins_in_order(edges, triggers[0].get("id"), messages[0].get("id"), exits[0].get("id"))
+
+
+def _is_batch_trigger(trigger: dict) -> bool:
+    config = trigger.get("config")
     config = config if isinstance(config, dict) else {}
     filters = config.get("filters")
     filters = filters if isinstance(filters, dict) else {}
-    if config.get("type") != BROADCAST_TRIGGER_TYPE or filters.get("audience_type") == "accounts":
+    return config.get("type") == BROADCAST_TRIGGER_TYPE and filters.get("audience_type") != "accounts"
+
+
+def has_ab_test_broadcast_shape(actions: object, edges: object) -> bool:
+    """A broadcast A/B test: the batch trigger, an ab_test step, one email per arm, and one exit both emails join."""
+    steps = _dicts(actions)
+    kinds = ("trigger", "ab_test", "function_email", "exit")
+    by_type = {kind: [step for step in steps if step.get("type") == kind] for kind in kinds}
+    if len(steps) != 5 or [len(by_type[kind]) for kind in kinds] != [1, 1, 2, 1]:
         return False
-    return joins_in_order(edges, triggers[0].get("id"), messages[0].get("id"), exits[0].get("id"))
+    (trigger,), (ab_test,), emails, (exit_step,) = (by_type[kind] for kind in kinds)
+    return _is_batch_trigger(trigger) and _paths(edges) == {
+        _Path(source=trigger.get("id"), target=ab_test.get("id")),
+        *(_Path(source=ab_test.get("id"), target=email.get("id")) for email in emails),
+        *(_Path(source=email.get("id"), target=exit_step.get("id")) for email in emails),
+    }
 
 
 def joins_in_order(edges: object, trigger_id: object, message_id: object, exit_id: object) -> bool:
@@ -72,11 +92,11 @@ def _structure(actions: object, edges: object) -> _Structure:
     )
 
 
-def _enforced_for(team_id: int) -> bool:
+def _flag_on(flag: str, team_id: int) -> bool:
     team = Team.objects.only("uuid", "organization_id").get(id=team_id)
     organization_id = str(team.organization_id)
     return feature_enabled_or_false(
-        BROADCAST_SHAPE_FLAG,
+        flag,
         str(team.uuid),
         groups={"organization": organization_id, "project": str(team_id)},
         group_properties={"organization": {"id": organization_id}, "project": {"id": str(team_id)}},
@@ -100,11 +120,13 @@ def require_broadcast_shape(
     end in the broadcast shape."""
     if origin_product != HogFlow.OriginProduct.BROADCASTS or has_broadcast_shape(actions, edges):
         return
+    if has_ab_test_broadcast_shape(actions, edges) and _flag_on(AB_TESTS_FLAG, team_id):
+        return
     if (
         previous is not None
         and not has_broadcast_shape(*previous)
         and _structure(actions, edges) == _structure(*previous)
     ):
         return
-    if _enforced_for(team_id):
+    if _flag_on(BROADCAST_SHAPE_FLAG, team_id):
         raise ValidationError({"actions": BROADCAST_SHAPE_REQUIRED})

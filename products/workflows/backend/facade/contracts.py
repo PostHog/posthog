@@ -353,6 +353,8 @@ class AudiencePage:
 
     ids: list[str]
     has_more: bool
+    # The A/B test arm of each id, in the same order, on an A/B test send.
+    arms: list[str] | None = None
 
 
 class PeopleImportInvalid(Exception):

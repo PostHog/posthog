@@ -1,6 +1,7 @@
 """Workflow batch runs: create, list, status writes, and the broadcast status derived from them."""
 
 from products.workflows.backend.services.batch_audience_snapshot import (
+    SnapshotMembers,
     get_audience_snapshot_page,
     request_audience_snapshot,
 )
@@ -16,6 +17,7 @@ from products.workflows.backend.services.batch_jobs import (
 )
 
 __all__ = [
+    "SnapshotMembers",
     "batch_run_may_send_after_failed_dispatch",
     "create_batch_job",
     "delete_batch_jobs_for_teams",

@@ -238,6 +238,24 @@ class TestHogFlowBatchJob(TestCase):
 
         assert mock_create_invocation.call_args.kwargs["audience_snapshot"] is None
 
+    @patch(
+        "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
+    )
+    def test_ab_test_send_to_a_realtime_cohort_freezes_it_into_the_snapshot(self, mock_create_invocation):
+        cohort = self._realtime_cohort(ready=True)
+
+        HogFlowBatchJob.objects.create(
+            team=self.team,
+            hog_flow=self.hog_flow,
+            filters=self._realtime_audience(cohort),
+            ab_test={"mode": "pilot", "flag_key": "broadcast-ab-1", "experiment_id": 1},
+        )
+
+        kwargs = mock_create_invocation.call_args.kwargs
+        assert kwargs["audience_snapshot"] is not None
+        assert kwargs["realtime_cohort"]["id"] == cohort.pk
+        assert kwargs["ab_test"] == {"mode": "pilot", "flag_key": "broadcast-ab-1"}
+
     @parameterized.expand(
         [
             ("published", None),

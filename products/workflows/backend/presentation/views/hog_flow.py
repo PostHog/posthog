@@ -198,6 +198,7 @@ from products.workflows.backend.facade.api import (
     seed_new_email_steps_with_utm_defaults,
 )
 from products.workflows.backend.facade.batch_jobs import (
+    SnapshotMembers,
     batch_run_may_send_after_failed_dispatch,
     create_batch_job,
     get_audience_snapshot_page,
@@ -1833,6 +1834,11 @@ class InternalBlastRadiusPersonsSerializer(serializers.Serializer):
         help_text="Cursor for the next call, or null when this page is the last.",
     )
     has_more = serializers.BooleanField(help_text="Whether another page may follow.")
+    arms = serializers.ListField(
+        child=serializers.CharField(),
+        required=False,
+        help_text="On an A/B test send, the arm of each person in this page, in the same order.",
+    )
 
 
 class InternalProcessedSchedulesSerializer(serializers.Serializer):
@@ -9541,12 +9547,26 @@ class InternalHogFlowViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, AppMetricsMi
         if not isinstance(max_audience_size, int) or max_audience_size < 1:
             return Response({"error": "max_audience_size must be a positive integer"}, status=400)
 
+        members = request.data.get("members")
+        if members is not None and not (
+            isinstance(members, dict)
+            and isinstance(members.get("person_ids"), list)
+            and isinstance(members.get("offset"), int)
+            and isinstance(members.get("done"), bool)
+        ):
+            return Response({"error": "members needs person_ids, offset and done"}, status=400)
+
         try:
             snapshot = request_audience_snapshot(
                 team_id=team.id,
                 batch_job_id=batch_job_id,
                 dedupe_key=dedupe_key,
                 max_audience_size=max_audience_size,
+                members=(
+                    SnapshotMembers(person_ids=members["person_ids"], offset=members["offset"], done=members["done"])
+                    if members is not None
+                    else None
+                ),
             )
         except WorkflowBatchJobNotFound:
             return Response({"error": "Batch job not found"}, status=404)
@@ -9578,8 +9598,11 @@ class InternalHogFlowViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, AppMetricsMi
             return Response({"error": "Team not found"}, status=404)
 
         cursor = request.data.get("cursor", None)
+        arms = request.data.get("arms", None)
+        if arms is not None and (not isinstance(arms, list) or not set(arms) <= {"control", "test", "held"}):
+            return Response({"error": "arms must be a list of control, test and held"}, status=400)
         try:
-            page = get_audience_snapshot_page(team_id=team.id, batch_job_id=batch_job_id, cursor=cursor)
+            page = get_audience_snapshot_page(team_id=team.id, batch_job_id=batch_job_id, cursor=cursor, arms=arms)
         except ValueError:
             return Response({"error": "cursor and batch_job_id must be UUIDs"}, status=400)
         except Exception as e:
@@ -9591,6 +9614,7 @@ class InternalHogFlowViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, AppMetricsMi
                     "users_affected": page.ids,
                     "cursor": page.ids[-1] if page.ids else None,
                     "has_more": page.has_more,
+                    **({"arms": page.arms} if page.arms is not None else {}),
                 }
             ).data
         )

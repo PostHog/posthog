@@ -7,7 +7,9 @@ from parameterized import parameterized
 from rest_framework import status
 
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
-from products.workflows.backend.models import HogFlow
+from products.experiments.backend.facade.experiments import get_experiment
+from products.feature_flags.backend.models.feature_flag import FeatureFlag
+from products.workflows.backend.models import HogFlow, HogFlowBatchJob
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 from products.workflows.backend.services.broadcast_shape import BROADCAST_SHAPE_REQUIRED
 from products.workflows.backend.tests.api.test_hog_flow import (
@@ -39,6 +41,23 @@ EXIT = {"id": "exit_node", "name": "Exit", "type": "exit", "config": {}}
 EDGES = [
     {"from": "trigger_node", "to": "email_node", "type": "continue"},
     {"from": "email_node", "to": "exit_node", "type": "continue"},
+]
+AB_TEST = {
+    "id": "ab_test_node",
+    "name": "A/B test",
+    "type": "ab_test",
+    "config": {
+        "arms": [{"key": "control", "weight": 50}, {"key": "test", "weight": 50}],
+        "metric": "clicks",
+        "mode": "split",
+    },
+}
+AB_TEST_EDGES = [
+    {"from": "trigger_node", "to": "ab_test_node", "type": "continue"},
+    {"from": "ab_test_node", "to": "email_node", "type": "branch", "index": 0},
+    {"from": "ab_test_node", "to": "email_2", "type": "branch", "index": 1},
+    {"from": "email_node", "to": "exit_node", "type": "continue"},
+    {"from": "email_2", "to": "exit_node", "type": "continue"},
 ]
 TWO_EMAIL_EDGES = [
     {"from": "trigger_node", "to": "email_node", "type": "continue"},
@@ -117,6 +136,50 @@ class TestBroadcastShapeAPI(APIBaseTest):
         if expected == status.HTTP_400_BAD_REQUEST:
             assert response.json()["detail"] == BROADCAST_SHAPE_REQUIRED
             assert not HogFlow.objects.filter(team=self.team).exists()
+
+    @parameterized.expand([("on", status.HTTP_201_CREATED), ("off", status.HTTP_400_BAD_REQUEST)])
+    @patch("products.workflows.backend.services.ab_tests.feature_enabled_or_false", return_value=True)
+    def test_an_ab_test_broadcast_needs_the_ab_tests_flag(
+        self, _name: str, expected: int, _ab_steps: MagicMock, flag: MagicMock
+    ) -> None:
+        flag.side_effect = lambda key, *args, **kwargs: (
+            expected == status.HTTP_201_CREATED or key != "workflows-ab-tests"
+        )
+
+        response = self._create([TRIGGER, AB_TEST, EMAIL, SECOND_EMAIL, EXIT], AB_TEST_EDGES)
+
+        assert response.status_code == expected, response.json()
+
+    @patch(
+        "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
+    )
+    @patch("products.workflows.backend.services.ab_tests.feature_enabled_or_false", return_value=True)
+    def test_each_ab_test_broadcast_send_starts_its_own_hidden_experiment(
+        self, _ab_steps: MagicMock, dispatch: MagicMock, _flag: MagicMock
+    ) -> None:
+        created = self._create([TRIGGER, AB_TEST, EMAIL, SECOND_EMAIL, EXIT], AB_TEST_EDGES, status="active")
+        assert created.status_code == status.HTTP_201_CREATED, created.json()
+
+        sent = self.client.post(self._url(created.json()["id"], "/batch_jobs"), {}, format="json")
+
+        assert sent.status_code == status.HTTP_200_OK, sent.json()
+        job = HogFlowBatchJob.objects.get(hog_flow_id=created.json()["id"])
+        assert job.ab_test is not None
+        assert job.ab_test["flag_key"] == f"broadcast-ab-{job.id}"
+        assert job.ab_test["mode"] == "split" and job.ab_test["deadline_hours"] == 4
+        assert dispatch.call_args.kwargs["ab_test"] == {"mode": "split", "flag_key": f"broadcast-ab-{job.id}"}
+        experiment = get_experiment(team=self.team, experiment_id=job.ab_test["experiment_id"])
+        assert experiment is not None and not experiment.only_count_matured_users
+        assert {"key": "$workflow_batch_run_id", "value": str(job.id), "operator": "exact", "type": "event"} in (
+            experiment.exposure_criteria or {}
+        )["exposure_config"]["properties"]
+        assert (
+            FeatureFlag.objects.get(team=self.team, key=job.ab_test["flag_key"]).filters["groups"][0][
+                "rollout_percentage"
+            ]
+            == 0
+        )
+        assert "experiment_id" not in HogFlow.objects.get(pk=created.json()["id"]).actions[1]["config"]
 
     def test_create_with_extra_steps_passes_while_the_flag_is_off(self, flag: MagicMock) -> None:
         flag.return_value = False
