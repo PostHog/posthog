@@ -15,20 +15,39 @@ from posthog.slack.formatting import escape_slack_mrkdwn
 from products.alerts_platform.backend.facade.contracts import (
     AlertEventKind,
     AnnouncedTransition,
+    MessageDetail,
     MessageImage,
     MessageLink,
     SlackMessageContent,
 )
-from products.error_tracking.backend.platform_alerts.wording import ISSUE_NAME_LABEL, TRIGGER_LABEL, describe_transition
+from products.error_tracking.backend.models import ErrorTrackingIssue
+from products.error_tracking.backend.platform_alerts.wording import (
+    ASSIGNEE_NAME_DETAIL,
+    ISSUE_NAME_LABEL,
+    MAX_METADATA_NAME_CHARS,
+    SEVERITY_DETAIL,
+    TRIGGER_LABEL,
+    describe_transition,
+)
 
 _MAX_ISSUE_EXCERPT_CHARS: Final = 280
-_MAX_METADATA_NAME_CHARS: Final = 80
 
 _TRIGGER_SUMMARIES: Final[dict[str, str]] = {
     "issue_created": "A new issue was created.",
     "issue_reopened": "This issue was reopened.",
     "issue_assigned": "This issue was assigned.",
 }
+
+
+def _issue_details(transition: AnnouncedTransition) -> tuple[MessageDetail, ...]:
+    details: list[MessageDetail] = []
+    severity = transition.source_detail.get(SEVERITY_DETAIL)
+    if isinstance(severity, str) and severity in ErrorTrackingIssue.Severity.values:
+        details.append(MessageDetail(label="Severity", value=ErrorTrackingIssue.Severity(severity).label))
+    assignee = transition.source_detail.get(ASSIGNEE_NAME_DETAIL)
+    if isinstance(assignee, str) and assignee.strip():
+        details.append(MessageDetail(label="Assignee", value=clip_text(assignee.strip(), MAX_METADATA_NAME_CHARS)))
+    return tuple(details)
 
 
 def render_error_tracking_slack_message(
@@ -58,16 +77,23 @@ def render_error_tracking_slack_message(
     body_block = section_block(body)
     body_block["text"]["verbatim"] = True
 
-    context_parts = [f"Alert: <{alert_url}|{escape_slack_mrkdwn(clip_text(alert_name, _MAX_METADATA_NAME_CHARS))}>"]
-    fallback_parts = [
-        f"{summary} {clip_text(issue_name, 500)}",
-        f"Alert: {clip_text(alert_name, _MAX_METADATA_NAME_CHARS)}",
-    ]
+    context_parts = [f"Alert: <{alert_url}|{escape_slack_mrkdwn(clip_text(alert_name, MAX_METADATA_NAME_CHARS))}>"]
+    fallback_parts = [f"{summary} {clip_text(issue_name, 500)}"]
+    issue_metadata: list[str] = []
+    for detail in _issue_details(transition):
+        issue_metadata.append(f"{detail.label}: {escape_slack_mrkdwn(detail.value)}")
+        fallback_parts.append(f"{detail.label}: {detail.value}")
+    issue_metadata_blocks = []
+    if issue_metadata:
+        issue_context = context_block(" · ".join(issue_metadata))
+        issue_context["elements"][0]["verbatim"] = True
+        issue_metadata_blocks.append(issue_context)
+    fallback_parts.append(f"Alert: {clip_text(alert_name, MAX_METADATA_NAME_CHARS)}")
     if project is not None:
         context_parts.append(
-            f"Project: <{project.url}|{escape_slack_mrkdwn(clip_text(project.label, _MAX_METADATA_NAME_CHARS))}>"
+            f"Project: <{project.url}|{escape_slack_mrkdwn(clip_text(project.label, MAX_METADATA_NAME_CHARS))}>"
         )
-        fallback_parts.append(f"Project: {clip_text(project.label, _MAX_METADATA_NAME_CHARS)}")
+        fallback_parts.append(f"Project: {clip_text(project.label, MAX_METADATA_NAME_CHARS)}")
     metadata = context_block(" · ".join(context_parts))
     metadata["elements"][0]["verbatim"] = True
 
@@ -76,6 +102,7 @@ def render_error_tracking_slack_message(
         blocks=[
             header_block(issue_name),
             body_block,
+            *issue_metadata_blocks,
             metadata,
             actions_block([SlackButton(text=description.data_link.label, url=description.data_link.url)]),
         ],

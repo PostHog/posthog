@@ -336,7 +336,11 @@ class TestErrorTrackingAlertSlack(SimpleTestCase):
     def test_untrusted_names_stay_literal_and_fit_slack_blocks(
         self, _name: str, value: str, escaped_prefix: str
     ) -> None:
-        transition = replace(self.transition, labels={**self.transition.labels, "issue_name": value})
+        transition = replace(
+            self.transition,
+            labels={**self.transition.labels, "issue_name": value},
+            source_detail={"severity": "high", "assignee_name": value},
+        )
 
         content = self._render(
             transition=transition,
@@ -347,7 +351,11 @@ class TestErrorTrackingAlertSlack(SimpleTestCase):
         assert content is not None
         assert content.blocks[0]["text"]["type"] == "plain_text"
         assert len(content.blocks[0]["text"]["text"]) <= 150
-        for text in (content.blocks[1]["text"], content.blocks[2]["elements"][0]):
+        text_objects = [content.blocks[1]["text"]]
+        text_objects.extend(
+            element for block in content.blocks if block["type"] == "context" for element in block["elements"]
+        )
+        for text in text_objects:
             assert text["verbatim"] is True
             assert len(text["text"]) <= 3000
             assert "<!channel>" not in text["text"]
@@ -358,6 +366,45 @@ class TestErrorTrackingAlertSlack(SimpleTestCase):
         if len(value) > 150:
             assert "…" in content.blocks[0]["text"]["text"]
             assert escaped_prefix in content.blocks[1]["text"]["text"]
+
+    @parameterized.expand(
+        [
+            ("low", {"severity": "low"}, "Severity: Low"),
+            ("medium", {"severity": "medium"}, "Severity: Medium"),
+            (
+                "high_user",
+                {"severity": "high", "assignee_name": "Casey Example"},
+                "Severity: High · Assignee: Casey Example",
+            ),
+            (
+                "critical_role",
+                {"severity": "critical", "assignee_name": "Backend"},
+                "Severity: Critical · Assignee: Backend",
+            ),
+            ("assignee_only", {"assignee_name": "Backend"}, "Assignee: Backend"),
+            ("unknown_severity", {"severity": "urgent", "assignee_name": "Backend"}, "Assignee: Backend"),
+            ("absent", {}, None),
+            ("empty", {"severity": None, "assignee_name": " \n "}, None),
+            ("invalid", {"severity": 7, "assignee_name": []}, None),
+        ]
+    )
+    def test_optional_severity_and_assignee_metadata(
+        self, _name: str, source_detail: dict[str, Any], expected: str | None
+    ) -> None:
+        content = self._render(transition=replace(self.transition, source_detail=source_detail))
+
+        assert content is not None
+        contexts = [block for block in content.blocks if block["type"] == "context"]
+        if expected is not None:
+            assert len(contexts) == 2
+            assert contexts[0]["elements"][0]["text"] == expected
+            assert contexts[0]["elements"][0]["verbatim"] is True
+            for detail in expected.split(" · "):
+                assert detail in content.text
+        else:
+            assert len(contexts) == 1
+            assert "Severity:" not in content.text
+            assert "Assignee:" not in content.text
 
     @parameterized.expand([("missing", None), ("empty", ""), ("blank", " \n ")])
     def test_missing_issue_metadata_links_to_the_issue_list(self, _name: str, issue_name: str | None) -> None:
