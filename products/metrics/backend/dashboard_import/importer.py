@@ -688,7 +688,8 @@ class DashboardImporter:
         if used >= FREE_AGENT_IMPORTS_PER_DAY:
             raise DashboardImportLimitReached(
                 f"This project used its {FREE_AGENT_IMPORTS_PER_DAY} free dashboard imports for the last 24 hours. "
-                "Try again later. Organizations on the Teams or Enterprise plan have no limit."
+                "Failed imports count. Try again later. "
+                "Organizations on the Teams or Enterprise plan have no limit."
             )
 
     def _has_unlimited_imports(self) -> bool:

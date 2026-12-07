@@ -37,8 +37,8 @@ export function DashboardImportInput(): JSX.Element {
         <div className="flex flex-col gap-4" onPaste={onPaste}>
             <p className="m-0 text-secondary">
                 {source === 'grafana'
-                    ? 'PostHog AI rebuilds each panel with the metrics, logs and traces of this project. At the end, you see which panels did not import. Imports are free.'
-                    : 'PostHog AI reads the panels in the screenshot and rebuilds them with the metrics, logs and traces of this project. Imports are free.'}
+                    ? 'PostHog AI rebuilds each panel with the metrics, logs and traces of this project. At the end, you see which panels did not import. Imports are free, up to 5 a day for each project.'
+                    : 'PostHog AI reads the panels in the screenshot and rebuilds them with the metrics, logs and traces of this project. Imports are free, up to 5 a day for each project.'}
             </p>
             {source === 'grafana' ? (
                 <LemonField.Pure

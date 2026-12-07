@@ -97,6 +97,7 @@ class TestResolveSandboxAiProduct:
             ("posthog_ai", None, "posthog_ai"),
             ("feature_flags", None, "posthog_ai"),
             ("feature_flags", "implementation", "posthog_ai"),
+            ("metrics_import", None, "background_agents"),
         ],
     )
     def test_mapping(self, origin_product, ai_stage, expected):
@@ -610,6 +611,7 @@ class TestMintableGate:
             ("business_knowledge", True),
             ("context_layer", True),
             ("knowledge_writer", True),
+            ("metrics_import", True),
             ("task_analysis", True),
             ("image_builder", False),
             ("user_created", False),
