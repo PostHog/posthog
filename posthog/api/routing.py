@@ -600,13 +600,15 @@ class TeamAndOrgViewSetMixin(_GenericViewSet):
             queryset = stable_queryset_ordering(queryset)
         return super().paginate_queryset(queryset)
 
-    def _filter_queryset_by_access_level(self, queryset: QuerySet, *, collection: bool = False) -> QuerySet:
-        # A custom action that returns many objects, such as a ranking, passes `collection=True` to filter like a list.
-        if self.action != "list" and not collection:
+    def _filter_queryset_by_access_level(self, queryset: QuerySet) -> QuerySet:
+        if self.action != "list":
             # NOTE: If we are getting an individual object then we don't filter it out here - this is handled by the permission logic
             # The reason being, that if we filter out here already, we can't load the object which is required for checking access controls for it
             return queryset
+        return self._filter_collection_by_access_level(queryset)
 
+    def _filter_collection_by_access_level(self, queryset: QuerySet) -> QuerySet:
+        # A custom action that returns many objects, such as a ranking, calls this directly to filter like a list.
         # Service credentials (TST, PSAK) authenticate as synthetic users UserAccessControl
         # can't evaluate (a `created_by=<synthetic user>` filter would raise). They're gated
         # by API scope + project membership, and their scopes grant project-wide access —
