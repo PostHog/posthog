@@ -57,10 +57,10 @@ def claim_thread_message_forward(message_id: str | UUID, task: Task, team_id: in
 
 
 def confirm_thread_message_forward(message: TaskThreadMessage, run: TaskRun) -> None:
-    TaskThreadMessage.objects.filter(
+    if TaskThreadMessage.objects.filter(
         id=message.id, team_id=message.team_id, forwarded_to_agent_at=message.forwarded_to_agent_at
-    ).update(forwarded_run=run)
-    message.forwarded_run = run
+    ).update(forwarded_run=run):
+        message.forwarded_run = run
 
 
 def release_thread_message_forward(message: TaskThreadMessage) -> None:

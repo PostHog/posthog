@@ -152,6 +152,8 @@ Base path: `/api/projects/{id}/tasks/{task_id}/thread_messages/`.
 
 Forwarding uses `signal_task_run_user_message` with `[Thread comment from <author>] <content>`.
 It records `forwarded_to_agent_at`, `forwarded_by`, and `forwarded_run`.
+The message is claimed before the signal and confirmed after it, so `forwarded_to_agent_at` and `forwarded_by` read as null until the signal succeeds.
+A claim that is never confirmed can be forwarded again after 5 minutes.
 The endpoint returns 400 if no run can receive the message.
 
 ## Desktop client
