@@ -84,8 +84,12 @@ from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.models.utils import execute_with_timeout
 from posthog.paging import Page, PageRequest
-from posthog.permissions import get_authenticator_scoped_team_ids
-from posthog.scopes.catalog import APIScopeObject
+from posthog.permissions import (
+    get_authenticator_scoped_team_ids,
+    get_authenticator_scopes,
+    scopes_missing_after_legacy_fallback,
+)
+from posthog.scopes.catalog import API_SCOPE_OBJECTS, APIScopeObject
 from posthog.settings import EE_AVAILABLE
 from posthog.utils import str_to_bool
 
@@ -122,6 +126,9 @@ RECENTS_SEARCH_SCAN_LIMIT = 200
 # The most-viewed ranking groups every view of the project in the window. A slow ranking fails at this
 # limit, so it does not hold a database connection for as long as the request runs.
 MOST_VIEWED_TIMEOUT_MS = 30_000
+# The ranking drops the items the caller cannot view after it ranks them, so it asks for more candidates
+# until enough are left. This caps how many it asks for.
+MOST_VIEWED_CANDIDATE_CAP = 400
 
 
 def get_file_system_insight_type(query_kind: str | None, legacy_type: str | None) -> str:
@@ -1172,21 +1179,38 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         query = request.validated_query_data
         queryset = FileSystem.objects.filter(surface_q(self.file_system_surface), team_id=self.team.id)
         queryset = self._filter_by_access_control(queryset)
-        # The tree filter keeps rows the caller filed and misses resource-wide denials, so the ranking asks for
-        # spare candidates and drops every item whose backing object the caller cannot view.
+        # The tree filter keeps rows the caller filed and misses resource-wide denials, so the ranking drops
+        # every item whose backing object the caller cannot view.
+        exclude_types = [
+            *RETIRED_FILE_SYSTEM_TYPES,
+            *UNFILED_FILE_SYSTEM_TYPES,
+            "folder",
+            "task",
+            # A board logs its views as `dashboard_v2` but enforces access as a dashboard, so the ranking
+            # cannot check a board's access.
+            "dashboard_v2",
+            *self._types_outside_token_scopes(),
+        ]
+        limit = query["limit"]
+        fetch_limit = limit * 2
         try:
             with execute_with_timeout(MOST_VIEWED_TIMEOUT_MS):
-                candidates = most_viewed_file_system_items(
-                    team_id=self.team.id,
-                    file_system_queryset=queryset,
-                    since=timezone.now() - timedelta(days=query["days"]),
-                    day_timezone=self.team.timezone or "UTC",
-                    surface=self.file_system_surface,
-                    type=query.get("type"),
-                    exclude_types=[*RETIRED_FILE_SYSTEM_TYPES, *UNFILED_FILE_SYSTEM_TYPES, "folder", "task"],
-                    limit=query["limit"] * 2,
-                    order_by=query["order_by"],
-                )
+                while True:
+                    candidates = most_viewed_file_system_items(
+                        team_id=self.team.id,
+                        file_system_queryset=queryset,
+                        since=timezone.now() - timedelta(days=query["days"]),
+                        day_timezone=self.team.timezone or "UTC",
+                        surface=self.file_system_surface,
+                        type=query.get("type"),
+                        exclude_types=exclude_types,
+                        limit=fetch_limit,
+                        order_by=query["order_by"],
+                    )
+                    items = self._viewable_most_viewed(candidates)
+                    if len(items) >= limit or len(candidates) < fetch_limit or fetch_limit >= MOST_VIEWED_CANDIDATE_CAP:
+                        break
+                    fetch_limit = min(fetch_limit * 4, MOST_VIEWED_CANDIDATE_CAP)
         except OperationalError as err:
             if not isinstance(err.__cause__, psycopg.errors.QueryCanceled):
                 raise
@@ -1194,8 +1218,17 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 {"detail": "Ranking the most viewed items timed out. Use fewer days and try again."},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
-        items = self._viewable_most_viewed(candidates)[: query["limit"]]
-        return Response(FileSystemMostViewedSerializer(items, many=True).data)
+        return Response(FileSystemMostViewedSerializer(items[:limit], many=True).data)
+
+    def _types_outside_token_scopes(self) -> builtins.list[str]:
+        """The item types whose read scope the caller's token lacks. A ranked item shows who opens it and
+        when, so the ranking needs the item's own read scope on top of `file_system:read`."""
+        held_scopes = get_authenticator_scopes(self.request.successful_authenticator)
+        if held_scopes is None or "*" in held_scopes:
+            return []
+        read_scopes = [f"{scope_object}:read" for scope_object in API_SCOPE_OBJECTS]
+        missing = scopes_missing_after_legacy_fallback(self.request, self, held_scopes, read_scopes)
+        return [scope.removesuffix(":read") for scope in missing]
 
     def _viewable_most_viewed(self, items: builtins.list[MostViewedItem]) -> builtins.list[MostViewedItem]:
         if not self.user_access_control:

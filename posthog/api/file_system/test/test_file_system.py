@@ -121,6 +121,7 @@ class TestFileSystemAPI(APIBaseTest):
             ("solo", "notebook", "web", [[0]]),
             ("stale", "notebook", "web", [[40], [41], [42], [43]]),
             ("desktop", "notebook", "desktop", [[0], [0], [0], [0]]),
+            ("board", "dashboard_v2", "web", [[1], [2], [3], [4]]),
         ]
         for ref, item_type, surface, viewers in cases:
             FileSystem.objects.create(team=self.team, path=f"Docs/{ref}", type=item_type, ref=ref, surface=surface)
@@ -148,6 +149,12 @@ class TestFileSystemAPI(APIBaseTest):
         )
         self.assertEqual([item["ref"] for item in self.client.get(url, {"type": "dashboard"}).json()], ["one-off-pair"])
         self.assertEqual([item["ref"] for item in self.client.get(url, {"days": 1}).json()], ["solo"])
+        key = self.create_personal_api_key_with_scopes(["file_system:read", "notebook:read"])
+        self.client.logout()
+        self.assertEqual(
+            [item["ref"] for item in self.client.get(url, headers={"Authorization": f"Bearer {key}"}).json()],
+            ["weekly-pair", "team-wide", "solo"],
+        )
 
     @time_machine.travel("2026-03-15T03:00:00Z", tick=False)
     def test_most_viewed_starts_the_window_on_the_projects_day(self) -> None:
@@ -1959,24 +1966,28 @@ class TestFileSystemAPIAdvancedPermissions(APIBaseTest):
         )
         self._create_access_control("notebook", None, "none")
         now = timezone.now()
-        for item_type, ref in (
-            ("dashboard", str(self.file_b.ref)),
-            ("dashboard", str(denied_dashboard.id)),
-            ("notebook", notebook.short_id),
+        # The hidden items have more viewers, so they rank above the visible dashboard.
+        for item_type, ref, viewers in (
+            ("dashboard", str(self.file_b.ref), [self.other_user]),
+            ("dashboard", str(denied_dashboard.id), [self.other_user, self.user]),
+            ("notebook", notebook.short_id, [self.other_user, self.user]),
         ):
-            FileSystemViewLog.objects.create(
-                team=self.team,
-                user=self.other_user,
-                type=item_type,
-                ref=ref,
-                viewed_at=now - timedelta(hours=1),
-                view_days=[now.date()],
-            )
+            for viewer in viewers:
+                FileSystemViewLog.objects.create(
+                    team=self.team,
+                    user=viewer,
+                    type=item_type,
+                    ref=ref,
+                    viewed_at=now - timedelta(hours=1),
+                    view_days=[now.date()],
+                )
+        url = f"/api/projects/{self.team.id}/file_system/most_viewed/"
 
-        response = self.client.get(f"/api/projects/{self.team.id}/file_system/most_viewed/")
+        response = self.client.get(url)
 
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
         self.assertEqual([item["ref"] for item in response.json()], [self.file_b.ref])
+        self.assertEqual([item["ref"] for item in self.client.get(url, {"limit": 1}).json()], [self.file_b.ref])
 
     @parameterized.expand(
         [
