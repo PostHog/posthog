@@ -68,7 +68,11 @@ def _check_target(row: FeatureFlagReplica, user: User | None) -> FeatureFlag | N
     if approval_policy_covers_flags(target):
         raise ReplicationError(approval_policy_error(target))
 
-    replica = row.replica_flag
+    replica = None
+    if row.replica_flag_id is not None:
+        # Locked and read again: the sync keeps the rollout of this flag, so an edit of it that commits after the
+        # row was read must not be lost.
+        replica = FeatureFlag.objects_including_soft_deleted.select_for_update().get(pk=row.replica_flag_id)
     if replica is not None and replica.deleted:
         raise ReplicationError(f"The flag was deleted in {target.name}.")
     if replica is None:
@@ -145,7 +149,7 @@ def sync_replica(replica_id: int) -> FeatureFlagReplicaStatus | None:
         row = (
             # nosemgrep: idor-lookup-without-team (the sync task reads the row it was given, across projects)
             FeatureFlagReplica.objects.unscoped()
-            .select_related("source_flag", "target_team__organization", "replica_flag", "acting_user")
+            .select_related("source_flag", "target_team__organization", "acting_user")
             .filter(pk=replica_id)
             .first()
         )

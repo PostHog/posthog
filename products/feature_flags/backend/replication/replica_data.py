@@ -13,7 +13,8 @@ from products.feature_flags.backend.replication.conditions import (
 )
 
 
-def _readable_filters(flag: FeatureFlag) -> dict[str, Any]:
+def readable_filters(flag: FeatureFlag) -> dict[str, Any]:
+    """The flag's v1 filters, with encrypted payloads in plain text."""
     filters = flag.v1_filters()
     if flag.has_encrypted_payloads:
         # The serializer encrypts the payloads again on the write, as the copy does.
@@ -32,9 +33,9 @@ def replicated_flag_data(
     A new replica takes every part of the source. An existing one takes only ``parts``."""
     if replica is None:
         parts = ALL_REPLICATED_PARTS
-    source_filters = _readable_filters(source)
+    source_filters = readable_filters(source)
     source_ids = list(source.condition_ids or [])
-    replica_filters = _readable_filters(replica) if replica is not None else {"groups": []}
+    replica_filters = readable_filters(replica) if replica is not None else {"groups": []}
     replica_groups = replica_filters.get("groups") or []
     replica_ids = replica.condition_ids if replica is not None else []
     if replica_ids is None or len(replica_ids) != len(replica_groups):

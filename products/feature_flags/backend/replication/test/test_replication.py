@@ -4,9 +4,12 @@ import pytest
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from django.db import OperationalError
+
 from celery.exceptions import Retry
 from parameterized import parameterized
 from rest_framework import status
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from posthog.constants import AvailableFeature
 from posthog.models.file_system.file_system import FileSystem
@@ -24,10 +27,12 @@ from products.feature_flags.backend.encrypted_flag_payloads import (
     flag_payload_codec,
     get_decrypted_flag_payloads,
 )
+from products.feature_flags.backend.facade.api import update_flag
 from products.feature_flags.backend.facade.replication import TAKE_OVER_REQUIRED_CODE, plan_source_save
 from products.feature_flags.backend.flag_copy import write_flag_to_project
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.replication import FeatureFlagReplica, FeatureFlagReplicationLink
+from products.feature_flags.backend.replication.blockers import flag_replication_blockers
 from products.feature_flags.backend.replication.sync import RETRIES_EXHAUSTED_ERROR, sync_replicas
 from products.feature_flags.backend.tasks import sync_feature_flag_replicas
 
@@ -62,14 +67,14 @@ class TestFlagReplication(APIBaseTest):
     def _replica(self) -> FeatureFlag:
         return FeatureFlag.objects.get(team=self.production, key="checkout")
 
-    def _use_a_key_scoped_to_the_source_project(self) -> None:
+    def _use_a_personal_api_key(self, scoped_teams: list[int] | None) -> None:
         key_value = generate_random_token_personal()
         PersonalAPIKey.objects.create(
-            label="Scoped key",
+            label="Key",
             user=self.user,
             secure_value=hash_key_value(key_value),
             scopes=["*"],
-            scoped_teams=[self.team.id],
+            scoped_teams=scoped_teams,
         )
         self.client.logout()
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key_value}")
@@ -83,20 +88,17 @@ class TestFlagReplication(APIBaseTest):
         self.source.is_remote_configuration = True
         self.source.save()
 
-    def _restrict_flags_in_production(self, rule: str) -> None:
+    def _restrict_flags_in_production(self, rule: str, team: Team | None = None) -> None:
+        team = team or self.production
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
             {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
         ]
         self.organization.save()
         if rule == "private project":
-            AccessControl.objects.create(
-                resource="project", resource_id=str(self.production.id), team=self.production, access_level="none"
-            )
+            AccessControl.objects.create(resource="project", resource_id=str(team.id), team=team, access_level="none")
         else:
-            AccessControl.objects.create(
-                resource="feature_flag", resource_id=None, team=self.production, access_level="viewer"
-            )
+            AccessControl.objects.create(resource="feature_flag", resource_id=None, team=team, access_level="viewer")
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save()
 
@@ -277,7 +279,7 @@ class TestFlagReplication(APIBaseTest):
         assert replica.replica_of_id == response.json()["id"]
 
     def test_key_scoped_to_the_source_project_cannot_reach_a_target(self, _enabled: Any) -> None:
-        self._use_a_key_scoped_to_the_source_project()
+        self._use_a_personal_api_key(scoped_teams=[self.team.id])
 
         response = self._patch(self.source, {"replicate_to": [self.production.id]})
         preview = self.client.get(
@@ -297,6 +299,9 @@ class TestFlagReplication(APIBaseTest):
             ("swapping condition IDs", "flag rule", status.HTTP_200_OK),
             ("turning the source off", "flag rule", status.HTTP_200_OK),
             ("changing a rollout", "private project", status.HTTP_200_OK),
+            ("changing a rollout of an encrypted flag", "flag rule", status.HTTP_200_OK),
+            ("turning the encrypted source off", "flag rule", status.HTTP_200_OK),
+            ("turning payload encryption off", "flag rule", status.HTTP_403_FORBIDDEN),
         ]
     )
     def test_user_who_cannot_write_flags_in_the_target_can_only_change_on_off_and_rollout(
@@ -305,14 +310,18 @@ class TestFlagReplication(APIBaseTest):
         if case != "adding the project":
             self.source.filters = {"groups": [EMAIL, COUNTRY]}
             self.source.save()
+            if "encrypt" in case:
+                self._encrypt_source_payload()
             self._patch(self.source, {"replicate_to": [self.production.id]})
             # The sync created the replica as this user, and a creator can always edit their own flag.
             FeatureFlag.objects.filter(team=self.production).update(created_by=None)
         self._restrict_flags_in_production(rule)
 
-        if case == "turning the source off":
+        if case in ("turning the source off", "turning the encrypted source off"):
             response = self._patch(self.source, {"active": False})
-        elif case == "changing a rollout":
+        elif case == "turning payload encryption off":
+            response = self._patch(self.source, {"has_encrypted_payloads": False})
+        elif case.startswith("changing a rollout"):
             response = self._patch(self.source, {"filters": {"groups": [{**EMAIL, "rollout_percentage": 30}, COUNTRY]}})
         elif case == "sync now":
             with self.captureOnCommitCallbacks(execute=True):
@@ -330,6 +339,129 @@ class TestFlagReplication(APIBaseTest):
             assert not FeatureFlag.objects.filter(team=self.production).exists()
 
         assert response.status_code == expected_status, response.json()
+
+    def test_a_change_to_a_part_that_does_not_replicate_leaves_the_replicas_synced(self, _enabled: Any) -> None:
+        self._patch(self.source, {"replicate_to": [self.production.id], "replicated_parts": ["conditions"]})
+        FeatureFlag.objects.filter(team=self.production).update(created_by=None)
+        self._restrict_flags_in_production("flag rule")
+
+        response = self._patch(self.source, {"filters": {"groups": [EMAIL], "payloads": {"true": '"staging"'}}})
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert FeatureFlagReplica.objects.unscoped().get().status == "synced"
+
+    @parameterized.expand(
+        [
+            ("renaming", {"key": "renamed"}, ValidationError),
+            ("changing a condition", {"filters": {"groups": [COUNTRY]}}, PermissionDenied),
+        ]
+    )
+    def test_a_save_with_nobody_behind_it_cannot_change_what_replicates(
+        self, _enabled: Any, _name: str, data: dict[str, Any], error: type[Exception]
+    ) -> None:
+        self._patch(self.source, {"replicate_to": [self.production.id]})
+        source = FeatureFlag.objects.get(pk=self.source.pk)
+
+        with pytest.raises(error):
+            update_flag(source, data, team=self.team, user=None)
+
+        source.refresh_from_db()
+        assert (source.key, source.filters["groups"]) == ("checkout", [EMAIL])
+
+    @parameterized.expand([("has a flag with that key",), ("has no such flag",)])
+    def test_a_project_the_user_cannot_access_gives_the_same_answer_whether_it(self, _enabled: Any, case: str) -> None:
+        if case == "has a flag with that key":
+            FeatureFlag.objects.create(team=self.production, key="checkout", filters={"groups": [EMAIL]})
+        self._restrict_flags_in_production("private project")
+
+        response = self._patch(self.source, {"replicate_to": [self.production.id]})
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        assert response.json()["detail"] == f"You can't access project {self.production.id}."
+
+    def test_replicate_to_takes_at_most_50_projects(self, _enabled: Any) -> None:
+        response = self._patch(self.source, {"replicate_to": [self.production.id] * 51})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["attr"] == "replicate_to"
+        assert not FeatureFlagReplica.objects.unscoped().exists()
+
+    @parameterized.expand([("replication",), ("replica_of",)])
+    def test_a_reader_who_cannot_access_the_other_project_sees_no_details_of_it(
+        self, _enabled: Any, field: str
+    ) -> None:
+        self._patch(self.source, {"replicate_to": [self.production.id]})
+        replica = self._replica()
+        self._restrict_flags_in_production(
+            "private project", team=self.production if field == "replication" else self.team
+        )
+        flag = self.source if field == "replication" else replica
+
+        response = self.client.get(f"/api/projects/{flag.team_id}/feature_flags/{flag.id}/")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        if field == "replication":
+            target = response.json()["replication"][0]
+            assert {key: target[key] for key in ("project_id", "project_name", "replica_flag_id", "last_error")} == {
+                "project_id": self.production.id,
+                "project_name": None,
+                "replica_flag_id": None,
+                "last_error": None,
+            }
+        else:
+            assert response.json()["replica_of"] == {
+                "flag_id": None,
+                "flag_key": None,
+                "project_id": self.team.id,
+                "project_name": None,
+            }
+
+    def test_a_link_removed_after_the_save_was_checked_refuses_the_project(self, _enabled: Any) -> None:
+        def plan_then_remove_the_link(*args: Any, **kwargs: Any) -> Any:
+            plan = plan_source_save(*args, **kwargs)
+            FeatureFlagReplicationLink.objects.unscoped().filter(target_team=self.production).delete()
+            return plan
+
+        with patch(
+            "products.feature_flags.backend.api.feature_flag.plan_source_save", side_effect=plan_then_remove_the_link
+        ):
+            response = self._patch(self.source, {"replicate_to": [self.production.id]})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert not FeatureFlagReplica.objects.unscoped().exists()
+        assert FeatureFlag.objects.get(pk=self.source.pk).condition_ids is None
+
+    def test_a_rollout_edit_in_the_target_during_a_sync_is_kept(self, _enabled: Any) -> None:
+        self._patch(self.source, {"replicate_to": [self.production.id]})
+        replica = self._replica()
+        FeatureFlag.objects.filter(pk=self.source.pk).update(name="Checkout v2")
+        edited_filters = {**replica.filters, "groups": [{**replica.filters["groups"][0], "rollout_percentage": 25}]}
+
+        def edit_the_rollout_then_check(source: FeatureFlag) -> list[str]:
+            # The edit commits after the sync read its replication row and before it writes the replica.
+            FeatureFlag.objects.filter(pk=replica.pk).update(filters=edited_filters)
+            return flag_replication_blockers(source)
+
+        with patch(
+            "products.feature_flags.backend.replication.sync.flag_replication_blockers",
+            side_effect=edit_the_rollout_then_check,
+        ):
+            sync_replicas(self.source.pk)
+
+        replica.refresh_from_db()
+        assert (replica.name, replica.filters["groups"][0]["rollout_percentage"]) == ("Checkout v2", 25)
+
+    def test_a_database_error_before_the_targets_retries_the_whole_sync(self, _enabled: Any) -> None:
+        with (
+            patch(
+                "products.feature_flags.backend.replication.sync.attached_replica_ids",
+                side_effect=OperationalError("connection lost"),
+            ),
+            pytest.raises(Retry) as retry,
+        ):
+            sync_feature_flag_replicas.apply(args=(self.source.pk,), kwargs={"acting_user_id": self.user.pk})
+
+        assert (retry.value.sig.args, retry.value.sig.kwargs) == ((self.source.pk,), {"acting_user_id": self.user.pk})
 
     def test_a_retried_sync_keeps_the_flag_and_leaves_the_acting_user(self, _enabled: Any) -> None:
         with (
@@ -355,8 +487,18 @@ class TestFlagReplication(APIBaseTest):
         assert response.status_code == status.HTTP_404_NOT_FOUND
         assert "filters" not in str(response.json())
 
-    def test_preview_redacts_encrypted_payloads_outside_a_personal_api_key(self, _enabled: Any) -> None:
+    @parameterized.expand(
+        [
+            ("a session", REDACTED_PAYLOAD_VALUE, REDACTED_PAYLOAD_VALUE),
+            ("a personal API key", '"secret"', '"production"'),
+        ]
+    )
+    def test_preview_shows_encrypted_payloads_only_to_a_personal_api_key(
+        self, _enabled: Any, reader: str, replicated_payload: str, existing_payload: str
+    ) -> None:
         self._encrypt_source_payload()
+        if reader == "a personal API key":
+            self._use_a_personal_api_key(scoped_teams=None)
         FeatureFlag.objects.create(
             team=self.production,
             key="checkout",
@@ -370,8 +512,8 @@ class TestFlagReplication(APIBaseTest):
         )
 
         assert response.status_code == status.HTTP_200_OK, response.json()
-        assert response.json()["replicated"]["filters"]["payloads"] == {"true": REDACTED_PAYLOAD_VALUE}
-        assert response.json()["existing_flag"]["filters"]["payloads"] == {"true": REDACTED_PAYLOAD_VALUE}
+        assert response.json()["replicated"]["filters"]["payloads"] == {"true": replicated_payload}
+        assert response.json()["existing_flag"]["filters"]["payloads"] == {"true": existing_payload}
         assert response.json()["blockers"] == []
 
     def test_reordering_a_replica_keeps_each_rollout_on_its_condition(self, _enabled: Any) -> None:
@@ -457,7 +599,7 @@ class TestFlagReplication(APIBaseTest):
         self, _enabled: Any, operation: str
     ) -> None:
         self._patch(self.source, {"replicate_to": [self.production.id]})
-        self._use_a_key_scoped_to_the_source_project()
+        self._use_a_personal_api_key(scoped_teams=[self.team.id])
         value: dict[str, Any] = (
             {"variants": [{"key": "a", "rollout_percentage": 100}], "payloads": {}}
             if operation == "update_variants"

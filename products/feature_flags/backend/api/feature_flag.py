@@ -129,7 +129,7 @@ from products.approvals.backend.ownership import scope_by_owner_enabled
 from products.approvals.backend.policies import lock_approval_policies
 from products.approvals.backend.presentation.mixins import ApprovalHandlingMixin
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import CheckRequest
+from products.authorization.backend.facade.contracts import CheckRequest, Resource
 from products.authorization.backend.facade.enums import Action
 from products.authorization.backend.presentation.resources import resource_for_object
 from products.cohorts.backend.models.cohort import Cohort, CohortType
@@ -1874,8 +1874,11 @@ def validate_stored_cohort_references(flag: FeatureFlag, request: Any = None) ->
         _validate_cohort_reference(value, cohorts_by_id, viewable_ids)
 
 
+# The same bound as the projects of a flag copy.
+MAX_REPLICATION_TARGETS = 50
 REPLICATE_TO_HELP = (
-    "IDs of the projects this flag replicates to. Each one must receive flags from this project. "
+    f"IDs of the projects this flag replicates to, at most {MAX_REPLICATION_TARGETS}. Each one must receive flags "
+    "from this project. "
     "The name, the key, the variants and the parts in replicated_parts replicate. On/off and rollout percentages "
     "stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. "
     "Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag."
@@ -1901,7 +1904,12 @@ REPLICATION_REQUEST_FIELDS = ("replicate_to", "replicated_parts", "take_over_exi
 
 
 class FeatureFlagReplicationRequestSchemaSerializer(serializers.Serializer):
-    replicate_to = serializers.ListField(child=serializers.IntegerField(), required=False, help_text=REPLICATE_TO_HELP)
+    replicate_to = serializers.ListField(
+        child=serializers.IntegerField(),
+        required=False,
+        max_length=MAX_REPLICATION_TARGETS,
+        help_text=REPLICATE_TO_HELP,
+    )
     replicated_parts = serializers.ListField(
         child=serializers.ChoiceField(choices=FeatureFlagReplicatedPart.choices),
         required=False,
@@ -2072,6 +2080,8 @@ class FeatureFlagExperimentSetMetadataSerializer(serializers.Serializer):
 
 
 CONDITION_COHORTS_CONTEXT_KEY = "feature_flag_condition_cohorts"
+# Serializer context that caches, per project, whether the reader may see a project a flag replicates to or from.
+REPLICATION_VISIBLE_PROJECTS_CONTEXT_KEY = "replication_visible_projects"
 # Serializer context for a write that the replication sync makes. It sets the replica's condition IDs itself.
 REPLICATION_SYNC_CONTEXT_KEY = "replication_sync"
 
@@ -2190,7 +2200,9 @@ class _TeamDashboardIdField(serializers.PrimaryKeyRelatedField):
 
 class FeatureFlagReplicationTargetSerializer(serializers.Serializer):
     project_id = serializers.IntegerField(help_text="ID of the project the flag replicates to.")
-    project_name = serializers.CharField(help_text="Name of that project.")
+    project_name = serializers.CharField(
+        allow_null=True, help_text="Name of that project. Null when you can't access it."
+    )
     status = serializers.ChoiceField(
         choices=FeatureFlagReplicaStatus.choices,
         help_text=(
@@ -2200,10 +2212,13 @@ class FeatureFlagReplicationTargetSerializer(serializers.Serializer):
         ),
     )
     replica_flag_id = serializers.IntegerField(
-        allow_null=True, help_text="ID of the replica in that project, once the sync created it."
+        allow_null=True,
+        help_text="ID of the replica in that project, once the sync created it. Null when you can't access it.",
     )
     last_synced_at = serializers.DateTimeField(allow_null=True, help_text="When the replica last received this flag.")
-    last_error = serializers.CharField(allow_null=True, help_text="Why the last sync to that project failed.")
+    last_error = serializers.CharField(
+        allow_null=True, help_text="Why the last sync to that project failed. Null when you can't access it."
+    )
     replicated_parts = serializers.ListField(
         child=serializers.ChoiceField(choices=FeatureFlagReplicatedPart.choices),
         help_text="The parts of the flag that the replica in that project keeps in sync.",
@@ -2211,10 +2226,16 @@ class FeatureFlagReplicationTargetSerializer(serializers.Serializer):
 
 
 class FeatureFlagReplicaSourceSerializer(serializers.Serializer):
-    flag_id = serializers.IntegerField(help_text="ID of the flag this replica replicates.")
-    flag_key = serializers.CharField(help_text="Key of that flag.")
+    flag_id = serializers.IntegerField(
+        allow_null=True, help_text="ID of the flag this replica replicates. Null when you can't access its project."
+    )
+    flag_key = serializers.CharField(
+        allow_null=True, help_text="Key of that flag. Null when you can't access its project."
+    )
     project_id = serializers.IntegerField(help_text="ID of the project that flag is in.")
-    project_name = serializers.CharField(help_text="Name of that project.")
+    project_name = serializers.CharField(
+        allow_null=True, help_text="Name of that project. Null when you can't access it."
+    )
 
 
 class FeatureFlagReplicationPreviewQuerySerializer(serializers.Serializer):
@@ -2325,7 +2346,11 @@ class FeatureFlagSerializer(
     _create_in_folder = serializers.CharField(required=False, allow_blank=True, write_only=True)
 
     replicate_to = serializers.ListField(
-        child=serializers.IntegerField(), required=False, write_only=True, help_text=REPLICATE_TO_HELP
+        child=serializers.IntegerField(),
+        required=False,
+        write_only=True,
+        max_length=MAX_REPLICATION_TARGETS,
+        help_text=REPLICATE_TO_HELP,
     )
     replicated_parts = serializers.ListField(
         child=serializers.ChoiceField(choices=FeatureFlagReplicatedPart.choices),
@@ -2413,6 +2438,20 @@ class FeatureFlagSerializer(
             )
         )
 
+    def _can_view_linked_project(self, project_id: int) -> bool:
+        """Whether the reader may see a project that this flag replicates to or from. Reading the flag checks only
+        the flag's own project, so the other project needs its own check, as the replication links API does."""
+        visible: dict[int, bool] = self.context.setdefault(REPLICATION_VISIBLE_PROJECTS_CONTEXT_KEY, {})
+        if project_id not in visible:
+            request = self.context.get("request")
+            subject = request_subject(request) if request is not None else None
+            visible[project_id] = (
+                subject is not None
+                and credential_admits_team(request, project_id, self._write_team.organization_id)
+                and authorization.check(resource=Resource.project(project_id), action=Action.VIEW, subject=subject)
+            )
+        return visible[project_id]
+
     @extend_schema_field(FeatureFlagReplicationTargetSerializer(many=True))
     def get_replication(self, feature_flag: FeatureFlag) -> list[dict[str, Any]]:
         if not feature_flag.is_replication_source:
@@ -2420,7 +2459,12 @@ class FeatureFlagSerializer(
         targets = getattr(feature_flag, "_replication_targets", None)
         if targets is None:
             targets = replication_targets(feature_flag.pk)
-        return list(FeatureFlagReplicationTargetSerializer(targets, many=True).data)
+        data = []
+        for target in FeatureFlagReplicationTargetSerializer(targets, many=True).data:
+            if not self._can_view_linked_project(target["project_id"]):
+                target = {**target, "project_name": None, "replica_flag_id": None, "last_error": None}
+            data.append(target)
+        return data
 
     @extend_schema_field(FeatureFlagReplicaSourceSerializer(allow_null=True))
     def get_replica_of(self, feature_flag: FeatureFlag) -> dict[str, Any] | None:
@@ -2431,7 +2475,12 @@ class FeatureFlagSerializer(
             if hasattr(feature_flag, "_replica_source")
             else replica_source(feature_flag.replica_of_id)
         )
-        return FeatureFlagReplicaSourceSerializer(source).data if source is not None else None
+        if source is None:
+            return None
+        data = dict(FeatureFlagReplicaSourceSerializer(source).data)
+        if not self._can_view_linked_project(source.project_id):
+            data.update({"flag_id": None, "flag_key": None, "project_name": None})
+        return data
 
     def get_features(self, feature_flag: FeatureFlag) -> dict:
         from products.early_access_features.backend.api import MinimalEarlyAccessFeatureSerializer
@@ -2813,6 +2862,9 @@ class FeatureFlagSerializer(
             replicated_parts=replicated_parts,
             is_remote_configuration=attrs.get(
                 "is_remote_configuration", instance.is_remote_configuration if instance is not None else False
+            ),
+            has_encrypted_payloads=attrs.get(
+                "has_encrypted_payloads", instance.has_encrypted_payloads if instance is not None else False
             ),
             reachable_project_ids=reachable_project_ids(
                 self.context.get("request"),

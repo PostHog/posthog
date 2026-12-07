@@ -210,14 +210,17 @@ class TestFeatureFlagReplicationLinks(APIBaseTest):
         other_membership.level = OrganizationMembership.Level.ADMIN
         other_membership.save()
 
-        response = self.client.post(
-            f"/api/projects/{moved_team.project.id}/change_organization/",
-            {"organization_id": other_organization.id},
-        )
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                f"/api/projects/{moved_team.project.id}/change_organization/",
+                {"organization_id": other_organization.id},
+            )
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert list(FeatureFlagReplicationLink.objects.unscoped().values_list("id", flat=True)) == [kept.id]
         replica.refresh_from_db()
         assert replica.replica_of_id is None
         assert replica.condition_ids is None
+        source.refresh_from_db()
+        assert source.condition_ids is None
         assert not FeatureFlagReplica.objects.unscoped().exists()

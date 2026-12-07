@@ -19,7 +19,7 @@ from posthog.models.activity_logging.activity_log import Change, Detail, log_act
 from posthog.ph_client import feature_enabled_or_false
 
 from products.feature_flags.backend.models.replication import FeatureFlagReplica, FeatureFlagReplicationLink
-from products.feature_flags.backend.replication.replicas import detach_rows
+from products.feature_flags.backend.replication.replicas import detach_rows, release_sources_without_targets
 
 # pinned: feature flag key, rollout state lives server-side
 REPLICATION_FEATURE_FLAG = "feature-flag-replication"
@@ -129,18 +129,25 @@ def create_link(source: Team, target: Team, *, user: User, was_impersonated: boo
 def delete_link(link: FeatureFlagReplicationLink, *, user: User | None, was_impersonated: bool) -> bool:
     """Remove a link. The replicas in the target project become normal flags."""
     with transaction.atomic():
-        detach_rows(
+        # The link is locked before the rows. A save that adds this project holds its source flag and then locks
+        # the link, so this transaction doesn't lock source flags, and the sources stop replicating after the
+        # commit instead.
+        locked = FeatureFlagReplicationLink.objects.unscoped().select_for_update().filter(pk=link.pk)
+        if not list(locked.values_list("pk", flat=True)):
+            # A concurrent delete of the same link already detached its replicas and logged it.
+            return False
+        source_ids = detach_rows(
             list(
                 FeatureFlagReplica.objects.unscoped()
                 .filter(team_id=link.team_id, target_team_id=link.target_team_id)
                 .values_list("id", flat=True)
-            )
+            ),
+            release_sources=False,
         )
-        # A concurrent delete of the same link already logged it.
-        deleted, _ = FeatureFlagReplicationLink.objects.unscoped().filter(pk=link.pk).delete()
-        if deleted:
-            _log_link_change(link, user, was_impersonated, "deleted")
-    return bool(deleted)
+        locked.delete()
+        _log_link_change(link, user, was_impersonated, "deleted")
+        transaction.on_commit(lambda: release_sources_without_targets(source_ids))
+    return True
 
 
 def remove_links_of_teams(team_ids: Iterable[int], *, user: User | None, was_impersonated: bool) -> None:

@@ -3,6 +3,7 @@ from typing import Any
 
 from django.conf import settings
 from django.core.cache import cache as django_cache
+from django.db import DatabaseError
 from django.db.models import Count, F, Func, IntegerField, Max, Sum, TextField
 from django.db.models.functions import Cast
 
@@ -757,9 +758,15 @@ def sync_feature_flag_replicas(
 ) -> None:
     """Write a source flag into its replicas. Targets that fail on an unexpected error retry with backoff."""
     final_attempt = self.request.retries >= SYNC_REPLICAS_MAX_RETRIES
-    retry_ids = sync_replicas(
-        flag_id, acting_user_id=acting_user_id, replica_ids=replica_ids, final_attempt=final_attempt
-    )
+    countdown = min(30 * 2**self.request.retries, 900)
+    try:
+        retry_ids = sync_replicas(
+            flag_id, acting_user_id=acting_user_id, replica_ids=replica_ids, final_attempt=final_attempt
+        )
+    except DatabaseError as error:
+        # sync_replicas retries a failure on one target, but not one before it reaches the targets, such as when it
+        # stores the acting user. That retry runs the whole call again, with the same arguments.
+        raise self.retry(exc=error, countdown=countdown)
     if retry_ids:
         # Callers pass flag_id positionally, and a retry without args reuses the first call's args, so it goes in
         # args here too. The first attempt stored the acting user on the rows, and a save during the backoff may
@@ -767,5 +774,5 @@ def sync_feature_flag_replicas(
         raise self.retry(
             args=(flag_id,),
             kwargs={"acting_user_id": None, "replica_ids": retry_ids},
-            countdown=min(30 * 2**self.request.retries, 900),
+            countdown=countdown,
         )

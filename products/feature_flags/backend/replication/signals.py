@@ -5,6 +5,7 @@ The pre_save snapshot and post_save comparison follow flag_version_sync. They ru
 a source has condition IDs and no source of its own, so every other flag save skips the extra read.
 """
 
+from collections.abc import Collection
 from typing import Any
 
 from django.db import transaction
@@ -13,8 +14,9 @@ from django.dispatch import receiver
 
 from products.feature_flags.backend.field_snapshots import capture_fields_before_save
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
-from products.feature_flags.backend.replication.conditions import ALL_REPLICATED_PARTS, replicated_definition
+from products.feature_flags.backend.replication.conditions import replicated_definition
 from products.feature_flags.backend.replication.replicas import detach_replicas_of_sources
+from products.feature_flags.backend.replication.sources import replicated_parts_of
 
 _BEFORE_SAVE_ATTR = "_replicated_definition_before_save"
 _DEFINITION_FIELDS = frozenset(
@@ -43,14 +45,13 @@ def capture_replicated_definition_before_save(
     )
 
 
-def _definition(values: dict[str, Any]) -> dict[str, Any]:
+def _definition(values: dict[str, Any], parts: Collection[str]) -> dict[str, Any]:
     return replicated_definition(
         key=values["key"],
         name=values["name"],
         bucketing_identifier=values["bucketing_identifier"],
         filters=values["filters"] or {},
-        # Every part: the sync skips each replica that the change doesn't reach.
-        parts=ALL_REPLICATED_PARTS,
+        parts=parts,
         condition_ids=values["condition_ids"],
         is_remote_configuration=values["is_remote_configuration"],
     )
@@ -71,8 +72,12 @@ def sync_replicas_on_source_change(
         return
     after = {field: getattr(instance, field) for field in before}
     # A save of only some of the fields can't be compared, so it syncs.
-    if set(before) >= _DEFINITION_FIELDS - {"deleted"} and _definition(before) == _definition(after):
-        return
+    if set(before) >= _DEFINITION_FIELDS - {"deleted"}:
+        # Only the parts that the replicas keep in sync, as the save's own check compares. A change to another part
+        # needs no access to the targets, so a sync as its editor would fail on every target it can't write.
+        parts = replicated_parts_of(instance)
+        if _definition(before, parts) == _definition(after, parts):
+            return
 
     from products.feature_flags.backend.tasks import (
         sync_feature_flag_replicas,  # noqa: PLC0415 — keeps the task module, which loads the flag API, off the signal import path

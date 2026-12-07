@@ -35,7 +35,7 @@ from products.feature_flags.backend.replication.access import (
 )
 from products.feature_flags.backend.replication.blockers import CONFIG_VERSION_BLOCKER
 from products.feature_flags.backend.replication.conditions import new_condition_id
-from products.feature_flags.backend.replication.replica_data import replicated_flag_data
+from products.feature_flags.backend.replication.replica_data import readable_filters, replicated_flag_data
 
 
 def _to_contract(link: FeatureFlagReplicationLink) -> ReplicationLink:
@@ -196,6 +196,9 @@ def replication_preview(
         source.condition_ids = [new_condition_id() for _ in flag.conditions]
     # A flag in another config format can't become a replica, so the preview writes a new one and shows the blocker.
     existing_filters = v1_filters_or_none(existing) if existing is not None else None
+    if existing_filters is not None and existing is not None:
+        # In plain text, as replicated_flag_data returns the replicated payloads, so equal payloads compare equal.
+        existing_filters = readable_filters(existing)
     data, _ = replicated_flag_data(
         source, existing if existing_filters is not None else None, parts=_sources.replicated_parts_of(flag)
     )

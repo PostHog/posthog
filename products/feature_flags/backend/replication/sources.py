@@ -7,6 +7,7 @@ save.
 """
 
 from collections.abc import Collection, Iterable, Sequence
+from typing import Any
 
 from django.db import IntegrityError, transaction
 
@@ -14,6 +15,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from posthog.models import Team, User
 
+from products.feature_flags.backend.encrypted_flag_payloads import REDACTED_PAYLOAD_VALUE
 from products.feature_flags.backend.facade.enums import FeatureFlagReplicatedPart
 from products.feature_flags.backend.facade.replication_contracts import SourceSave, SourceSavePlan
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
@@ -21,6 +23,7 @@ from products.feature_flags.backend.models.replication import FeatureFlagReplica
 from products.feature_flags.backend.replication.access import (
     approval_policy_covers_flags,
     approval_policy_error,
+    can_access_project,
     can_create_flags,
     can_edit_flag,
     replica_blockers,
@@ -34,6 +37,7 @@ from products.feature_flags.backend.replication.conditions import (
     replicated_definition,
 )
 from products.feature_flags.backend.replication.links import REPLICATION_UNAVAILABLE_ERROR, replication_enabled
+from products.feature_flags.backend.replication.replica_data import readable_filters
 from products.feature_flags.backend.replication.replicas import detach_rows
 
 # The error code a client reads to offer the take over of an existing flag.
@@ -81,7 +85,7 @@ def _validate_new_targets(
     }
     current = {row.target_team_id for row in existing_rows}
     added: dict[int, int | None] = {}
-    for target_id in target_ids:
+    for target_id in dict.fromkeys(target_ids):
         if target_id in current:
             continue
         target = links.get(target_id)
@@ -94,8 +98,12 @@ def _validate_new_targets(
                     )
                 }
             )
-        if save.reachable_project_ids is not None and target_id not in save.reachable_project_ids:
-            raise PermissionDenied(f"Your API key can't access {target.name}.")
+        # Before anything that reads the target, so a project the caller can't see doesn't reveal its name, its
+        # approval policies or whether it has a flag with this key.
+        if (
+            save.reachable_project_ids is not None and target_id not in save.reachable_project_ids
+        ) or not can_access_project(target, user):
+            raise PermissionDenied(f"You can't access project {target_id}.")
         if approval_policy_covers_flags(target):
             raise ValidationError({"replicate_to": approval_policy_error(target)})
         existing = FeatureFlag.objects.filter(team=target, key=save.key).first()
@@ -104,6 +112,8 @@ def _validate_new_targets(
                 raise PermissionDenied(f"You can't create flags in {target.name}.")
             added[target_id] = None
             continue
+        if not can_edit_flag(existing, team=target, user=user):
+            raise PermissionDenied(f"You can't edit this flag in {target.name}.")
         if not save.take_over_existing_flags:
             raise ValidationError(
                 {
@@ -114,8 +124,6 @@ def _validate_new_targets(
                 },
                 code=TAKE_OVER_REQUIRED_CODE,
             )
-        if not can_edit_flag(existing, team=target, user=user):
-            raise PermissionDenied(f"You can't edit this flag in {target.name}.")
         if (
             existing.replica_of_id is not None
             or FeatureFlagReplica.objects.unscoped().filter(replica_flag_id=existing.pk).exists()
@@ -141,11 +149,30 @@ def replicated_parts_of(flag: FeatureFlag) -> list[str]:
     return _ordered_parts(row.replicated_parts if row is not None else ALL_REPLICATED_PARTS)
 
 
+def _filters_as_saved(flag: FeatureFlag, filters: dict[str, Any]) -> dict[str, Any]:
+    """``filters`` of a save of an encrypted flag, with each payload in the plain text the save keeps.
+
+    A save keeps the stored payload for a key that it sends as the redacted placeholder or as the stored ciphertext,
+    so those compare as that payload and not as a change."""
+    payloads = filters.get("payloads")
+    if not flag.has_encrypted_payloads or not isinstance(payloads, dict):
+        return filters
+    stored = flag.v1_filters().get("payloads") or {}
+    readable = readable_filters(flag).get("payloads") or {}
+    return {
+        **filters,
+        "payloads": {
+            key: readable[key] if key in readable and value in (REDACTED_PAYLOAD_VALUE, stored.get(key)) else value
+            for key, value in payloads.items()
+        },
+    }
+
+
 def _validate_source_edit(
     flag: FeatureFlag,
     save: SourceSave,
     *,
-    user: User,
+    user: User | None,
     attached: list[FeatureFlagReplica],
     parts: Collection[str],
     condition_ids: list[str],
@@ -157,7 +184,7 @@ def _validate_source_edit(
         key=flag.key,
         name=flag.name,
         bucketing_identifier=flag.bucketing_identifier,
-        filters=flag.v1_filters(),
+        filters=readable_filters(flag),
         parts=parts_before,
         condition_ids=flag.condition_ids,
         is_remote_configuration=flag.is_remote_configuration,
@@ -166,12 +193,16 @@ def _validate_source_edit(
         key=save.key,
         name=save.name,
         bucketing_identifier=save.bucketing_identifier,
-        filters=save.filters,
+        filters=_filters_as_saved(flag, save.filters),
         parts=parts,
         condition_ids=condition_ids,
         is_remote_configuration=save.is_remote_configuration,
     )
-    if before == after:
+    # The sync writes the encryption setting of the source into each replica that takes its payloads.
+    encryption_changes = (
+        FeatureFlagReplicatedPart.PAYLOADS in parts and save.has_encrypted_payloads != flag.has_encrypted_payloads
+    )
+    if before == after and not encryption_changes:
         return
     # After the check above, so a source that got a blocker elsewhere, such as an experiment, can still change its
     # own on/off and rollout.
@@ -180,6 +211,10 @@ def _validate_source_edit(
         raise ValidationError(
             {"filters": [f"{blocker} This flag replicates to other projects." for blocker in blockers]}
         )
+    if user is None:
+        # The sync runs as the person who changed the source, so a change with nobody behind it can't reach the
+        # replicas, and no access check could allow it.
+        raise PermissionDenied("Only a person can change a flag that replicates to other projects.")
     check_targets_writable(attached, user=user, reachable_project_ids=save.reachable_project_ids)
 
 
@@ -249,7 +284,7 @@ def plan_source_save(flag: FeatureFlag | None, save: SourceSave, *, team: Team, 
             flag, save, team=team, user=user, target_ids=save.replicate_to, existing_rows=existing_rows
         )
     condition_ids: list[str] | None = None
-    if flag is not None and attached and user is not None:
+    if flag is not None and attached:
         condition_ids = _condition_ids(flag, save)
         _validate_source_edit(flag, save, user=user, attached=attached, parts=parts, condition_ids=condition_ids)
 
@@ -274,6 +309,20 @@ def apply_source_save(flag: FeatureFlag, plan: SourceSavePlan, *, user: User | N
     parts = plan.replicated_parts if plan.replicated_parts is not None else _ordered_parts(ALL_REPLICATED_PARTS)
     try:
         with transaction.atomic():
+            if plan.added:
+                # Removing a link locks it first, so a link removed since the save was checked is missing here,
+                # and a removal that starts now waits for this save and then detaches the rows it adds.
+                linked = set(
+                    FeatureFlagReplicationLink.objects.unscoped()
+                    .select_for_update()
+                    .filter(team_id=flag.team_id, target_team_id__in=list(plan.added))
+                    .order_by("pk")
+                    .values_list("target_team_id", flat=True)
+                )
+                if linked != set(plan.added):
+                    raise ValidationError(
+                        {"replicate_to": "These projects changed meanwhile. Reload the flag and try again."}
+                    )
             if plan.removed:
                 detach_rows(plan.removed)
             changed: list[int] = []
