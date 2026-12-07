@@ -448,6 +448,11 @@ export class CdpApi {
         this.inFlightCountJwts = [config.WORKFLOWS_CANCEL_JWT_SECRET, config.WORKFLOWS_RESCHEDULE_JWT_SECRET].map(
             (keys) => new ScopedServiceJwt(PosthogJwtAudience.WORKFLOWS_IN_FLIGHT_COUNT, keys || '')
         )
+        if (!this.inFlightCountJwts.some((jwt) => jwt.enabled)) {
+            logger.warn(
+                'In-flight count requests will be refused: WORKFLOWS_CANCEL_JWT_SECRET and WORKFLOWS_RESCHEDULE_JWT_SECRET unset'
+            )
+        }
         this.scheduledRunsJwt = new ScopedServiceJwt(
             PosthogJwtAudience.WORKFLOWS_SCHEDULED_RUNS,
             config.WORKFLOWS_CANCEL_JWT_SECRET || ''
@@ -1490,13 +1495,7 @@ export class CdpApi {
     // executing). Django calls this to show publish/edit impact before a live workflow changes.
     private getHogFlowInFlightCount = async (req: ModifiedRequest, res: express.Response): Promise<any> => {
         try {
-            const enabledJwts = this.inFlightCountJwts.filter((jwt) => jwt.enabled)
-            if (enabledJwts.length === 0) {
-                logger.error(
-                    'In-flight count refused: WORKFLOWS_CANCEL_JWT_SECRET and WORKFLOWS_RESCHEDULE_JWT_SECRET unset'
-                )
-            }
-            if (!enabledJwts.some((jwt) => scopedWorkflowJwtMatches(jwt, req))) {
+            if (!this.inFlightCountJwts.some((jwt) => jwt.enabled && scopedWorkflowJwtMatches(jwt, req))) {
                 return res.status(401).json({ error: 'Unauthorized: Invalid in-flight count token' })
             }
 
