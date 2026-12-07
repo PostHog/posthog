@@ -633,6 +633,8 @@ class DataWarehouseSavedQuery(CreatedMetaFields, UUIDTModel, UpdatedMetaFields, 
         DirectMotherDuckTable,
         DirectTrinoTable,
     ]:
+        """The HogQL table for this view. When the row was fetched without `query`, the returned
+        view loads its SQL on first read instead of when Django would load the deferred field."""
         if (
             self.table is not None
             and self.table.team_id == self.team_id
@@ -717,10 +719,12 @@ class TeamSavedQueryLoader:
     def __call__(self, saved_query_ids: list[str]) -> dict[str, str]:
         rows = (
             DataWarehouseSavedQuery.objects.filter(team_id=self.team_id, id__in=saved_query_ids)
+            .exclude(deleted=True)
             .annotate(stored_sql=KeyTextTransform("query", "query"))
             .values_list("id", "stored_sql")
         )
-        return {str(saved_query_id): _bound_sql(sql) for saved_query_id, sql in rows}
+        # A row with no SQL is left out, so only the queries that read that view fail, not the whole batch.
+        return {str(saved_query_id): bind_window_start_sql(sql) for saved_query_id, sql in rows if sql is not None}
 
 
 @database_sync_to_async

@@ -150,7 +150,8 @@ def _denied_tables_and_views(team: Team, user: User, user_access_control: UserAc
         try:
             reads[name] = tables_named(view.query)
         except ResolutionError:
-            continue  # deleted after the database was built
+            # Deleted after the build, or has no SQL. Like SQL that does not parse, it counts as denied.
+            reads[name] = None
     # A view that reads a denied table or a denied view is denied, so denials spread through the readers of each view.
     readers: dict[str, list[str]] = defaultdict(list)
     for name, tables in reads.items():

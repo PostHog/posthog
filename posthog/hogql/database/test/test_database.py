@@ -85,7 +85,7 @@ from posthog.hogql.database.sources_cache import (
     get_or_fetch_sources,
 )
 from posthog.hogql.database.utils import _cached_join_field_chain, get_join_field_chain
-from posthog.hogql.errors import ExposedHogQLError, QueryError, TableAccessDeniedError
+from posthog.hogql.errors import ExposedHogQLError, QueryError, ResolutionError, TableAccessDeniedError
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.printer import prepare_and_print_ast
@@ -1614,6 +1614,34 @@ class TestDatabase(BaseTest, QueryMatchingTest):
         with self.assertNumQueries(1):
             SavedQuery.load_deferred_queries(views)
         assert [view.query for view in views] == [f"SELECT id FROM whatever{i}" for i in range(3)]
+
+    def test_a_view_with_no_sql_or_deleted_after_the_build_fails_alone(self):
+        for name in ("healthy", "no_sql", "deleted"):
+            DataWarehouseSavedQuery.objects.create(
+                team=self.team, name=name, query={"query": f"SELECT 1 AS {name}"}, columns={name: "String"}
+            )
+        db = Database.create_for(team=self.team)
+        DataWarehouseSavedQuery.objects.filter(team=self.team, name="no_sql").update(query={})
+        DataWarehouseSavedQuery.objects.filter(team=self.team, name="deleted").update(deleted=True)
+
+        views = {name: cast(SavedQuery, db.get_table(name)) for name in ("healthy", "no_sql", "deleted")}
+        SavedQuery.load_deferred_queries(views.values())
+
+        assert views["healthy"].query == "SELECT 1 AS healthy"
+        for name in ("no_sql", "deleted"):
+            with pytest.raises(ResolutionError):
+                _ = views[name].query
+
+    def test_a_copy_given_its_own_sql_keeps_it_when_deferred_views_load(self):
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team, name="model", query={"query": "SELECT 1 AS id"}, columns={"id": "String"}
+        )
+        original = cast(SavedQuery, Database.create_for(team=self.team).get_table("model"))
+        renamed = original.model_copy(update={"query": "SELECT 2 AS id"})
+
+        SavedQuery.load_deferred_queries([renamed, original])
+
+        assert (renamed.query, original.query) == ("SELECT 2 AS id", "SELECT 1 AS id")
 
     def test_event_modifier_fetch_is_one_query_for_all_names(self):
         found = DataWarehouseSavedQuery.objects.create(

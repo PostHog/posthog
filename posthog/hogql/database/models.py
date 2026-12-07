@@ -700,7 +700,7 @@ class DANGEROUS_NoTeamIdCheckTable(Table):
 
 class SavedQueryLoader(Protocol):
     def __call__(self, saved_query_ids: list[str]) -> dict[str, str]:
-        """The SQL of each view by id. A view that no longer exists is left out."""
+        """The SQL of each view by id. A view that was deleted or has no SQL is left out."""
         ...
 
 
@@ -733,7 +733,7 @@ class SavedQuery(Table):
     @staticmethod
     def load_deferred_queries(views: Iterable["SavedQuery"]) -> None:
         """Load the SQL of every deferred view in `views`, one loader call per loader, so a caller
-        that reads many views does not load them one at a time. A view whose row is gone stays
+        that reads many views does not load them one at a time. A view the loader leaves out stays
         deferred, and reading its `query` raises."""
         pending: dict[SavedQueryLoader, list[SavedQuery]] = {}
         for view in views:
@@ -757,7 +757,7 @@ class SavedQuery(Table):
             if name == "query" and _QUERY_LOADER_KEY in self.__dict__:
                 SavedQuery.load_deferred_queries([self])
                 if "query" not in self.__dict__:
-                    raise ResolutionError(f"View `{self.name}` no longer exists.")
+                    raise ResolutionError(f"View `{self.name}` was deleted or has no SQL.")
                 return self.__dict__["query"]
             return super().__getattr__(name)
 
