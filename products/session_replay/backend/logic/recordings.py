@@ -226,7 +226,10 @@ def get_or_create_recording(team_id: int, session_id: str) -> SessionRecording:
 
 
 def ensure_recording(team_id: int, session_id: str) -> None:
-    """Persist the recording's row if it has none yet; sharing and exports link to it by session id."""
+    """Persist the recording's row if it has none yet; sharing and exports link to it by session id.
+
+    Raises RecordingNotFoundError when the team has no recording of the session.
+    """
     get_or_create_recording(team_id, session_id)
 
 

@@ -201,6 +201,9 @@ def _session_recording_ids(request: Request) -> list[str]:
     if len(session_recording_ids) > 20:
         raise ValidationError("Cannot process more than 20 recordings at once")
 
+    if not all(isinstance(session_id, str) and session_id for session_id in session_recording_ids):
+        raise ValidationError("session_recording_ids must contain only non-empty strings")
+
     return session_recording_ids
 
 

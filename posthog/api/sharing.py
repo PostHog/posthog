@@ -575,10 +575,11 @@ class SharingConfigurationViewSet(
         serializer = self.get_serializer(instance, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
 
-        with transaction.atomic():
-            if context.get("recording_session_id"):
-                self._ensure_recording(context["recording_session_id"])
+        if context.get("recording_session_id"):
+            # Outside the transaction: the ownership check queries ClickHouse, and lock_resource needs the row.
+            self._ensure_recording(context["recording_session_id"])
 
+        with transaction.atomic():
             instance.lock_resource()
             instance = self._get_sharing_configuration(context, dedupe=True)
             if denied_resources and not instance.enabled:

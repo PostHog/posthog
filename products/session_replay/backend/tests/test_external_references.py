@@ -80,6 +80,7 @@ class TestSessionRecordingExternalReferences(ClickhouseTestMixin, APIBaseTest):
             ("integration_of_another_team", status.HTTP_400_BAD_REQUEST, {}),
             ("session_this_project_never_recorded", status.HTTP_404_NOT_FOUND, {}),
             ("session_whose_row_another_team_holds", status.HTTP_404_NOT_FOUND, {}),
+            ("row_whose_recording_is_gone", status.HTTP_404_NOT_FOUND, {}),
             ("recording_the_member_is_denied", status.HTTP_403_FORBIDDEN, {}),
             ("recordings_the_member_is_denied_in_the_project", status.HTTP_403_FORBIDDEN, {}),
             ("integration_the_member_is_denied", status.HTTP_403_FORBIDDEN, {}),
@@ -93,7 +94,7 @@ class TestSessionRecordingExternalReferences(ClickhouseTestMixin, APIBaseTest):
     def test_refuses_to_link(self, case: str, expected_status: int, config: dict, api_request: MagicMock) -> None:
         member = User.objects.create_and_join(self.organization, "member@example.com", "password")
         integration = self._github_integration(self.team)
-        if case != "session_this_project_never_recorded":
+        if case not in ("session_this_project_never_recorded", "row_whose_recording_is_gone"):
             produce_replay_summary(team_id=self.team.pk, session_id="session-1")
         if case == "integration_of_another_team":
             integration = self._github_integration(Team.objects.create(organization=self.organization))
@@ -105,6 +106,8 @@ class TestSessionRecordingExternalReferences(ClickhouseTestMixin, APIBaseTest):
             self._deny(member, "session_recording", None)
         elif case == "integration_the_member_is_denied":
             self._deny(member, "integration", str(integration.id))
+        elif case == "row_whose_recording_is_gone":
+            SessionRecording.objects.create(team=self.team, session_id="session-1")
         elif case == "session_whose_row_another_team_holds":
             SessionRecording.objects.create(
                 team=Team.objects.create(organization=self.organization), session_id="session-1"

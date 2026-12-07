@@ -662,7 +662,10 @@ def add_recordings(*, team_id: int, playlist: Playlist, session_ids: list[str]) 
     added_count = 0
     pinned_recordings: list[SessionRecording] = []
     team_recordings = get_or_create_recordings(team_id, session_ids)
-    for session_recording_id, recording in team_recordings.items():
+    for session_recording_id in dict.fromkeys(session_ids):
+        recording = team_recordings.get(session_recording_id)
+        if recording is None:
+            continue
         try:
             # nosemgrep: idor-lookup-without-team (the playlist came from a team-scoped read)
             _, created = SessionRecordingPlaylistItem.objects.get_or_create(

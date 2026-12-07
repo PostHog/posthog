@@ -113,3 +113,6 @@ class SessionRecordingExternalReferenceViewSet(TeamAndOrgViewSetMixin, viewsets.
             resource=resource, action=Action.VIEW, subject=request_subject(request)
         ):
             raise PermissionDenied("You do not have access to this integration.")
+        # A row can outlive its recording, so ask ClickHouse even when the row exists.
+        if not api.batch_session_exists(self.team, [session_id]).get(session_id, False):
+            raise NotFound("Recording not found.")
