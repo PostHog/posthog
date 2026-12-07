@@ -12,7 +12,12 @@ does not change. Only the place where the classification is evaluated does.
 ClickHouse orders the conditions it moves itself by the size of the columns they read. It evaluates a written PREWHERE
 in the written order, and reads the columns of each condition only where the conditions before it kept rows. So the
 moved filters are ordered here: first those that read only plain columns, then those on a property with a backing
-column, then those that read a whole properties column. Within a group they keep their written order.
+column, then those that read a whole properties column or the element chain. Within a group they keep their written
+order.
+
+The PREWHERE starts with the project filter. The printer adds that filter to WHERE, which runs after PREWHERE, and a
+granule can hold the events of more than one project. With the project filter first, no moved filter is evaluated on
+an event of another project. The WHERE keeps its own copy.
 
 A filter stays in WHERE when it is a classification, when it reads anything but a column of the events table that the
 query reads from (a joined table, a SELECT alias, a lambda argument), when it holds a subquery, when it tests cohort
@@ -22,10 +27,12 @@ classification is a filter that calls ``multiMatchAnyIndex``: every expansion in
 
 A read keeps its WHERE as written when it has a PREWHERE already, when its first table is not the events table, when
 it reads the table with FINAL or has an ARRAY JOIN, when no filter can move, or when a function such as
-``rowNumberInBlock()`` can run in its WHERE or SELECT, because that function numbers the rows that reach it. It also
-keeps its WHERE when it has a join other than an inner, left or cross join. Such a join can return a row for an event
-that its filters drop, or pick one event among several, so its result depends on whether the events are filtered
-before the join or after it.
+``rowNumberInBlock()`` can run in its WHERE or SELECT, because that function numbers the rows that reach it. No read in
+the query is split when a WITH alias calls such a function, because HogQL resolves a WITH alias in every SELECT.
+
+A read also keeps its WHERE when it has a join other than an inner, left or cross join. Such a join can return a row
+for an event that its filters drop, or pick one event among several, so its result depends on whether the events are
+filtered before the join or after it.
 
 The cost of the change is in a read that keeps only bots. ClickHouse reads the columns the rest of the query needs for
 the rows that pass PREWHERE. With the classification in WHERE, those are all the rows the other filters keep, not only
@@ -40,7 +47,7 @@ from posthog.hogql.database.schema.events import EventsTable
 from posthog.hogql.database.schema.util.where_clause_extractor import is_nondeterministic_function, top_level_conjuncts
 from posthog.hogql.visitor import TraversingVisitor
 
-_PLAIN_COLUMNS, _BACKED_PROPERTY, _WHOLE_PROPERTIES_COLUMN = range(3)
+_PLAIN_COLUMNS, _BACKED_PROPERTY, _LARGE_COLUMN = range(3)
 
 _JOINS_THAT_ALLOW_FILTERING_EVENTS_FIRST = frozenset(
     {"JOIN", "INNER JOIN", "LEFT JOIN", "LEFT OUTER JOIN", "CROSS JOIN"}
@@ -62,11 +69,12 @@ class _FilterReads(TraversingVisitor):
 
     def visit_field(self, node: ast.Field) -> None:
         self.fields.append(node)
-        # A properties column read as a whole, such as `JSONExtractString(properties, 'key')`.
-        if isinstance(node.type, ast.FieldType) and isinstance(
-            node.type.resolve_database_field(self.context), StringJSONDatabaseField
+        # A properties column read as a whole, such as `JSONExtractString(properties, 'key')`, or the element chain.
+        if isinstance(node.type, ast.FieldType) and (
+            node.type.name == "elements_chain"
+            or isinstance(node.type.resolve_database_field(self.context), StringJSONDatabaseField)
         ):
-            self.cost = _WHOLE_PROPERTIES_COLUMN
+            self.cost = _LARGE_COLUMN
 
     def visit_property_access(self, node: ast.PropertyAccess) -> None:
         # Deferred: clickhouse_property_resolution imports the printer package, which imports this module.
@@ -79,7 +87,7 @@ class _FilterReads(TraversingVisitor):
             isinstance(blob_type, ast.FieldType)
             and resolve_materialized_property_source(blob_type, str(node.keys[0]), self.context) is not None
         )
-        self.cost = max(self.cost, _BACKED_PROPERTY if is_backed else _WHOLE_PROPERTIES_COLUMN)
+        self.cost = max(self.cost, _BACKED_PROPERTY if is_backed else _LARGE_COLUMN)
         # The properties field is not visited, because this read of it is not a read of the whole column.
         if isinstance(node.expr, ast.Field):
             self.fields.append(node.expr)
@@ -146,6 +154,13 @@ class _BotClassificationOutOfPrewhere(TraversingVisitor):
     def __init__(self, context: HogQLContext) -> None:
         super().__init__()
         self.context = context
+        self.splits: list[tuple[ast.SelectQuery, ast.Expr, ast.Expr]] = []
+        self.with_alias_is_order_sensitive = False
+
+    def visit_cte(self, node: ast.CTE) -> None:
+        if _reads(node.expr, self.context).is_order_sensitive:
+            self.with_alias_is_order_sensitive = True
+        super().visit_cte(node)
 
     def visit_select_query(self, node: ast.SelectQuery) -> None:
         super().visit_select_query(node)
@@ -157,7 +172,9 @@ class _BotClassificationOutOfPrewhere(TraversingVisitor):
         if node.select_from.table_final or node.array_join_op is not None:
             return
         events_type = node.select_from.type
-        if not _is_events_table(events_type) or not _joins_allow_filtering_events_first(node.select_from):
+        if not isinstance(events_type, (ast.TableType, ast.TableAliasType)) or not _is_events_table(events_type):
+            return
+        if not _joins_allow_filtering_events_first(node.select_from):
             return
 
         filters = [(term, _reads(term, self.context)) for term in top_level_conjuncts(node.where)]
@@ -183,16 +200,26 @@ class _BotClassificationOutOfPrewhere(TraversingVisitor):
         if not moved:
             return
 
+        # Deferred: the printer package imports this module.
+        from posthog.hogql.printer.clickhouse import team_id_guard_for_table  # noqa: PLC0415
+
         moved.sort(key=lambda item: item[1].cost)
-        node.prewhere = ast.And(exprs=[term for term, _ in moved]) if len(moved) > 1 else moved[0][0]
-        node.where = ast.And(exprs=kept) if len(kept) > 1 else kept[0]
+        prewhere = ast.And(exprs=[team_id_guard_for_table(events_type, self.context), *(term for term, _ in moved)])
+        self.splits.append((node, prewhere, ast.And(exprs=kept) if len(kept) > 1 else kept[0]))
 
 
 def keep_bot_classification_out_of_prewhere(node: _T_AST, context: HogQLContext) -> _T_AST:
     """Split the WHERE of every eligible events read in the tree. Mutates in place and returns the node.
 
-    Does nothing unless the `keepBotClassificationOutOfPrewhere` modifier is set.
+    Does nothing unless the `keepBotClassificationOutOfPrewhere` modifier is set and the context has a project,
+    which the project filter needs.
     """
-    if context.modifiers.keepBotClassificationOutOfPrewhere:
-        _BotClassificationOutOfPrewhere(context).visit(node)
+    if not context.modifiers.keepBotClassificationOutOfPrewhere or not context.team_id:
+        return node
+    visitor = _BotClassificationOutOfPrewhere(context)
+    visitor.visit(node)
+    if not visitor.with_alias_is_order_sensitive:
+        for select_query, prewhere, where in visitor.splits:
+            select_query.prewhere = prewhere
+            select_query.where = where
     return node
