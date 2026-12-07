@@ -174,8 +174,7 @@ export function GetStartedCard({
     }
 
     const details: Record<CardAction, string> = {
-        run_hog_setup:
-            "Claude runs hog setup in your app's folder. If Claude asks you to log in to PostHog, pick this project.",
+        run_hog_setup: "Claude runs hog setup in your app's folder.",
         copy_hog_prompt:
             "Paste it into a coding agent, such as Claude Code, in your app's folder. The agent runs hog setup.",
         connect_github: 'The setup agent then opens a pull request that adds PostHog to your repository.',
