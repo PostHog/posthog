@@ -537,9 +537,14 @@ class TestCalculateActivity(BaseTest):
         row = ExperimentMetricResult.objects.get(experiment=exp, metric_uuid="m1")
         assert row.status == ExperimentMetricResult.Status.FAILED
 
-    @parameterized.expand([("person_in_the_web_app", True), ("script_with_the_manual_trigger", False)])
+    @parameterized.expand(
+        [
+            ("refresh_button", ExperimentMetricsRecalculation.Trigger.MANUAL, True),
+            ("api_client", ExperimentMetricsRecalculation.Trigger.API, False),
+        ]
+    )
     def test_a_run_that_clears_query_failures_scans_again_after_a_byte_limit_failure(
-        self, name: str, clears_query_failures: bool
+        self, name: str, trigger: str, clears_query_failures: bool
     ) -> None:
         self.addCleanup(caches[QUERY_CACHE_ALIAS].clear)
         failed_at = datetime.fromisoformat(test_helpers._QUERY_TO)
@@ -559,11 +564,7 @@ class TestCalculateActivity(BaseTest):
                 test_helpers._calculate(exp.id, "m1", str(recalc.id), test_helpers._QUERY_TO, calculation_key_version=2)
 
             frozen.shift(timedelta(days=1))
-            ExperimentMetricsRecalculation.objects.filter(id=recalc.id).update(
-                trigger=ExperimentMetricsRecalculation.Trigger.MANUAL,
-                clears_query_failures=clears_query_failures,
-                query_to=next_query_to,
-            )
+            ExperimentMetricsRecalculation.objects.filter(id=recalc.id).update(trigger=trigger, query_to=next_query_to)
             with pytest.raises(ApplicationError):
                 test_helpers._calculate(
                     exp.id, "m1", str(recalc.id), next_query_to.isoformat(), calculation_key_version=2

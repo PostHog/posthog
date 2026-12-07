@@ -393,11 +393,12 @@ def start_recalculation(experiment_id: int, user: User, *, retry_failures: bool)
     An active run that already exists is reused. A workflow that fails to start rolls the fresh row back to
     FAILED, so it is never left pending forever.
     """
-    # A full recalculation advances the window to now. A metric-scoped change reuses the latest terminal run's
-    # window, so metrics that already succeeded hit the (experiment, metric, query_to, fingerprint) cache and
-    # only the failed ones recompute.
+    # A full recalculation advances the window to now. A retry reuses the latest terminal run's window, like the
+    # retry button, so metrics that already succeeded hit the (experiment, metric, query_to, fingerprint) cache and
+    # only the failed ones recompute. Both triggers also clear the remembered query failures of the run's metrics,
+    # so a metric that failed on the byte limit scans again.
     trigger = (
-        ExperimentMetricsRecalculation.Trigger.METRIC_CONFIG_CHANGE
+        ExperimentMetricsRecalculation.Trigger.MANUAL_RETRY
         if retry_failures
         else ExperimentMetricsRecalculation.Trigger.MANUAL
     )
@@ -405,11 +406,7 @@ def start_recalculation(experiment_id: int, user: User, *, retry_failures: bool)
     if experiment is None:
         return RecalculationStart(outcome=RecalculationStartOutcome.NOT_CREATED, detail="Experiment not found")
     try:
-        # A staff member asks for each run in PostHog Admin, so a metric that failed on the byte limit scans again,
-        # as it does after the refresh or the retry button. retry_failures exists to run exactly those metrics.
-        started = start_metrics_recalculation_without_age_limit(
-            experiment, user, trigger=trigger, clears_query_failures=True
-        )
+        started = start_metrics_recalculation_without_age_limit(experiment, user, trigger=trigger)
     except RecalculationWorkflowNotStarted as e:
         return RecalculationStart(
             outcome=RecalculationStartOutcome.WORKFLOW_NOT_STARTED, recalculation_id=e.recalculation_id, detail=str(e)

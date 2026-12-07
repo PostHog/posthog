@@ -629,12 +629,9 @@ def api_client_recalculation_trigger(requested_trigger: str) -> str:
 
 
 def start_metrics_recalculation(
-    *, team_id: int, experiment_id: int, user_id: int, trigger: str, browser_session: bool = False
+    *, team_id: int, experiment_id: int, user_id: int, trigger: str
 ) -> RequestedRecalculation:
     """Request a run, and start its workflow when the run is new and pending.
-
-    `browser_session` says whether the request authenticated with the web app's session. Only a refresh or a retry
-    from a browser session clears the remembered query failures of the run's metrics.
 
     When the start fails, the run is marked failed if no workflow took it yet, and the dispatch error propagates.
     """
@@ -645,7 +642,7 @@ def start_metrics_recalculation(
     experiment = ExperimentModel.objects.for_team(team_id).select_related("team").get(id=experiment_id)
     user = User.objects.get(id=user_id)
     try:
-        started = admission.start_metrics_recalculation(experiment, user, trigger, browser_session=browser_session)
+        started = admission.start_metrics_recalculation(experiment, user, trigger)
     except admission.RecalculationWorkflowNotStarted as error:
         dispatch_error = error.cause
     else:

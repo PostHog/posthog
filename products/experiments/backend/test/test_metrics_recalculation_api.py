@@ -37,6 +37,7 @@ from products.experiments.backend.recalculation.admission import (
 from products.experiments.backend.recalculation.payloads import RUN_ENTRY_HIDDEN_MESSAGE
 from products.experiments.backend.temporal.models import ExperimentMetricsRecalculationWorkflowInputs
 from products.experiments.backend.temporal.recalculation.calculation import (
+    QUERY_FAILURE_CLEARING_TRIGGERS,
     _calculate_experiment_metric_for_recalculation_sync,
 )
 from products.experiments.backend.temporal.recalculation.routing import RECALCULATION_ACTIVITY_QUEUE_FEATURE_FLAG
@@ -302,11 +303,12 @@ class TestMetricsRecalculationAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("refresh_button", True, {"trigger": "manual"}, True),
-            ("retry_button", True, {"trigger": "manual_retry"}, True),
-            ("page_load", True, {"trigger": "cold_run"}, False),
-            ("script_without_a_trigger", False, {}, False),
-            ("script_sending_retry", False, {"trigger": "manual_retry"}, False),
+            ("refresh_button", _session_headers, {"trigger": "manual"}, True),
+            ("retry_button", _session_headers, {"trigger": "manual_retry"}, True),
+            ("page_load", _session_headers, {"trigger": "cold_run"}, False),
+            ("script_without_a_trigger", _personal_api_key_headers, {}, False),
+            ("script_sending_retry", _personal_api_key_headers, {"trigger": "manual_retry"}, False),
+            ("mcp_sending_refresh", _personal_api_key_mcp_headers, {"trigger": "manual"}, False),
         ]
     )
     @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.sync_connect")
@@ -314,21 +316,17 @@ class TestMetricsRecalculationAPI(APIBaseTest):
     def test_post_clears_query_failures_only_for_a_button_in_a_browser_session(
         self,
         _name: str,
-        browser_session: bool,
+        auth_headers: Callable[[APIBaseTest], dict[str, str]],
         body: dict[str, str],
         clears_query_failures: bool,
         mock_run,
         mock_connect,
     ) -> None:
         exp = self._launched_experiment()
-        headers: dict[str, str] = {}
-        if not browser_session:
-            api_key = self.create_personal_api_key_with_scopes(["experiment:write"])
-            self.client.logout()
-            headers["authorization"] = f"Bearer {api_key}"
-        resp = self.client.post(self._post_url(exp.id), body, format="json", headers=headers)
+        resp = self.client.post(self._post_url(exp.id), body, format="json", headers=auth_headers(self))
         assert resp.status_code == status.HTTP_201_CREATED, resp.content
-        assert ExperimentMetricsRecalculation.objects.get(experiment=exp).clears_query_failures is clears_query_failures
+        trigger = ExperimentMetricsRecalculation.objects.get(experiment=exp).trigger
+        assert (trigger in QUERY_FAILURE_CLEARING_TRIGGERS) is clears_query_failures
 
     @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.sync_connect")
     @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.asyncio.run")

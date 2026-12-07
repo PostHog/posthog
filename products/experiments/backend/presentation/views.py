@@ -1756,8 +1756,7 @@ class EnterpriseExperimentsViewSet(
         request_serializer = RecalculateMetricsRequestSerializer(data=request.data)
         request_serializer.is_valid(raise_exception=True)
 
-        browser_session = isinstance(request.successful_authenticator, SessionAuthentication)
-        if browser_session:
+        if isinstance(request.successful_authenticator, SessionAuthentication):
             trigger = request_serializer.validated_data["trigger"]
         elif is_mcp_request(request):
             trigger = RECALCULATION_TRIGGER_AGENT_MCP
@@ -1773,7 +1772,6 @@ class EnterpriseExperimentsViewSet(
             experiment_id=experiment.id,
             user_id=cast(User, request.user).id,
             trigger=trigger,
-            browser_session=browser_session,
         )
         return Response(
             ExperimentMetricsRecalculationJobSerializer(result).data,

@@ -839,8 +839,6 @@ class ExperimentMetricsRecalculation(TeamScopedRootMixin, UUIDModel):
     query_to = models.DateTimeField(null=True, blank=True)
 
     trigger = models.CharField(max_length=30, choices=Trigger, default=Trigger.MANUAL)
-    # The database default lets a pod that predates the column insert rows.
-    clears_query_failures = models.BooleanField(default=False, db_default=False)
 
     created_at = models.DateTimeField(auto_now_add=True)
     started_at = models.DateTimeField(null=True, blank=True)
