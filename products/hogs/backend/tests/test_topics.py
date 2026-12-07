@@ -2239,7 +2239,9 @@ class TestTopics(APIBaseTest):
             hogs_api.add_topic_context(**agent, kind="mission", text="Own source reviews.")
             rule_args = {**agent, "kind": "rule", "effect": "deny"}
             hogs_api.add_topic_context(**{**rule_args, "action": "github-other-repositories"}, text="example/atlas")
-            hogs_api.add_topic_context(**{**rule_args, "action": "github-merge"}, text="Leave merging to you.")
+            hogs_api.add_topic_context(
+                **agent, kind="fact", origin="owner_said", text="You want to merge pull requests yourself."
+            )
             for text in ("Improve page views " + "steadily " * 9, "Improve page views, because we need record growth"):
                 with pytest.raises(ValidationError, match="up to 90 characters|one short clause"):
                     hogs_api.add_topic_context(
@@ -2300,15 +2302,19 @@ class TestTopics(APIBaseTest):
         assert len(topic.state["topic"]["goals"]) == int(pick_model)
         reply = topic.state["threads"][0]["outcomes"][-1]["Reply"]["text"]
         if pick_model:
-            assert (
-                reply
-                == "Mission: Own source reviews.\nI’ll only change code in example/atlas. I’ll leave merging to you."
-            )
+            assert reply == "Mission: Own source reviews.\nI’ll only change code in example/atlas."
             state = self.client.get(snapshot_url).json()["state"]
-            assert [rule["effect"] for rule in state["topic"]["rules"]] == [
-                {"Deny": "github-other-repositories"},
-                {"Deny": "github-merge"},
-            ]
+            assert [rule["effect"] for rule in state["topic"]["rules"]] == [{"Deny": "github-other-repositories"}]
+            [fact] = state["topic"]["facts"]
+            assert (fact["text"], fact["provenance"]["fact_origin"], fact["provenance"]["thread"]) == (
+                "You want to merge pull requests yourself.",
+                "owner_said",
+                str(turn.message_id),
+            )
+            assert any(
+                "Learned “You want to merge pull requests yourself.”" in row["Reply"]["text"]
+                for row in state["threads"][0]["outcomes"]
+            )
             assert sum("Own source reviews" in row["Reply"]["text"] for row in state["threads"][0]["outcomes"]) == 1
         else:
             assert reply == recap

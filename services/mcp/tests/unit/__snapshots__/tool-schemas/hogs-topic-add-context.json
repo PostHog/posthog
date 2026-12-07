@@ -4,7 +4,7 @@
         "action": {
             "anyOf": [
                 {
-                    "description": "* `start-follow-up` - start-follow-up\n* `user-reply` - user-reply\n* `topic-reply` - topic-reply\n* `slack-reply` - slack-reply\n* `slack-post-general` - slack-post-general\n* `github-reply` - github-reply\n* `linear-reply` - linear-reply\n* `jira-reply` - jira-reply\n* `gitlab-reply` - gitlab-reply\n* `posthog-reply` - posthog-reply\n* `github-other-repositories` - github-other-repositories\n* `github-merge` - github-merge",
+                    "description": "* `start-follow-up` - start-follow-up\n* `user-reply` - user-reply\n* `topic-reply` - topic-reply\n* `slack-reply` - slack-reply\n* `slack-post-general` - slack-post-general\n* `github-reply` - github-reply\n* `linear-reply` - linear-reply\n* `jira-reply` - jira-reply\n* `gitlab-reply` - gitlab-reply\n* `posthog-reply` - posthog-reply\n* `github-other-repositories` - github-other-repositories",
                     "enum": [
                         "start-follow-up",
                         "user-reply",
@@ -16,8 +16,7 @@
                         "jira-reply",
                         "gitlab-reply",
                         "posthog-reply",
-                        "github-other-repositories",
-                        "github-merge"
+                        "github-other-repositories"
                     ],
                     "type": "string"
                 },
@@ -27,7 +26,7 @@
                 }
             ],
             "default": "",
-            "description": "Required for a rule. For one repository only, use github-other-repositories and deny. To leave merging to the person, use github-merge and deny.\n\n* `start-follow-up` - start-follow-up\n* `user-reply` - user-reply\n* `topic-reply` - topic-reply\n* `slack-reply` - slack-reply\n* `slack-post-general` - slack-post-general\n* `github-reply` - github-reply\n* `linear-reply` - linear-reply\n* `jira-reply` - jira-reply\n* `gitlab-reply` - gitlab-reply\n* `posthog-reply` - posthog-reply\n* `github-other-repositories` - github-other-repositories\n* `github-merge` - github-merge"
+            "description": "Required for a rule. For one repository only, use github-other-repositories and deny.\n\n* `start-follow-up` - start-follow-up\n* `user-reply` - user-reply\n* `topic-reply` - topic-reply\n* `slack-reply` - slack-reply\n* `slack-post-general` - slack-post-general\n* `github-reply` - github-reply\n* `linear-reply` - linear-reply\n* `jira-reply` - jira-reply\n* `gitlab-reply` - gitlab-reply\n* `posthog-reply` - posthog-reply\n* `github-other-repositories` - github-other-repositories"
         },
         "better_when": {
             "description": "Required for a goal. Use up if a higher value is better or down if a lower value is better.\n\n* `up` - Higher is better\n* `down` - Lower is better",

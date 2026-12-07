@@ -14,7 +14,7 @@ A Hog may offer a daily check in chat when you return to the same measure. If yo
 
 When a task needs an external service, the Hog can link you to its connection settings. Confirm the connection in chat to continue the original request. A watch or routine can use a connection you already shared with that agent. If it needs separate access, the Hog asks before using it.
 
-Each rule on a Hog names a kind of action and says Allow, Ask first or Block. The agent gets the Hog's rules with every message and every task it starts. It is told to ask you before an action that a rule marks Ask first, and to skip an action that a rule blocks.
+Each rule specifies what Hogs allows, holds for approval, or blocks for an action it checks. Other standing instructions, such as asking the Hog to leave pull request merging to you, are saved as facts the Hog follows.
 
 The **Start a follow-up task** rule also covers tasks the topic conversation starts. With Ask first, the task waits in **Needs you** until you approve it, and starts then. With Block, the conversation cannot start tasks, and it tells you which rule stops it. Tasks you start yourself are not affected.
 

@@ -64033,9 +64033,9 @@ export namespace Schemas {
      * Allow, Ask, or Deny for an action Hogs can enforce.
      */
     export type HogRuleEffect = {
-      Allow?: 'start-follow-up' | 'user-reply' | 'topic-reply' | 'slack-reply' | 'slack-post-general' | 'github-reply' | 'linear-reply' | 'jira-reply' | 'gitlab-reply' | 'posthog-reply' | 'github-other-repositories' | 'github-merge' | string;
-      Ask?: 'start-follow-up' | 'user-reply' | 'topic-reply' | 'slack-reply' | 'slack-post-general' | 'github-reply' | 'linear-reply' | 'jira-reply' | 'gitlab-reply' | 'posthog-reply' | 'github-other-repositories' | 'github-merge' | string;
-      Deny?: 'start-follow-up' | 'user-reply' | 'topic-reply' | 'slack-reply' | 'slack-post-general' | 'github-reply' | 'linear-reply' | 'jira-reply' | 'gitlab-reply' | 'posthog-reply' | 'github-other-repositories' | 'github-merge' | string;
+      Allow?: 'start-follow-up' | 'user-reply' | 'topic-reply' | 'slack-reply' | 'slack-post-general' | 'github-reply' | 'linear-reply' | 'jira-reply' | 'gitlab-reply' | 'posthog-reply' | 'github-other-repositories' | string;
+      Ask?: 'start-follow-up' | 'user-reply' | 'topic-reply' | 'slack-reply' | 'slack-post-general' | 'github-reply' | 'linear-reply' | 'jira-reply' | 'gitlab-reply' | 'posthog-reply' | 'github-other-repositories' | string;
+      Deny?: 'start-follow-up' | 'user-reply' | 'topic-reply' | 'slack-reply' | 'slack-post-general' | 'github-reply' | 'linear-reply' | 'jira-reply' | 'gitlab-reply' | 'posthog-reply' | 'github-other-repositories' | string;
     };
 
     export interface HogRule {
@@ -72500,7 +72500,6 @@ export namespace Schemas {
      * * `gitlab-reply` - gitlab-reply
      * * `posthog-reply` - posthog-reply
      * * `github-other-repositories` - github-other-repositories
-     * * `github-merge` - github-merge
      */
     export type HogsContextAddActionEnum = typeof HogsContextAddActionEnum[keyof typeof HogsContextAddActionEnum];
 
@@ -72517,7 +72516,6 @@ export namespace Schemas {
       GitlabReply: 'gitlab-reply',
       PosthogReply: 'posthog-reply',
       GithubOtherRepositories: 'github-other-repositories',
-      GithubMerge: 'github-merge',
     } as const;
 
     export const HogsContextAddAction = {...HogsContextAddActionEnum,...BlankEnum,} as const
@@ -72623,7 +72621,7 @@ export namespace Schemas {
        * * `allow` - allow
        * * `deny` - deny */
       effect?: HogsRuleEffectEnum;
-      /** Required for a rule. For one repository only, use github-other-repositories and deny. To leave merging to the person, use github-merge and deny.
+      /** Required for a rule. For one repository only, use github-other-repositories and deny.
        *
        * * `start-follow-up` - start-follow-up
        * * `user-reply` - user-reply
@@ -72635,8 +72633,7 @@ export namespace Schemas {
        * * `jira-reply` - jira-reply
        * * `gitlab-reply` - gitlab-reply
        * * `posthog-reply` - posthog-reply
-       * * `github-other-repositories` - github-other-repositories
-       * * `github-merge` - github-merge */
+       * * `github-other-repositories` - github-other-repositories */
       action?: typeof HogsContextAddAction[keyof typeof HogsContextAddAction];
     }
 

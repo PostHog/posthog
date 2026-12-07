@@ -216,7 +216,7 @@ class HogsContextAddSerializer(serializers.Serializer):
         required=False,
         allow_blank=True,
         default="",
-        help_text="Required for a rule. For one repository only, use github-other-repositories and deny. To leave merging to the person, use github-merge and deny.",
+        help_text="Required for a rule. For one repository only, use github-other-repositories and deny.",
     )
 
     def validate(self, attrs: dict) -> dict:

@@ -14,16 +14,16 @@ describe('ruleRows', () => {
         {
             name: 'a later rule for the same action overrides earlier ones whatever their effect',
             rules: [
-                rule('allow-merge', { Allow: 'merge-pr' }),
+                rule('allow-inbox', { Allow: 'user-reply' }),
                 rule('ask-slack', { Ask: 'slack-reply' }),
-                rule('deny-merge', { Deny: 'merge-pr' }),
-                rule('ask-merge', { Ask: 'merge-pr' }),
+                rule('deny-inbox', { Deny: 'user-reply' }),
+                rule('ask-inbox', { Ask: 'user-reply' }),
             ],
             expected: [
-                ['Allow', 'merge-pr', 'ask-merge'],
+                ['Allow', 'user-reply', 'ask-inbox'],
                 ['Ask', 'slack-reply', null],
-                ['Deny', 'merge-pr', 'ask-merge'],
-                ['Ask', 'merge-pr', null],
+                ['Deny', 'user-reply', 'ask-inbox'],
+                ['Ask', 'user-reply', null],
             ],
         },
         {

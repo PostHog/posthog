@@ -41,7 +41,7 @@ from products.hogs.backend.tasks import schedule_topic_reconciliation
 from products.hogs.backend.topic_domain.commands import timestamp
 from products.hogs.backend.topic_domain.common import title_line
 from products.hogs.backend.topic_domain.needs import open_needs, reply_context
-from products.hogs.backend.topic_domain.rules import MERGE, REPOSITORY_SCOPE, repository_scope
+from products.hogs.backend.topic_domain.rules import REPOSITORY_SCOPE, repository_scope
 from products.hogs.backend.topic_domain.tasks import FOLLOW_UP_APPROVAL, decide
 from products.hogs.backend.topic_domain.threads import all_threads, find_thread
 from products.product_analytics.backend.facade.api import viewable_saved_queries
@@ -498,8 +498,6 @@ def mission_recap(topic: Topic, thread: dict) -> str:
         kind = rule["effect"].get("Deny")
         if kind == REPOSITORY_SCOPE and (repository := repository_scope(rule["text"])):
             rules.append(f"I’ll only change code in {repository}.")
-        elif kind == MERGE:
-            rules.append("I’ll leave merging to you.")
         else:
             rules.append(rule["text"].rstrip(".") + ".")
     watch = thread.get("watch_subject")

@@ -326,7 +326,6 @@ export type HogRuleApiEffect = {
         | 'gitlab-reply'
         | 'posthog-reply'
         | 'github-other-repositories'
-        | 'github-merge'
         | string
     Ask?:
         | 'start-follow-up'
@@ -340,7 +339,6 @@ export type HogRuleApiEffect = {
         | 'gitlab-reply'
         | 'posthog-reply'
         | 'github-other-repositories'
-        | 'github-merge'
         | string
     Deny?:
         | 'start-follow-up'
@@ -354,7 +352,6 @@ export type HogRuleApiEffect = {
         | 'gitlab-reply'
         | 'posthog-reply'
         | 'github-other-repositories'
-        | 'github-merge'
         | string
 }
 
@@ -654,7 +651,6 @@ export interface HogsTopicDetailsApi {
  * * `gitlab-reply` - gitlab-reply
  * * `posthog-reply` - posthog-reply
  * * `github-other-repositories` - github-other-repositories
- * * `github-merge` - github-merge
  */
 export type HogsContextAddActionEnumApi = (typeof HogsContextAddActionEnumApi)[keyof typeof HogsContextAddActionEnumApi]
 
@@ -670,7 +666,6 @@ export const HogsContextAddActionEnumApi = {
     GitlabReply: 'gitlab-reply',
     PosthogReply: 'posthog-reply',
     GithubOtherRepositories: 'github-other-repositories',
-    GithubMerge: 'github-merge',
 } as const
 
 export type BlankEnumApi = (typeof BlankEnumApi)[keyof typeof BlankEnumApi]
@@ -795,7 +790,7 @@ export interface HogsContextAddApi {
      * * `allow` - allow
      * * `deny` - deny */
     effect?: HogsRuleEffectEnumApi
-    /** Required for a rule. For one repository only, use github-other-repositories and deny. To leave merging to the person, use github-merge and deny.
+    /** Required for a rule. For one repository only, use github-other-repositories and deny.
      *
      * * `start-follow-up` - start-follow-up
      * * `user-reply` - user-reply
@@ -807,8 +802,7 @@ export interface HogsContextAddApi {
      * * `jira-reply` - jira-reply
      * * `gitlab-reply` - gitlab-reply
      * * `posthog-reply` - posthog-reply
-     * * `github-other-repositories` - github-other-repositories
-     * * `github-merge` - github-merge */
+     * * `github-other-repositories` - github-other-repositories */
     action?: (typeof HogsContextAddApiAction)[keyof typeof HogsContextAddApiAction]
 }
 

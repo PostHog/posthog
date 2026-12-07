@@ -25,8 +25,6 @@ from products.hogs.backend.topic_domain.commands import weekly_budget
 from products.hogs.backend.topic_domain.context import owner_fact
 from products.hogs.backend.topic_domain.needs import repository_request_exists
 from products.hogs.backend.topic_domain.rules import (
-    MERGE,
-    MERGE_RULE,
     REPOSITORY_PREFIX,
     REPOSITORY_SCOPE,
     REPOSITORY_SUFFIX,
@@ -252,15 +250,12 @@ def add_topic_context(
             }
         command = {"kind": "AddFact", "fact": fact}
     elif kind == "rule":
-        if action in (REPOSITORY_SCOPE, MERGE):
+        if action == REPOSITORY_SCOPE:
             if effect != "deny":
-                raise ValidationError("Use deny for a limit on repositories or merging.")
-            if action == REPOSITORY_SCOPE:
-                if not valid_repository(text):
-                    raise ValidationError("For this rule, give only the GitHub repository as owner/repository.")
-                text = f"{REPOSITORY_PREFIX}{text}{REPOSITORY_SUFFIX}"
-            else:
-                text = MERGE_RULE
+                raise ValidationError("Use deny for a limit on repositories.")
+            if not valid_repository(text):
+                raise ValidationError("For this rule, give only the GitHub repository as owner/repository.")
+            text = f"{REPOSITORY_PREFIX}{text}{REPOSITORY_SUFFIX}"
         verdict, _ = decide(topic.state["topic"]["rules"], {"kind": action})
         restrictions = {"Allow": 0, "Ask": 1, "Deny": 2}
         if restrictions[effect.capitalize()] < restrictions[verdict]:
