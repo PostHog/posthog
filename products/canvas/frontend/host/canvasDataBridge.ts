@@ -45,10 +45,9 @@ async function assertCaptureStored(response: Response, uuid: string): Promise<vo
     }
     const outcome = ((await response.json()) as { results?: Record<string, { result: string; details?: string }> })
         .results?.[uuid]
+    // The reason stays out of the error, which reaches canvas code and could reveal which ingestion rules match.
     if (outcome?.result !== 'ok' && outcome?.result !== 'warning') {
-        throw new Error(
-            `Capture did not store the event (${outcome ? (outcome.details ?? outcome.result) : 'no result'})`
-        )
+        throw new Error('Capture did not store the event')
     }
 }
 

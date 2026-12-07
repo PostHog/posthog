@@ -267,10 +267,10 @@ export class CanvasDataService {
     if (outcome?.result !== "ok" && outcome?.result !== "warning") {
       this.log.warn("Canvas capture not stored", {
         result: outcome?.result ?? "none",
+        details: outcome?.details,
       });
-      throw new Error(
-        `Capture did not store the event (${outcome ? (outcome.details ?? outcome.result) : "no result"})`,
-      );
+      // The reason stays in the host log, not the error, which reaches canvas code.
+      throw new Error("Capture did not store the event");
     }
     return { ok: true };
   }
