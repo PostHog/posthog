@@ -34,6 +34,8 @@ export type VizSpec<Options = unknown> = {
     clickable?: boolean
     /** `table` asks for a SQL result as its own rows and columns, instead of one series per string column. */
     queryFormat?: QueryRequest['format']
+    /** Options the chart ignores while the others are as given, such as a legend on horizontal bars. Forms leave them out. */
+    unusedOptions?: (options: VizOptions) => string[]
 }
 
 /**

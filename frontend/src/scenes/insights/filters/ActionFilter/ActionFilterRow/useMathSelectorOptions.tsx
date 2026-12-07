@@ -86,6 +86,7 @@ export function useMathSelectorOptions({
     } = useValues(mathsLogic)
 
     const [propertyMathTypeShown, setPropertyMathTypeShown] = useState<PropertyMathType>(
+        // oxlint-disable-next-line react-doctor/rerender-lazy-state-init
         getDefaultPropertyMathType(math, allowedMathTypes, !!isHistogramBreakdown)
     )
     // state initializes once at mount, so clamp at render in case a histogram breakdown was enabled afterwards
@@ -99,15 +100,19 @@ export function useMathSelectorOptions({
     )
 
     const [uniqueActorsShown, setUniqueActorsShown] = useState<string>(
+        // oxlint-disable-next-line react-doctor/rerender-lazy-state-init
         getActiveActor('unique_group', math, mathGroupTypeIndex, 'unique_group', groupsMathDefinitions)
     )
     const [weeklyActiveActorsShown, setWeeklyActiveActorsShown] = useState<string>(
+        // oxlint-disable-next-line react-doctor/rerender-lazy-state-init
         getActiveActor('weekly_active', math, mathGroupTypeIndex, 'unique_group', groupsMathDefinitions)
     )
     const [monthlyActiveActorsShown, setMonthlyActiveActorsShown] = useState<string>(
+        // oxlint-disable-next-line react-doctor/rerender-lazy-state-init
         getActiveActor('monthly_active', math, mathGroupTypeIndex, 'unique_group', groupsMathDefinitions)
     )
     const [firstTimeActorsShown, setFirstTimeActorsShown] = useState<string>(
+        // oxlint-disable-next-line react-doctor/rerender-lazy-state-init
         getActiveActor(
             'first_time_for_group',
             math,
@@ -117,6 +122,7 @@ export function useMathSelectorOptions({
         )
     )
     const [firstMatchingActorsShown, setFirstMatchingActorsShown] = useState<string>(
+        // oxlint-disable-next-line react-doctor/rerender-lazy-state-init
         getActiveActor(
             'first_matching_event_for_group',
             math,

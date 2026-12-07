@@ -102,6 +102,7 @@ export const ButtonGroupPrimitive = forwardRef<HTMLDivElement, ButtonGroupProps>
     }
 
     return (
+        // oxlint-disable-next-line react-doctor/context-provider-value-from-unmemoized-local-literal
         <ButtonContext.Provider value={setContext}>
             <Comp
                 className={cn(
