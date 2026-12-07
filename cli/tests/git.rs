@@ -205,10 +205,11 @@ fn test_get_git_info_fails_when_a_git_file_links_outside_the_git_directory() {
     let hex_notes = "feedface".repeat(5);
 
     let mut accepted = Vec::new();
-    for (link, commondir) in [
-        ("HEAD", None),
-        ("refs/heads/main", None),
-        ("refs/heads/main", Some("..")),
+    for (link, commondir, outside) in [
+        ("HEAD", None, hex_notes.clone()),
+        ("refs/heads/main", None, hex_notes.clone()),
+        ("refs/heads/main", Some(".."), hex_notes.clone()),
+        ("packed-refs", None, format!("{hex_notes} refs/heads/main")),
     ] {
         let temp_root =
             std::env::temp_dir().join(format!("posthog_cli_git_link_test_{}", Uuid::now_v7()));
@@ -223,11 +224,13 @@ fn test_get_git_info_fails_when_a_git_file_links_outside_the_git_directory() {
             fs::write(git_dir.join("commondir"), commondir).expect("failed to write commondir");
         }
         write_head(&git_dir, "main");
-        write_loose_ref(&git_dir, "main", "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00");
-        fs::write(temp_root.join("hex-notes.txt"), format!("{hex_notes}\n"))
-            .expect("failed to write notes");
-        fs::remove_file(git_dir.join(link)).expect("failed to remove git file");
-        std::os::unix::fs::symlink(temp_root.join("hex-notes.txt"), git_dir.join(link))
+        if link != "packed-refs" {
+            write_loose_ref(&git_dir, "main", "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00");
+            fs::remove_file(git_dir.join(link)).expect("failed to remove git file");
+        }
+        fs::write(temp_root.join("outside.txt"), format!("{outside}\n"))
+            .expect("failed to write the outside file");
+        std::os::unix::fs::symlink(temp_root.join("outside.txt"), git_dir.join(link))
             .expect("failed to link git file");
 
         let result = get_git_info(Some(temp_root.clone()));

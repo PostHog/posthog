@@ -776,6 +776,11 @@ describe('hog error-tracking upload', () => {
         ['the branch file links outside .git', GIT_REPO, { '.git/refs/heads/main': 'hex-notes.txt' }],
         ['HEAD links outside .git', GIT_REPO, { '.git/HEAD': 'hex-notes.txt' }],
         [
+            'packed-refs links outside .git',
+            { ...GIT_REPO, '.git/HEAD': 'ref: refs/heads/packed\n', '.git/packed-refs': '' },
+            { '.git/packed-refs': 'packed-notes.txt' },
+        ],
+        [
             'a worktree branch file links outside its git folder',
             {
                 '.git': 'gitdir: gitdata\n',
@@ -790,6 +795,7 @@ describe('hog error-tracking upload', () => {
             ...git,
             'notes.txt': 'NOTES_SECRET\n',
             'hex-notes.txt': `${HEX_NOTES}\n`,
+            'packed-notes.txt': `${HEX_NOTES} refs/heads/packed\n`,
             'mapping.txt': SMALL_MAPPING,
         })
         for (const [link, target] of Object.entries(links)) {

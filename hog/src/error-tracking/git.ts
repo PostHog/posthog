@@ -351,8 +351,8 @@ function commitSha(paths: RepositoryPaths, branch: string): string {
     if (branch === 'HEAD-detached') {
         return (readText(join(paths.gitDir, 'HEAD')) ?? '').trim()
     }
-    const looseDirs = paths.commonDir === paths.gitDir ? [paths.gitDir] : [paths.gitDir, paths.commonDir]
-    for (const dir of looseDirs) {
+    const refDirs = paths.commonDir === paths.gitDir ? [paths.gitDir] : [paths.gitDir, paths.commonDir]
+    for (const dir of refDirs) {
         const path = join(dir, 'refs/heads', branch)
         if (existsSync(path)) {
             if (!staysIn(dir, path)) {
@@ -368,12 +368,12 @@ function commitSha(paths: RepositoryPaths, branch: string): string {
         }
     }
     // Clones and `git gc` pack loose refs into packed-refs.
-    const packed = [join(paths.gitDir, 'packed-refs')]
-    if (paths.commonDir !== paths.gitDir) {
-        packed.push(join(paths.commonDir, 'packed-refs'))
-    }
     const refName = `refs/heads/${branch}`
-    for (const path of packed) {
+    for (const dir of refDirs) {
+        const path = join(dir, 'packed-refs')
+        if (!staysIn(dir, path)) {
+            continue
+        }
         for (const rawLine of (readText(path) ?? '').split('\n')) {
             const line = rawLine.trim()
             if (!line || line.startsWith('#') || line.startsWith('^')) {

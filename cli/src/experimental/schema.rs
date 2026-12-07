@@ -451,18 +451,19 @@ fn chosen_output_path(project_root: &Path, path: String) -> Result<String> {
 }
 
 fn enters(root: &Path, path: &str) -> bool {
-    let mut position = PathBuf::new();
+    let Ok(canonical_root) = root.canonicalize() else {
+        return true;
+    };
+    let mut prefix = PathBuf::new();
     for component in root.join(path).components() {
-        match component {
-            Component::ParentDir => {
-                position.pop();
-            }
-            Component::CurDir => {}
-            other => position.push(other),
-        }
-        if position != root && position.starts_with(root) {
+        if matches!(component, Component::Normal(_))
+            && prefix
+                .canonicalize()
+                .is_ok_and(|folder| folder.starts_with(&canonical_root))
+        {
             return true;
         }
+        prefix.push(component);
     }
     false
 }
@@ -676,18 +677,31 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         let absolute_outside = outside.join("new.py").to_string_lossy().into_owned();
+        symlink(&project, dir.path().join("alias")).unwrap();
+        let alias_inside = dir
+            .path()
+            .join("alias/src/posthog_typed.py")
+            .to_string_lossy()
+            .into_owned();
+        let alias_link = dir
+            .path()
+            .join("alias/linked_file.py")
+            .to_string_lossy()
+            .into_owned();
 
         let cases = [
             ("posthog_typed.py", true, true),
             ("src/posthog_typed.py", true, true),
             ("src/not_yet_created/posthog_typed.py", true, true),
             (absolute_inside.as_str(), true, true),
+            (alias_inside.as_str(), true, true),
             ("../outside/new.py", false, true),
             (absolute_outside.as_str(), false, true),
             ("src/not_yet_created/../../../outside/new.py", false, false),
             ("linked_dir/new.py", false, false),
             ("linked_file.py", false, false),
             ("dangling.py", false, false),
+            (alias_link.as_str(), false, false),
         ];
 
         let mismatches: Vec<String> = cases

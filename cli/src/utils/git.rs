@@ -583,13 +583,19 @@ fn branch_ref_paths<'a>(paths: &'a GitRepositoryPaths, branch: &str) -> Vec<(&'a
 
 fn get_packed_ref(paths: &GitRepositoryPaths, branch: &str) -> Option<String> {
     let ref_name = format!("refs/heads/{branch}");
-    let mut packed_ref_paths = vec![paths.git_dir.join("packed-refs")];
+    let mut packed_ref_paths = vec![(paths.git_dir.as_path(), paths.git_dir.join("packed-refs"))];
 
     if paths.common_dir != paths.git_dir {
-        packed_ref_paths.push(paths.common_dir.join("packed-refs"));
+        packed_ref_paths.push((
+            paths.common_dir.as_path(),
+            paths.common_dir.join("packed-refs"),
+        ));
     }
 
-    for path in packed_ref_paths {
+    for (dir, path) in packed_ref_paths {
+        if !stays_in(dir, &path) {
+            continue;
+        }
         let Ok(content) = fs::read_to_string(path) else {
             continue;
         };
