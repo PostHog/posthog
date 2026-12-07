@@ -805,20 +805,26 @@ class TestScheduledChange(APIBaseTest):
 class TestScheduledChangeHiddenCohorts(APIBaseTest):
     @parameterized.expand(
         [
-            ("create_hidden", "create", True, status.HTTP_400_BAD_REQUEST),
-            ("create_viewable", "create", False, status.HTTP_201_CREATED),
-            ("replace_payload_hidden", "replace_payload", True, status.HTTP_400_BAD_REQUEST),
+            ("create_hidden", "create", "hidden", "cohort_access_denied"),
+            ("create_viewable", "create", "viewable", None),
+            ("replace_payload_hidden", "replace_payload", "hidden", "cohort_access_denied"),
+            ("create_missing", "create", "missing", "cohort_does_not_exist"),
+            ("create_deleted", "create", "deleted", "cohort_does_not_exist"),
         ]
     )
-    def test_member_schedules_a_condition_on_a_cohort(self, _name, action, hidden, expected_status):
+    def test_member_schedules_a_condition_on_a_cohort(self, _name, action, cohort_state, expected_code):
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
         ]
         self.organization.save()
         # The schedule's creator and the cohort's creator keep access, so other members create both.
         other = User.objects.create_and_join(self.organization, "scheduler@example.com", "password123")
-        cohort = Cohort.objects.create(team=self.team, name="Private cohort", created_by=other)
-        if hidden:
+        cohort = Cohort.objects.create(
+            team=self.team, name="Private cohort", created_by=other, deleted=cohort_state == "deleted"
+        )
+        # A later cohort could take an unused id, so the schedule must not treat it as already checked.
+        cohort_id = cohort.pk + 1000 if cohort_state == "missing" else cohort.pk
+        if cohort_state == "hidden":
             create_access_control(
                 team_id=self.team.id,
                 resource="cohort",
@@ -831,7 +837,7 @@ class TestScheduledChangeHiddenCohorts(APIBaseTest):
         )
         cohort_payload = {
             "operation": "add_release_condition",
-            "value": {"groups": [{"properties": [{"key": "id", "type": "cohort", "value": cohort.pk}]}]},
+            "value": {"groups": [{"properties": [{"key": "id", "type": "cohort", "value": cohort_id}]}]},
         }
         url = f"/api/projects/{self.team.id}/scheduled_changes/"
         scheduled_at = timezone.now() + timedelta(days=1)
@@ -858,11 +864,13 @@ class TestScheduledChangeHiddenCohorts(APIBaseTest):
             )
             response = self.client.patch(f"{url}{schedule.id}/", {"payload": cohort_payload}, format="json")
 
-        assert response.status_code == expected_status, response.json()
-        if expected_status == status.HTTP_400_BAD_REQUEST:
-            assert response.json()["code"] == "cohort_access_denied"
+        if expected_code is None:
+            assert response.status_code == status.HTTP_201_CREATED, response.json()
+        else:
+            assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+            assert response.json()["code"] == expected_code
         stored_payloads = list(ScheduledChange.objects.filter(record_id=str(flag.id)).values_list("payload", flat=True))
-        assert (cohort_payload in stored_payloads) == (expected_status != status.HTTP_400_BAD_REQUEST)
+        assert (cohort_payload in stored_payloads) == (expected_code is None)
 
 
 class TestScheduledChangeRestrictedProperties(APIBaseTest):
