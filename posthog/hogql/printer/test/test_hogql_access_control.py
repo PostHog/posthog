@@ -1366,26 +1366,41 @@ class TestDeniedTableError(BaseTest):
 
     @parameterized.expand(
         [
-            ("join_on_dotted_name_read_by_stored_name", None, "stripe_charge", "stripe.charge", "stripe_charge"),
-            ("join_on_stored_name_read_by_dotted_name", None, "stripe_charge", "stripe_charge", "stripe.charge"),
-            (
-                "prefixed_source_join_on_dotted_name_read_by_stored_name",
-                "acme",
-                "acme_stripe_charge",
-                "stripe.acme.charge",
-                "acme_stripe_charge",
-            ),
-            (
-                "prefixed_source_join_on_stored_name_read_by_dotted_name",
-                "acme",
-                "acme_stripe_charge",
-                "acme_stripe_charge",
-                "stripe.acme.charge",
-            ),
+            (f"{namespace}_{name}", resource, target, target_key, prefix, table_name, join_source, read_name)
+            for namespace, resource, target, target_key in [
+                ("posthog", "tracing", "posthog.trace_spans", "name"),
+                ("system", "ticket", "system.support_tickets", "id"),
+            ]
+            for name, prefix, table_name, join_source, read_name in [
+                ("join_on_dotted_name_read_by_stored_name", None, "stripe_charge", "stripe.charge", "stripe_charge"),
+                ("join_on_stored_name_read_by_dotted_name", None, "stripe_charge", "stripe_charge", "stripe.charge"),
+                (
+                    "prefixed_source_join_on_dotted_name_read_by_stored_name",
+                    "acme",
+                    "acme_stripe_charge",
+                    "stripe.acme.charge",
+                    "acme_stripe_charge",
+                ),
+                (
+                    "prefixed_source_join_on_stored_name_read_by_dotted_name",
+                    "acme",
+                    "acme_stripe_charge",
+                    "acme_stripe_charge",
+                    "stripe.acme.charge",
+                ),
+            ]
         ]
     )
     def test_join_on_either_name_of_a_synced_table_gates_the_copy(
-        self, _name: str, prefix: str | None, table_name: str, join_source: str, read_name: str
+        self,
+        _name: str,
+        resource: str,
+        target: str,
+        target_key: str,
+        prefix: str | None,
+        table_name: str,
+        join_source: str,
+        read_name: str,
     ) -> None:
         from posthog.hogql.parser import parse_select
         from posthog.hogql.resolver import resolve_types
@@ -1393,7 +1408,7 @@ class TestDeniedTableError(BaseTest):
         from products.data_tools.backend.facade.models import DataWarehouseJoin
         from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
 
-        self._restrict_resource("tracing", "none")
+        self._restrict_resource(resource, "none")
         source = ExternalDataSource.objects.create(
             team=self.team,
             source_id="src",
@@ -1414,8 +1429,8 @@ class TestDeniedTableError(BaseTest):
             team=self.team,
             source_table_name=join_source,
             source_table_key="id",
-            joining_table_name="posthog.trace_spans",
-            joining_table_key="name",
+            joining_table_name=target,
+            joining_table_key=target_key,
             field_name="spans",
         )
         self._materialized_view("charge_spans", f"SELECT id AS name FROM {read_name}", built_at=datetime.now(UTC))
@@ -1559,26 +1574,79 @@ class TestDeniedTableError(BaseTest):
 
     @parameterized.expand(
         [
-            ("upstream_copy_built_before_its_edit", True, [("full_refresh", 10, ["tracing"], "upstream")], True),
-            (
-                "incremental_run_after_upstream_edit",
-                False,
-                [("full_refresh", 10, ["tracing"]), ("incremental", 4, [])],
-                True,
-            ),
-            (
-                "full_refresh_after_upstream_edit",
-                False,
-                [("full_refresh", 10, ["tracing"]), ("full_refresh", 4, [])],
-                False,
-            ),
-            ("upstream_renamed_after_build", False, [("full_refresh", 4, ["tracing"])], True),
-            ("upstream_removed_after_build", False, [("full_refresh", 4, ["tracing"])], True),
-            ("build_before_scopes_were_recorded", False, [("full_refresh", 4, None)], False),
+            (f"{namespace}_{name}", resource, scope, name, upstream_materialized, jobs, denied)
+            for namespace, resource, scope in [
+                ("posthog", "tracing", "tracing"),
+                ("system", "ticket", "system.support_tickets"),
+            ]
+            for name, upstream_materialized, jobs, denied in [
+                ("upstream_copy_built_before_its_edit", True, [("full_refresh", 10, ["tracing"], "upstream")], True),
+                (
+                    "incremental_run_after_upstream_edit",
+                    False,
+                    [("full_refresh", 10, ["tracing"]), ("incremental", 4, [])],
+                    True,
+                ),
+                (
+                    "full_refresh_after_upstream_edit",
+                    False,
+                    [("full_refresh", 10, ["tracing"]), ("full_refresh", 4, [])],
+                    False,
+                ),
+                (
+                    "failed_incremental_retains_rows",
+                    False,
+                    [("full_refresh", 10, []), ("incremental", 4, ["tracing"], "failed")],
+                    True,
+                ),
+                (
+                    "cancelled_incremental_retains_rows",
+                    False,
+                    [("full_refresh", 10, []), ("incremental", 4, ["tracing"], "cancelled")],
+                    True,
+                ),
+                (
+                    "running_incremental_retains_rows",
+                    False,
+                    [("full_refresh", 10, []), ("incremental", 4, ["tracing"], "running")],
+                    True,
+                ),
+                (
+                    "failed_full_refresh_retains_partial_rows",
+                    False,
+                    [("full_refresh", 10, []), ("full_refresh", 4, ["tracing"], "failed")],
+                    True,
+                ),
+                (
+                    "incremental_retry_keeps_failed_attempts_rows",
+                    False,
+                    [("full_refresh", 12, []), ("incremental", 10, ["tracing"], "failed"), ("incremental", 4, [])],
+                    True,
+                ),
+                (
+                    "failed_full_refresh_is_not_a_reset",
+                    False,
+                    [("full_refresh", 10, ["tracing"]), ("full_refresh", 4, [], "failed")],
+                    True,
+                ),
+                (
+                    "completed_full_refresh_replaces_failed_rows",
+                    False,
+                    [("full_refresh", 12, []), ("incremental", 10, ["tracing"], "failed"), ("full_refresh", 4, [])],
+                    False,
+                ),
+                ("upstream_unmaterialized_after_build", True, [("full_refresh", 10, ["tracing"], "upstream")], True),
+                ("upstream_renamed_after_build", False, [("full_refresh", 4, ["tracing"])], True),
+                ("upstream_removed_after_build", False, [("full_refresh", 4, ["tracing"])], True),
+                ("build_before_scopes_were_recorded", False, [("full_refresh", 4, None)], False),
+            ]
         ]
     )
     def test_materialized_view_is_gated_on_what_its_builds_read(
         self,
+        _case_name: str,
+        resource: str,
+        scope: str,
         name: str,
         upstream_materialized: bool,
         jobs: list[tuple],
@@ -1602,7 +1670,7 @@ class TestDeniedTableError(BaseTest):
         OrganizationMembership.objects.filter(user=self.user, organization=self.organization).update(
             level=OrganizationMembership.Level.MEMBER
         )
-        AccessControl.objects.create(team=self.team, resource="tracing", access_level="none")
+        AccessControl.objects.create(team=self.team, resource=resource, access_level="none")
         now = datetime.now(UTC)
 
         def materialized(view_name: str, sql: str, edited_at: datetime | None = None) -> DataWarehouseSavedQuery:
@@ -1624,11 +1692,11 @@ class TestDeniedTableError(BaseTest):
                 query_updated_at=edited_at,
             )
 
-        # Every upstream view no longer reads spans, and was last edited before the downstream view's latest build.
+        # The current definitions reveal no restricted tables and predate the downstream build.
         upstream_sql = "SELECT 'GET /' AS name"
         upstream = None
         if upstream_materialized:
-            upstream = materialized("upstream", upstream_sql, edited_at=now - timedelta(minutes=8))
+            upstream = materialized("upstream", upstream_sql, edited_at=now - timedelta(minutes=30))
         elif name == "upstream_renamed_after_build":
             DataWarehouseSavedQuery.objects.create(
                 team=self.team, name="renamed_upstream", query={"query": upstream_sql}, columns={"name": "String"}
@@ -1639,24 +1707,37 @@ class TestDeniedTableError(BaseTest):
                 name="upstream",
                 query={"query": upstream_sql},
                 columns={"name": "String"},
-                query_updated_at=now - timedelta(minutes=8),
+                query_updated_at=now - timedelta(minutes=30),
             )
         downstream = materialized("slow_spans", "SELECT name FROM upstream")
-        DataWarehouseSavedQuery.objects.filter(team=self.team).update(created_at=now - timedelta(minutes=20))
-        for run_mode, minutes_ago, read_scopes, *built_view in jobs:
+        DataWarehouseSavedQuery.objects.filter(team=self.team).update(created_at=now - timedelta(minutes=40))
+        for run_mode, minutes_ago, read_scopes, *kind in jobs:
+            job_kind = kind[0] if kind else "completed"
+            run_at = now - timedelta(minutes=minutes_ago)
             job = DataModelingJob.objects.create(
                 team=self.team,
-                saved_query=upstream if built_view else downstream,
-                status=DataModelingJob.Status.COMPLETED,
+                saved_query=upstream if job_kind == "upstream" else downstream,
+                status=DataModelingJob.Status.COMPLETED if job_kind == "upstream" else job_kind.title(),
+                last_run_at=run_at,
                 run_mode=run_mode,
-                read_scopes=read_scopes,
+                read_scopes=[scope if read == "tracing" else read for read in read_scopes]
+                if read_scopes is not None
+                else None,
             )
-            DataModelingJob.objects.filter(id=job.id).update(created_at=now - timedelta(minutes=minutes_ago))
+            DataModelingJob.objects.filter(id=job.id).update(created_at=run_at)
         if upstream_materialized:
             job = DataModelingJob.objects.create(
-                team=self.team, saved_query=downstream, status=DataModelingJob.Status.COMPLETED, run_mode="full_refresh"
+                team=self.team,
+                saved_query=downstream,
+                status=DataModelingJob.Status.COMPLETED,
+                run_mode="full_refresh",
+                last_run_at=now - timedelta(minutes=4),
+                read_scopes=[scope],
             )
             DataModelingJob.objects.filter(id=job.id).update(created_at=now - timedelta(minutes=4))
+        if name == "upstream_unmaterialized_after_build":
+            assert upstream is not None
+            DataWarehouseSavedQuery.objects.filter(pk=upstream.pk).update(is_materialized=False, last_run_at=None)
         modifiers = create_default_modifiers_for_team(self.team, HogQLQueryModifiers(useMaterializedViews=True))
         database = Database.create_for(team=self.team, user=self.user, modifiers=modifiers)
         context = HogQLContext(team_id=self.team.pk, database=database, modifiers=modifiers, enable_select_queries=True)
@@ -1693,6 +1774,38 @@ class TestDeniedTableError(BaseTest):
             database.get_table("system.nonexistent_table")
 
         assert "Unknown table" in str(cm.exception)
+
+
+class TestBuildReadScopeContext(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("posthog", "SELECT name FROM posthog.trace_spans", "tracing"),
+            ("system", "SELECT id FROM system.support_tickets", "system.support_tickets"),
+        ]
+    )
+    def test_compiler_reads_cross_the_materialization_thread_and_task_boundaries(
+        self, _name: str, query: str, scope: str
+    ) -> None:
+        import asyncio
+
+        from asgiref.sync import async_to_sync
+
+        from posthog.hogql.database.database import read_posthog_table_scopes
+        from posthog.hogql.parser import parse_select
+        from posthog.hogql.resolver import resolve_types
+
+        from posthog.sync import database_sync_to_async_pool
+
+        async def compile_query() -> None:
+            context = HogQLContext(team_id=1, database=Database(), enable_select_queries=True)
+            await asyncio.wait_for(
+                database_sync_to_async_pool(resolve_types)(parse_select(query), context, dialect="clickhouse"),
+                timeout=30,
+            )
+
+        with read_posthog_table_scopes() as reads:
+            async_to_sync(compile_query)()
+        assert scope in reads
 
 
 class TestDeniedTableName(SimpleTestCase):

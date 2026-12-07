@@ -122,7 +122,7 @@ def _succeed_node_and_data_modeling_job(
     job.rows_materialized = inputs.row_count
     job.last_run_at = dt.datetime.now(dt.UTC)
     job.error = None
-    job.save()
+    job.save(update_fields=["status", "rows_materialized", "last_run_at", "error", "updated_at"])
     _clear_modified_marker(job)
 
     return SucceedNodeAndJobOutcome(

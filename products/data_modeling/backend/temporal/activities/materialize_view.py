@@ -90,6 +90,7 @@ from products.data_modeling.backend.facade.contracts import IncrementalConfig, I
 from products.data_modeling.backend.facade.modeling import bounded_resolver_factory_for_view
 from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery, Node, NodeType
 from products.data_modeling.backend.facade.system_tables import DATA_MODELING_ALLOWED_SYSTEM_TABLES
+from products.data_modeling.backend.logic.build_read_scopes import record_build_read_scopes
 from products.data_modeling.backend.logic.incremental import (
     clear_window_span,
     finish_first_build,
@@ -1018,7 +1019,7 @@ def _drop_watermark_and_say_why(saved_query: DataWarehouseSavedQuery, job: DataM
     with transaction.atomic():
         clear_incremental_state(saved_query)
         job.full_refresh_reason = reason
-        job.save()
+        job.save(update_fields=["full_refresh_reason", "updated_at"])
 
 
 def _reason_to_record(job: DataModelingJob, plan: WritePlan) -> str | None:
@@ -1125,6 +1126,12 @@ async def _open_delta_table(table_uri: str, storage_options: dict[str, str]) -> 
     return await asyncio.to_thread(deltalake.DeltaTable, table_uri, storage_options=storage_options)
 
 
+@database_sync_to_async_pool
+def _record_build_reads(job: DataModelingJob, *, retain_history: bool = False) -> None:
+    with read_posthog_table_scopes() as reads:
+        record_build_read_scopes(job, reads, retain_history=retain_history)
+
+
 async def _materialize_fully(
     objects: MatviewInputObjects,
     plan: WritePlan,
@@ -1187,6 +1194,7 @@ async def _materialize_fully(
             staged = await _stage_person_property_batch(person_property_sink, batch_index, batch, fatal=False)
             person_property_complete_table_read = person_property_complete_table_read and staged
             batch_index += 1
+            await _record_build_reads(objects.job)
             progress.enter("writing to Delta")
             with _batch_span("materialize_view.write_batch", batch):
                 if delta_table is None:
@@ -1220,7 +1228,9 @@ async def _materialize_fully(
             row_count = row_count + batch.num_rows
             objects.job.rows_materialized = row_count
             progress.enter("saving the job")
-            await database_sync_to_async_pool(objects.job.save)()
+            await database_sync_to_async_pool(objects.job.save)(
+                update_fields=["run_mode", "full_refresh_reason", "rows_materialized", "updated_at"]
+            )
             await logger.ainfo(progress.finish_batch(batch.num_rows))
             progress.enter("reading from ClickHouse")
     finally:
@@ -1316,6 +1326,7 @@ async def _materialize_incrementally(
             await _stage_person_property_batch(person_property_sink, batch_index, batch, fatal=True)
             batch_index += 1
 
+            await _record_build_reads(objects.job)
             progress.enter("upserting into Delta")
             with _batch_span("materialize_view.upsert_batch", batch):
                 stats = await asyncio.to_thread(
@@ -1333,7 +1344,9 @@ async def _materialize_incrementally(
             row_count = row_count + batch.num_rows
             objects.job.rows_materialized = row_count
             progress.enter("saving the job")
-            await database_sync_to_async_pool(objects.job.save)()
+            await database_sync_to_async_pool(objects.job.save)(
+                update_fields=["run_mode", "full_refresh_reason", "rows_materialized", "updated_at"]
+            )
             await logger.ainfo(progress.finish_batch(batch.num_rows), **upsert_stats_fields(stats))
             progress.enter("reading from ClickHouse")
     except DuplicateUniqueKeyError:
@@ -1850,6 +1863,7 @@ async def _write_window(
                 assert_schema_matches(batch, target_schema)
             await asyncio.to_thread(tracker.check, batch)
 
+            await _record_build_reads(objects.job)
             stats_fields: dict[str, int | float | str | bool] = {}
             if seeding:
                 progress.enter("writing to Delta")
@@ -1891,7 +1905,9 @@ async def _write_window(
             written.row_count += batch.num_rows
             objects.job.rows_materialized = written.row_count
             progress.enter("saving the job")
-            await database_sync_to_async_pool(objects.job.save)()
+            await database_sync_to_async_pool(objects.job.save)(
+                update_fields=["run_mode", "full_refresh_reason", "rows_materialized", "updated_at"]
+            )
             await logger.ainfo(progress.finish_batch(batch.num_rows), **stats_fields)
             progress.enter("reading from ClickHouse")
     finally:
@@ -2150,7 +2166,9 @@ async def _materialize_in_windows(
         progress.enter("counting the rows")
         row_count = await asyncio.to_thread(lambda: delta_table.to_pyarrow_dataset().count_rows())
         objects.job.rows_materialized = row_count
-        await database_sync_to_async_pool(objects.job.save)()
+        await database_sync_to_async_pool(objects.job.save)(
+            update_fields=["run_mode", "full_refresh_reason", "rows_materialized", "updated_at"]
+        )
     if windows.rebuilds:
         await database_sync_to_async_pool(finish_first_build)(objects.saved_query)
     return row_count, files
@@ -2239,7 +2257,9 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
     )
     activity_span.set_attribute("incremental", plan.incremental)
     objects.job.full_refresh_reason = _reason_to_record(objects.job, plan)
-    await database_sync_to_async_pool(objects.job.save)()
+    await database_sync_to_async_pool(objects.job.save)(
+        update_fields=["run_mode", "full_refresh_reason", "rows_materialized", "updated_at"]
+    )
 
     person_property_sink = await _build_person_property_sink(
         objects, inputs.job_id, logger, incremental=plan.incremental
@@ -2279,7 +2299,7 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
             try:
                 person_property_complete_table_read = False
                 windows: _WindowPlan | None = None
-                with _rust_panics_as_errors(), read_posthog_table_scopes() as build_read_scopes:
+                with _rust_panics_as_errors(), read_posthog_table_scopes():
                     windows = await _plan_windows(
                         objects,
                         plan,
@@ -2297,11 +2317,16 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                             )
                             objects.job.run_mode = DataModelingJob.RunMode.FULL_REFRESH
                             objects.job.full_refresh_reason = FIRST_BUILD_UNFINISHED_REASON
-                            await database_sync_to_async_pool(objects.job.save)()
+                            await database_sync_to_async_pool(objects.job.save)(
+                                update_fields=["run_mode", "full_refresh_reason", "rows_materialized", "updated_at"]
+                            )
                     if windows is not None and windows.resumed_first_build:
                         objects.job.run_mode = DataModelingJob.RunMode.FULL_REFRESH
                         objects.job.full_refresh_reason = FIRST_BUILD_RESUMED_REASON
-                        await database_sync_to_async_pool(objects.job.save)()
+                        await _record_build_reads(objects.job, retain_history=True)
+                        await database_sync_to_async_pool(objects.job.save)(
+                            update_fields=["run_mode", "full_refresh_reason", "rows_materialized", "updated_at"]
+                        )
                     if windows is not None:
                         try:
                             row_count, files = await _materialize_in_windows(
@@ -2357,15 +2382,13 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                         row_count = full_materialization.row_count
                         files = full_materialization.files
                         person_property_complete_table_read = full_materialization.person_property_complete_table_read
+                    await _record_build_reads(objects.job)
             except (Exception, asyncio.CancelledError):
                 # A retry stages from scratch and a terminal failure produces nothing, so whatever
                 # this attempt wrote is only ever waste.
                 await cdp_sink.discard()
                 raise
 
-            # Reads of the copy are gated on these, since its rows outlive any later edit to the definition.
-            objects.job.read_scopes = sorted(build_read_scopes)
-            await database_sync_to_async_pool(objects.job.save)(update_fields=["read_scopes"])
             activity_span.set_attribute("rows_materialized", row_count)
             await logger.ainfo(f"Materialized node {objects.node.name} with {row_count} rows")
         progress.enter("checking the data-quality audit mode")

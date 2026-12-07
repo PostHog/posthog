@@ -17,6 +17,7 @@ _LAZY = {
     "get_model_usage": "logic.usage",
     "MaterializedUpstream": "logic.materialized_upstreams",
     "materialized_upstreams": "logic.materialized_upstreams",
+    "materialized_build_read_scopes": "logic.build_read_scopes",
     "node_lineage_counts": "graph",
     "node_lineage": "graph",
     "delete_metric_node": "logic.metric_dag_sync",

@@ -36,7 +36,7 @@ from posthog.temporal.common.clickhouse import (
 )
 
 from products.data_modeling.backend.facade.api import get_incremental_state, set_incremental_state
-from products.data_modeling.backend.facade.models import DataModelingJobEngine
+from products.data_modeling.backend.facade.models import DataModelingJob, DataModelingJobEngine
 from products.data_modeling.backend.logic.incremental import save_window_span
 from products.data_modeling.backend.temporal.activities import (
     FailMaterializationInputs,
@@ -789,20 +789,17 @@ class TestIncrementalMaterialization:
         assert result.row_count == 2
         assert _rows(first.table_uri) == [(DAY1, 1), (DAY2, 20), (DAY3, 30)]
 
+    @pytest.mark.parametrize("seeded", [False, True])
     async def test_a_duplicate_key_across_batches_fails_the_run(
-        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag, seeded
     ):
-        """A key repeated across batches within one run is the same misconfiguration as within one
-        batch, but per-batch upserts would silently turn it into last-write-wins. The offending
-        batch must never be written, and the watermark stays so the batches already written are
-        upserted again by the next run."""
         await _configure(asaved_query)
-
+        reads = {"tracing", "system.support_tickets"}
         with _settings(bucket_name):
-            first = await _run(activity_environment, ateam, anode, ajob, adag, _batch([DAY1], [1]))
-            await database_sync_to_async(asaved_query.refresh_from_db)()
-            before = get_incremental_state(asaved_query).watermark
-
+            table_uri = _build_model_table_uri(ateam.pk, asaved_query.id.hex, asaved_query.storage_name)
+            if seeded:
+                await _run(activity_environment, ateam, anode, ajob, adag, _batch([DAY1], [1]))
+            before = (await _state(asaved_query)).watermark
             with pytest.raises(DuplicateUniqueKeyError, match="does not identify a single row"):
                 await _run(
                     activity_environment,
@@ -813,14 +810,15 @@ class TestIncrementalMaterialization:
                     _batch([DAY2], [20]),
                     _batch([DAY3], [30]),
                     _batch([DAY2], [21]),
+                    reads=reads,
                 )
-
-        assert _rows(first.table_uri) == [(DAY1, 1), (DAY2, 20), (DAY3, 30)], (
-            "the duplicate batch must not have replaced the earlier one"
-        )
-
-        await database_sync_to_async(asaved_query.refresh_from_db)()
-        assert get_incremental_state(asaved_query).watermark == before
+            assert _rows(table_uri) == ([(DAY1, 1)] if seeded else []) + [(DAY2, 20), (DAY3, 30)]
+            await database_sync_to_async(ajob.refresh_from_db)()
+            assert set(ajob.read_scopes) == reads
+            assert (await _state(asaved_query)).watermark == before
+            await _run(activity_environment, ateam, anode, ajob, adag, _batch([DAY3], [99]), reads=["logs"])
+            await database_sync_to_async(ajob.refresh_from_db)()
+            assert set(ajob.read_scopes) == reads | {"logs"}
 
     @pytest.mark.parametrize(
         "batches,match",
@@ -1080,8 +1078,10 @@ class _WindowedSource:
         fail: WindowFailure | None = None,
         partial_on_failure: bool = False,
         first_slot_wait: float = 0,
+        reads: Collection[str] = (),
     ) -> None:
         self.rows = rows
+        self.reads = reads
         self._windows = windows
         self._fail = fail
         self._partial_on_failure = partial_on_failure
@@ -1104,6 +1104,7 @@ class _WindowedSource:
         slot_wait = self._first_slot_wait if len(self._windows) == 1 else 0
 
         async def generator():
+            record_read_scopes(self.reads)
             # Stands in for a wait on the worker's ClickHouse slots, which happens before the query starts.
             await asyncio.sleep(slot_wait)  # nosemgrep: no-fixed-sleeps-in-tests
             if on_query_start is not None:
@@ -1397,6 +1398,7 @@ class TestWindowedMaterialization:
             pytest.param([(0, 10), (20, 20), (40, 30)], (0, 40), 20, True, id="integer_key"),
         ],
     )
+    @pytest.mark.parametrize("new_job", [False, True])
     async def test_a_retry_after_a_failed_window_resumes_from_the_saved_window(
         self,
         activity_environment,
@@ -1410,12 +1412,14 @@ class TestWindowedMaterialization:
         key_range,
         failing_key,
         integer_keys,
+        new_job,
     ):
         await _configure(asaved_query)
         retry: list[Any] = []
         failing = _WindowedSource(
             rows,
             windows=[],
+            reads=["tracing", "system.support_tickets"],
             integer_keys=integer_keys,
             fail=_fails_when_window_holds(failing_key, RuntimeError("worker restarted")),
         )
@@ -1424,6 +1428,15 @@ class TestWindowedMaterialization:
             with pytest.raises(RuntimeError, match="worker restarted"):
                 await _run_windowed(activity_environment, ateam, anode, ajob, adag, failing, key_range)
             interrupted = await _state(asaved_query)
+            first_job_id = str(ajob.id)
+            await database_sync_to_async(ajob.refresh_from_db)()
+            assert set(ajob.read_scopes) == {"tracing", "system.support_tickets"}
+            if new_job:
+                ajob.status = DataModelingJob.Status.FAILED
+                await database_sync_to_async(ajob.save)(update_fields=["status"])
+                ajob = await database_sync_to_async(DataModelingJob.objects.create)(
+                    team=ateam, saved_query=asaved_query
+                )
 
             with unittest.mock.patch(
                 f"{MATERIALIZE_VIEW}._seed_unique_keys", wraps=materialize_view_module._seed_unique_keys
@@ -1439,7 +1452,7 @@ class TestWindowedMaterialization:
                 )
 
         assert interrupted.first_build_in_progress is True
-        assert interrupted.progress_job_id == str(ajob.id)
+        assert interrupted.progress_job_id == first_job_id
         assert interrupted.watermark == (rows[0][0] if integer_keys else rows[0][0].isoformat())
         assert retry[0].since == rows[0][0]
         assert _rows(result.table_uri) == rows
@@ -1448,6 +1461,7 @@ class TestWindowedMaterialization:
         assert finished.first_build_in_progress is False
         assert finished.backfill_until is None
         await database_sync_to_async(ajob.refresh_from_db)()
+        assert set(ajob.read_scopes) == {"tracing", "system.support_tickets"}
         assert ajob.run_mode == "full_refresh"
         assert ajob.full_refresh_reason == FIRST_BUILD_RESUMED_REASON
 

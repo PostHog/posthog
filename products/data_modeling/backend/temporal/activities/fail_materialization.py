@@ -92,7 +92,7 @@ def _fail_node_and_data_modeling_job(inputs: FailMaterializationInputs) -> tuple
     job.rows_materialized = 0
     job.error = sanitized_error
     job.last_run_at = dt.datetime.now(dt.UTC)
-    job.save()
+    job.save(update_fields=["status", "rows_materialized", "error", "last_run_at", "updated_at"])
 
     return node, job
 
