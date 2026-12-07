@@ -926,6 +926,78 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             'campaign or ad group, such as "crm demo" (blocked by "crm demo") and "free crm" (blocked by "free")'
         ]
 
+    @parameterized.expand(
+        [("no_negative", "", ["funnel tracking tool"]), ("campaign_negative", "1,tool,BROAD,true,ENABLED\n", [])]
+    )
+    def test_keyword_gap_reads_campaign_negatives_without_a_keyword_table(
+        self, _name: str, negative_rows: str, expected: list[str]
+    ) -> None:
+        campaigns = self._table(
+            "campaign", CAMPAIGN_COLUMNS, ",".join(CAMPAIGN_COLUMNS) + "\n1,Search,SEARCH,100000000,0\n"
+        )
+        stats = self._table(
+            "campaign_stats",
+            {
+                "campaign_id": "Int64",
+                "segments_date": "Date",
+                "metrics_cost_micros": "Int64",
+                "metrics_conversions": "Float64",
+            },
+            "campaign_id,segments_date,metrics_cost_micros,metrics_conversions\n1,2026-01-15,1000000000,10\n",
+        )
+        term_columns = {
+            "search_term_view_search_term": "String",
+            "campaign_id": "Int64",
+            "segments_date": "Date",
+            "metrics_clicks": "Int64",
+            "metrics_impressions": "Int64",
+            "metrics_cost_micros": "Int64",
+            "metrics_conversions": "Float64",
+            "search_term_view_status": "String",
+        }
+        terms = self._table(
+            "search_term_stats",
+            term_columns,
+            ",".join(term_columns) + "\nfunnel tracking,1,2026-01-15,10,100,100000000,10,NONE\n",
+        )
+        criterion_columns = {
+            "campaign_id": "Int64",
+            "campaign_criterion_keyword_text": "String",
+            "campaign_criterion_keyword_match_type": "String",
+            "campaign_criterion_negative": "String",
+            "campaign_criterion_status": "String",
+        }
+        criteria = self._table(
+            "campaign_criterion",
+            criterion_columns,
+            ",".join(criterion_columns) + "\n" + negative_rows,
+        )
+        queries = self._table(
+            "search_analytics_by_query",
+            {"date": "Date", "query": "String", "clicks": "Float64", "impressions": "Float64", "position": "Float64"},
+            "date,query,clicks,impressions,position\n2026-01-15,funnel tracking tool,1,5000,25\n",
+        )
+
+        response = MarketingAnalyticsRecommendationsQueryRunner(
+            query=MarketingAnalyticsRecommendationsQuery(
+                dateRange=DateRange(date_from="2026-01-01", date_to="2026-01-30"),
+                sources=[
+                    MarketingAnalyticsRecommendationsSource(
+                        sourceType="GoogleAds",
+                        campaignTable=campaigns,
+                        campaignStatsTable=stats,
+                        searchTermTable=terms,
+                        campaignCriterionTable=criteria,
+                    ),
+                    MarketingAnalyticsRecommendationsSource(sourceType="GoogleSearchConsole", queryTable=queries),
+                ],
+            ),
+            team=self.team,
+            user=self.user,
+        ).calculate()
+
+        assert [rec.subject for rec in response.results if rec.rule == "keyword_gap"] == expected
+
     def test_auto_apply_reads_active_recommendation_subscriptions(self) -> None:
         campaigns = self._table(
             "campaign",
