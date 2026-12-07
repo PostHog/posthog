@@ -83,18 +83,25 @@ async fn test_router_in_front_of_pyarrow() {
     let deadline_ms: u64 = header("x-connector-deadline-ms").unwrap().parse().unwrap();
     assert!(deadline_ms > 0 && deadline_ms <= 5000, "got {deadline_ms}");
 
-    // (pyarrow exception, code the caller sees, x-connector-attempt)
+    // (worker action, code the caller sees, x-connector-attempt)
     let cases = [
-        ("FlightUnavailableError", Code::Unavailable, Some("bounced")),
-        ("FlightServerError", Code::Unknown, None),
-        ("FlightUnauthenticatedError", Code::Unauthenticated, None),
-        ("ArrowInvalid", Code::InvalidArgument, None),
+        ("refuse:busy", Code::ResourceExhausted, Some("bounced")),
+        ("refuse:draining", Code::Unavailable, Some("bounced")),
+        (
+            "raise:FlightUnavailableError",
+            Code::Unavailable,
+            Some("possibly_applied"),
+        ),
+        ("raise:FlightServerError", Code::Unknown, None),
+        (
+            "raise:FlightUnauthenticatedError",
+            Code::Unauthenticated,
+            None,
+        ),
+        ("raise:ArrowInvalid", Code::InvalidArgument, None),
     ];
     for (exception, code, attempt) in cases {
-        let status = router
-            .call(action(&router, &format!("raise:{exception}")))
-            .await
-            .unwrap_err();
+        let status = router.call(action(&router, exception)).await.unwrap_err();
         assert_eq!(status.code(), code, "{exception}: {status:?}");
         let seen = status
             .metadata()

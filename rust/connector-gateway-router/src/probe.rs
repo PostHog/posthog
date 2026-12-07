@@ -25,8 +25,10 @@ pub struct HttpHealthProbe {
 
 impl HttpHealthProbe {
     pub fn new(port: u16, path: impl Into<String>, timeout: Duration) -> Self {
+        // No redirects: only the discovered worker may answer its own probe.
         let client = reqwest::Client::builder()
             .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("failed to create probe HTTP client");
         Self {
