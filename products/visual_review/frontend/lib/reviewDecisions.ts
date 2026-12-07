@@ -106,12 +106,13 @@ export function rejectionBlocksFinalizeText(rejections: RejectionSummary, reject
 }
 
 /** What another merge did to accepted snapshots, and whether finalizing this run still helps. */
-export function staleApprovalsText(staleApprovalCount: number, blocksFinalize: boolean): string {
+export function staleApprovalsText(staleApprovalCount: number, blocksFinalize: boolean, finalized: boolean): string {
     const one = staleApprovalCount === 1
     if (!blocksFinalize) {
+        const action = finalized ? 'Reopen this run and finalize it again' : 'Finalize this run'
         return one
-            ? 'Another merge landed the picture this run shows for this snapshot after an earlier one was accepted. Finalize this run to accept the new picture and pass the check.'
-            : `Another merge landed the pictures this run shows for these ${staleApprovalCount} snapshots after earlier ones were accepted. Finalize this run to accept the new pictures and pass the check.`
+            ? `Another merge landed the picture this run shows for this snapshot after an earlier one was accepted. ${action} to accept the new picture and pass the check.`
+            : `Another merge landed the pictures this run shows for these ${staleApprovalCount} snapshots after earlier ones were accepted. ${action} to accept the new pictures and pass the check.`
     }
     return one
         ? 'Another merge changed the baseline of this snapshot after it was accepted, so the check stays red. Update the branch from the default branch, then review it on the new run.'

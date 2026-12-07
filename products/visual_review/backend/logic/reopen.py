@@ -21,11 +21,9 @@ import structlog
 from ..db import WRITER_DB
 from ..facade.enums import BaselineApprovalState, BaselineMode, DecisionChannel, ReviewDecision, RunGate
 from ..models import BaselineApproval, BaselineCommit, Run
-from . import comments, commit_status, errors, github_api, ledger, review_decisions, run_queries
+from . import baseline_approvals, comments, commit_status, errors, github_api, ledger, review_decisions, run_queries
 
 logger = structlog.get_logger(__name__)
-
-METADATA_KEY = "reopened"
 
 
 def _refused(code: str, detail: str, *, conflict: bool = True) -> errors.DecisionRefusedError:
@@ -120,8 +118,11 @@ def _reopen(unlocked: Run, user_id: int, via: DecisionChannel) -> Run:
     _require_not_landed(run)
 
     now = timezone.now()
-    reopened = [*(run.metadata or {}).get(METADATA_KEY, []), {"at": now.isoformat(), "by": user_id, "via": via.value}]
-    run.metadata = {**(run.metadata or {}), METADATA_KEY: reopened}
+    reopened = [
+        *(run.metadata or {}).get(baseline_approvals.REOPENED_METADATA_KEY, []),
+        {"at": now.isoformat(), "by": user_id, "via": via.value},
+    ]
+    run.metadata = {**(run.metadata or {}), baseline_approvals.REOPENED_METADATA_KEY: reopened}
     run.approved = False
     run.review_decision = ReviewDecision.PENDING
     run.approved_at = None

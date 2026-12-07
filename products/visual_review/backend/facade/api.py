@@ -95,7 +95,7 @@ _RESERVED_RUN_METADATA_KEYS = frozenset(
         # The frozen baseline record names the approvals a run counted. A client that could send it
         # would make another pull request's approvals land with its own.
         baseline_record.METADATA_KEY,
-        reopen.METADATA_KEY,
+        baseline_approvals.REOPENED_METADATA_KEY,
     }
 )
 

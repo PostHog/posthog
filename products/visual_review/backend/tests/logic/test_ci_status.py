@@ -1385,6 +1385,13 @@ class TestStatusByCommit:
         assert f"storybook {STALE_ONE.state} (1) " in output
         assert _posted(sender) == [(self.GATING, STALE_ONE.state, STALE_ONE.description)]
 
+    def test_a_reopened_run_still_reports_the_stale_approval_it_owns(self, repo) -> None:
+        run = _finalized_run_on_a_moved_baseline(repo, RunGate.COMMIT_STATUS)
+        set_baseline_mode(repo, BaselineMode.LEDGER, status_gate=True)
+        Run.objects.filter(id=run.id).update(approved=False, metadata={**run.metadata, "reopened": [{"by": 1}]})
+
+        assert api.get_run(run.id).stale_approval_identifiers == ["Button"]
+
     def test_with_the_status_gate_off_no_approval_counts_as_stale(self, repo) -> None:
         run = _finalized_run_on_a_moved_baseline(repo, RunGate.COMMIT_STATUS)
         set_baseline_mode(repo, BaselineMode.SHADOW, status_gate=False)

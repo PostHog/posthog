@@ -666,7 +666,7 @@ export function VisualReviewRunScene(): JSX.Element {
             {run.stale_approval_count > 0 && (
                 <LemonBanner type="warning" className="mb-4">
                     <p className="mb-1">
-                        {staleApprovalsText(run.stale_approval_count, run.stale_approvals_block_finalize)}
+                        {staleApprovalsText(run.stale_approval_count, run.stale_approvals_block_finalize, run.approved)}
                     </p>
                     <ul className="list-disc pl-5" data-attr="visual-review-stale-approvals">
                         {run.stale_approval_identifiers.map((identifier) => (

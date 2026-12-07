@@ -23,7 +23,7 @@ from posthog.egress.limiter.policies import Priority
 
 from ..db import WRITER_DB
 from ..facade.contracts import NoRunNeededInput
-from ..facade.enums import BaselineMode, NoRunNeededOutcome, RunPurpose, RunStatus
+from ..facade.enums import BaselineApprovalState, BaselineMode, NoRunNeededOutcome, RunPurpose, RunStatus
 from ..models import BaselineApproval, Repo, Run
 from . import (
     app_urls,
@@ -287,6 +287,13 @@ def _run_facts(run: Run, repo: Repo, ledger_mode: bool) -> RunFacts:
             rejected = len(rejections)
             unresolved = review.needs_review_count
             awaiting = accepted = review.awaiting_finalize_count
+            # A reopened run still owns the approvals its undone finalize wrote. Until a finalize
+            # settles them, the check waits, also when nothing is accepted any more.
+            own_open = BaselineApproval.objects.using(WRITER_DB).filter(
+                team_id=run.team_id, source_run_id=run.id, state=BaselineApprovalState.OPEN
+            )
+            if not awaiting and own_open.exists():
+                awaiting = own_open.count()
             if rejected == 1:
                 rejected_identifier = rejections[0].key.identifier
                 rejecter = rejections[0].by_id

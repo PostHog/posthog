@@ -39,6 +39,8 @@ logger = structlog.get_logger(__name__)
 DETAIL_SUPERSEDED = "A later approval in the same pull request replaced this one"
 DETAIL_BACK_TO_BASELINE = "The pull request went back to the baseline picture"
 DETAIL_NO_LONGER_ACCEPTED = "The change was no longer accepted when the run was finalized again"
+# Run metadata key for the audit of reopens; a run that has it may own approvals while not approved.
+REOPENED_METADATA_KEY = "reopened"
 
 
 def reproduces_by_hash(
@@ -909,8 +911,9 @@ def stale_approvals(run: Run) -> list[BaselineApproval]:
     if record is None:
         return []
     overlay_approval_ids = {entry.approval_id for entry in record.overlay.values()}
-    # Only finalize writes approvals with this run as their source, and finalize marks the run approved.
-    if not run.approved and not overlay_approval_ids:
+    # Only finalize writes approvals with this run as their source. A run that was never finalized,
+    # or reopened, owns none, so without an overlay there is nothing to read.
+    if not run.approved and not overlay_approval_ids and REOPENED_METADATA_KEY not in (run.metadata or {}):
         return []
     related = list(
         BaselineApproval.objects.using(WRITER_DB).filter(

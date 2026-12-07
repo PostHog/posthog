@@ -554,6 +554,10 @@ class TestReopen:
         reopen(run)
         tolerate(run, "Button")
         assert run.snapshots.get(identifier="Button").review_state == ReviewState.TOLERATED
+        assert _last_status(flow, "p1a") == (
+            "failure",
+            "1 approved change(s) not finalized. Finalize the run to pass this check",
+        )
         finalize(run)
 
         assert _rows(repo) == [("b1", BaselineApprovalState.SUPERSEDED, baseline_approvals.DETAIL_NO_LONGER_ACCEPTED)]
