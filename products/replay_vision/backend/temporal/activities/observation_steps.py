@@ -96,7 +96,12 @@ async def prepare_observation_activity(inputs: PrepareObservationInputs) -> Prep
         asyncio.ensure_future(
             asyncio.wait_for(
                 fetch_session_network(
-                    FetchSessionNetworkInputs(observation_id=observation_id, team_id=team_id, session_id=session_id)
+                    FetchSessionNetworkInputs(
+                        observation_id=observation_id,
+                        team_id=team_id,
+                        session_id=session_id,
+                        attempt_created_at=inputs.attempt_created_at,
+                    )
                 ),
                 _NETWORK_FETCH_TIMEOUT_SECONDS,
             )

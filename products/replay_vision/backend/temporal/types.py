@@ -148,6 +148,7 @@ class FetchSessionNetworkInputs(BaseModel, frozen=True):
     observation_id: UUID
     team_id: int
     session_id: str
+    attempt_created_at: dt.datetime | None = None
 
 
 class EventTable(BaseModel, frozen=True):

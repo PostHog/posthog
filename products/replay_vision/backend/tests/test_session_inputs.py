@@ -149,6 +149,12 @@ class TestFetchSessionEventsActivity:
 
         redis_client = get_async_client(settings.REPLAY_VISION_REDIS_URL)
         key = generate_state_key(label=StateActivitiesEnum.SESSION_EVENTS, state_id=str(observation.id))
+        await sync_to_async(observation.refresh_from_db)()
+        if stale_attempt:
+            # The Redis key is shared by every attempt, so the stale payload must not reach the retry's model call.
+            assert not await redis_client.exists(key)
+            assert observation.recording_subject_email is None
+            return
         stored = await get_data_class_from_redis(redis_client, key, target_class=ScannerLlmInputs)
         assert stored is not None
         assert stored.identity.person_email == "rene@customer.example"
@@ -156,10 +162,6 @@ class TestFetchSessionEventsActivity:
         assert stored.identity.person_organization == "Customer Co"
         assert stored.session_geoip == {"$geoip_country_code": "US", "$geoip_subdivision_1_code": "CA"}
 
-        await sync_to_async(observation.refresh_from_db)()
-        if stale_attempt:
-            assert observation.recording_subject_email is None
-            return
         assert observation.recording_subject_email == "rene@customer.example"
         assert observation.session_geoip == {"$geoip_country_code": "US", "$geoip_subdivision_1_code": "CA"}
 
