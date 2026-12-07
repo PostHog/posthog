@@ -5,16 +5,18 @@
 
 use std::sync::Arc;
 
-use tonic::transport::{Certificate, ClientTlsConfig, Identity, ServerTlsConfig};
+use tokio_rustls::rustls::ServerConfig;
+use tonic::transport::{Certificate, ClientTlsConfig};
 
 use crate::config::Config;
 use crate::gate::{CallGate, OpenGate};
+use crate::pool::tls_uri;
 
 /// The caller checks and the TLS settings the router serves with.
 pub struct Security {
     pub gate: Arc<dyn CallGate>,
     /// `None` serves plaintext; only allowed in insecure development mode.
-    pub server_tls: Option<ServerTlsConfig>,
+    pub server_tls: Option<Arc<ServerConfig>>,
     /// `None` dials workers in plaintext; only allowed in insecure development mode.
     pub worker_tls: Option<ClientTlsConfig>,
 }
@@ -47,7 +49,7 @@ fn read(path: &str, what: &str) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("cannot read {what} at {path}: {e}"))
 }
 
-fn server_tls(config: &Config, insecure_dev: bool) -> Result<Option<ServerTlsConfig>, String> {
+fn server_tls(config: &Config, insecure_dev: bool) -> Result<Option<Arc<ServerConfig>>, String> {
     let cert = config.grpc_tls_cert_path.as_str();
     let key = config.grpc_tls_key_path.as_str();
     match (cert.is_empty(), key.is_empty()) {
@@ -56,11 +58,11 @@ fn server_tls(config: &Config, insecure_dev: bool) -> Result<Option<ServerTlsCon
             "GRPC_TLS_CERT_PATH and GRPC_TLS_KEY_PATH are required; {INSECURE_HINT}"
         )),
         (false, false) => {
-            let identity = Identity::from_pem(
-                read(cert, "the server certificate")?,
-                read(key, "the server key")?,
-            );
-            Ok(Some(ServerTlsConfig::new().identity(identity)))
+            let config = crate::tls::server_config(
+                &read(cert, "the server certificate")?,
+                &read(key, "the server key")?,
+            )?;
+            Ok(Some(config))
         }
         _ => Err("set both GRPC_TLS_CERT_PATH and GRPC_TLS_KEY_PATH, or neither".to_string()),
     }
@@ -80,6 +82,9 @@ fn worker_tls(config: &Config, insecure_dev: bool) -> Result<Option<ClientTlsCon
                 .to_string(),
         ),
         (false, false) => {
+            for url in config.static_worker_urls() {
+                tls_uri(&url).map_err(|e| format!("WORKER_URLS: {e}"))?;
+            }
             let ca = Certificate::from_pem(read(ca, "the worker CA bundle")?);
             Ok(Some(
                 ClientTlsConfig::new()
@@ -153,6 +158,27 @@ mod tests {
             let error = startup_error(pairs);
             assert!(error.contains(expected), "{pairs:?}: {error}");
         }
+    }
+
+    #[test]
+    fn test_worker_urls_must_be_http_or_https_with_worker_tls() {
+        assert_eq!(
+            tls_uri("http://10.0.0.1:8815").unwrap(),
+            "https://10.0.0.1:8815"
+        );
+        assert_eq!(tls_uri("HTTP://w:8815").unwrap(), "https://w:8815");
+        assert_eq!(tls_uri("https://w:8815").unwrap(), "https://w:8815");
+        for bad in ["grpc+tls://w:8815", "grpc://w:8815", "w:8815"] {
+            assert!(tls_uri(bad).is_err(), "{bad}");
+        }
+        let error = startup_error(&[
+            ("CONNECTOR_GATEWAY_INSECURE_DEV", "1"),
+            ("WORKER_DISCOVERY_MODE", "static"),
+            ("WORKER_URLS", "http://a:8815,grpc+tls://b:8815"),
+            ("WORKER_TLS_CA_PATH", "/ca.pem"),
+            ("WORKER_TLS_SERVER_NAME", "w"),
+        ]);
+        assert!(error.contains("WORKER_URLS"), "{error}");
     }
 
     #[test]

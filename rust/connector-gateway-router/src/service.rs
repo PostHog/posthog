@@ -253,6 +253,8 @@ impl Drop for CallRecord {
     }
 }
 
+const GRPC_ENVELOPE_BYTES: usize = 5;
+
 /// Items the relay may queue ahead of a caller that reads slowly. The relay
 /// stops at the response size limit, which also bounds the queued bytes.
 const RELAY_BUFFER: usize = 4;
@@ -310,6 +312,19 @@ impl<T> Queue<T> {
                     drop(state);
                     self.readable.notify_one();
                     return true;
+                }
+            }
+            self.writable.notified().await;
+        }
+    }
+
+    /// Wait until the caller took every queued item, or went away.
+    async fn drained(&self) {
+        loop {
+            {
+                let state = self.lock();
+                if state.items.is_empty() || state.caller_gone {
+                    return;
                 }
             }
             self.writable.notified().await;
@@ -416,7 +431,15 @@ where
                 }
             };
             let item = match next {
-                None => return queue.finish(None),
+                None => {
+                    // The deadline holds until the caller has read every result.
+                    return match timeout_at(self.deadline, queue.drained()).await {
+                        Ok(()) => queue.finish(None),
+                        Err(_) => queue.finish(Some(possibly_applied(Status::deadline_exceeded(
+                            "the caller did not read the response before the deadline",
+                        )))),
+                    };
+                }
                 Some(Err(status)) => return queue.finish(Some(status)),
                 Some(Ok(item)) => item,
             };
@@ -456,7 +479,8 @@ where
 
         match next {
             Ok(Some(item)) => {
-                self.bytes += item.encoded_len();
+                // The 5-byte gRPC envelope counts too, so empty results use budget.
+                self.bytes += item.encoded_len() + GRPC_ENVELOPE_BYTES;
                 if self.bytes > self.max_bytes {
                     self.end("response_too_large", false);
                     return Some(Err(possibly_applied(Status::resource_exhausted(format!(

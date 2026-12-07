@@ -24,10 +24,12 @@ use connector_gateway_router::proto::{
     HandshakeRequest, HandshakeResponse, PollInfo, PutResult, SchemaResult, Ticket,
 };
 use connector_gateway_router::service::{ConnectorRouter, RouterSettings};
+use connector_gateway_router::tls::{self, HandshakeLimits};
 use futures::future::BoxFuture;
 use futures::Stream;
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
+use tokio_rustls::rustls::ServerConfig as RustlsServerConfig;
 use tokio_stream::wrappers::TcpListenerStream;
 use tokio_util::sync::CancellationToken;
 use tonic::codec::Streaming;
@@ -315,7 +317,7 @@ pub struct Options {
     pub probing: bool,
     pub customize: Box<dyn FnOnce(ConnectorRouter) -> ConnectorRouter>,
     /// TLS of the router's listener, and the client TLS the test client uses.
-    pub server_tls: Option<(ServerTlsConfig, ClientTlsConfig)>,
+    pub server_tls: Option<(Arc<RustlsServerConfig>, ClientTlsConfig)>,
     /// TLS from the router to the workers.
     pub worker_tls: Option<ClientTlsConfig>,
 }
@@ -365,19 +367,26 @@ impl Harness {
         let addr: SocketAddr = listener.local_addr().unwrap();
         let token = shutdown.clone();
         let (server_tls, client_tls) = options.server_tls.unzip();
-        let mut server = Server::builder();
-        if let Some(tls) = server_tls {
-            server = server.tls_config(tls).unwrap();
-        }
         tokio::spawn(async move {
-            server
-                .add_service(router.into_server())
-                .serve_with_incoming_shutdown(
-                    TcpListenerStream::new(listener),
-                    token.cancelled_owned(),
-                )
-                .await
-                .unwrap();
+            let server = Server::builder().add_service(router.into_server());
+            match server_tls {
+                Some(config) => {
+                    let incoming =
+                        tls::incoming(listener, config, HandshakeLimits::default(), token.clone());
+                    server
+                        .serve_with_incoming_shutdown(incoming, token.cancelled_owned())
+                        .await
+                }
+                None => {
+                    server
+                        .serve_with_incoming_shutdown(
+                            TcpListenerStream::new(listener),
+                            token.cancelled_owned(),
+                        )
+                        .await
+                }
+            }
+            .unwrap();
         });
         let endpoint = match client_tls {
             Some(tls) => Endpoint::from_shared(format!("https://localhost:{}", addr.port()))
@@ -492,18 +501,26 @@ impl TestPki {
         }
     }
 
-    /// A server identity for `name`, signed by this CA.
-    pub fn identity(&self, name: &str) -> Identity {
+    /// A PEM certificate and key for `name`, signed by this CA.
+    pub fn pem_pair(&self, name: &str) -> (String, String) {
         let key = rcgen::KeyPair::generate().unwrap();
         let cert = rcgen::CertificateParams::new(vec![name.to_string()])
             .unwrap()
             .signed_by(&key, &self.issuer)
             .unwrap();
-        Identity::from_pem(cert.pem(), key.serialize_pem())
+        (cert.pem(), key.serialize_pem())
     }
 
+    /// tonic's server TLS, for a fake worker.
     pub fn server(&self, name: &str) -> ServerTlsConfig {
-        ServerTlsConfig::new().identity(self.identity(name))
+        let (cert, key) = self.pem_pair(name);
+        ServerTlsConfig::new().identity(Identity::from_pem(cert, key))
+    }
+
+    /// The router's own TLS listener config.
+    pub fn router_server(&self, name: &str) -> Arc<RustlsServerConfig> {
+        let (cert, key) = self.pem_pair(name);
+        tls::server_config(cert.as_bytes(), key.as_bytes()).unwrap()
     }
 
     /// A client that trusts this CA and expects the name `name`.

@@ -15,6 +15,9 @@ use crate::service::RouterSettings;
 /// How the router checks that a worker is ready.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProbeMode {
+    /// `Flight` when the router dials workers over TLS, else `Http`: the
+    /// Flight probe then checks the same certificate the calls rely on.
+    Auto,
     /// `GET http://{worker ip}:{HEALTH_PROBE_PORT}{HEALTH_PROBE_PATH}`.
     Http,
     /// The `health` Flight action on the worker's Flight port.
@@ -26,10 +29,11 @@ impl FromStr for ProbeMode {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_lowercase().as_str() {
+            "auto" => Ok(ProbeMode::Auto),
             "http" => Ok(ProbeMode::Http),
             "flight" => Ok(ProbeMode::Flight),
             other => Err(format!(
-                "unknown health probe mode '{other}' (expected 'http' or 'flight')"
+                "unknown health probe mode '{other}' (expected 'auto', 'http' or 'flight')"
             )),
         }
     }
@@ -37,8 +41,10 @@ impl FromStr for ProbeMode {
 
 #[derive(Envconfig, Clone, Debug)]
 pub struct Config {
-    /// Address of the Flight server.
-    #[envconfig(default = "0.0.0.0:8815")]
+    /// Address of the Flight server. Loopback by default, so a local run in
+    /// insecure mode is not reachable from the network; a deployment sets
+    /// `0.0.0.0:8815`.
+    #[envconfig(default = "127.0.0.1:8815")]
     pub grpc_address: SocketAddr,
 
     /// Port of `/_readiness`, `/_liveness` and `/metrics`.
@@ -71,8 +77,8 @@ pub struct Config {
     #[envconfig(default = "8")]
     pub worker_slots: NonZeroU64,
 
-    /// `http` or `flight`.
-    #[envconfig(default = "http")]
+    /// `auto`, `http` or `flight`.
+    #[envconfig(default = "auto")]
     pub health_probe_mode: ProbeMode,
 
     /// Worker HTTP port that serves the readiness path. HTTP probe only.
@@ -353,7 +359,7 @@ mod tests {
         let c = config(&[]).unwrap();
         assert!(c.validate().is_ok());
         assert_eq!(c.worker_discovery_mode, DiscoveryMode::EndpointSlice);
-        assert_eq!(c.health_probe_mode, ProbeMode::Http);
+        assert_eq!(c.health_probe_mode, ProbeMode::Auto);
         assert_eq!(c.health_probe_port, 8001);
         assert_eq!(c.health_probe_path, "/_readiness");
         assert_eq!(c.grpc_max_connection_age(), Some(Duration::from_secs(300)));

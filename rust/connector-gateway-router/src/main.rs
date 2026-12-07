@@ -9,11 +9,13 @@ use common_worker_routing::{
     WorkerDiscovery, WorkerRegistry,
 };
 use connector_gateway_router::config::{Config, ProbeMode};
+use connector_gateway_router::grpc_labels::BoundedLabelsLayer;
 use connector_gateway_router::metrics::{METRIC_PREFIX, REQUEST_DURATION_SECONDS, RESPONSE_BYTES};
 use connector_gateway_router::pool::{Backends, ChannelSettings, WorkerPool};
 use connector_gateway_router::probe::{FlightHealthProbe, HttpHealthProbe};
 use connector_gateway_router::service::ConnectorRouter;
 use connector_gateway_router::startup::Security;
+use connector_gateway_router::tls::{self, HandshakeLimits};
 use envconfig::Envconfig;
 use lifecycle::{ComponentOptions, Manager};
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
@@ -121,15 +123,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::warn!(
             "CONNECTOR_GATEWAY_INSECURE_DEV is set: callers are not checked and TLS is optional"
         );
+        if !config.grpc_address.ip().is_loopback() {
+            tracing::warn!(
+                address = %config.grpc_address,
+                "insecure mode listens beyond loopback; other hosts can reach the router"
+            );
+        }
     }
     let channel_settings = ChannelSettings {
         tls: security.worker_tls,
         ..config.channel_settings()
     };
+    let worker_tls_on = channel_settings.tls.is_some();
     let backends = Arc::new(Backends::new(channel_settings));
     let probe_timeout = config.probe_interval() / 2;
-    let probe: Arc<dyn HealthProbe> = match config.health_probe_mode {
-        ProbeMode::Http => Arc::new(HttpHealthProbe::new(
+    let probe_mode = match (config.health_probe_mode, worker_tls_on) {
+        (ProbeMode::Auto, true) => ProbeMode::Flight,
+        (ProbeMode::Auto, false) => ProbeMode::Http,
+        (mode, _) => mode,
+    };
+    tracing::info!(probe = ?probe_mode, "worker health probe");
+    let probe: Arc<dyn HealthProbe> = match probe_mode {
+        ProbeMode::Http | ProbeMode::Auto => Arc::new(HttpHealthProbe::new(
             config.health_probe_port,
             config.health_probe_path.clone(),
             probe_timeout,
@@ -230,20 +245,47 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Bounds the time to read a request and produce the response head,
         // whatever deadline the caller sends.
         .timeout(config.router_settings().deadline.max);
-    if let Some(tls) = security.server_tls {
-        server = server.tls_config(tls)?;
-    }
     if let Some(age) = config.grpc_max_connection_age() {
         server = server.max_connection_age(age);
     }
+    let server_tls = security.server_tls;
     tokio::spawn(async move {
         let _guard = grpc_handle.process_scope();
-        tracing::info!("Flight server listening on {grpc_address}");
-        let result = server
+        let listener = match tokio::net::TcpListener::bind(grpc_address).await {
+            Ok(listener) => listener,
+            Err(e) => {
+                grpc_handle.signal_failure(format!("failed to bind the Flight port: {e}"));
+                return;
+            }
+        };
+        tracing::info!(
+            tls = server_tls.is_some(),
+            "Flight server listening on {grpc_address}"
+        );
+        // Bounded labels sits outside the metrics layer, so it runs first.
+        let router = server
+            .layer(BoundedLabelsLayer)
             .layer(GrpcMetricsLayer)
-            .add_service(router.into_server())
-            .serve_with_shutdown(grpc_address, grpc_handle.shutdown_signal())
-            .await;
+            .add_service(router.into_server());
+        let result = match server_tls {
+            Some(config) => {
+                let incoming = tls::incoming(
+                    listener,
+                    config,
+                    HandshakeLimits::default(),
+                    grpc_handle.shutdown_token(),
+                );
+                router
+                    .serve_with_incoming_shutdown(incoming, grpc_handle.shutdown_signal())
+                    .await
+            }
+            None => {
+                let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
+                router
+                    .serve_with_incoming_shutdown(incoming, grpc_handle.shutdown_signal())
+                    .await
+            }
+        };
         if let Err(e) = result {
             grpc_handle.signal_failure(format!("Flight server error: {e}"));
         }

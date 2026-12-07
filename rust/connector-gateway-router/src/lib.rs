@@ -16,12 +16,14 @@ pub mod attempt;
 pub mod config;
 pub mod deadline;
 pub mod gate;
+pub mod grpc_labels;
 pub mod headers;
 pub mod metrics;
 pub mod pool;
 pub mod probe;
 pub mod service;
 pub mod startup;
+pub mod tls;
 
 /// The Arrow Flight protocol, generated from `protos/Flight.proto`.
 #[allow(clippy::all)]

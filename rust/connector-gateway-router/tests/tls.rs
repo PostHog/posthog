@@ -10,7 +10,7 @@ async fn test_router_serves_tls_and_dials_workers_with_tls() {
     let pki = TestPki::new();
     let worker = FakeWorker::start_with_tls("a", Some(pki.server(WORKER_NAME))).await;
     let options = Options {
-        server_tls: Some((pki.server("localhost"), pki.client("localhost"))),
+        server_tls: Some((pki.router_server("localhost"), pki.client("localhost"))),
         worker_tls: Some(pki.client(WORKER_NAME)),
         ..Options::default()
     };
@@ -42,6 +42,27 @@ async fn test_worker_with_an_unexpected_name_or_ca_gets_no_call() {
         assert_eq!(status.code(), Code::Unavailable, "{name}: {status:?}");
         assert_eq!(worker.call_count(), 0, "{name}");
     }
+}
+
+#[tokio::test]
+async fn test_worker_address_with_another_scheme_gets_no_call_when_worker_tls_is_on() {
+    let pki = TestPki::new();
+    let worker = FakeWorker::start("a").await;
+    let options = Options {
+        worker_tls: Some(pki.client(WORKER_NAME)),
+        ..Options::default()
+    };
+    let router = Harness::start_with(&[], options).await;
+    let address = worker.url.trim_start_matches("http://");
+    for url in [format!("grpc+tls://{address}"), format!("grpc://{address}")] {
+        router.set_member_urls(&[&url]);
+        let status = router
+            .call(router.action(b"{}".to_vec()))
+            .await
+            .unwrap_err();
+        assert_eq!(status.code(), Code::Unavailable, "{url}: {status:?}");
+    }
+    assert_eq!(worker.call_count(), 0);
 }
 
 #[tokio::test]

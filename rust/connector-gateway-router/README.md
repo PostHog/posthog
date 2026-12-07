@@ -20,6 +20,8 @@ The router has no gate that checks callers yet, so today it starts only with tha
 
 The router dials workers by pod IP, so it checks `WORKER_TLS_SERVER_NAME` on each worker certificate, not the address.
 The router reads the certificates at startup; it does not reload them.
+A TLS handshake on the listener must finish in 10 seconds, and at most 256 handshakes run at once.
+With worker TLS on, every worker address must be `http://` or `https://`; the router dials it as `https://`.
 
 ## One call
 
@@ -63,7 +65,8 @@ A reaper runs every second, removes drained workers, and closes their clients.
 The registry marks a worker Unhealthy after `WORKER_PROBE_FAILURE_THRESHOLD` failed probes, or when too many calls fail (`WORKER_PASSIVE_*`).
 Busy, draining and timed-out calls do not count as failures.
 Only a successful probe brings a worker back.
-The probe is `GET http://{worker ip}:{HEALTH_PROBE_PORT}{HEALTH_PROBE_PATH}` by default, or the `health` Flight action with `HEALTH_PROBE_MODE=flight`.
+With worker TLS on, the probe is the `health` Flight action over the same TLS channel as the calls.
+Without it, the probe is `GET http://{worker ip}:{HEALTH_PROBE_PORT}{HEALTH_PROBE_PATH}`. `HEALTH_PROBE_MODE` overrides the choice.
 
 `/_readiness` on `METRICS_PORT` is 200 only while at least one worker can take a call.
 
@@ -71,7 +74,7 @@ The probe is `GET http://{worker ip}:{HEALTH_PROBE_PORT}{HEALTH_PROBE_PATH}` by 
 
 | Variable                          | Default                    | Meaning                                                             |
 | --------------------------------- | -------------------------- | ------------------------------------------------------------------- |
-| `GRPC_ADDRESS`                    | `0.0.0.0:8815`             | Flight server address.                                              |
+| `GRPC_ADDRESS`                    | `127.0.0.1:8815`           | Flight server address. Loopback by default; a deployment sets `0.0.0.0:8815`. |
 | `METRICS_PORT`                    | `8001`                     | `/_readiness`, `/_liveness`, `/metrics`.                            |
 | `WORKER_DISCOVERY_MODE`           | `endpointslice`            | `endpointslice` or `static`.                                        |
 | `WORKER_URLS`                     | empty                      | Comma-separated worker URLs, static mode only.                      |
@@ -79,7 +82,7 @@ The probe is `GET http://{worker ip}:{HEALTH_PROBE_PORT}{HEALTH_PROBE_PATH}` by 
 | `WORKER_NAMESPACE`                | the pod's namespace        | Namespace of the worker Service.                                    |
 | `WORKER_PORT`                     | `8815`                     | Flight port on the worker pods.                                     |
 | `WORKER_SLOTS`                    | `8`                        | Calls one worker runs at once.                                      |
-| `HEALTH_PROBE_MODE`               | `http`                     | `http` or `flight`.                                                 |
+| `HEALTH_PROBE_MODE`               | `auto`                     | `auto`, `http` or `flight`. `auto` is `flight` with worker TLS, else `http`. |
 | `HEALTH_PROBE_PORT`               | `8001`                     | Worker HTTP port of the readiness path (`CONNECTOR_GATEWAY_HTTP_PORT` on the worker). |
 | `HEALTH_PROBE_PATH`               | `/_readiness`              | Worker readiness path.                                              |
 | `WORKER_PROBE_INTERVAL_MS`        | `1000`                     | Probe interval. A probe times out after half of it.                 |
@@ -120,7 +123,7 @@ In EndpointSlice mode the pod's service account needs `get`, `list` and `watch` 
 - `connector_router_backend_calls_total{worker}` and `connector_router_backend_in_flight{worker}`.
 - `connector_router_response_bytes{method}`.
 - The registry metrics from `common-worker-routing`, with the prefix `connector_router`.
-- `grpc_server_*` from `common-grpc`.
+- `grpc_server_*` from `common-grpc`. The router removes `x-client-name` and maps any path that is not a Flight method to one `unknown` path first, so callers cannot add series.
 
 ## Tests
 

@@ -47,6 +47,22 @@ impl Default for ChannelSettings {
 
 const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
 
+/// The `https` URI of a worker for a TLS channel. Discovery names workers
+/// `http://{ip}:{port}`, and tonic uses TLS only for an `https` URI, so any
+/// other scheme would be dialled in plaintext: refuse it.
+pub fn tls_uri(worker: &str) -> Result<String, String> {
+    let (scheme, rest) = worker
+        .split_once("://")
+        .ok_or_else(|| format!("worker address {worker} has no scheme"))?;
+    if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+        Ok(format!("https://{rest}"))
+    } else {
+        Err(format!(
+            "worker address {worker} must be http:// or https:// when worker TLS is on"
+        ))
+    }
+}
+
 /// One worker's client and its in-flight count.
 pub struct Backend {
     worker: WorkerId,
@@ -114,15 +130,14 @@ impl Backends {
         Some(backend)
     }
 
-    fn endpoint(&self, worker: &WorkerId) -> Result<Endpoint, tonic::transport::Error> {
+    fn endpoint(&self, worker: &WorkerId) -> Result<Endpoint, String> {
         let s = &self.settings;
-        // Discovery names workers `http://{ip}:{port}`; tonic uses TLS only
-        // for an `https` URI.
-        let uri = match (&s.tls, worker.strip_prefix("http://")) {
-            (Some(_), Some(rest)) => format!("https://{rest}"),
-            _ => worker.to_string(),
+        let uri = match &s.tls {
+            Some(_) => tls_uri(worker)?,
+            None => worker.to_string(),
         };
-        let mut endpoint = Endpoint::from_shared(uri)?
+        let mut endpoint = Endpoint::from_shared(uri)
+            .map_err(|e| e.to_string())?
             .connect_timeout(s.connect_timeout)
             .tcp_nodelay(true)
             .tcp_keepalive(Some(TCP_KEEPALIVE));
@@ -133,7 +148,9 @@ impl Backends {
                 .keep_alive_while_idle(false);
         }
         if let Some(tls) = &s.tls {
-            endpoint = endpoint.tls_config(tls.clone())?;
+            endpoint = endpoint
+                .tls_config(tls.clone())
+                .map_err(|e| e.to_string())?;
         }
         Ok(endpoint)
     }
