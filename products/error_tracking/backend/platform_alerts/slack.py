@@ -99,6 +99,7 @@ def render_error_tracking_slack_message(
 
     return SlackMessageContent(
         text=escape_slack_mrkdwn(" · ".join(fallback_parts)),
+        parse="none",
         blocks=[
             header_block(issue_name),
             body_block,

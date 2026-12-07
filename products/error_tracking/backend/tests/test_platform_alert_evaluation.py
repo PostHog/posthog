@@ -253,7 +253,18 @@ class TestErrorTrackingAlertEvaluation(BaseTest):
         assert self._firing_keys(outcome) == {issue}
 
     @parameterized.expand(
-        ["absent", "user", "role", "former_member", "inactive_user", "foreign_user", "foreign_role", "missing_role"]
+        [
+            "absent",
+            "user",
+            "unnamed_user",
+            "blank_named_user",
+            "role",
+            "former_member",
+            "inactive_user",
+            "foreign_user",
+            "foreign_role",
+            "missing_role",
+        ]
     )
     def test_a_message_keeps_its_fingerprint_and_optional_issue_metadata(self, assignment: str) -> None:
         issue = ErrorTrackingIssue.objects.create(team=self.team, name="TypeError", severity="low")
@@ -274,7 +285,8 @@ class TestErrorTrackingAlertEvaluation(BaseTest):
                 )
                 assignee = {"type": "role", "id": str(role_id)}
             else:
-                user = User.objects.create_and_join(organization, "assignee@example.com", None, "Casey Example")
+                first_name = {"unnamed_user": "", "blank_named_user": " \n "}.get(assignment, "Casey Example")
+                user = User.objects.create_and_join(organization, "assignee@example.com", None, first_name)
                 assignee = {"type": "user", "id": str(user.id)}
                 if assignment == "former_member":
                     OrganizationMembership.objects.filter(organization=organization, user=user).delete()

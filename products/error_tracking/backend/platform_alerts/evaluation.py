@@ -364,12 +364,9 @@ def _assignee_names(team: Team, assignees: set[AssigneeRef]) -> dict[AssigneeRef
             organization_id=team.organization_id, user_id__in=user_ids, user__is_active=True
         )
         .select_related("user")
-        .only("user_id", "user__first_name", "user__last_name", "user__email")
+        .only("user_id", "user__first_name", "user__last_name")
     )
-    names = {
-        AssigneeRef(type="user", id=str(member.user_id)): member.user.get_full_name() or member.user.email
-        for member in members
-    }
+    names = {AssigneeRef(type="user", id=str(member.user_id)): member.user.get_full_name() for member in members}
     role_refs: dict[UUID, AssigneeRef] = {}
     for ref in assignees:
         if ref.type == "role":

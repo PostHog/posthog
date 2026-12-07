@@ -329,6 +329,7 @@ class TestErrorTrackingAlertSlack(SimpleTestCase):
                 "<!channel> <https://example.com/hidden|safe> & @here",
                 "&lt;!channel&gt; &lt;https://example.com/hidden|safe&gt; &amp; @here",
             ),
+            ("bare_urls", "https://example.com/path www.example.com", "https://example.com/path www.example.com"),
             ("long_escaped_names", "&<" * 2000, "&amp;&lt;" * 20),
             ("long_unicode_names", "😀" * 500, "😀" * 40),
         ]
@@ -349,6 +350,7 @@ class TestErrorTrackingAlertSlack(SimpleTestCase):
         )
 
         assert content is not None
+        assert content.parse == "none"
         assert content.blocks[0]["text"]["type"] == "plain_text"
         assert len(content.blocks[0]["text"]["text"]) <= 150
         text_objects = [content.blocks[1]["text"]]
