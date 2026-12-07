@@ -604,6 +604,7 @@ export class AgentServer {
   private posthogAPI: PostHogAPIClient;
   // Keyed by the sanitized `mcp__<server>__<tool>` name the SDK reports in permission requests.
   private mcpToolPolicies = new Map<string, McpToolPolicy>();
+  private refreshSessionGeneration = 0;
   private contextSelectionAPI: PostHogAPIClient;
   private contextSelectionApiKey: string;
   private eventStreamSender: TaskRunEventStreamSender | null = null;
@@ -2005,6 +2006,7 @@ export class AgentServer {
       case POSTHOG_METHODS.REFRESH_SESSION:
       case "posthog/refresh_session":
       case "refresh_session": {
+        const generation = ++this.refreshSessionGeneration;
         const mcpServers = Array.isArray(params.mcpServers)
           ? params.mcpServers
           : [];
@@ -2071,6 +2073,12 @@ export class AgentServer {
           mcpServers as McpServerConnection[],
           this.mcpToolPolicies,
         );
+        if (generation !== this.refreshSessionGeneration) {
+          throw new RequestError(
+            -32002,
+            "Cannot refresh session after a newer refresh started",
+          );
+        }
         const refreshed = await this.session.clientConnection.extMethod(
           POSTHOG_METHODS.REFRESH_SESSION,
           {
