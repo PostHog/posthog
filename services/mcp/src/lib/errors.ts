@@ -539,7 +539,7 @@ export function formatPermissionErrorMessage(error: PostHogPermissionError): str
             '',
             `The API key or OAuth token the MCP uses is missing the ${scopes} ${noun}, which ${error.missingScopes.length === 1 ? 'is' : 'are'} required to call ${callTarget}.`,
             '',
-            `To fix: add the ${scopes} ${noun} to that credential. For a Personal API key, edit it in PostHog (User settings → Personal API keys). Nothing else about the key changes. For an OAuth connection, reconnect the MCP and approve the ${noun}.`,
+            `To fix: add the ${scopes} ${noun} to that credential. For a Personal API key, edit it in PostHog (User settings → Personal API keys). For an OAuth connection, reconnect the MCP and approve the ${noun}.`,
             '',
             'If the user wants every MCP tool to work with a Personal API key, the "MCP Server" scope preset adds every scope the MCP uses. It also gives the key write access to each of them, which is a much bigger change.',
             '',
