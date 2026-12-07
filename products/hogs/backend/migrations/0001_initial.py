@@ -46,6 +46,7 @@ class Migration(migrations.Migration):
                 ("deleted", models.BooleanField(default=False)),
                 ("conversation_id", models.UUIDField(null=True, unique=True)),
                 ("created_at", models.DateTimeField(auto_now_add=True)),
+                ("next_goal_check_at", models.DateTimeField(db_index=True, null=True)),
                 (
                     "owner",
                     models.ForeignKey(

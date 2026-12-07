@@ -19,6 +19,7 @@ from products.hogs.backend.github import repository_suggestion
 from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.models import CommandReceipt, Topic
 from products.hogs.backend.replication import apply_command
+from products.hogs.backend.routine_results import enable_bound_step_results
 from products.hogs.backend.scouts import bound_topic
 from products.hogs.backend.source_links import normalize_source_url
 from products.hogs.backend.topic_domain.commands import weekly_budget
@@ -64,7 +65,7 @@ def bind_topic_routine(
         verify_replay=False,
         agent_task_id=task_id,
     )
-    workflows.enable_step_results(team_id=canonical_team.pk, workflow_id=workflow_id, owner_id=user.pk)
+    enable_bound_step_results(canonical_team.pk, topic.pk, workflow_id, user.pk)
     return {"id": routine["id"], "name": name, "trigger": trigger, "workflow_id": str(workflow_id)}
 
 
@@ -100,7 +101,7 @@ def routine_details(
     except workflows.WorkflowNotFound:
         raise NotFound("Workflow not found in this project.")
     if enable_results:
-        workflows.enable_step_results(team_id=project_id, workflow_id=workflow_id, owner_id=owner_id)
+        enable_bound_step_results(project_id, topic.pk, workflow_id, owner_id)
     _store_routine_status(topic, {str(workflow_id): summary.status == "active"})
     return RoutineDetails(
         manual_run_allowed=summary.trigger_type in {"manual", "schedule"} and not budget_blocked(topic),

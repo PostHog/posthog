@@ -112,6 +112,28 @@ describe('hogsLogic', () => {
         hog.unmount()
     })
 
+    it('keeps archive and deletion revisions when an older response arrives', async () => {
+        changes = [snapshot(1, 'Study reports', false)]
+        const logic = hogsLogic({ project })
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+
+        const archived = snapshot(2, 'Study reports', false)
+        archived.state.archived = true
+        logic.actions.applied(archived)
+        logic.actions.received([snapshot(1, 'Older response', false)])
+        expect(logic.values.hogs).toEqual({})
+        expect(logic.values.archivedHogs.hog.revision).toBe(2)
+
+        const deleted = snapshot(3, 'Study reports', false)
+        deleted.state.deleted = true
+        logic.actions.received([deleted])
+        logic.actions.applied(archived)
+        expect(logic.values.hogs).toEqual({})
+        expect(logic.values.archivedHogs).toEqual({})
+        logic.unmount()
+    })
+
     it('shows the reason for a rejected command and retries it under the same command ID', async () => {
         changes = [snapshot(1, 'Study reports', false)]
         receipts = (id) => ({ id, status: 'rejected', reason: 'The mission changed. Reload and try again.' })

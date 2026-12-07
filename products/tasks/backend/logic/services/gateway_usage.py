@@ -343,8 +343,15 @@ def locked_task_run_spend(*, team_id: int, run_id: UUID) -> Iterator[TaskRunSpen
         yield _run_spend(run)
 
 
-def get_task_runs_spend(*, team_id: int, run_ids: Iterable[UUID]) -> list[TaskRunSpend]:
-    runs = list(TaskRun.objects.filter(team_id=team_id, id__in=run_ids))
+def get_task_runs_spend(
+    *, team_id: int, run_ids: Iterable[UUID], start: datetime | None = None, end: datetime | None = None
+) -> list[TaskRunSpend]:
+    matching = TaskRun.objects.filter(team_id=team_id, id__in=run_ids)
+    if start is not None:
+        matching = matching.filter(created_at__gte=start)
+    if end is not None:
+        matching = matching.filter(created_at__lt=end)
+    runs = list(matching)
     if not runs:
         return []
     queued = _runs_with_queued_requests(team_id, [run.id for run in runs])

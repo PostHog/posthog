@@ -1,6 +1,7 @@
 from django.urls import URLPattern
 
 from posthog.api.routing import RouterRegistry
+from posthog.api.workflow_mcp_calls import WorkflowMCPCallViewSet
 from posthog.ingress.sns.provider import build_sns_provider
 from posthog.ingress.views import build_webhook_view
 from posthog.utils import opt_slash_path
@@ -68,6 +69,12 @@ def register_routes(routers: RouterRegistry) -> None:
     )
     routers.projects.register(
         r"workflow_setup", workflow_setup.WorkflowSetupViewSet, "project_workflow_setup", ["team_id"]
+    )
+    routers.projects.register(
+        r"workflow_mcp_calls",
+        WorkflowMCPCallViewSet,
+        "project_workflow_mcp_calls",
+        ["team_id"],
     )
     routers.projects.register(
         r"workflow_step_results",

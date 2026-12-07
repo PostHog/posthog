@@ -9,7 +9,6 @@ from uuid import UUID, uuid4, uuid5
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
@@ -76,23 +75,6 @@ def _announce(topic: Topic, rows: list[dict[str, Any]]) -> None:
 
 
 @transaction.atomic
-def reconcile_scouts(team_id: int, owner_id: int) -> None:
-    # Only topics that have created scouts need to inspect Signals. The caller already limits polling frequency.
-    topics = (
-        Topic.objects.for_team(team_id)
-        .filter(owner_id=owner_id, archived=False, deleted=False)
-        .filter(Q(scout_digest__isnull=False) | Q(state__has_key="scout_registry"))
-    )
-    if not topics.exists():
-        return
-    # Every producer assigns receipts under the same owner lock. Otherwise a device can pass a still-uncommitted
-    # receipt while consuming a newer one from another topic.
-    lock_owner(owner_id)
-    for topic in topics.select_for_update(of=("self",)).select_related("team").order_by("pk"):
-        _reconcile_reports(topic, owned_scouts(topic))
-
-
-@transaction.atomic
 def reconcile_watch_reports(team_id: int, topic_id: UUID) -> None:
     topic = Topic.objects.for_team(team_id).filter(pk=topic_id, archived=False, deleted=False).first()
     if topic is None:
@@ -102,8 +84,8 @@ def reconcile_watch_reports(team_id: int, topic_id: UUID) -> None:
     if topic.archived or topic.deleted:
         return
     owned = owned_scouts(topic)
+    _reconcile_reports(topic, owned)
     if any(not is_goal_scout(row.skill_name) for row in owned):
-        _reconcile_reports(topic, owned)
         import_module("products.hogs.backend.report_turns").drain(topic)
 
 

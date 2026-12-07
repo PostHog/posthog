@@ -3933,6 +3933,8 @@ export interface HogTaskConversationApi {
 }
 
 export interface HogTaskMessageApi {
+    /** Message ID for safely retrying a follow-up. */
+    id?: string
     /**
      * Follow-up message for the task.
      * @maxLength 32000

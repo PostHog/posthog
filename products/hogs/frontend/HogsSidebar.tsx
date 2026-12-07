@@ -253,7 +253,7 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
             ...arrangement,
             sections: arrangement.sections.map((section) => (section.id === id ? { ...section, collapsed } : section)),
         })
-    const group = ({ id, name, members, collapsed = false }: SidebarSection): JSX.Element => (
+    const group = ({ id, name, members, collapsed = false }: SidebarSection, index: number): JSX.Element => (
         <details
             key={id}
             className="HogsSidebar__group"
@@ -287,6 +287,18 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
                         <IconEllipsis />
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
+                        <DropdownMenuItem
+                            disabled={index === 0}
+                            onClick={() => drop(id, { kind: 'section', index: index - 1 })}
+                        >
+                            Move up
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                            disabled={index === arrangement.sections.length - 1}
+                            onClick={() => drop(id, { kind: 'section', index: index + 2 })}
+                        >
+                            Move down
+                        </DropdownMenuItem>
                         <DropdownMenuItem
                             onClick={() => {
                                 setEditing(id)

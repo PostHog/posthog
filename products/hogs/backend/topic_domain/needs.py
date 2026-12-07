@@ -499,7 +499,9 @@ def open_needs(state: dict) -> list[dict]:
     if not any(item["kind"] == "repository" for item in items):
         return items
     repository_cards = {
-        _identity(state, spec) for spec in _candidates(state, datetime.now(UTC)) if spec["kind"] == "repository"
+        event_id
+        for event_id, spec in _candidates_by_id(state, datetime.now(UTC)).items()
+        if spec["kind"] == "repository"
     }
     return [item for item in items if item["kind"] != "repository" or item["id"] in repository_cards]
 
@@ -566,6 +568,10 @@ def _candidates(state: dict, now: datetime) -> Iterator[dict]:
         yield spec
 
 
+def _candidates_by_id(state: dict, now: datetime) -> dict[str, dict]:
+    return {_identity(state, spec): spec for spec in _candidates(state, now)}
+
+
 def _close_obsolete_repository_reviews(threads: list[dict], candidates: dict[str, dict]) -> None:
     sources = {
         spec["source"] for spec in candidates.values() if spec["kind"] == "repository" and spec["resource"] == "inbox"
@@ -614,7 +620,7 @@ def _close_orphaned_proposals(state: dict, threads: list[dict], at: str | None =
 def project_needs(state: dict, threads: list[dict], now: datetime) -> None:
     _close_orphaned_proposals(state, threads)
     candidates = (
-        {_identity(state, spec): spec for spec in _candidates({**state, "threads": threads}, now)}
+        _candidates_by_id({**state, "threads": threads}, now)
         if any(thread.get("need", {}).get("status") == "open" for thread in threads)
         else {}
     )
@@ -639,11 +645,7 @@ def sync_needs(state: dict[str, Any], now: datetime) -> None:
         return
     at = timestamp(now)
     _close_orphaned_proposals(state, all_threads(state), at)
-    candidates = (
-        {}
-        if state["deleted"] or state["archived"]
-        else {_identity(state, spec): spec for spec in _candidates(state, now)}
-    )
+    candidates = {} if state["deleted"] or state["archived"] else _candidates_by_id(state, now)
     _close_obsolete_repository_reviews(all_threads(state), candidates)
     threads = threads_by_id(state)
     for thread in threads.values():

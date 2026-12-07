@@ -11,6 +11,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from posthog.api.pagination import FacadeLimitOffsetPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.oauth_provenance import get_oauth_access_token, is_sandbox_oauth_request
 from posthog.permissions import PostHogFeatureFlagPermission, scopes_caller_lacks
@@ -567,11 +568,12 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         return starter
 
     def list(self, request: Request, **kwargs: Any) -> Response:
-        topics = api.list_topics(self.team_id, request.user.pk, self._conversation(request))
-        page = self.paginate_queryset(topics)
-        if page is not None:
-            return self.get_paginated_response(HogsTopicSerializer(page, many=True).data)
-        return Response(HogsTopicSerializer(topics, many=True).data)
+        return FacadeLimitOffsetPagination().get_paginated_facade_response(
+            request,
+            self,
+            lambda page: api.list_topics(self.team_id, request.user.pk, self._conversation(request), page),
+            HogsTopicSerializer,
+        )
 
     @extend_schema(
         responses=HogsTopicDetailsSerializer,

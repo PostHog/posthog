@@ -31,7 +31,6 @@ from products.hogs.backend.task_profiles import (
     HOGS,
     HOGS_CHAT,
     HOGS_CONNECTED_CHAT,
-    HOGS_MCP_SCOPES,
     agent_instructions,
     routine_model_instructions,
     rule_instructions,
@@ -244,14 +243,17 @@ def start_turn(
     first_turn = previous is None and topic.conversation_id is None
     settings_state = topic.state if state is None else state
     connections = installation_ids(topic, person_started)
-    rotate_chat = (
-        topic.conversation_id is not None
-        and settings_state.get("chat_profile") != HOGS_CONNECTED_CHAT.key
-        and (
-            connections
-            or (
-                settings_state.get("chat_profile") != HOGS_CHAT.key
-                and api.get_task_repository_state(topic.conversation_id, topic.team_id, owner.pk) is not None
+    chat_profile = settings_state.get("chat_profile")
+    rotate_chat = topic.conversation_id is not None and (
+        (chat_profile == HOGS_CONNECTED_CHAT.key and not settings_state.get("chat_scopes_restricted"))
+        or (
+            chat_profile != HOGS_CONNECTED_CHAT.key
+            and (
+                connections
+                or (
+                    chat_profile != HOGS_CHAT.key
+                    and api.get_task_repository_state(topic.conversation_id, topic.team_id, owner.pk) is not None
+                )
             )
         )
     )
@@ -310,7 +312,7 @@ def start_turn(
                 adapter=adapter,
                 model=model,
                 reasoning_effort=effort,
-                mcp_scopes=HOGS_MCP_SCOPES,
+                mcp_scopes=HOGS_CONNECTED_CHAT.mcp_scopes,
                 github_access=HOGS_CONNECTED_CHAT.github_access,
                 output_schema=output_schema,
             ),
@@ -381,6 +383,7 @@ def start_turn(
     if first_turn or rotate_chat or upgrade_chat_output:
         if first_turn or rotate_chat:
             settings_state["chat_profile"] = HOGS_CONNECTED_CHAT.key
+            settings_state["chat_scopes_restricted"] = True
         settings_state.update(
             chat_output_schema_version=CHAT_OUTPUT_SCHEMA_VERSION,
             chat_change_bases=bases,
@@ -789,6 +792,11 @@ def _close_turns(
         steered = turns[:-1]
         now = timezone.now()
         topic = Topic.objects.for_team(team_id).select_for_update().get(pk=turn.topic_id)
+        if topic.deleted:
+            ChatTurn.objects.for_team(team_id).filter(pk__in=[row.pk for row in turns], finished_at=None).update(
+                finished_at=now
+            )
+            return
         pending_stops = topic.state.get("pending_chat_stops", [])
         if str(turn.run_id) in pending_stops:
             pending_stops.remove(str(turn.run_id))

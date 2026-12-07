@@ -1,11 +1,10 @@
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from importlib import import_module
 from uuid import UUID
 
 from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Q
-from django.db.models.functions import ExtractHour
 from django.utils import timezone
 
 import structlog
@@ -14,7 +13,7 @@ from kombu.exceptions import OperationalError
 from rest_framework.exceptions import NotFound, ValidationError
 
 from products.hogs.backend.locks import lock_owner
-from products.hogs.backend.models import Topic
+from products.hogs.backend.models import ChatTurn, FileRevision, Topic, goal_check_slot
 from products.hogs.backend.topic_domain.needs import budget_current, week
 
 logger = structlog.get_logger(__name__)
@@ -33,8 +32,25 @@ def schedule_topic_reconciliation(team_id: int, topic_id: UUID) -> None:
 def schedule_delegated_task_recovery() -> None:
     from products.hogs.backend.models import BoardRun, ChatTurn, ChildWait, Topic  # noqa: PLC0415
 
+    now = timezone.now()
+    due = (
+        Topic.objects.unscoped()
+        .filter(deleted=False, archived=False, next_goal_check_at__lte=now)
+        .order_by("next_goal_check_at", "pk")
+        .values_list("team_id", "owner_id", "pk", "next_goal_check_at")
+    )
+    for team_id, owner_id, topic_id, scheduled in due.iterator():
+        dispatch_key = f"hogs:daily-check-dispatch:{topic_id}:{scheduled.isoformat()}"
+        if not cache.add(dispatch_key, 1, timeout=60):
+            continue
+        try:
+            run_daily_goal_check.delay(team_id, owner_id, str(topic_id), scheduled.isoformat())
+        except OperationalError:
+            cache.delete(dispatch_key)
+            logger.warning("hogs_daily_check_dispatch_failed", team_id=team_id, topic_id=str(topic_id), exc_info=True)
+
     pending = BoardRun.objects.unscoped().filter(
-        Q(finished=False) | Q(notified=False), parent_turn__isnull=False, topic__deleted=False, topic__archived=False
+        Q(finished=False) | Q(notified=False, parent_turn__isnull=False), topic__deleted=False, topic__archived=False
     )
     stopping = BoardRun.objects.unscoped().filter(finished=False, cancel_requested_at__isnull=False)
     stopping_chats = Topic.objects.unscoped().filter(state__has_key="pending_chat_stops").order_by()
@@ -60,14 +76,16 @@ def schedule_delegated_task_recovery() -> None:
         .order_by()
     )
     waiting = ChildWait.objects.unscoped().filter(status="waiting")
-    delivering = ChatTurn.objects.unscoped().filter(
-        target_message_id__isnull=False, finished_at=None, topic__deleted=False, topic__archived=False
-    )
+    delivering = ChatTurn.objects.unscoped().filter(finished_at=None, topic__deleted=False, topic__archived=False)
     pending_followups = (
         Topic.objects.unscoped()
         .filter(deleted=False, archived=False, state__has_key="pending_board_followups")
         .order_by()
     )
+    deleted_chats = (
+        ChatTurn.objects.unscoped().filter(topic__deleted=True).filter(Q(finished_at=None) | ~Q(text="")).order_by()
+    )
+    deleted_files = FileRevision.objects.unscoped().filter(topic__deleted=True).order_by()
     fields = ("team_id", "topic_id")
     topics = pending.values_list(*fields).union(
         waiting.values_list(*fields),
@@ -78,13 +96,16 @@ def schedule_delegated_task_recovery() -> None:
         submitted_goal_research.values_list("team_id", "pk"),
         waiting_for_budget.values_list("team_id", "pk"),
         pending_followups.values_list("team_id", "pk"),
+        deleted_chats.values_list(*fields),
+        deleted_files.values_list(*fields),
     )
     for team_id, topic_id in topics.iterator():
         schedule_topic_reconciliation(team_id, topic_id)
     if cache.add("hogs:watch-poll", 1, timeout=55):
         watched = (
             Topic.objects.unscoped()
-            .filter(archived=False, deleted=False, state__has_key="scout_registry")
+            .filter(archived=False, deleted=False)
+            .filter(Q(state__has_key="scout_registry") | Q(scout_digest__isnull=False))
             .order_by("pk")
         )
         key = "hogs:watch-poll-cursor"
@@ -98,23 +119,29 @@ def schedule_delegated_task_recovery() -> None:
             cache.set(key, str(page[-1][1]), timeout=3600)
         else:
             cache.delete(key)
-    now = timezone.now().astimezone(UTC)
-    if cache.add(f"hogs:goal-check-sweep:{now:%Y-%m-%d-%H}", 1, timeout=3600):
-        due = (
-            Topic.objects.unscoped()
-            .filter(deleted=False, archived=False)
-            .filter(
-                Q(state__topic__goals__0__isnull=False)
-                | Q(state__has_key="scout_registry")
-                | Q(scout_digest__isnull=False)
-            )
-            .annotate(check_hour=ExtractHour("created_at", tzinfo=UTC))
-            .filter(check_hour=now.hour)
-            .order_by()
-            .values_list("team_id", "owner_id", "pk")
-        )
-        for team_id, owner_id, topic_id in due.iterator():
-            check_topic_goals.delay(team_id, owner_id, str(topic_id))
+
+
+@shared_task(ignore_result=True)
+def run_daily_goal_check(team_id: int, owner_id: int, topic_id: str, due_at: str) -> None:
+    scheduled = datetime.fromisoformat(due_at)
+    rows = Topic.objects.for_team(team_id).filter(
+        pk=topic_id, owner_id=owner_id, archived=False, deleted=False, next_goal_check_at=scheduled
+    )
+    topic = rows.first()
+    if topic is None:
+        return
+    claim_key = f"hogs:daily-check-running:{topic_id}:{due_at}"
+    if not cache.add(claim_key, 1, timeout=600):
+        return
+    try:
+        check_topic_goals(team_id, owner_id, topic_id)
+        now = timezone.now()
+        next_slot = goal_check_slot(now, topic.created_at)
+        if next_slot <= now:
+            next_slot += timedelta(days=1)
+        rows.update(next_goal_check_at=next_slot)
+    finally:
+        cache.delete(claim_key)
 
 
 @shared_task(ignore_result=True)
@@ -158,6 +185,14 @@ def reconcile_goal_scouts(team_id: int, topic_id: str, trigger_id: str) -> None:
         reconcile_goal_scouts.apply_async(args=(team_id, topic_id, trigger_id), countdown=60)
 
 
+def purge_deleted_topic(team_id: int, topic_id: UUID) -> None:
+    with transaction.atomic():
+        ChatTurn.objects.for_team(team_id).filter(topic_id=topic_id, topic__deleted=True).exclude(text="").update(
+            text=""
+        )
+        FileRevision.objects.for_team(team_id).filter(topic_id=topic_id, topic__deleted=True).delete()
+
+
 @shared_task(ignore_result=True)
 def reconcile_topic_tasks(team_id: int, topic_id: str) -> None:
     from products.hogs.backend.board import deliver_board_followups, dispatch_board_stop, finish_board  # noqa: PLC0415
@@ -187,6 +222,10 @@ def reconcile_topic_tasks(team_id: int, topic_id: str) -> None:
     stopping = topic.board_runs.filter(finished=False, cancel_requested_at__isnull=False)
     for run_id in stopping.values_list("run_id", flat=True):
         dispatch_board_stop(run_id, team_id)
+    if topic.deleted:
+        for run_id in topic.turns.filter(finished_at=None).values_list("run_id", flat=True):
+            stop_turn(run_id, team_id, topic.owner)
+        purge_deleted_topic(team_id, topic.pk)
     if topic.archived or topic.deleted:
         topic.child_waits.filter(status="waiting").update(status="cancelled")
         topic.board_runs.filter(parent_turn__isnull=False, notified=False).update(notified=True)
@@ -197,7 +236,7 @@ def reconcile_topic_tasks(team_id: int, topic_id: str) -> None:
         except Exception:
             logger.exception("hogs_goal_scout_recovery_failed", team_id=team_id, topic_id=topic_id)
     children = topic.board_runs.filter(parent_turn__isnull=False)
-    for run_id in children.filter(finished=False).values_list("run_id", flat=True):
+    for run_id in topic.board_runs.filter(finished=False).values_list("run_id", flat=True):
         finish_board(run_id, team_id)
     for run_id in topic.turns.filter(finished_at=None).values_list("run_id", flat=True):
         finish_turn(run_id, team_id)

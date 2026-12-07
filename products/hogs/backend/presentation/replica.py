@@ -144,7 +144,9 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             compact=query["compact"],
         )
         return Response(
-            {"topics": page.topics, "cursor": page.cursor, "more": page.more, "live_scouts": page.live_scouts}
+            HogChangesSerializer(
+                {"topics": page.topics, "cursor": page.cursor, "more": page.more, "live_scouts": page.live_scouts}
+            ).data
         )
 
     @validated_request(

@@ -1,7 +1,4 @@
-from datetime import timedelta
 from uuid import UUID
-
-from django.utils import timezone
 
 from pydantic import JsonValue
 
@@ -12,14 +9,20 @@ from products.workflows.backend.facade.contracts import StepCall
 from products.workflows.backend.models import HogFlow, WorkflowStepResult
 from products.workflows.backend.services.sandbox_email.conversion import is_sensitive
 
-ABANDONED_DISPATCH_AFTER = timedelta(minutes=2)
-
 
 def enable_step_results(*, team_id: int, workflow_id: UUID) -> None:
     flow = HogFlow.objects.filter(team_id=team_id, id=workflow_id, record_step_results=False).first()
     if flow is None:
         return
     flow.record_step_results = True
+    flow.save(update_fields=["record_step_results", "updated_at"])
+
+
+def disable_step_results(*, team_id: int, workflow_id: UUID) -> None:
+    flow = HogFlow.objects.filter(team_id=team_id, id=workflow_id, record_step_results=True).first()
+    if flow is None:
+        return
+    flow.record_step_results = False
     flow.save(update_fields=["record_step_results", "updated_at"])
 
 
@@ -53,35 +56,29 @@ def prepare_tool_call(team_id: int, workflow_id: UUID, key: str, server: UUID, t
         workflow=flow, dispatch_key=key, defaults={"team_id": team_id, "invocation_id": invocation_id, "step": step}
     )
     if not created:
-        if receipt.status != "running":
-            return replay(receipt)
-        now = timezone.now()
-        reclaimed = (
-            WorkflowStepResult.objects.for_team(team_id)
-            .filter(pk=receipt.pk, status="running", created_at__lt=now - ABANDONED_DISPATCH_AFTER)
-            .update(created_at=now)
-        )
-        if not reclaimed:
-            return StepCall(payload={"detail": "This call was already dispatched. Its outcome is pending."}, status=409)
+        if receipt.status == "running":
+            return StepCall(
+                payload={"detail": "This call was already dispatched and its outcome is unknown."},
+                status=409,
+            )
+        return replay(receipt)
     return StepCall(payload={}, receipt_id=receipt.pk)
 
 
 def finish_tool_call(
     team_id: int, workflow_id: UUID, receipt_id: int, failed: bool, output: dict[str, JsonValue]
 ) -> StepCall:
-    receipt = WorkflowStepResult.objects.for_team(team_id).get(
+    receipts = WorkflowStepResult.objects.for_team(team_id).filter(
         pk=receipt_id, workflow_id=workflow_id, workflow__team_id=team_id
     )
-    receipt.status = "failed" if failed else "succeeded"
-    receipt.result = output
-    receipt.save(update_fields=["status", "result"])
-    return replay(receipt)
+    receipts.filter(status="running").update(status="failed" if failed else "succeeded", result=output)
+    return replay(receipts.get())
 
 
 def replay(receipt: WorkflowStepResult) -> StepCall:
     if receipt.status != "succeeded":
         return StepCall(payload=receipt.result, status=422)
-    announce_step_success(receipt.workflow.team_id, receipt.workflow_id, receipt.dispatch_key, receipt.result)
+    announce_step_success(receipt.team_id, receipt.workflow_id, receipt.dispatch_key, receipt.result)
     return StepCall(payload={"result_id": str(receipt.pk), "tool_result": receipt.result})
 
 

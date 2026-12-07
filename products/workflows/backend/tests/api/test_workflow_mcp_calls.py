@@ -70,7 +70,25 @@ class TestWorkflowToolStep(APIBaseTest):
             assert dispatch(self.body).json() == first.json()
             call.assert_called_once_with(self.team.id, UUID(self.server), "lookup", {"term": "blue"})
 
-    def test_unexpected_error_fails_the_step_and_an_abandoned_dispatch_is_retried(self):
+    def test_a_late_completion_cannot_replace_the_first_result(self):
+        def complete_before_reply(*args):
+            workflow_results = WorkflowStepResult.objects.for_team(self.team.pk)
+            workflow_results.filter(workflow=self.flow, dispatch_key=self.body["key"]).update(
+                status="succeeded", result={"content": [{"type": "text", "text": "first"}]}
+            )
+            return {"content": [{"type": "text", "text": "late"}]}
+
+        args = PosthogJwtAudience.WORKFLOW_MCP_TOOL, "fixture-mcp"
+        with patch(
+            "products.mcp_store.backend.facade.api.call_workflow_tool", side_effect=complete_before_reply
+        ) as call:
+            response = self.post("workflow_mcp_calls", self.body, *args)
+            assert response.status_code == 200
+            assert response.json()["tool_result"] == {"content": [{"type": "text", "text": "first"}]}
+            assert self.post("workflow_mcp_calls", self.body, *args).json() == response.json()
+            call.assert_called_once()
+
+    def test_a_retry_never_dispatches_a_call_with_an_unknown_outcome(self):
         args = PosthogJwtAudience.WORKFLOW_MCP_TOOL, "fixture-mcp"
         tool = "products.mcp_store.backend.facade.api.call_workflow_tool"
         with patch(tool, side_effect=RuntimeError("upstream client bug")) as call:
@@ -93,8 +111,9 @@ class TestWorkflowToolStep(APIBaseTest):
                 created_at=timezone.now() - timedelta(minutes=10)
             )
             retried = self.post("workflow_mcp_calls", abandoned, *args)
-            assert retried.status_code == 200, retried.content
-            call.assert_called_once()
+            assert retried.status_code == 409, retried.content
+            assert retried.json() == {"detail": "This call was already dispatched and its outcome is unknown."}
+            call.assert_not_called()
 
     @covers_authentication(WorkflowStepResultAuthentication)
     def test_result_token_cannot_dispatch_a_tool(self):

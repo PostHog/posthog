@@ -31,12 +31,14 @@ export interface hogsLogicValues {
     archivedHogs: Record<string, HogSnapshotApi>
     error: string | null
     hogs: Record<string, HogSnapshotApi> | null
+    loaded: boolean
     needsCounts: Record<string, number>
     needsTotal: number
     previews: Record<string, HogPreview>
     queuedChats: Record<string, QueuedChat>
     runLive: boolean
     searchEntries: HogSearchEntry[]
+    snapshots: Record<string, HogSnapshotApi>
     sortedHogIds: string[]
     sortedHogs: HogSnapshotApi[]
 }
@@ -85,6 +87,8 @@ export interface hogsLogicProps {
 export interface hogsLogicMeta {
     key: number
     __keaTypeGenInternalSelectorTypes: {
+        archivedHogs: (snapshots: Record<string, HogSnapshotApi>) => Record<string, HogSnapshotApi>
+        hogs: (snapshots: Record<string, HogSnapshotApi>, loaded: boolean) => Record<string, HogSnapshotApi> | null
         runLive: (hogs: Record<string, HogSnapshotApi> | null, archivedHogs: Record<string, HogSnapshotApi>) => boolean
         previews: (
             hogs: Record<string, HogSnapshotApi> | null,
@@ -103,22 +107,20 @@ export interface hogsLogicMeta {
 
 export type hogsLogicType = MakeLogicType<hogsLogicValues, hogsLogicActions, hogsLogicProps, hogsLogicMeta>
 
-function merged(
-    state: Record<string, HogSnapshotApi>,
-    snapshots: HogSnapshotApi[],
-    belongs: (state: HogSnapshotApi['state']) => boolean
-): Record<string, HogSnapshotApi> {
+function merged(state: Record<string, HogSnapshotApi>, snapshots: HogSnapshotApi[]): Record<string, HogSnapshotApi> {
     const next = { ...state }
     for (const snapshot of snapshots) {
         const { id } = snapshot.state.topic
-        if ((next[id]?.revision ?? -1) > snapshot.revision) {
+        const current = next[id]
+        if (
+            current &&
+            (current.revision > snapshot.revision ||
+                (current.revision === snapshot.revision &&
+                    (current.state.deleted || (current.state.archived && !snapshot.state.archived))))
+        ) {
             continue
         }
-        if (belongs(snapshot.state)) {
-            next[id] = snapshot
-        } else {
-            delete next[id]
-        }
+        next[id] = snapshot
     }
     return next
 }
@@ -129,6 +131,9 @@ function withLiveScouts(
 ): Record<string, HogSnapshotApi> {
     let next = state
     for (const [id, snapshot] of Object.entries(state)) {
+        if (snapshot.state.archived || snapshot.state.deleted) {
+            continue
+        }
         const running = scouts[id] ?? []
         const current = snapshot.live?.scouts ?? []
         if (running.length === current.length && running.every((run) => current.includes(run))) {
@@ -172,30 +177,34 @@ export const hogsLogic = kea<hogsLogicType>([
                 },
             },
         ],
-        archivedHogs: [
+        snapshots: [
             {} as Record<string, HogSnapshotApi>,
             {
-                received: (state, { changes }) =>
-                    changes.length ? merged(state, changes, ({ archived, deleted }) => archived && !deleted) : state,
-                applied: (state, { snapshot }) =>
-                    merged(state, [snapshot], ({ archived, deleted }) => archived && !deleted),
+                received: (state, { changes }) => (changes.length ? merged(state, changes) : state),
+                applied: (state, { snapshot }) => merged(state, [snapshot]),
+                liveScoutsReceived: (state, { scouts }) => withLiveScouts(state, scouts),
             },
         ],
-        hogs: [
-            null as Record<string, HogSnapshotApi> | null,
-            {
-                received: (state, { changes }) =>
-                    state && !changes.length
-                        ? state
-                        : merged(state ?? {}, changes, ({ archived, deleted }) => !archived && !deleted),
-                applied: (state, { snapshot }) =>
-                    state && merged(state, [snapshot], ({ archived, deleted }) => !archived && !deleted),
-                liveScoutsReceived: (state, { scouts }) => state && withLiveScouts(state, scouts),
-            },
-        ],
+        loaded: [false, { received: () => true }],
         error: [null as string | null, { failed: (_, { message }) => message, received: () => null }],
     }),
     selectors({
+        archivedHogs: [
+            (s) => [s.snapshots],
+            (snapshots: Record<string, HogSnapshotApi>): Record<string, HogSnapshotApi> =>
+                Object.fromEntries(
+                    Object.entries(snapshots).filter(([, { state }]) => state.archived && !state.deleted)
+                ),
+        ],
+        hogs: [
+            (s) => [s.snapshots, s.loaded],
+            (snapshots: Record<string, HogSnapshotApi>, loaded: boolean): Record<string, HogSnapshotApi> | null =>
+                loaded
+                    ? Object.fromEntries(
+                          Object.entries(snapshots).filter(([, { state }]) => !state.archived && !state.deleted)
+                      )
+                    : null,
+        ],
         runLive: [
             (s) => [s.hogs, s.archivedHogs],
             (hogs: Record<string, HogSnapshotApi> | null, archivedHogs: Record<string, HogSnapshotApi>): boolean =>

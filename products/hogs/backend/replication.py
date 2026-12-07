@@ -27,7 +27,7 @@ from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.models import ChatTurn, CommandReceipt, Topic
 from products.hogs.backend.scouts import enforce_scout_budget, pause_scouts, remove_goal_scout
 from products.hogs.backend.tasks import schedule_topic_reconciliation
-from products.hogs.backend.tasks.tasks import check_topic_goals
+from products.hogs.backend.tasks.tasks import check_topic_goals, purge_deleted_topic
 from products.hogs.backend.topic_domain import commands
 from products.hogs.backend.topic_domain.common import error_text
 from products.hogs.backend.topic_domain.inbox import conversation_notice
@@ -53,6 +53,17 @@ def snapshot(topic: Topic) -> dict[str, Any]:
         initial["topic"]["mission"] = topic.mission
         state = {**initial, **state}
     return {"revision": topic.revision, "state": state}
+
+
+def _workflow_ids(state: dict[str, Any] | None) -> set[UUID]:
+    ids = set()
+    for routine in (state or {}).get("topic", {}).get("routines", []):
+        if routine.get("backend") == "posthog":
+            try:
+                ids.add(UUID(routine["external_id"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+    return ids
 
 
 def _reply_without_run(state: dict, message_id: UUID, text: str) -> None:
@@ -243,6 +254,13 @@ def apply_command(
             transaction.on_commit(lambda: enforce_scout_budget(topic), robust=True)
             if topic.state.get("budget_wait"):
                 transaction.on_commit(lambda: schedule_topic_reconciliation(team_id, topic.pk), robust=True)
+    if kind == "DeleteTopic":
+        transaction.on_commit(lambda: purge_deleted_topic(team_id, topic_id), robust=True)
+    if kind in {"SetRoutine", "DeleteTopic"} and (unlinked := _workflow_ids(previous_state) - _workflow_ids(state)):
+        routine_results = import_module("products.hogs.backend.routine_results")
+        project_id = topic.team.parent_team_id or topic.team_id
+        for workflow_id in sorted(unlinked):
+            routine_results.disable_unbound_step_results(project_id, workflow_id)
     if command["kind"] == "RemoveGoal":
         transaction.on_commit(lambda: remove_goal_scout(team_id, owner.pk, topic_id, command["goal"]), robust=True)
     if scout_request is not None and kind in {"AddGoal", "EditGoal", "SetGoalRhythm"}:

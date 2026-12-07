@@ -9,6 +9,7 @@ from unittest.mock import patch
 from django.core.cache import cache
 from django.utils import timezone
 
+from kombu.exceptions import OperationalError
 from parameterized import parameterized
 from rest_framework.test import APIClient
 
@@ -26,6 +27,7 @@ from products.hogs.backend.replication import apply_command, snapshot
 from products.hogs.backend.routine_results import publish_step_result
 from products.hogs.backend.scouts import _open_reports, enforce_scout_budget
 from products.hogs.backend.task_profiles import HOGS, HOGS_CHAT, HOGS_MCP_SCOPES
+from products.hogs.backend.tasks import tasks as hog_tasks
 from products.hogs.backend.topic_domain import needs, research
 from products.hogs.backend.topic_domain.commands import timestamp
 from products.product_analytics.backend.facade.models import Insight
@@ -100,11 +102,36 @@ class TestTopicScouts(APIBaseTest):
             "cron": "0 9 * * *",
         }
 
+    def test_daily_goal_sweep_retries_each_hog_after_broker_failure(self):
+        second = Topic.objects.for_team(self.team.pk).create(team=self.team, owner=self.user, title="Retention")
+        due = timezone.now() - timedelta(hours=1)
+        topics = Topic.objects.for_team(self.team.pk)
+        topics.filter(pk=self.topic.pk).update(next_goal_check_at=due)
+        topics.filter(pk=second.pk).update(next_goal_check_at=due + timedelta(minutes=1))
+        with (
+            patch.object(hog_tasks.cache, "add", return_value=True),
+            patch.object(hog_tasks.cache, "delete"),
+            patch.object(
+                hog_tasks.run_daily_goal_check, "delay", side_effect=[OperationalError("broker unavailable"), None]
+            ) as dispatch,
+            patch.object(hog_tasks, "check_topic_goals") as check,
+        ):
+            hog_tasks.schedule_delegated_task_recovery()
+            assert [call.args[2] for call in dispatch.call_args_list] == [str(self.topic.pk), str(second.pk)]
+            hog_tasks.run_daily_goal_check(*dispatch.call_args.args)
+            check.assert_called_once_with(self.team.pk, self.user.pk, str(second.pk))
+            assert topics.get(pk=self.topic.pk).next_goal_check_at == due
+            assert topics.get(pk=second.pk).next_goal_check_at > timezone.now()
+            dispatch.reset_mock(side_effect=True)
+            hog_tasks.schedule_delegated_task_recovery()
+            dispatch.assert_called_once_with(self.team.pk, self.user.pk, str(self.topic.pk), due.isoformat())
+
     @parameterized.expand(
         [
             ("multiple_open_proposals", 2, ["Yes"], "More than one proposal is open."),
             ("later_person_turn", 1, ["What changed?", "Thanks"], "Only the first reply can approve a proposal."),
             ("only_open_proposal_first_reply", 1, ["Yes"], None),
+            ("first_reply_question_with_agent_approval", 1, ["What changed?"], None),
         ]
     )
     def test_chat_approval_requires_one_open_proposal_and_first_reply(
@@ -438,6 +465,34 @@ class TestTopicScouts(APIBaseTest):
         assert json.loads(output["text"]) == {"count": 0}
         assert output["next_offset"] is None
 
+        flow.refresh_from_db()
+        assert flow.record_step_results
+        second = Topic.objects.for_team(self.team.pk).create(team=self.team, owner=self.user, title="Another Hog")
+        self.topic.refresh_from_db()
+        apply_command(
+            self.team.pk,
+            self.user,
+            uuid4(),
+            second.pk,
+            {
+                "kind": "SetRoutine",
+                "routine": {
+                    "id": f"workflow-{flow.pk}",
+                    "name": "Read",
+                    "trigger": "Manual",
+                    "backend": "posthog",
+                    "external_id": str(flow.pk),
+                },
+            },
+        )
+
+        ChatTurn.objects.for_team(self.team.pk).filter(topic=self.topic).update(finished_at=timezone.now())
+        for topic, records in ((self.topic, True), (second, False)):
+            with self.captureOnCommitCallbacks(execute=True):
+                apply_command(self.team.pk, self.user, uuid4(), topic.pk, {"kind": "DeleteTopic"})
+            flow.refresh_from_db()
+            assert flow.record_step_results is records
+
     def test_agent_links_a_workflow_as_a_topic_routine_once(self):
         workflow_id = HogFlow.objects.create(team=self.team, created_by=self.user).pk
         body = {"workflow_id": str(workflow_id), "name": "Daily report", "trigger": "Every day at 09:00 UTC"}
@@ -691,7 +746,9 @@ class TestTopicScouts(APIBaseTest):
             patch("products.hogs.backend.budget.cache.get_or_set", side_effect=lambda _, load, **kwargs: load()),
             patch(
                 "products.hogs.backend.budget.get_task_runs_spend",
-                side_effect=lambda *, team_id, run_ids: [row for row in (chat, spent) if row.run_id in run_ids],
+                side_effect=lambda *, team_id, run_ids, **kwargs: [
+                    row for row in (chat, spent) if row.run_id in run_ids
+                ],
             ),
         ):
             enforce_scout_budget(self.topic)

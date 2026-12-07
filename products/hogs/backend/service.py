@@ -17,11 +17,12 @@ from rest_framework.request import Request
 
 from posthog.models import Team, User
 from posthog.models.utils import uuid7
+from posthog.paging import Page, PageRequest
 
 from products.hogs.backend import replication, scouts
-from products.hogs.backend.board import finish_board, stop_jobs
+from products.hogs.backend.board import stop_jobs
 from products.hogs.backend.budget import week_spend
-from products.hogs.backend.chat import finish_turn, related_turns, stop_turn
+from products.hogs.backend.chat import related_turns, stop_turn
 from products.hogs.backend.connectors import status as connector_status
 from products.hogs.backend.domain import transition
 from products.hogs.backend.facade.contracts import ChangesPage, CommandOutcome, FileData, TopicBudget, TopicDetails
@@ -69,8 +70,13 @@ def _active_topics(team_id: int, owner_id: int, conversation: UUID | None) -> Qu
     return topics
 
 
-def list_topics(team_id: int, owner_id: int, conversation: UUID | None) -> list[TopicDetails]:
-    return [_details(topic) for topic in _active_topics(team_id, owner_id, conversation)]
+def list_topics(team_id: int, owner_id: int, conversation: UUID | None, page: PageRequest) -> Page[TopicDetails]:
+    query = _active_topics(team_id, owner_id, conversation).only(
+        "id", "title", "mission", "conversation_id", "created_at"
+    )
+    return Page(
+        results=[_details(topic) for topic in query[page.offset : page.offset + page.limit]], count=query.count()
+    )
 
 
 def read_topic(team_id: int, owner_id: int, topic_id: UUID, conversation: UUID | None) -> TopicDetails:
@@ -132,22 +138,7 @@ def changes(
     team_id: int, owner_id: int, after: int, include_scouts: bool = False, compact: bool = False
 ) -> ChangesPage:
     topics = _topics(team_id, owner_id)
-    if include_scouts and cache.add(f"hogs:scouts:{team_id}:{owner_id}", 1, timeout=60):
-        scouts.reconcile_scouts(team_id, owner_id)
-    if cache.add(f"hogs:reconcile:{team_id}:{owner_id}", 1, timeout=60):
-        jobs = _run_reconciliation_page(
-            BoardRun.objects.for_team(team_id).filter(topic__in=topics, finished=False),
-            f"hogs:reconcile:board:{team_id}:{owner_id}",
-        )
-        turns = _run_reconciliation_page(
-            ChatTurn.objects.for_team(team_id).filter(topic__in=topics, finished_at=None),
-            f"hogs:reconcile:chat:{team_id}:{owner_id}",
-        )
-        completed_at = get_task_run_completed_at([*jobs, *turns], team_id) if jobs or turns else {}
-        for run_ids, finish in ((jobs, finish_board), (turns, finish_turn)):
-            for run_id in run_ids:
-                if run_id not in completed_at or completed_at[run_id] is not None:
-                    finish(run_id, team_id)
+    if cache.add(f"hogs:routine-status:{team_id}:{owner_id}", 1, timeout=60):
         sync_routine_status(team_id, owner_id)
     live_scouts = {}
     if include_scouts:
@@ -181,19 +172,6 @@ def changes(
         more=len(entries) > 64,
         live_scouts=live_scouts,
     )
-
-
-def _run_reconciliation_page(rows: QuerySet, cache_key: str) -> list[UUID]:
-    page_size = 64
-    after = cache.get(cache_key)
-    if after is not None:
-        rows = rows.filter(run_id__gt=after)
-    run_ids = list(rows.order_by("run_id").values_list("run_id", flat=True).distinct()[:page_size])
-    if len(run_ids) == page_size:
-        cache.set(cache_key, run_ids[-1], timeout=3600)
-    elif after is not None:
-        cache.delete(cache_key)
-    return run_ids
 
 
 def _live_runs(team_id: int, topic_ids: list[UUID]) -> dict[UUID, dict[str, list[str]]]:

@@ -2,7 +2,8 @@ import re
 import json
 from uuid import UUID, uuid5
 
-from django.db import transaction
+from django.db import connection, transaction
+from django.db.models import QuerySet
 from django.utils.text import slugify
 
 from products.hogs.backend.files import write_file
@@ -10,6 +11,34 @@ from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.models import Topic
 from products.hogs.backend.replication import snapshot
 from products.workflows.backend.facade import api as workflows
+from products.workflows.backend.facade.step_results import disable_step_results
+
+
+def _routine_bindings(team_id: int, workflow_id: UUID) -> QuerySet[Topic]:
+    return Topic.objects.for_team(team_id).filter(
+        deleted=False, state__topic__routines__contains=[{"backend": "posthog", "external_id": str(workflow_id)}]
+    )
+
+
+def _lock_workflow_results(team_id: int, workflow_id: UUID) -> None:
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", [f"hogs:workflow-results:{team_id}:{workflow_id}"]
+        )
+
+
+@transaction.atomic
+def enable_bound_step_results(team_id: int, topic_id: UUID, workflow_id: UUID, owner_id: int) -> None:
+    _lock_workflow_results(team_id, workflow_id)
+    if _routine_bindings(team_id, workflow_id).filter(pk=topic_id, owner_id=owner_id, archived=False).exists():
+        workflows.enable_step_results(team_id=team_id, workflow_id=workflow_id, owner_id=owner_id)
+
+
+@transaction.atomic
+def disable_unbound_step_results(team_id: int, workflow_id: UUID) -> None:
+    _lock_workflow_results(team_id, workflow_id)
+    if not _routine_bindings(team_id, workflow_id).exists():
+        disable_step_results(team_id=team_id, workflow_id=workflow_id)
 
 
 def publish_step_result(*, team_id: int, workflow_id: UUID, dispatch_key: str, value: object, **kwargs: object) -> None:

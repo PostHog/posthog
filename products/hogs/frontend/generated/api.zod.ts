@@ -1334,6 +1334,7 @@ export const hogsV1TaskMessageBodyTextMax = 32000
 export const hogsV1TaskMessageBodyModelMax = 255
 
 export const HogsV1TaskMessageBody = /* @__PURE__ */ zod.object({
+    id: zod.uuid().optional().describe('Message ID for safely retrying a follow-up.'),
     text: zod.string().max(hogsV1TaskMessageBodyTextMax).describe('Follow-up message for the task.'),
     model: zod.string().max(hogsV1TaskMessageBodyModelMax).nullish().describe('Model for a new run of the task.'),
 })

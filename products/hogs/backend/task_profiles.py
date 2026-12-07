@@ -128,7 +128,23 @@ HOGS_CHAT = replace(
     github_access=GithubAccess.NONE,
 )
 
-HOGS_CONNECTED_CHAT = replace(HOGS_CHAT, key="hogs.connected-chat", personal_mcp=True, mcp_store_servers=True)
+HOGS_CONNECTED_CHAT = replace(
+    HOGS_CHAT,
+    key="hogs.connected-chat",
+    personal_mcp=True,
+    mcp_store_servers=True,
+    mcp_scopes=list(
+        dict.fromkeys(
+            [
+                *(scope for scope in HOGS_MCP_SCOPES if scope.endswith(":read")),
+                "insight:write",
+                "hog_flow:write",
+                "hogs_scout:write",
+                "hogs_task:write",
+            ]
+        )
+    ),
+)
 HOGS_PERSON_BOARD = replace(HOGS, key="hogs.person-board", personal_mcp=True, mcp_store_servers=True)
 
 HOGS_BUILD = replace(

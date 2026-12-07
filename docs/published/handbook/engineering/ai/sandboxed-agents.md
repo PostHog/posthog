@@ -293,6 +293,9 @@ Pre-warming through `warm_task_run` uses the task profile's MCP scopes. Pass `po
 Direct starts also use the task profile's MCP scopes, subject to the read-only limit for agent-started runs. Resumes keep their saved scopes and are rejected if those exceed the current profile or run-source limit.
 
 An empty list (`posthog_mcp_scopes=[]`) omits the built-in PostHog MCP connection.
+
+Hog-bound tools require a credential bound to the active Hog task in the project. Chat and background work use different profiles. A member must grant a connector to the background agent for unattended use. Selecting a personal connection for chat does not grant background access.
+
 Internal credentials for task lifecycle and model calls remain available, including the local `task_summary_update` tool.
 
 See `posthog/temporal/oauth.py` for the full list.

@@ -42,7 +42,7 @@ export async function publishStepResult(
         }
     )
     await response.text()
-    if (response.status !== 204) {
+    if (response.status !== 204 && response.status !== 404) {
         throw new Error(`Saving the step result returned ${response.status}`)
     }
 }

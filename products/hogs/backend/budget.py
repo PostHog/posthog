@@ -44,14 +44,15 @@ def week_spend(topic: Topic) -> TopicBudget:
 
     def totals() -> tuple[int, bool, bool]:
         chat = set(topic.turns.filter(created_at__gte=start, created_at__lt=end).values_list("run_id", flat=True))
-        local_ids = chat | set(topic.board_runs.values_list("run_id", flat=True))
+        board = topic.board_runs.order_by().values_list("run_id", flat=True)
         skills = topic.state.get("scout_registry", {}).keys() | {scout.skill_name for scout in owned_scouts(topic)}
         canonical_id = scout_team_id(topic)
         scouts = signals.scout_runs_for_skills(canonical_id, skills, start=start, end=end) if skills else []
         scout_ids = {run.task_run_id for run in scouts}
-        run_ids = local_ids | scout_ids if canonical_id == topic.team_id else local_ids
-        billed = get_task_runs_spend(team_id=topic.team_id, run_ids=run_ids) if run_ids else []
-        if canonical_id != topic.team_id and scout_ids:
+        billed = get_task_runs_spend(team_id=topic.team_id, run_ids=board, start=start, end=end)
+        if chat:
+            billed.extend(get_task_runs_spend(team_id=topic.team_id, run_ids=chat, start=start, end=end))
+        if scout_ids:
             billed.extend(get_task_runs_spend(team_id=canonical_id, run_ids=scout_ids))
         in_week = {run.run_id: run for run in billed if start <= run.created_at < end or run.run_id in scout_ids}
         amount = sum((run.cost_microusd or 0) + run.compute_cost_microusd for run in in_week.values())

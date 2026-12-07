@@ -1,4 +1,5 @@
 import uuid
+from datetime import UTC, datetime, timedelta
 
 from django.conf import settings
 from django.db import models
@@ -8,6 +9,16 @@ from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 from posthog.models.utils import uuid7
 
 from products.hogs.backend.topic_domain.needs import sync_needs
+
+
+def goal_check_slot(now: datetime, created_at: datetime) -> datetime:
+    today = now.astimezone(UTC).replace(
+        hour=created_at.astimezone(UTC).hour,
+        minute=0,
+        second=0,
+        microsecond=0,
+    )
+    return today + timedelta(days=1) if now >= today + timedelta(hours=1) else today
 
 
 class Topic(TeamScopedRootMixin):
@@ -27,6 +38,7 @@ class Topic(TeamScopedRootMixin):
     deleted = models.BooleanField(default=False)
     conversation_id = models.UUIDField(null=True, unique=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    next_goal_check_at = models.DateTimeField(null=True, db_index=True)
 
     class Meta:
         ordering = ["created_at", "id"]
@@ -35,6 +47,20 @@ class Topic(TeamScopedRootMixin):
         fields = kwargs.get("update_fields")
         if fields is None or "state" in fields:
             sync_needs(self.state, timezone.now())
+        if fields is None or {"state", "archived", "deleted", "scout_digest"} & set(fields):
+            eligible = not (self.archived or self.deleted) and (
+                self.state.get("topic", {}).get("goals")
+                or "scout_registry" in self.state
+                or self.scout_digest is not None
+            )
+            previous = self.next_goal_check_at
+            if not eligible:
+                self.next_goal_check_at = None
+            elif previous is None:
+                now = timezone.now()
+                self.next_goal_check_at = goal_check_slot(now, self.created_at or now)
+            if fields is not None and self.next_goal_check_at != previous:
+                kwargs["update_fields"] = {*fields, "next_goal_check_at"}
         super().save(*args, **kwargs)
 
     def save_and_publish(
