@@ -173,14 +173,15 @@ So the host lives only in a private constant in the domain's `transport.py`, suc
 The helper joins the two with `api_url` from `transport/transport.py`, which refuses a path that does not start with `/` or that names a host.
 Tests and `products/warehouse_sources/sources/**` are excluded, because standalone warehouse sources run on the customer's credentials and keep their own clients.
 `test/test_domains.py` fails a domain whose host constant the rule does not match.
-GitHub has its own rule pair, `github-api-calls-go-through-egress`, until `github_request` takes a path.
+The rule leaves out `raw.githubusercontent.com`, because the Content Security Policy and public asset links name it; `test/test_domains.py` exempts that one constant.
+Dev tooling under `tools/` and `bin/` is excluded too, because it runs outside the Django app and cannot import `posthog.egress`.
 `slack-api-calls-go-through-egress` also fails a plain Slack SDK `WebClient`, because the SDK builds the URL itself.
 No rule covers another language.
 
 The rule reads literal strings only.
 It does not see a host that comes from settings, from a URL in a vendor response, or from an SDK default.
 What it does guarantee is the first hop: a domain helper builds it from its private base and a checked path.
-The helpers also refuse redirects, so a credentialed call never follows a `Location` to another host. The base clients raise `EgressRedirectRefused`, a `RequestException`, for a redirect answer, so callers handle it as a failed call. `slack_file_request` is the exception: it follows Slack file redirects itself and checks every hop against its host allowlist.
+The helpers also refuse redirects, so a credentialed call never follows a `Location` to another host. The base clients raise `EgressRedirectRefused`, a `RequestException`, for a redirect answer, so callers handle it as a failed call. Two domains follow redirects on purpose: `slack_file_request` follows Slack file redirects itself and checks every hop against its host allowlist, and GitHub follows its job-log and tarball redirects, because requests drops `Authorization` on a cross-host hop and GitHub sends no other credential header.
 
 ## The one identity rule
 

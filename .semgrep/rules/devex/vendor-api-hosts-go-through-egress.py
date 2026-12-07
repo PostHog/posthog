@@ -5,6 +5,8 @@ import aiohttp
 import httpx
 import requests
 
+from posthog.egress.github.transport import github_request
+from posthog.egress.limiter.policies import Priority
 from posthog.egress.notion.transport import notion_request
 from posthog.egress.vercel.transport import vercel_request
 
@@ -54,6 +56,29 @@ def flagged_url_inside_text():
     return f"Calendar events live at https://www.googleapis.com/calendar/v3/calendars/{id}/events"
 
 
+def flagged_github_api(repository: str):
+    # ruleid: vendor-api-hosts-go-through-egress
+    return requests.get(f"https://api.github.com/repos/{repository}/pulls")
+
+
+def flagged_github_uploads(release_id: int):
+    # ruleid: vendor-api-hosts-go-through-egress
+    return requests.post(f"https://uploads.github.com/repos/o/r/releases/{release_id}/assets")
+
+
+def ok_github_through_domain(repository: str):
+    # ok: vendor-api-hosts-go-through-egress
+    return github_request("GET", f"/repos/{repository}/pulls", source="test", priority=Priority.NORMAL)
+
+
+def ok_github_web_and_raw_hosts():
+    # ok: vendor-api-hosts-go-through-egress
+    web = "https://github.com/PostHog/posthog/pull/1"
+    # ok: vendor-api-hosts-go-through-egress
+    raw = "https://raw.githubusercontent.com/PostHog/posthog/HEAD/README.md"
+    return web, raw
+
+
 def ok_through_domain(page_id: str):
     # ok: vendor-api-hosts-go-through-egress
     return notion_request("GET", f"/v1/pages/{page_id}", source="test", token="token")
@@ -89,7 +114,9 @@ def ok_lookalike_hosts():
     lookalike_host = "https://api.notion.com.example.org/v1/pages"
     # ok: vendor-api-hosts-go-through-egress
     lookalike_path = "https://slack.com/apiary"
-    return lookalike_host, lookalike_path
+    # ok: vendor-api-hosts-go-through-egress
+    lookalike_github = "https://api.github.com.example.org/repos"
+    return lookalike_host, lookalike_path, lookalike_github
 
 
 def flagged_host_boundaries(path: str):

@@ -210,14 +210,16 @@ class TestGitHubTransport(SimpleTestCase):
     @parameterized.expand(
         [
             ("no_leading_slash", "repos/example/repo"),
-            ("absolute_url", "https://api.github.com/repos/example/repo"),
-            ("foreign_host_in_path", "/redirect?to=https://evil.example.com"),
+            ("absolute_url", "https://api.github.com/repos/example/repo?access_token=ghp_example"),
+            ("protocol_relative", "//evil.example.com/repos/example/repo"),
+            ("dot_segment", "/repos/../user"),
         ]
     )
     def test_request_refuses_a_path_that_is_not_an_api_path(self, _name: str, path: str) -> None:
-        with patch("requests.request") as send, self.assertRaises(ValueError):
+        with patch("requests.request") as send, self.assertRaises(ValueError) as raised:
             github_request("GET", path, source="test", priority=Priority.CRITICAL)
         send.assert_not_called()
+        assert path not in str(raised.exception)
 
     @parameterized.expand(
         [
@@ -230,13 +232,16 @@ class TestGitHubTransport(SimpleTestCase):
             ("foreign_host", "https://evil.example.com/repos/o/r/pulls", None),
             ("lookalike_host", "https://api.github.com.evil.example.com/repos/o/r", None),
             ("userinfo", "https://user@api.github.com/repos/o/r", None),
+            ("port", "https://api.github.com:8443/repos/o/r", None),
+            ("token_in_query_on_foreign_host", "https://evil.example.com/x?access_token=ghp_example", None),
             ("plain_http", "http://api.github.com/repos/o/r", None),
             ("no_path", "https://api.github.com", None),
         ]
     )
     def test_github_api_path_accepts_only_the_api_host(self, _name: str, url: str, expected: str | None) -> None:
         if expected is None:
-            with self.assertRaises(ValueError):
+            with self.assertRaises(ValueError) as raised:
                 github_api_path(url)
+            assert url not in str(raised.exception)
             return
         assert github_api_path(url) == expected
