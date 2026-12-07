@@ -168,11 +168,20 @@ A domain whose callers go through a vendor SDK hooks the SDK instead (see `slack
 Every client is token-agnostic: the caller passes its own credentials.
 Response handling, such as what to do on a 403 or 429, stays with the caller.
 
-Two semgrep rules in `.semgrep/rules/devex/` fail CI on a raw call that bypasses a domain: `github-api-calls-go-through-egress` (a `requests` call that names `api.github.com`) and `slack-api-calls-go-through-egress` (a `requests` call that names `slack.com/api`, or a bare `WebClient`).
-A `-wide` twin of each rule catches the other shapes: a URL bound to a variable or constant, `requests.Session`, `httpx`, `aiohttp`, `urllib.request`, and an aliased Slack SDK client.
-A new domain ships the same pair for its host in `.semgrep/rules/devex/<domain>-api-calls-go-through-egress.yaml`, with `posthog/egress/**`, tests and `products/warehouse_sources/**` excluded, because warehouse sources keep their own clients.
-When raw calls to the host already exist, the rule starts at `WARNING`, which blocks only new findings, and moves to `ERROR` once those calls go through the domain.
-No rule covers a domain shipped without one, another language, or a caller under `tools/`.
+The `vendor-api-hosts-go-through-egress` semgrep rule in `.semgrep/rules/devex/` fails CI on any string in `common/`, `ee/`, `posthog/` or `products/`, outside `posthog/egress/`, that names the API host of a domain, whatever client would send it.
+So the host lives only in a private constant in the domain's `transport.py`, such as `_API_URL`, and a `<domain>_request` helper takes a path, such as `/v1/search`.
+The helper joins the two with `api_url` from `transport/transport.py`, which refuses a path that does not start with `/` or that names a host.
+Tests and `products/warehouse_sources/sources/**` are excluded, because standalone warehouse sources run on the customer's credentials and keep their own clients.
+GitHub is the exception: warehouse sources call it on PostHog's App installations, so `github-api-hosts-in-warehouse-sources-go-through-egress` covers GitHub hosts there.
+`test/test_domains.py` fails a domain whose host constant the rule does not match.
+The rule leaves out `raw.githubusercontent.com`, because the Content Security Policy and public asset links name it; `test/test_domains.py` exempts that one constant.
+`slack-api-calls-go-through-egress` also fails a plain Slack SDK `WebClient`, because the SDK builds the URL itself.
+No rule covers another language.
+
+The rule reads literal strings only.
+It does not see a host that comes from settings, from a URL in a vendor response, or from an SDK default.
+What it does guarantee is the first hop: a domain helper builds it from its private base and a checked path.
+The helpers also refuse redirects, so a credentialed call never follows a `Location` to another host. The base clients raise `EgressRedirectRefused`, a `RequestException`, for a redirect answer, so callers handle it as a failed call. Two domains follow redirects on purpose: `slack_file_request` follows Slack file redirects itself and checks every hop against its host allowlist, and GitHub follows its job-log and tarball redirects, because requests drops `Authorization` on a cross-host hop and GitHub sends no other credential header.
 
 ## The one identity rule
 
@@ -212,6 +221,6 @@ The `/routing-outbound-api-calls` agent skill names the reference domain to copy
 5. **Add `transport.py`** with the client subclass and a `<domain>_request` helper whose `priority` defaults to a sheddable lane. `test/test_domains.py` checks every module of a domain package, so a client in `client.py` gets the same checks. A new package under `posthog/egress/` that is not a domain goes into `_SHARED_PACKAGES` there.
 6. **Add `README.md`** with the sections the other domains use: Identity, Budget, Lanes and callers, Rate-limit headers, Auth, Sources. Sources links the vendor page behind each limit, cost, and header claim. `test/test_domains.py` fails without the README or its Sources section.
 7. **Test the real policy** for any claim about which lane sheds first. A test that patches the gate cannot see a missing reserve.
-8. **Add the semgrep rule pair for the host**, copied from the Slack rules, so a raw call to the vendor fails CI and its message names the domain helper (see [Transport](#transport)).
+8. **Add the host to `vendor-api-hosts-go-through-egress`**, so a raw call to the vendor fails CI. Keep the host in a private constant in `transport.py`, and let the helper take a path (see [Transport](#transport)). A domain whose host the customer configures stays out of the rule and goes into the exemption set in `test/test_domains.py`.
 
 Keep the subpackage free of `posthog.models` imports, and remember the limiter is non-blocking: the caller owns the back-off.

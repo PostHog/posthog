@@ -289,7 +289,7 @@ class Command(BaseCommand):
         try:
             resp = github_request(
                 "POST",
-                f"https://api.github.com/app-manifests/{quote(code, safe='')}/conversions",
+                f"/app-manifests/{quote(code, safe='')}/conversions",
                 source="signals",
                 timeout=30,
                 priority=Priority.CRITICAL,
@@ -347,7 +347,7 @@ class Command(BaseCommand):
             )
             resp = github_request(
                 "GET",
-                "https://api.github.com/app",
+                "/app",
                 source="signals",
                 headers={"Authorization": f"Bearer {token}"},
                 timeout=30,

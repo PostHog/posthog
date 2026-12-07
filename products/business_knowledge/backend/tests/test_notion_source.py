@@ -11,7 +11,6 @@ from django.test import SimpleTestCase
 import responses
 from parameterized import parameterized
 
-from posthog.egress.notion.transport import NOTION_API_URL
 from posthog.integrations import IntegrationInUse, IntegrationManager
 
 from products.business_knowledge.backend import logic, notion
@@ -24,6 +23,8 @@ from products.business_knowledge.backend.models import (
     SafetyVerdict,
     SourceStatus,
 )
+
+NOTION_API_URL = "https://api.notion.com"
 
 _TOKEN = "ntn_test_token_0000"
 _SYNC_TIME = "2026-03-01T12:00:00Z"

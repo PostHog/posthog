@@ -197,6 +197,11 @@ class TestClassifyGithubResource(SimpleTestCase):
             ("core_repo_call", "/repos/o/r/pulls/1", GitHubRateResource.CORE),
             ("graphql_routes_to_core", "/graphql", GitHubRateResource.CORE),
             ("access_tokens_is_core", "/app/installations/1/access_tokens", GitHubRateResource.CORE),
+            (
+                "raw_file_under_search_is_core",
+                "https://raw.githubusercontent.com/search/code/main/README.md",
+                GitHubRateResource.CORE,
+            ),
         ]
     )
     def test_classify(self, _name: str, url: str, expected: GitHubRateResource) -> None:

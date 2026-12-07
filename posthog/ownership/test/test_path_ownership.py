@@ -69,7 +69,7 @@ class TestGitHubRepoFiles(SimpleTestCase):
     def test_an_unexpected_status_raises_rather_than_reading_as_absent(self, status: int) -> None:
         # Reading a failure as "no such file" reattributes everything under it to an ancestor.
         with patch(
-            "posthog.ownership.repo_files.github_request",
+            "posthog.ownership.repo_files.github_raw_request",
             return_value=_response(status),
         ):
             with self.assertRaises(OwnershipUnavailable):
@@ -77,7 +77,7 @@ class TestGitHubRepoFiles(SimpleTestCase):
 
     def test_a_missing_file_is_absent_and_fetched_once(self) -> None:
         with patch(
-            "posthog.ownership.repo_files.github_request",
+            "posthog.ownership.repo_files.github_raw_request",
             return_value=_response(404),
         ) as request:
             files = GitHubRepoFiles("PostHog/posthog")
@@ -105,7 +105,7 @@ class TestGitHubRepoFiles(SimpleTestCase):
             return files._deadline
 
         with (
-            patch("posthog.ownership.repo_files.github_request", side_effect=stalls),
+            patch("posthog.ownership.repo_files.github_raw_request", side_effect=stalls),
             patch(
                 "posthog.ownership.repo_files.monotonic",
                 side_effect=at_the_deadline_once_the_fetch_runs,
@@ -133,7 +133,7 @@ class TestGitHubRepoFiles(SimpleTestCase):
         oversized = b"x" * (_MAX_FILE_BYTES + 1)
         headers = {"Content-Length": str(len(oversized))} if declare_length else {}
         with patch(
-            "posthog.ownership.repo_files.github_request",
+            "posthog.ownership.repo_files.github_raw_request",
             return_value=_response(200, body=oversized, headers=headers),
         ):
             with self.assertRaises(OwnershipUnavailable):
