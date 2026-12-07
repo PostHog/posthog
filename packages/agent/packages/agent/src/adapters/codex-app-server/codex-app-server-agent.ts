@@ -155,6 +155,7 @@ async function writeRolloutWithoutReasoning(
   target: string,
   sourceThreadId: string,
   threadId: string,
+  signal: AbortSignal,
 ): Promise<void> {
   const input = createReadStream(source);
   try {
@@ -175,6 +176,7 @@ async function writeRolloutWithoutReasoning(
         if (!owned) throw new Error("Rollout does not belong to the thread");
       },
       createWriteStream(target, { mode: 0o600 }),
+      { signal },
     );
   } finally {
     input.destroy();
@@ -473,7 +475,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
   private threadPath?: string;
   private threadConfig?: Record<string, unknown>;
   private rejectedReasoningTurn?: "armed" | "rejected" | "cancelled";
-  private reasoningFork?: { cancel: () => void };
+  private reasoningFork?: { cancel: () => void; signal: AbortSignal };
   private readonly codexHome?: string;
   /** The in-flight turn's <proposed_plan>, streamed or completed (drives the implement handoff). */
   private planProposal?: { itemId: string; text: string };
@@ -1219,11 +1221,11 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     rejection: unknown,
   ): Promise<PromptResponse> {
     const failedUsage = this.usage.perTurnUsage();
-    let cancel = () => {};
+    const abort = new AbortController();
     const cancelled = new Promise<false>((resolve) => {
-      cancel = () => resolve(false);
+      abort.signal.addEventListener("abort", () => resolve(false));
     });
-    const attempt = { cancel };
+    const attempt = { cancel: () => abort.abort(), signal: abort.signal };
     this.reasoningFork = attempt;
     const forked =
       !this.session.cancelled &&
@@ -1266,6 +1268,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
 
   private async forkWithoutReasoning(attempt: {
     cancel: () => void;
+    signal: AbortSignal;
   }): Promise<boolean> {
     const parentId = this.threadId;
     const parentPath = this.threadPath;
@@ -1285,6 +1288,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
         copyPath,
         parentId,
         copyId,
+        attempt.signal,
       );
       if (this.reasoningFork !== attempt) return false;
       const developerInstructions = this.threadSetup?.developerInstructions;
@@ -2612,6 +2616,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
   private claimRejectedReasoningTurn(cause: string): boolean {
     if (
       this.rejectedReasoningTurn !== "armed" ||
+      this.steering ||
       !isRejectedReasoningItemError(cause)
     ) {
       return false;
