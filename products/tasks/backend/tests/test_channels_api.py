@@ -1031,6 +1031,7 @@ class ThreadMessagesAPITestCase(ChannelTaskAPITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
         self.assertEqual(len(sent_ids), 1)
         self.assertNotEqual(sent_ids[0], message_id)
+        UUID(str(sent_ids[0]))
 
     @parameterized.expand(
         [
