@@ -18,16 +18,21 @@ _MATCHES_CLIENT_QUERY_ID = (
 )
 
 
-def cancel_query_on_cluster(team_id: int, client_query_id: str | None) -> None:
-    if not client_query_id or client_query_id == _UNTAGGED_CLIENT_QUERY_ID:
-        return
-    query_id_prefix = f"{team_id}_{client_query_id}_"
-    initiator_host = None
+def _clusters_that_may_own_the_query() -> dict[str, str]:
     # Cancel requests do not carry the query's schema override, so either cluster can own the query.
     clusters = {settings.CLICKHOUSE_CLUSTER: settings.CLICKHOUSE_HOST}
     events_host = settings.CLICKHOUSE_EVENTS_ONLINE_HOST or settings.CLICKHOUSE_EVENTS_OFFLINE_HOST
     if events_host:
         clusters[settings.CLICKHOUSE_EVENTS_CLUSTER] = events_host
+    return clusters
+
+
+def cancel_query_on_cluster(team_id: int, client_query_id: str | None) -> None:
+    if not client_query_id or client_query_id == _UNTAGGED_CLIENT_QUERY_ID:
+        return
+    query_id_prefix = f"{team_id}_{client_query_id}_"
+    initiator_host = None
+    clusters = _clusters_that_may_own_the_query()
 
     statsd.incr("clickhouse.query.cancellation.requested", tags={"team_id": team_id})
     for cluster, lookup_host in clusters.items():
