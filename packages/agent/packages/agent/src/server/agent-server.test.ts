@@ -19,6 +19,10 @@ import {
 } from "@posthog/agent-contracts";
 import { SIMPLIFIED_TECHNICAL_ENGLISH_INSTRUCTION as STE100_INSTRUCTION } from "@posthog/harness/extensions/benjamin";
 import * as localTools from "@posthog/harness/extensions/local-tools";
+import {
+  NO_STORE_SKILLS,
+  syncStoreSkills,
+} from "@posthog/harness/extensions/skills-store";
 import { zipSync } from "fflate";
 import jwt from "jsonwebtoken";
 import { HttpResponse, http } from "msw";
@@ -272,6 +276,14 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
   ...(await importOriginal()),
   query: mockedClaudeSdk.query,
 }));
+
+vi.mock("@posthog/harness/extensions/skills-store", async (importOriginal) => {
+  const original =
+    await importOriginal<
+      typeof import("@posthog/harness/extensions/skills-store")
+    >();
+  return { ...original, syncStoreSkills: vi.fn(original.syncStoreSkills) };
+});
 
 interface StartupTestServer {
   prepareInitialTaskMessage(
@@ -4795,7 +4807,7 @@ describe("AgentServer HTTP Mode", () => {
           testServer.posthogAPI.getMcpRuntimeConfiguration,
         ).toHaveBeenCalledOnce(),
       );
-      await testServer.executeCommand("refresh_session", {
+      const later = testServer.executeCommand("refresh_session", {
         mcpServers: [
           { type: "http", name: "later", url: "https://mcp", headers: [] },
         ],
@@ -4803,6 +4815,7 @@ describe("AgentServer HTTP Mode", () => {
       releaseStaleLookup();
 
       await expect(stale).rejects.toThrow("Cannot refresh session");
+      await later;
       const applied = extMethod.mock.calls.map(
         (call) =>
           ((call as unknown[])[1] as { mcpServers: Array<{ name: string }> })
@@ -4810,6 +4823,95 @@ describe("AgentServer HTTP Mode", () => {
       );
       expect(applied).toEqual(["later"]);
 
+      testServer.session = null;
+    });
+
+    it("leaves the newer refresh's skill stubs in place when an older one finishes late", async () => {
+      const testServer = exposeRefresh(createServer());
+      attachSession(
+        testServer,
+        vi.fn(async () => ({ refreshed: true })),
+      );
+      testServer.mcpRelayServer = null;
+      const staleState = { store_skills: ["previous-member-skill"] };
+      const currentState = { store_skills: ["current-member-skill"] };
+      let releaseStaleRun: () => void = () => {};
+      testServer.posthogAPI.getTaskRun
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              releaseStaleRun = () => resolve({ state: staleState });
+            }),
+        )
+        .mockResolvedValue({ state: currentState });
+      const installed: unknown[] = [];
+      vi.mocked(syncStoreSkills).mockImplementation(async (state) => {
+        installed.push(state);
+        return NO_STORE_SKILLS;
+      });
+
+      const stale = testServer.executeCommand("refresh_session", {
+        mcpServers: [],
+      });
+      await vi.waitFor(() =>
+        expect(testServer.posthogAPI.getTaskRun).toHaveBeenCalledOnce(),
+      );
+      const later = testServer.executeCommand("refresh_session", {
+        mcpServers: [],
+      });
+      releaseStaleRun();
+      await Promise.allSettled([stale, later]);
+
+      expect(installed.at(-1)).toEqual(currentState);
+      expect(installed).not.toContainEqual(staleState);
+
+      vi.mocked(syncStoreSkills).mockReset();
+      testServer.session = null;
+    });
+
+    it("starts a newer refresh only after an older one finishes writing skill stubs", async () => {
+      const testServer = exposeRefresh(createServer());
+      attachSession(
+        testServer,
+        vi.fn(async () => ({ refreshed: true })),
+      );
+      testServer.mcpRelayServer = null;
+      const staleState = { store_skills: ["previous-member-skill"] };
+      const currentState = { store_skills: ["current-member-skill"] };
+      testServer.posthogAPI.getTaskRun
+        .mockResolvedValueOnce({ state: staleState })
+        .mockResolvedValue({ state: currentState });
+      const written: unknown[] = [];
+      let finishStaleWrite: () => void = () => {};
+      vi.mocked(syncStoreSkills)
+        .mockImplementationOnce(
+          (state) =>
+            new Promise((resolve) => {
+              finishStaleWrite = () => {
+                written.push(state);
+                resolve(NO_STORE_SKILLS);
+              };
+            }),
+        )
+        .mockImplementation(async (state) => {
+          written.push(state);
+          return NO_STORE_SKILLS;
+        });
+
+      const stale = testServer.executeCommand("refresh_session", {
+        mcpServers: [],
+      });
+      await vi.waitFor(() => expect(syncStoreSkills).toHaveBeenCalledOnce());
+      const later = testServer.executeCommand("refresh_session", {
+        mcpServers: [],
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      finishStaleWrite();
+      await Promise.allSettled([stale, later]);
+
+      expect(written.at(-1)).toEqual(currentState);
+
+      vi.mocked(syncStoreSkills).mockReset();
       testServer.session = null;
     });
 
