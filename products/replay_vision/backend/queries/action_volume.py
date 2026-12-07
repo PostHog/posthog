@@ -76,8 +76,8 @@ def recent_action_sessions(
         query,
         team=team,
         query_type="ReplayVisionActionVolumeQuery",
-        # A person waits on the scanner draft that reads this.
-        workload=Workload.ONLINE,
+        # DEFAULT, so a draft through an API key lands on the offline cluster and an app draft on the online one.
+        workload=Workload.DEFAULT,
         # "throw", not "break": a partial aggregate reads as a live action that went quiet, which is
         # the exact distinction this query exists to make.
         settings=HogQLGlobalSettings(

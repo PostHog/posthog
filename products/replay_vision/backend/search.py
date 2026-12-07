@@ -221,8 +221,8 @@ def candidate_cutoff(team: Team, scanner_ids: list[str], filters: ObservationSea
             team_id=team.id,
             readonly=True,
             ch_user=ClickHouseUser.REPLAY_VISION,
-            # A person waits on search results, in the observations list or in a PostHog AI turn.
-            workload=Workload.ONLINE,
+            # DEFAULT, so an API-key search lands on the offline cluster and an app search on the online one.
+            workload=Workload.DEFAULT,
             settings={"max_execution_time": _QUERY_TIMEOUT_S},
         )
     return cutoff_rows[0][0] if cutoff_rows else None
@@ -302,7 +302,7 @@ def rank_observations(
             team_id=team.id,
             readonly=True,
             ch_user=ClickHouseUser.REPLAY_VISION,
-            workload=Workload.ONLINE,
+            workload=Workload.DEFAULT,
             settings={"max_execution_time": _QUERY_TIMEOUT_S},
         )
     return [ObservationMatch(observation_id=row[0], distance=row[1], matched_content=row[2]) for row in rows]

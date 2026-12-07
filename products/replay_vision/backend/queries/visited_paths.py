@@ -137,8 +137,8 @@ def fetch_visited_paths(
         query,
         team=team,
         query_type="ReplayVisionVisitedPathsQuery",
-        # A person waits on the scanner draft that reads this.
-        workload=Workload.ONLINE,
+        # DEFAULT, so a draft through an API key lands on the offline cluster and an app draft on the online one.
+        workload=Workload.DEFAULT,
         # "throw", not "break": on "break" ClickHouse returns partial aggregates, so the counts would
         # be quietly wrong and the busiest-first order would be whatever it read first. Measured well
         # inside this budget on a project with a million sessions a week.

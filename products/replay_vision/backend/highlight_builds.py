@@ -39,6 +39,7 @@ ISSUE_CODES = (RankCategory.FAILURE, RankCategory.STRUGGLE, RankCategory.REVENUE
 # Builds a reader may still be scrolling stay this long after a newer build replaces them.
 BUILD_RETENTION = timedelta(minutes=30)
 _STATEMENT_TIMEOUT = "120s"
+_RANK_STATEMENT_TIMEOUT = "20s"
 _LOCK_TIMEOUT = "10s"
 # A non-empty build older than this is rebuilt by the sweep, so a quiet team's windows still move forward.
 STALE_AFTER = timedelta(hours=1)
@@ -144,7 +145,9 @@ def rank_window(
         return []
     window = WindowBounds(window_days=0, start=start, end=end)
     sql, params = _ranked_sql(team_id, anchor_version, [window], scanner_ids, ranked_before)
-    with connection.cursor() as cursor:
+    with transaction.atomic(), connection.cursor() as cursor:
+        # A page load ranks here, so a slow window fails the request instead of holding a connection.
+        cursor.execute("SELECT set_config('statement_timeout', %s, true)", [_RANK_STATEMENT_TIMEOUT])
         # nosemgrep: python.django.security.audit.raw-query.avoid-raw-sql (fixed SQL, every value is a parameter)
         cursor.execute(sql, params)
         names = [field.name for field in fields(RankedEntry)]
