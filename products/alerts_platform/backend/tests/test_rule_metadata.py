@@ -146,3 +146,13 @@ def test_an_annotation_that_renders_too_long_stays_within_the_stored_size() -> N
     assert encoded_length(rendered["summary"]) <= 4096
     assert rendered["summary"].endswith("…")
     assert "runbook_url" not in rendered
+
+
+def test_annotations_of_one_notification_share_one_work_limit() -> None:
+    reused_format = (
+        '{{ with printf "%%' + "%01000d" * 30 + 'd"' + " 0" * 30 + " }}" + "{{ printf . 1 }}" * 5 + "{{ end }}"
+    )
+
+    rendered = render_annotations({"first": reused_format, "second": reused_format}, labels={}, value=None)
+
+    assert rendered == {"first": "11111"}

@@ -624,17 +624,12 @@ def _command(operands: list[_Operand], stage: int) -> _Command:
 # Rendering.
 
 
-class _Budget:
+class RenderWork:
+    """The searching and Python steps that several renders share, such as every annotation of one alert."""
+
     def __init__(self) -> None:
-        self.remaining = _MAX_RENDER_CHARS
         self.scan_remaining = _MAX_SCAN_STEPS
         self.steps_remaining = _MAX_STEPS
-
-    def spend(self, text: str) -> str:
-        self.remaining -= len(text)
-        if self.remaining < 0:
-            raise TemplateError("A template renders too much text.")
-        return text
 
     def scan(self, length: int, regex: re2._Regexp) -> None:
         if length < 0:
@@ -652,14 +647,38 @@ class _Budget:
             raise TemplateError("A template does too much work to render.")
 
 
+class _Budget:
+    """One render's output allowance, and the work it shares with the other renders of the same alert."""
+
+    def __init__(self, work: RenderWork) -> None:
+        self.remaining = _MAX_RENDER_CHARS
+        self.work = work
+
+    def spend(self, text: str) -> str:
+        self.remaining -= len(text)
+        if self.remaining < 0:
+            raise TemplateError("A template renders too much text.")
+        return text
+
+    def scan(self, length: int, regex: re2._Regexp) -> None:
+        self.work.scan(length, regex)
+
+    def step(self, count: int) -> None:
+        self.work.step(count)
+
+
 def render(
     nodes: Sequence[Node],
     *,
     data: LabelsData,
     escape_output: Callable[[str], str] | None = None,
+    work: RenderWork | None = None,
 ) -> str:
-    """The template's text. `escape_output` applies to what each action prints, not to the template's own text."""
-    budget = _Budget()
+    """The template's text. `escape_output` applies to what each action prints, not to the template's own text.
+
+    Renders given the same `work` share one limit on searching and steps, each with its own output limit.
+    """
+    budget = _Budget(RenderWork() if work is None else work)
     parts: list[str] = []
     _render_nodes(nodes, data, data, escape_output, budget, parts)
     return "".join(parts)
@@ -1207,10 +1226,16 @@ _PATTERN_OPTIONS: Final = _pattern_options()
 _BYTE_ESCAPE: Final = re2.compile(r"(?:^|[^\\])(?:\\\\)*\\C")
 
 
-@functools.lru_cache(maxsize=64)
-def compile_pattern(pattern: str) -> re2._Regexp:
+def compile_pattern(pattern: str, work: RenderWork) -> re2._Regexp:
+    """The pattern compiled for `match` or `reReplaceAll`, with the compile charged to `work`."""
     if len(pattern) > _MAX_PATTERN_CHARS:
         raise TemplateError(f"A regular expression can be at most {_MAX_PATTERN_CHARS} characters.")
+    work.step(len(pattern) * _COMPILE_STEPS_PER_CHAR)
+    return _compiled(pattern)
+
+
+@functools.lru_cache(maxsize=64)
+def _compiled(pattern: str) -> re2._Regexp:
     try:
         regex = re2.compile(pattern, _PATTERN_OPTIONS)
     except re2.error:
@@ -1218,9 +1243,9 @@ def compile_pattern(pattern: str) -> re2._Regexp:
     if _BYTE_ESCAPE.search(pattern):
         # RE2's `\C` matches one byte of a character, which splits it. Go refuses it too.
         raise TemplateError(f"{pattern!r} is not a valid regular expression. `\\C` is not supported.")
-    # RE2 leaves a group under `{0}` out of the program, but the binding still builds a span for it on each match.
     if any(not name.isascii() for name in regex.groupindex):
         raise TemplateError(f"{pattern!r} names a group with a character other than a letter, digit or `_`.")
+    # RE2 leaves a group under `{0}` out of the program, but the binding still builds a span for it on each match.
     if regex.groups > _MAX_PATTERN_GROUPS:
         raise TemplateError(f"{pattern!r} has more than {_MAX_PATTERN_GROUPS} groups.")
     if regex.programsize > _MAX_PATTERN_PROGRAM:
@@ -1266,8 +1291,7 @@ def _expand(pieces: Sequence[str | int], match: re2._Match, budget: _Budget, par
 def _re_replace_all(arguments: list[Value], budget: _Budget) -> Value:
     _arity("reReplaceAll", arguments, 3)
     pattern, replacement, text = (_string_argument("reReplaceAll", argument) for argument in arguments)
-    budget.step(len(pattern) * _COMPILE_STEPS_PER_CHAR)
-    regex = compile_pattern(pattern)
+    regex = compile_pattern(pattern, budget.work)
     pieces: tuple[str | int, ...] | None = None
     # finditer finds the matches Go's ReplaceAllString finds. Go does not replace an empty match that
     # starts where the previous match ended, unless it is at the start of the text.
@@ -1292,8 +1316,7 @@ def _re_replace_all(arguments: list[Value], budget: _Budget) -> Value:
 def _match(arguments: list[Value], budget: _Budget) -> Value:
     _arity("match", arguments, 2)
     pattern, text = (_string_argument("match", argument) for argument in arguments)
-    budget.step(len(pattern) * _COMPILE_STEPS_PER_CHAR)
-    regex = compile_pattern(pattern)
+    regex = compile_pattern(pattern, budget.work)
     budget.scan(len(text), regex)
     return regex.search(text) is not None
 

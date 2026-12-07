@@ -59,6 +59,8 @@ def validate_annotations(annotations: Mapping[str, str], known_labels: Collectio
     """`known_labels` are the names a template may reference: the grouping keys and the rule's labels."""
     if len(annotations) > _MAX_RULE_ANNOTATIONS:
         raise InvalidRuleMetadata(f"An alert can have at most {_MAX_RULE_ANNOTATIONS} annotations.")
+    # One limit for the whole alert, so twenty annotations cannot each spend a full render's worth of work.
+    work = annotation_template.RenderWork()
     for name, value in annotations.items():
         _check_name(name, "annotation")
         _check_value(name, value, _MAX_ANNOTATION_VALUE_BYTES)
@@ -70,9 +72,9 @@ def validate_annotations(annotations: Mapping[str, str], known_labels: Collectio
                         f"Annotation `{name}` uses `$labels.{reference}`, which is not a grouping key or a label of this alert."
                     )
             for pattern in template.literal_patterns():
-                annotation_template.compile_pattern(pattern)
+                annotation_template.compile_pattern(pattern, work)
             if name.endswith("_url"):
-                _render_host(name, _split_link(name, template).host)
+                _render_host(name, _split_link(name, template).host, work)
 
 
 def render_annotations(
@@ -88,9 +90,11 @@ def render_annotations(
     cut link would open the wrong page, so a link that renders too long is left out instead.
     """
     rendered: dict[str, str] = {}
+    # One limit for the whole notification. Once it runs out, the annotations after it are left out.
+    work = annotation_template.RenderWork()
     for name, source in annotations.items():
         try:
-            text = _render(name, source, labels, value)
+            text = _render(name, source, labels, value, work)
             if UNSTORABLE.search(text):
                 raise InvalidRuleMetadata(f"Annotation `{name}` renders a character that cannot be stored.")
             if name.endswith("_url") and encoded_length(text) > _MAX_ANNOTATION_VALUE_BYTES:
@@ -101,15 +105,17 @@ def render_annotations(
     return rendered
 
 
-def _render(name: str, source: str, labels: Mapping[str, str], value: float | None) -> str:
+def _render(
+    name: str, source: str, labels: Mapping[str, str], value: float | None, work: annotation_template.RenderWork
+) -> str:
     with _template_errors(name):
         template = annotation_template.parse(source)
         if not name.endswith("_url"):
-            return _render_nodes(template.nodes, labels, value)
+            return _render_nodes(template.nodes, labels, value, work)
         link = _split_link(name, template)
-        host = _render_host(name, link.host)
+        host = _render_host(name, link.host, work)
         # Quoting each printed value keeps a label from adding a path segment, a query or a fragment.
-        path = _render_nodes(link.path, labels, value, escape_output=_quote_all)
+        path = _render_nodes(link.path, labels, value, work, escape_output=_quote_all)
     rendered = _LINK_SCHEME + host + path
     if _has_dot_segment(rendered):
         raise InvalidRuleMetadata(f"Annotation `{name}` renders a link that leaves its path.")
@@ -124,10 +130,11 @@ def _render_nodes(
     nodes: Sequence[annotation_template.Node],
     labels: Mapping[str, str],
     value: float | None,
+    work: annotation_template.RenderWork,
     escape_output: Callable[[str], str] | None = None,
 ) -> str:
     data = annotation_template.LabelsData(labels=labels, value=value)
-    return annotation_template.render(nodes, data=data, escape_output=escape_output)
+    return annotation_template.render(nodes, data=data, escape_output=escape_output, work=work)
 
 
 @frozen
@@ -159,13 +166,13 @@ def _split_link(name: str, template: annotation_template.Template) -> _LinkParts
     return _LinkParts(host=rest, path=())
 
 
-def _render_host(name: str, nodes: Sequence[annotation_template.Node]) -> str:
+def _render_host(name: str, nodes: Sequence[annotation_template.Node], work: annotation_template.RenderWork) -> str:
     # A host that reads no label or value renders the same for every group, so ingested data never picks the site.
     if annotation_template.reads_data(nodes):
         raise InvalidRuleMetadata(
             f"Annotation `{name}` must name its host without a label or value, so a link always opens the same site."
         )
-    host = _render_nodes(nodes, {}, None)
+    host = _render_nodes(nodes, {}, None, work)
     if not _LINK_HOST.fullmatch(host):
         raise InvalidRuleMetadata(f"Annotation `{name}` must name a plain host after https://.")
     return host
