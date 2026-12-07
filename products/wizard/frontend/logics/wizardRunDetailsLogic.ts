@@ -23,7 +23,7 @@ import type {
     WizardRunGitDiffArtifactApi,
     WizardRunAppSelectionApi,
 } from '../generated/api.schemas'
-import { wizardRunEventProperties } from '../lib/wizardAnalytics'
+import { wizardArtifactEventProperties, wizardRunEventProperties } from '../lib/wizardAnalytics'
 import { loadWizardRunArtifactContent, loadWizardRunArtifacts } from '../lib/wizardApi'
 import {
     wizardAppSelectionInitialChoice,
@@ -613,9 +613,7 @@ export const wizardRunDetailsLogic = kea<wizardRunDetailsLogicType>([
                 ...(values.selectedRun?.id === artifact.run_id
                     ? wizardRunEventProperties(values.selectedRun)
                     : { event_source: 'wizard_ui', wizard_run_id: artifact.run_id }),
-                type: artifact.artifact_type === 'git_diff' ? 'diff' : 'pull_request',
-                url: artifact.artifact_type === 'pull_request' ? artifact.url : null,
-                name: artifact.artifact_type === 'pull_request' ? `Pull request #${artifact.number}` : 'Git diff',
+                ...wizardArtifactEventProperties(artifact),
                 source,
             })
         },

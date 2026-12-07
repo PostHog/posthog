@@ -8,6 +8,7 @@ import {
     type MetricsDisplayType,
     type MetricsQuery,
     type MetricsReducer,
+    type MetricsStatGoodDirection,
     ProductIntentContext,
     ProductKey,
 } from '~/queries/schema/schema-general'
@@ -158,6 +159,9 @@ export interface metricsUsageTrackingLogicActions {
     setReduce: (reduce: MetricsReducer) => {
         reduce: MetricsReducer
     } // metricsViewerLogic
+    setStatGoodDirection: (statGoodDirection: MetricsStatGoodDirection) => {
+        statGoodDirection: MetricsStatGoodDirection
+    } // metricsViewerLogic
     addProductIntent: (properties: ProductIntentProperties) => ProductIntentProperties // teamLogic
     exemplarDotClicked: (hasSpanId: boolean) => {
         hasSpanId: boolean
@@ -202,6 +206,7 @@ export const metricsUsageTrackingLogic = kea<metricsUsageTrackingLogicType>([
                 'setFormula',
                 'setDisplayType',
                 'setReduce',
+                'setStatGoodDirection',
                 'addToDashboard',
                 'saveAsInsightSuccess',
                 'fetchQueryResults',
@@ -315,6 +320,9 @@ export const metricsUsageTrackingLogic = kea<metricsUsageTrackingLogicType>([
                 reduce,
                 display_type: values.displayType,
             })
+        },
+        setStatGoodDirection: ({ statGoodDirection }) => {
+            posthog.capture('metrics viewer stat good direction changed', { good_direction: statGoodDirection })
         },
         addToDashboard: () => {
             posthog.capture('metrics add to dashboard clicked', {

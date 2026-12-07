@@ -50,9 +50,11 @@ import {
 import type { SignalReportPriority } from '../types'
 import { DismissalFeedback, ResolveReasonValue, suppressDismissalPayload } from '../utils/dismissalReasons'
 import { requestReportClaim } from '../utils/reportClaim'
+import { listLeadsWithForYou } from '../utils/reportFacts'
 import { keepRowFieldsWrittenDuringFetch } from '../utils/reportFreshness'
 import { isReportMetricsEnabled, mergeReportMetricSnapshots, reportNeedsMetricRefresh } from '../utils/reportMetrics'
 import { reportPullRequests, primaryReportPullRequest } from '../utils/reportPullRequests'
+import { isSelfDrivingQuillUi } from '../utils/selfDrivingQuillUi'
 import { setReportState } from '../utils/writeTimeout'
 import { inboxBulkActionsLogic } from './inboxBulkActionsLogic'
 import { appliedInboxSearch, buildSignalReportListSortParams, inboxFiltersLogic } from './inboxFiltersLogic'
@@ -255,6 +257,7 @@ export interface reportListLogicValues {
     activeSortField: InboxSortField // inboxFiltersLogic
     activeSourceProductFilter: string[] // inboxFiltersLogic
     activeTagFilter: string[] // inboxFiltersLogic
+    hasActiveFilters: boolean // inboxFiltersLogic
     hasUserChosenScope: boolean // inboxFiltersLogic
     isScopedToMe: boolean // inboxFiltersLogic
     priorityFilter: SignalReportPriority[] // inboxFiltersLogic
@@ -490,6 +493,22 @@ export interface reportListLogicActions {
     setReportClaimedFinished: (reportId: string) => {
         reportId: string
     }
+    setReportClaimedSuccess: (
+        report: SignalReport,
+        claimed: boolean,
+        surface: InboxReportActionSurface
+    ) => {
+        claimed: boolean
+        report: SignalReport
+        surface: InboxReportActionSurface
+    }
+    setReviewerCount: (
+        reportId: string,
+        reviewerCount: number
+    ) => {
+        reportId: string
+        reviewerCount: number
+    }
     setSuggestedToMe: (
         reportIds: string[],
         isSuggested: boolean
@@ -537,6 +556,8 @@ export interface reportListLogicMeta {
             scope: InboxScope,
             scopeAssignee: 'mine' | undefined,
             activeCreatedWindow: InboxCreatedWindow | null,
+            hasActiveFilters: boolean,
+            featureFlags: FeatureFlagsSet,
             arg: any
         ) => any
         reports: (
@@ -606,6 +627,7 @@ export const reportListLogic = kea<reportListLogicType>([
                 'activeTagFilter',
                 'priorityFilter',
                 'activeCreatedWindow',
+                'hasActiveFilters',
             ],
             userLogic,
             ['user'],
@@ -666,7 +688,13 @@ export const reportListLogic = kea<reportListLogicType>([
             takeover,
         }),
         setReportClaimedFinished: (reportId: string) => ({ reportId }),
+        setReportClaimedSuccess: (report: SignalReport, claimed: boolean, surface: InboxReportActionSurface) => ({
+            report,
+            claimed,
+            surface,
+        }),
         setSuggestedToMe: (reportIds: string[], isSuggested: boolean) => ({ reportIds, isSuggested }),
+        setReviewerCount: (reportId: string, reviewerCount: number) => ({ reportId, reviewerCount }),
         setReportAssignee: (reportId: string, assignee: SignalReport['assignee']) => ({ reportId, assignee }),
         removeReport: (reportId: string) => ({ reportId }),
         refresh: true,
@@ -788,6 +816,7 @@ export const reportListLogic = kea<reportListLogicType>([
                     const firstPageRequestId = cache.firstPageRequestId
                     const current = values.reportsResponse?.results ?? []
                     // nosemgrep: prefer-codegen-api-namespaced-signals -- the Inbox renders the handwritten SignalReport. The generated report type is wider (string status and priority, read-only arrays), so the list calls move to generated types together with the Inbox.
+                    // oxlint-disable-next-line react-doctor/async-defer-await
                     const response = await api.signalReports.list({
                         ...listRequestParams(params),
                         offset: current.length,
@@ -856,6 +885,15 @@ export const reportListLogic = kea<reportListLogicType>([
                 state?.results.some((r) => r.id === reportId)
                     ? { ...state, results: state.results.map((r) => (r.id === reportId ? { ...r, assignee } : r)) }
                     : state,
+            setReviewerCount: (state, { reportId, reviewerCount }) =>
+                state?.results.some((r) => r.id === reportId && r.suggested_reviewer_count !== reviewerCount)
+                    ? {
+                          ...state,
+                          results: state.results.map((r) =>
+                              r.id === reportId ? { ...r, suggested_reviewer_count: reviewerCount } : r
+                          ),
+                      }
+                    : state,
             setSuggestedToMe: (state, { reportIds, isSuggested }) => {
                 const ids = new Set(reportIds)
                 // Keep the same state when no row changes, so an unrelated edit does not re-render the list.
@@ -863,7 +901,16 @@ export const reportListLogic = kea<reportListLogicType>([
                     ? {
                           ...state,
                           results: state.results.map((r) =>
-                              ids.has(r.id) ? { ...r, is_suggested_reviewer: isSuggested } : r
+                              ids.has(r.id) && r.is_suggested_reviewer !== isSuggested
+                                  ? {
+                                        ...r,
+                                        is_suggested_reviewer: isSuggested,
+                                        suggested_reviewer_count:
+                                            r.suggested_reviewer_count == null
+                                                ? r.suggested_reviewer_count
+                                                : Math.max(0, r.suggested_reviewer_count + (isSuggested ? 1 : -1)),
+                                    }
+                                  : r
                           ),
                       }
                     : state
@@ -928,6 +975,8 @@ export const reportListLogic = kea<reportListLogicType>([
                 s.scope,
                 s.scopeAssignee,
                 s.activeCreatedWindow,
+                s.hasActiveFilters,
+                s.featureFlags,
                 (_, p) => p.listParams,
             ],
             (
@@ -942,6 +991,8 @@ export const reportListLogic = kea<reportListLogicType>([
                 scope: InboxScope,
                 assignee: 'mine' | undefined,
                 activeCreatedWindow: InboxCreatedWindow | null,
+                hasActiveFilters: boolean,
+                featureFlags: FeatureFlagsSet,
                 listParams
             ) => {
                 const teammateUuid = teammateUuidFromScope(scope)
@@ -960,6 +1011,14 @@ export const reportListLogic = kea<reportListLogicType>([
                     assignee,
                     needs_you: scope === INBOX_SCOPE_NEEDS_YOU ? 'true' : undefined,
                     created_window: activeCreatedWindow ?? undefined,
+                    // Pages the "For you" group before the rest, so a later page never adds to a group above it.
+                    for_you_first: listLeadsWithForYou({
+                        quillUi: isSelfDrivingQuillUi(featureFlags),
+                        scope,
+                        hasActiveFilters,
+                    })
+                        ? 'true'
+                        : undefined,
                     // Rows render from Postgres alone; `loadReportSourceMeta` fills the source line after.
                     include_source_metadata: 'false',
                 }
@@ -1288,7 +1347,7 @@ export const reportListLogic = kea<reportListLogicType>([
         [inboxBulkActionsLogic.actionTypes.reportWriteFailed]: () => actions.refresh(),
         // A reviewer edit can take a report out of this list's reviewer scope. Drop the row in place
         // rather than refetch: a refetch reloads only the first page, which loses the scroll position.
-        [inboxBulkActionsLogic.actionTypes.reportReviewersChanged]: ({ reportId, reviewerUuids }) => {
+        [inboxBulkActionsLogic.actionTypes.reportReviewersChanged]: ({ reportId, reviewerUuids, reviewerCount }) => {
             const scopeUuid = values.scopeReviewerUuid
             if (scopeUuid && !reviewerUuids.includes(scopeUuid) && values.reports.some((r) => r.id === reportId)) {
                 actions.removeReport(reportId)
@@ -1299,6 +1358,7 @@ export const reportListLogic = kea<reportListLogicType>([
             if (userUuid) {
                 actions.setSuggestedToMe([reportId], reviewerUuids.includes(userUuid))
             }
+            actions.setReviewerCount(reportId, reviewerCount)
         },
         // The Claimed by you list holds only the user's claims: a release drops the row in place, and a
         // new claim reloads the list so the row joins it. In Needs you a released report can still wait on
@@ -1380,6 +1440,7 @@ export const reportListLogic = kea<reportListLogicType>([
             } else {
                 actions.setReportAssignee(report.id, outcome.updated.assignee)
             }
+            actions.setReportClaimedSuccess(report, claimed, surface)
         },
     })),
 

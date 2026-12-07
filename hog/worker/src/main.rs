@@ -1,9 +1,9 @@
 // hog-worker does the file work of `hog error-tracking` with the Rust code posthog-cli runs, so
 // both write the same bytes. hog starts one worker per command and talks to it in JSON lines over
-// stdin and stdout. The worker sends {"type":"hello","protocol":2,"version":"1.0.0"}, then answers
+// stdin and stdout. The worker sends {"type":"hello","protocol":3,"version":"1.0.0"}, then answers
 // each request in order with {"ok":true,"result":R} or {"ok":false,"error":{"code","message"}},
 // and keeps running after a failure. R for each `op`:
-//   detect             {"sourcemap":[index],"composed":[],"mapping":[],"elf":[],"macho":[]}
+//   detect             {"sourcemap":[index],"missingSourcemap":[],"composed":[],"mapping":[],"elf":[],"macho":[]}
 //   read_pairs         {"pairs":[{"id":0,"sourcePath":"...",...} | {"skipped":"reason"}
 //                      | {"outside":"map path"} | null]}, outside for a map that resolves outside
 //                      the selected `roots`, which the worker never opens
@@ -70,11 +70,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use pair::{Action, SourcePair, Unreadable};
+use pair::{Action, SourcePair, SourcemapStatus, Unreadable};
 use store::Store;
 use trace::Trace;
 
-const PROTOCOL: u32 = 2;
+const PROTOCOL: u32 = 3;
 
 // A release build carries hog's version, which release/build-worker.ts passes in this variable,
 // so the two binaries of a release name the same version. Any other build is a dev build.
@@ -215,7 +215,7 @@ struct Candidate {
 }
 
 struct Detected {
-    sourcemap: bool,
+    sourcemap: SourcemapStatus,
     composed: bool,
     mapping: bool,
     native: Option<native::Format>,
@@ -232,8 +232,10 @@ enum ReleaseMode {
 #[serde(untagged)]
 enum Answer {
     // Indices into the request's `files`.
+    #[serde(rename_all = "camelCase")]
     Detected {
         sourcemap: Vec<usize>,
+        missing_sourcemap: Vec<usize>,
         composed: Vec<usize>,
         mapping: Vec<usize>,
         elf: Vec<usize>,
@@ -536,7 +538,11 @@ impl Worker {
             .map(|file| {
                 let path = Path::new(&file.path);
                 Ok(Detected {
-                    sourcemap: file.bundle && pair::has_sourcemap(path, public_path_prefix),
+                    sourcemap: if file.bundle {
+                        pair::detect_sourcemap(path, public_path_prefix)
+                    } else {
+                        SourcemapStatus::Unknown
+                    },
                     composed: file.map && pair::is_composed_map(path),
                     mapping: file.mapping && proguard::is_valid_mapping(&node::read(path)?),
                     native: file.native.then(|| native::magic_format(path)).flatten(),
@@ -558,7 +564,8 @@ impl Worker {
                 .collect()
         };
         Ok(Answer::Detected {
-            sourcemap: indices(|file| file.sourcemap),
+            sourcemap: indices(|file| file.sourcemap == SourcemapStatus::Found),
+            missing_sourcemap: indices(|file| file.sourcemap == SourcemapStatus::Missing),
             composed: indices(|file| file.composed),
             mapping: indices(|file| file.mapping),
             elf: indices(|file| file.native == Some(native::Format::Elf)),

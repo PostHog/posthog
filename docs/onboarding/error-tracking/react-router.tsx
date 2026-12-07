@@ -1,4 +1,7 @@
-import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
+import {
+    OnboardingComponentsContext,
+    createInstallation,
+} from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { SDK_DEFAULTS_DATE } from '../product-analytics/_snippets/sdkDefaults'
 import { getReactRouterInstallSteps } from '../product-analytics/react-router'

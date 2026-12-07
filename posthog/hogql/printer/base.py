@@ -544,7 +544,8 @@ class BasePrinter(Visitor[str]):
         if not predicates or node_type is None:
             return []
 
-        # Predicates name the table's own columns, not the names a query gives them.
+        # A predicate names the table's own columns. `FROM t AS x(a, b)` lets the query give any column any name,
+        # so a predicate resolved against those names can filter the wrong column and let rows through.
         scope = ast.SelectQueryType(tables={"t": table_filter_type(node_type)})
         return [resolve_types(clone_expr(pred), self.context, self.DIALECT_NAME, [scope]) for pred in predicates]
 

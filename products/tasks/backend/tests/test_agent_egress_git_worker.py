@@ -31,6 +31,7 @@ from products.tasks.backend.logic.services.agent_egress_git_worker import (
     publish_agent_egress_git_grant,
     refresh_agent_egress_git_grant,
 )
+from products.tasks.backend.logic.services.agent_egress_github import AgentEgressGitHubGrants, GitHubReadOperation
 from products.tasks.backend.logic.services.sandbox import ExecutionResult, SandboxBase
 from products.tasks.backend.models import AgentEgressRegistration, Task, TaskRun
 from products.tasks.backend.temporal.process_task.activities.get_task_processing_context import TaskProcessingContext
@@ -54,9 +55,10 @@ class GitGrantScope(TypedDict):
 class CredentialSandbox:
     id = "sb-git-worker"
 
-    def __init__(self) -> None:
+    def __init__(self, *, cleanup_exit_code: int = 0) -> None:
         self.files: dict[str, bytes] = {}
         self.commands: list[str] = []
+        self.cleanup_exit_code = cleanup_exit_code
 
     def is_running(self) -> bool:
         return True
@@ -69,10 +71,15 @@ class CredentialSandbox:
         self.commands.append(command)
         return ExecutionResult(stdout="", stderr="", exit_code=0)
 
+    def execute_bounded(self, command: str, *, timeout_seconds: int, max_output_bytes: int) -> ExecutionResult:
+        self.commands.append(command)
+        return ExecutionResult(stdout="", stderr="", exit_code=self.cleanup_exit_code)
 
-@override_settings(AGENT_EGRESS_REGION="test-us")
+
+@override_settings(AGENT_EGRESS_REGION="test-us", ENCRYPTION_SALT_KEYS=["x" * 32])
 class TestAgentEgressGitWorker(TestCase):
     def setUp(self) -> None:
+        self.enterContext(override_settings(GITHUB_APP_CLIENT_ID=f"synthetic-app-{uuid4()}"))
         clock = time_machine.travel("2026-11-25T12:00:00Z", tick=False)
         clock.start()
         self.addCleanup(clock.stop)
@@ -265,7 +272,7 @@ class TestAgentEgressGitWorker(TestCase):
             self.assertIsNone(self.lookup())
             self.assertIsNone(self.grants.lookup(**self.scope, repository="example/second"))
 
-    @parameterized.expand([("agent_egress_git_reads",), ("github_read_access",)])
+    @parameterized.expand([("agent_egress_git_reads",), ("github_read_access",), ("api_scope",)])
     def test_sibling_rotation_and_delayed_delivery_keep_scoped_guests_credential_free(self, flag: str) -> None:
         assert self.task.created_by is not None
         integration = UserIntegration.objects.create(
@@ -291,7 +298,10 @@ class TestAgentEgressGitWorker(TestCase):
         delayed = next(
             row for row in _live_sandboxes_for_user_integration(integration.id) if row.run_id == str(self.task_run.id)
         )
-        TaskRun.update_state_atomic(self.task_run.id, updates={flag: True})
+        if flag == "api_scope":
+            TaskRun.objects.filter(id=self.task_run.id).update(github_api_read_access={"repositories": []})
+        else:
+            TaskRun.update_state_atomic(self.task_run.id, updates={flag: True})
         protected, ordinary = CredentialSandbox(), CredentialSandbox()
         ordinary.id = "sb-sibling"
         sandboxes = {protected.id: protected, ordinary.id: ordinary}
@@ -319,15 +329,31 @@ class TestAgentEgressGitWorker(TestCase):
 
     @parameterized.expand(
         [
-            ("legacy", False, ["example/repo"]),
-            ("brokered", True, ["example/repo"]),
-            ("multiple", True, ["example/repo", "example/second"]),
+            ("legacy", False, False, ["example/repo"]),
+            ("misconfigured_api", False, True, ["example/repo"]),
+            ("brokered", True, True, ["example/repo"]),
+            ("multiple", True, True, ["example/repo", "example/second"]),
+            ("cleanup_failure", True, True, ["example/repo"], True),
         ]
     )
     def test_existing_refresh_activity_rotates_the_live_execution_grant(
-        self, _name: str, brokered: bool, repositories: list[str]
+        self, _name: str, brokered: bool, api_access: bool, repositories: list[str], cleanup_failure: bool = False
     ) -> None:
-        TaskRun.update_state_atomic(self.task_run.id, updates={"github_access_repositories": repositories})
+        TaskRun.objects.filter(id=self.task_run.id).update(
+            github_api_read_access={
+                "repositories": [
+                    {"repository": repository, "operations": ["pull_request_get"]} for repository in repositories
+                ]
+            }
+            if api_access
+            else None
+        )
+        TaskRun.update_state_atomic(
+            self.task_run.id,
+            updates={
+                "github_access_repositories": repositories,
+            },
+        )
         self.assertTrue(self.publish())
         first = self.lookup()
         assert first is not None
@@ -349,6 +375,19 @@ class TestAgentEgressGitWorker(TestCase):
             "token": "synthetic-refreshed-token",
             "expires_at": (timezone.now() + timedelta(minutes=53)).isoformat(),
         }
+
+        def mint(*args: object, **kwargs: object) -> MagicMock:
+            body = cast(dict[str, object], kwargs.get("json_body", {}))
+            if body.get("permissions") == {"pull_requests": "read", "metadata": "read"}:
+                response = MagicMock(status_code=201)
+                response.json.return_value = {
+                    "token": "synthetic-api-refreshed-token",
+                    "expires_at": (timezone.now() + timedelta(minutes=53)).isoformat(),
+                }
+                return response
+            return self.response
+
+        self.github_client.side_effect = mint
         ctx = TaskProcessingContext(
             task_id=str(self.task.id),
             run_id=str(self.task_run.id),
@@ -360,7 +399,7 @@ class TestAgentEgressGitWorker(TestCase):
             distinct_id="synthetic-worker",
             state=self.task_run.state,
         )
-        sandbox = CredentialSandbox()
+        sandbox = CredentialSandbox(cleanup_exit_code=int(cleanup_failure))
         with (
             restored_structlog_config(),
             patch(
@@ -373,12 +412,23 @@ class TestAgentEgressGitWorker(TestCase):
             outcome = ActivityEnvironment().run(
                 unwrap(refresh_sandbox_credentials), RefreshSandboxCredentialsInput(context=ctx, sandbox_id=sandbox.id)
             )
-        if brokered:
+        for repository in repositories:
+            api_grant = AgentEgressGitHubGrants(region="test-us").lookup(
+                **self.scope, repository=repository, operation=GitHubReadOperation.PULL_REQUEST_GET
+            )
+            self.assertEqual(api_grant is not None, brokered)
+            if api_grant is not None:
+                self.assertEqual(api_grant[1].token.get_secret_value(), "synthetic-api-refreshed-token")
+        self.assertNotIn(b"synthetic-api-refreshed-token", b"".join(sandbox.files.values()))
+        self.assertNotIn("synthetic-api-refreshed-token", repr(sandbox.commands))
+        if api_access:
+            self.assertEqual(sandbox.files, {})
+        elif brokered:
             self.assertEqual(sandbox.files, {})
             self.assertEqual(sandbox.commands, [])
         else:
             self.assertIn(b"synthetic-refreshed-token", b"".join(sandbox.files.values()))
-        self.assertEqual("github" in outcome.refreshed_kinds, not brokered)
+        self.assertEqual("github" in outcome.refreshed_kinds, not (brokered or api_access))
         refreshed = self.lookup()
         assert refreshed is not None
         for repository in repositories:
