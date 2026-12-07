@@ -187,20 +187,14 @@ def fetch_push_devices(
         yield ImportPage(processed=0, save=lambda: SavedPage(imported=0, warnings=(NO_PEOPLE_MESSAGE,)))
         return
     parts = [(plan, part) for plan in plans for part in range(plan.chunks)]
-    first = int(checkpoint.get("part", 0)) if checkpoint else 0
-    for index in range(first, len(parts)):
+    for index in range(int(checkpoint.get("part", 0)) if checkpoint else 0, len(parts)):
         plan, part = parts[index]
         people = read_staged_contacts(plan.storage_prefix, part)
         devices = read_devices(people)
-        if not (index == first and checkpoint and checkpoint.get("opted_out")):
-            # A page saves in a transaction while its devices already go to capture, so the opt-outs are a page of
-            # their own. They commit before any device is sent, so a page that fails after capture leaves no
-            # device without its person's opt-out.
-            yield ImportPage(
-                processed=0,
-                save=partial(save_push_opt_outs, context, devices),
-                checkpoint={"part": index, "opted_out": True},
-            )
+        # A page saves in a transaction while its devices already go to capture, so the opt-outs are a page of their
+        # own. They commit before any device is sent, so a page that fails after capture leaves no device without its
+        # person's opt-out. A retry reads the provider again and saves those opt-outs again too.
+        yield ImportPage(processed=0, save=partial(save_push_opt_outs, context, devices), checkpoint={"part": index})
         yield ImportPage(
             processed=len(people),
             save=partial(save_push_devices, context, channels, devices, people_checked=len(people)),
