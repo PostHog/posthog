@@ -110,7 +110,7 @@ import {
     withOptionalHomeInputs,
 } from './home'
 import { buildHomeDataToolEntry, createHomeDataTool, HOME_DATA_TOOL_DESCRIPTION } from './home-data'
-import { captureHomeError } from './home-data-api'
+import { changesHomePage } from './home-revision'
 import type { InstructionsBuilder } from './instructions'
 import {
     carriesContextHandle,
@@ -901,18 +901,9 @@ export class ToolExecutor {
     }
 
     private recordDataChange(state: ResolvedState, toolName: string): void {
-        if (
-            !state.homeRevisions ||
-            !servesHomePage(state) ||
-            toolName === HOME_TOOL_NAME ||
-            toolName === HOME_DATA_TOOL_NAME ||
-            state.allTools.find((tool) => tool.name === toolName)?.annotations?.readOnlyHint === true
-        ) {
-            return
+        if (state.homeRevisions && servesHomePage(state) && changesHomePage(toolName)) {
+            void state.homeRevisions.bump(state.context)
         }
-        state.homeRevisions.bump(state.context).catch((error: unknown) => {
-            captureHomeError(state.context, 'events', error, HOME_TOOL_NAME)
-        })
     }
 
     private async callExecTool(

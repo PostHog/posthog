@@ -13,10 +13,7 @@ vi.mock('@/resources', () => ({
 }))
 
 import type { ApiClient, Result } from '@/api/client'
-import {
-    MCP_EXEC_SKILLS_FEATURE_FLAG,
-    MCP_TIME_SERIES_CHARTS_FLAG,
-} from '@/hono/constants'
+import { MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_TIME_SERIES_CHARTS_FLAG } from '@/hono/constants'
 import type { GetStartedVariant } from '@/hono/get-started'
 import type { HomeAccess } from '@/hono/home'
 import * as homeDashboards from '@/hono/home-dashboards'
@@ -1699,7 +1696,7 @@ describe('ToolExecutor', () => {
             ])(
                 'does not count the page loading itself when it calls $tool in $mode',
                 async ({ tool, useSingleExec }) => {
-                    const incr = vi.fn()
+                    const set = vi.fn()
                     const state = getStartedState({
                         vendorClient: 'ClaudeAI',
                         home: testArm,
@@ -1707,7 +1704,7 @@ describe('ToolExecutor', () => {
                         rendersApps: true,
                     })
                     state.useSingleExec = useSingleExec
-                    state.homeRevisions = new HomeRevisions({ get: vi.fn(), incr, expire: vi.fn() })
+                    state.homeRevisions = new HomeRevisions({ get: vi.fn(), set })
                     state.context.getDistinctId = vi.fn().mockResolvedValue('user-1')
                     state.context.stateManager.getProjectId = vi.fn().mockResolvedValue('7')
                     const args = tool === 'home' ? {} : { part: 'home', project_id: 7 }
@@ -1717,7 +1714,7 @@ describe('ToolExecutor', () => {
 
                     expect(result.isError).toBeFalsy()
                     expect(result.structuredContent?.state).toBe('ready')
-                    expect(incr).not.toHaveBeenCalled()
+                    expect(set).not.toHaveBeenCalled()
                 }
             )
 

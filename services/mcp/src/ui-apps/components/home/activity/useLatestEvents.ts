@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { HomeEvent } from '../../../apps/home-data'
 import { callHomeData, type HomeDataCaller } from '../home-data-client'
-import { eventPollDelay, mergeEvents, nextQuietPolls, QUIET_POLL_MS, revisionMoved } from './activity-feed'
+import { useDocumentVisible } from '../useDocumentVisible'
+import { eventPollDelay, mergeEvents, nextQuietPolls, QUIET_POLL_MS } from './activity-feed'
 
 export type LatestEventsStatus = 'loading' | 'live' | 'paused' | 'error' | 'unsupported'
 
@@ -23,19 +24,14 @@ export interface LatestEventsOptions {
     enabled: boolean
     listening: boolean
     onFirstEvent?: (event: HomeEvent) => void
-    onRevisionChange?: () => void
 }
 
 const NO_IDS: ReadonlySet<string> = new Set()
 
-function documentVisible(): boolean {
-    return typeof document === 'undefined' || document.visibilityState !== 'hidden'
-}
-
 export function useLatestEvents(
     app: HomeDataCaller | null,
     projectId: number,
-    { enabled, listening, onFirstEvent, onRevisionChange }: LatestEventsOptions
+    { enabled, listening, onFirstEvent }: LatestEventsOptions
 ): LatestEvents {
     const [events, setEvents] = useState<HomeEvent[]>([])
     const [newIds, setNewIds] = useState<ReadonlySet<string>>(NO_IDS)
@@ -44,7 +40,7 @@ export function useLatestEvents(
     const [failed, setFailed] = useState(false)
     const [unsupported, setUnsupported] = useState(false)
     const [paused, setPaused] = useState(false)
-    const [visible, setVisible] = useState(documentVisible)
+    const visible = useDocumentVisible()
     const [firstEvent, setFirstEvent] = useState<HomeEvent | null>(null)
 
     const eventsRef = useRef<HomeEvent[]>([])
@@ -53,13 +49,10 @@ export function useLatestEvents(
     const firstEventSeenRef = useRef(false)
     const listeningRef = useRef(listening)
     const onFirstEventRef = useRef(onFirstEvent)
-    const onRevisionChangeRef = useRef(onRevisionChange)
-    const revisionRef = useRef<number | null>(null)
 
     useEffect(() => {
         listeningRef.current = listening
         onFirstEventRef.current = onFirstEvent
-        onRevisionChangeRef.current = onRevisionChange
     })
 
     useEffect(() => {
@@ -67,7 +60,6 @@ export function useLatestEvents(
         loadedRef.current = false
         quietPollsRef.current = 0
         firstEventSeenRef.current = false
-        revisionRef.current = null
         setEvents([])
         setNewIds(NO_IDS)
         setUrl(null)
@@ -75,12 +67,6 @@ export function useLatestEvents(
         setFailed(false)
         setFirstEvent(null)
     }, [projectId])
-
-    useEffect(() => {
-        const onVisibilityChange = (): void => setVisible(documentVisible())
-        document.addEventListener('visibilitychange', onVisibilityChange)
-        return () => document.removeEventListener('visibilitychange', onVisibilityChange)
-    }, [])
 
     useEffect(() => {
         if (!app || !enabled || paused || !visible || unsupported) {
@@ -104,10 +90,6 @@ export function useLatestEvents(
                 timer = setTimeout(poll, QUIET_POLL_MS)
                 return
             }
-            if (revisionMoved(revisionRef.current, answer.rev)) {
-                onRevisionChangeRef.current?.()
-            }
-            revisionRef.current = answer.rev
             const { events: merged, added } = mergeEvents(eventsRef.current, answer.events)
             const listeningNow = listeningRef.current
             const animate = loadedRef.current || listeningNow

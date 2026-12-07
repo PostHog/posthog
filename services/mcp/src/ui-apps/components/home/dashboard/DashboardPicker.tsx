@@ -13,6 +13,10 @@ import {
 import type { HomeDashboardRef } from '../../../apps/home-data'
 import { dashboardPickerGroups } from './dashboard-layout'
 
+// SelectItem wraps its children in a text element whose minimum width is the whole name, so a long name overflows the
+// popup instead of truncating unless that wrapper may shrink.
+const OPTION_CLASS_NAME = 'pe-8 *:min-w-0'
+
 export function DashboardPicker({
     headingId,
     dashboards,
@@ -27,8 +31,19 @@ export function DashboardPicker({
     const { pinned, recent } = dashboardPickerGroups(dashboards, current)
     const options = [...pinned, ...recent]
 
+    if (options.length < 2) {
+        return (
+            <Heading size="base" render={<h2 id={headingId} />} className="min-w-0 wrap-break-word">
+                {current.name}
+            </Heading>
+        )
+    }
+
     return (
-        <Heading size="base" render={<h2 id={headingId} />} className="min-w-0">
+        <>
+            <Heading size="base" render={<h2 id={headingId} />} className="sr-only">
+                {current.name}
+            </Heading>
             <Select
                 value={current.id}
                 onValueChange={(value) => {
@@ -39,7 +54,7 @@ export function DashboardPicker({
                 }}
             >
                 <SelectTrigger
-                    aria-label={`Switch dashboard, current: ${current.name}`}
+                    aria-label="Switch dashboard"
                     render={<Button variant="default" size="sm" className="max-w-full min-w-0 font-semibold" />}
                 >
                     <span className="truncate">{current.name}</span>
@@ -49,7 +64,7 @@ export function DashboardPicker({
                         <SelectGroup>
                             <SelectGroupLabel>Pinned</SelectGroupLabel>
                             {pinned.map((dashboard) => (
-                                <SelectItem key={dashboard.id} value={dashboard.id} className="pe-8">
+                                <SelectItem key={dashboard.id} value={dashboard.id} className={OPTION_CLASS_NAME}>
                                     <span className="min-w-0 truncate">{dashboard.name}</span>
                                 </SelectItem>
                             ))}
@@ -60,7 +75,7 @@ export function DashboardPicker({
                         <SelectGroup>
                             <SelectGroupLabel>Recent</SelectGroupLabel>
                             {recent.map((dashboard) => (
-                                <SelectItem key={dashboard.id} value={dashboard.id} className="pe-8">
+                                <SelectItem key={dashboard.id} value={dashboard.id} className={OPTION_CLASS_NAME}>
                                     <span className="min-w-0 truncate">{dashboard.name}</span>
                                 </SelectItem>
                             ))}
@@ -68,6 +83,6 @@ export function DashboardPicker({
                     ) : null}
                 </SelectContent>
             </Select>
-        </Heading>
+        </>
     )
 }

@@ -1,12 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HomeEvent, HomeMetricFormat, HomeTile, HomeTileResult } from '@/ui-apps/apps/home-data'
-import {
-    eventPollDelay,
-    mergeEvents,
-    nextQuietPolls,
-    revisionMoved,
-} from '@/ui-apps/components/home/activity/activity-feed'
+import { eventPollDelay, mergeEvents, nextQuietPolls } from '@/ui-apps/components/home/activity/activity-feed'
 import { formatMetricValue, metricDelta } from '@/ui-apps/components/home/briefing/briefing-format'
 import {
     createTileLoader,
@@ -16,6 +11,7 @@ import {
     type TileLoad,
     tileFillOrder,
 } from '@/ui-apps/components/home/dashboard/tile-loader'
+import { pollRevision, REVISION_POLL_MS, type RevisionPoll } from '@/ui-apps/components/home/revision-poll'
 
 function homeEvent(uuid: string, timestamp: string): HomeEvent {
     return {
@@ -94,14 +90,6 @@ describe('latest activity', () => {
         expect(merged.added).toEqual(added)
     })
 
-    it.each([
-        { name: 'the first answer only records the revision', previous: null, next: 4, moved: false },
-        { name: 'the same revision keeps the sections', previous: 4, next: 4, moved: false },
-        { name: 'a changed revision reloads them', previous: 4, next: 5, moved: true },
-    ])('$name', ({ previous, next, moved }) => {
-        expect(revisionMoved(previous, next)).toBe(moved)
-    })
-
     it('slows to every 30 s after five quiet polls and speeds back up when an event arrives', () => {
         let quietPolls = 0
         const delays = [0, 0, 0, 0, 0, 2, 0].map((added) => {
@@ -114,6 +102,50 @@ describe('latest activity', () => {
 
     it('keeps polling every 10 s while it waits for a first event', () => {
         expect(eventPollDelay(12, true)).toBe(10_000)
+    })
+})
+
+describe('data changes', () => {
+    beforeEach(() => {
+        vi.useFakeTimers()
+    })
+
+    afterEach(() => {
+        vi.useRealTimers()
+    })
+
+    function answers(...revs: (number | null)[]): RevisionPoll['read'] {
+        return async () => ({ part: 'revision', state: 'ready', rev: revs.shift() ?? null })
+    }
+
+    it('reloads when the revision changes, but not on the first answer or one the server could not read', async () => {
+        const onChange = vi.fn()
+        const stop = pollRevision({
+            read: answers(4, null, 4, 5),
+            seen: { current: null },
+            onChange,
+            onUnsupported: vi.fn(),
+        })
+
+        await vi.advanceTimersByTimeAsync(2 * REVISION_POLL_MS)
+        expect(onChange).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(REVISION_POLL_MS)
+        expect(onChange).toHaveBeenCalledTimes(1)
+        stop()
+    })
+
+    it('reloads after a write made while the poll was stopped, such as when the page was hidden', async () => {
+        const seen = { current: null }
+        const onChange = vi.fn()
+
+        const stopFirst = pollRevision({ read: answers(4), seen, onChange, onUnsupported: vi.fn() })
+        await vi.advanceTimersByTimeAsync(0)
+        stopFirst()
+        const stopSecond = pollRevision({ read: answers(5), seen, onChange, onUnsupported: vi.fn() })
+        await vi.advanceTimersByTimeAsync(0)
+        stopSecond()
+
+        expect(onChange).toHaveBeenCalledTimes(1)
     })
 })
 

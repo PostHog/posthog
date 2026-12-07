@@ -10,6 +10,7 @@ import {
     HOME_DATA_TOOL_NAME,
     type HomePartRequest,
     type HomePartResult,
+    type HomeRevision,
 } from '@/ui-apps/apps/home-data'
 
 import { CannotOpenProjectError, loadHome, servesHomePage } from './home'
@@ -30,7 +31,7 @@ import type { ResolvedState } from './request-state-resolver'
 import { toMcpInputSchema } from './tool-catalog'
 
 export const HOME_DATA_TOOL_DESCRIPTION =
-    'The PostHog home page calls this tool to load its project and its sections: the briefing, recent events, the dashboard list, a dashboard, and a dashboard tile.'
+    "The PostHog home page calls this tool to load its project and its sections: the briefing, recent events, the dashboard list, a dashboard, and a dashboard tile. It also polls a revision that changes when a tool call changes the user's dashboards or insights."
 
 const HOME_DATA_TOOL_TITLE = 'PostHog home sections'
 const HOME_DATA_TOOL_ANNOTATIONS = {
@@ -41,8 +42,9 @@ const HOME_DATA_TOOL_ANNOTATIONS = {
 } as const
 
 const PROJECT_BUDGET_MS = 5 * 1000
-// The page polls these parts. Their own requests fail for a project the user can't open, so they skip the project read.
-const POLLED_PARTS = new Set<HomeSectionArgs['part']>(['events', 'tile'])
+// The page polls these parts, so they skip the project read. Events and tiles fail on their own for a project the user
+// can't open, and a revision reveals only when the user's own last write happened.
+const POLLED_PARTS = new Set<HomeSectionArgs['part']>(['events', 'tile', 'revision'])
 
 const CANNOT_OPEN_PROJECT_MESSAGE = "PostHog can't open this project. It doesn't exist, or you don't have access to it."
 const FAILED_MESSAGES: Record<HomePartRequest['part'], string> = {
@@ -52,6 +54,7 @@ const FAILED_MESSAGES: Record<HomePartRequest['part'], string> = {
     dashboards: "PostHog couldn't load your dashboards.",
     dashboard: "PostHog couldn't load this dashboard.",
     tile: "PostHog couldn't load this insight.",
+    revision: "PostHog couldn't check for changes.",
 }
 
 const projectId = z.number().int().positive().describe('ID of the PostHog project the section belongs to.')
@@ -100,6 +103,10 @@ export const HOME_DATA_SCHEMA = z.discriminatedUnion('part', [
             .nullable()
             .transform((value) => value || null),
         refreshed_after: timestamp.nullable(),
+    }),
+    z.object({
+        part: z.enum(['revision']),
+        project_id: projectId,
     }),
 ])
 
@@ -195,14 +202,24 @@ function loadPart(
         case 'briefing':
             return loadBriefing(context, request, project)
         case 'events':
-            return loadEvents(context, request, revisions)
+            return loadEvents(context, request)
         case 'dashboards':
             return loadDashboardList(context, request.project_id)
         case 'dashboard':
             return loadDashboard(context, request, project)
         case 'tile':
             return loadTile(context, request)
+        case 'revision':
+            return loadRevision(context, request.project_id, revisions)
     }
+}
+
+async function loadRevision(
+    context: Context,
+    projectId: number,
+    revisions: HomeRevisions | undefined
+): Promise<HomeRevision> {
+    return { part: 'revision', state: 'ready', rev: revisions ? await revisions.read(context, projectId) : null }
 }
 
 async function readProjectAccess(

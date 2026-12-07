@@ -49,8 +49,8 @@ const ALL_APPS = discoverApps()
  * Vite config for building UI apps.
  *
  * Each app is built separately (via UI_APP env var) with inlineDynamicImports
- * to produce a single JS bundle + CSS file. Output goes to public/ui-apps/{app}/
- * for Workers Static Assets to serve.
+ * to produce a single JS bundle, a CSS file and the image files it imports.
+ * Output goes to public/ui-apps/{app}/ for Workers Static Assets to serve.
  *
  * Entry points are .tsx files directly — no HTML needed since the runtime
  * generates stub HTML that loads the built JS+CSS from static assets.

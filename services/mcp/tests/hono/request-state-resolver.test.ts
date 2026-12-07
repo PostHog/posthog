@@ -196,6 +196,7 @@ vi.mock('@/hono/request-context', async () => {
                             getCachedOrFetchProject: vi.fn(async () => mockProject.current),
                             getOrFetchOrgDataFreshness: vi.fn(async () => mockOrgDataFreshness.current),
                         },
+                        getDistinctId: async () => mockDistinctId.current,
                     }
                 }),
                 safelyGetAnalyticsContext: vi.fn(async () => mockAnalyticsContext.current),
@@ -210,11 +211,7 @@ vi.mock('@/hono/request-context', async () => {
 })
 
 import type { RedisLike } from '@/hono/cache/RedisCache'
-import {
-    MCP_CURSOR_EXEC_MODE_FLAG,
-    MCP_EXEC_SKILLS_FEATURE_FLAG,
-    MCP_SELF_DRIVING_NUDGE_FLAG,
-} from '@/hono/constants'
+import { MCP_CURSOR_EXEC_MODE_FLAG, MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from '@/hono/constants'
 import { MCP_GET_STARTED_FLAG } from '@/hono/get-started'
 import { GUIDANCE_RULE_FLAGS } from '@/hono/guidance/rules'
 import { MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from '@/hono/guidance/rules'
@@ -780,6 +777,24 @@ describe('RequestStateResolver MCP client contexts', () => {
             })
         }
     )
+
+    it('lets a later request read the home revision that an earlier tool call recorded', async () => {
+        const stored = new Map<string, string>()
+        const redis = {
+            get: async (key: string) => stored.get(key) ?? null,
+            set: async (key: string, value: string) => {
+                stored.set(key, value)
+                return 'OK'
+            },
+        }
+        const resolver = new RequestStateResolver({ getFilteredTools: () => [] } as any, redis as any, {} as Env)
+        const toolCall = await resolver.resolve(makeProps())
+        const pagePoll = await resolver.resolve(makeProps({ mcpSessionId: 'mcp-session-2' }))
+
+        await toolCall.homeRevisions?.bump(toolCall.context)
+
+        expect(await pagePoll.homeRevisions?.read(pagePoll.context, 1)).toBeGreaterThan(0)
+    })
 
     it('times each resolution step it ran', async () => {
         const state = await makeResolver().resolve(makeProps())

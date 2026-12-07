@@ -23,6 +23,7 @@ export interface HomeDashboardState {
     dashboards: HomeDashboardRef[]
     switchDashboard: (dashboardId: number) => void
     retry: () => void
+    refreshInBackground: () => void
     retryTile: (insightId: number) => void
     refreshTile: (insightId: number) => void
 }
@@ -39,6 +40,7 @@ export function useHomeDashboard(app: HomeDataCaller | null, projectId: number):
     const [attempt, setAttempt] = useState(0)
     const [unsupported, setUnsupported] = useState(false)
     const loaderRef = useRef<TileLoader | null>(null)
+    const backgroundRef = useRef(false)
 
     const dashboardId = picked?.projectId === projectId ? picked.dashboardId : null
 
@@ -69,9 +71,12 @@ export function useHomeDashboard(app: HomeDataCaller | null, projectId: number):
             return
         }
         const controller = new AbortController()
-        let loader: TileLoader | null = null
-        setLoad({ state: 'loading' })
-        setTileLoads(NO_LOADS)
+        // A background reload keeps the current dashboard on screen, even when it fails.
+        const background = backgroundRef.current
+        backgroundRef.current = false
+        if (!background) {
+            setLoad({ state: 'loading' })
+        }
         void callHomeData(
             app,
             { part: 'dashboard', project_id: projectId, dashboard_id: dashboardId },
@@ -80,61 +85,68 @@ export function useHomeDashboard(app: HomeDataCaller | null, projectId: number):
             if (controller.signal.aborted) {
                 return
             }
-            if (answer.state === 'error') {
-                if (answer.unsupported) {
-                    setUnsupported(true)
-                } else {
-                    setLoad({ state: 'error' })
-                }
-                return
+            if (answer.state === 'ready') {
+                setLoad({ state: 'ready', data: answer })
+            } else if (answer.unsupported) {
+                setUnsupported(true)
+            } else if (!background) {
+                setLoad({ state: 'error' })
             }
-            setLoad({ state: 'ready', data: answer })
-            const shown = answer.dashboard
-            if (!shown) {
-                return
-            }
-            loader = createTileLoader({
-                tiles: answer.tiles,
-                call: async (job, signal): Promise<TileAnswer> => {
-                    const tile = await callHomeData(
-                        app,
-                        {
-                            part: 'tile',
-                            project_id: projectId,
-                            dashboard_id: shown.id,
-                            insight_id: job.insightId,
-                            mode: job.mode,
-                            query_id: job.queryId,
-                            refreshed_after: job.refreshedAfter,
-                        },
-                        signal
-                    )
-                    if (tile.state !== 'error') {
-                        return tile.result
-                    }
-                    if (tile.unsupported) {
-                        setUnsupported(true)
-                    }
-                    return { status: 'failed', message: tile.message }
-                },
-                onChange: setTileLoads,
-            })
-            loaderRef.current = loader
-            loader.start()
         })
+        return () => controller.abort()
+    }, [app, projectId, dashboardId, attempt, unsupported])
+
+    const data = load.state === 'ready' ? load.data : null
+
+    useEffect(() => {
+        const shown = data?.dashboard
+        if (!app || !data || !shown) {
+            setTileLoads(NO_LOADS)
+            return
+        }
+        const loader = createTileLoader({
+            tiles: data.tiles,
+            call: async (job, signal): Promise<TileAnswer> => {
+                const tile = await callHomeData(
+                    app,
+                    {
+                        part: 'tile',
+                        project_id: projectId,
+                        dashboard_id: shown.id,
+                        insight_id: job.insightId,
+                        mode: job.mode,
+                        query_id: job.queryId,
+                        refreshed_after: job.refreshedAfter,
+                    },
+                    signal
+                )
+                if (tile.state !== 'error') {
+                    return tile.result
+                }
+                if (tile.unsupported) {
+                    setUnsupported(true)
+                }
+                return { status: 'failed', message: tile.message }
+            },
+            onChange: setTileLoads,
+        })
+        loaderRef.current = loader
+        loader.start()
         return () => {
-            controller.abort()
-            loader?.dispose()
+            loader.dispose()
             loaderRef.current = null
         }
-    }, [app, projectId, dashboardId, attempt, unsupported])
+    }, [app, projectId, data])
 
     const switchDashboard = useCallback((nextId: number) => setPicked({ projectId, dashboardId: nextId }), [projectId])
     const retry = useCallback(() => setAttempt((value) => value + 1), [])
+    const refreshInBackground = useCallback(() => {
+        backgroundRef.current = true
+        setAttempt((value) => value + 1)
+    }, [])
     const retryTile = useCallback((insightId: number) => loaderRef.current?.retry(insightId), [])
     const refreshTile = useCallback((insightId: number) => loaderRef.current?.refresh(insightId), [])
 
-    const data = load.state === 'ready' ? load.data : null
     const tiles = (data?.dashboard ? data.tiles : []).map((tile) => ({
         tile,
         load: tile.kind === 'insight' && tile.insight_id !== null ? (tileLoads.get(tile.insight_id) ?? null) : null,
@@ -152,6 +164,7 @@ export function useHomeDashboard(app: HomeDataCaller | null, projectId: number):
         dashboards,
         switchDashboard,
         retry,
+        refreshInBackground,
         retryTile,
         refreshTile,
     }

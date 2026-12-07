@@ -111,6 +111,7 @@ export type HomePartRequest =
     | { part: 'home'; project_id: number | null }
     | { part: 'briefing'; project_id: number; days: HomeBriefingDays }
     | { part: 'events'; project_id: number; after: string | null }
+    | { part: 'revision'; project_id: number }
     | { part: 'dashboards'; project_id: number }
     | { part: 'dashboard'; project_id: number; dashboard_id: number | null }
     | {
@@ -129,6 +130,7 @@ export type HomePartResult =
     | HomeProjectLoad
     | HomeBriefing
     | HomeEvents
+    | HomeRevision
     | HomeDashboardList
     | HomeDashboard
     | HomeTileLoad
@@ -208,8 +210,14 @@ export interface HomeEvents {
     // Newest first.
     events: HomeEvent[]
     url: string
-    // Moves when a tool call changes the user's PostHog data. 0 until one has.
-    rev: number
+}
+
+export interface HomeRevision {
+    part: 'revision'
+    state: 'ready'
+    // Changes when a tool call changes the user's dashboards or insights in this project, and is 0 until one has. Null
+    // when the server couldn't read it.
+    rev: number | null
 }
 
 export interface HomeDashboardRef {

@@ -13,6 +13,7 @@ import { OtherProjectHint, type OtherProjectLoad } from './OtherProjectHint'
 import { SetupPaths } from './setup/SetupPaths'
 import { homeTracker, trackAction } from './track'
 import { useAskInChat } from './useAskInChat'
+import { useHomeDataChanges } from './useHomeDataChanges'
 import { useHomeSections } from './useHomeSections'
 
 const HOME_REFRESH_TIMEOUT_MS = 60_000
@@ -128,6 +129,11 @@ export function HomeView({
         [refetch]
     )
 
+    useHomeDataChanges(app, projectId, canCallTools && !settingUp, () => {
+        sections.dashboard.refreshInBackground()
+        void refetch()
+    })
+
     if (unavailable) {
         return <HomeUnavailable openLink={openLink} />
     }
@@ -153,10 +159,15 @@ export function HomeView({
         }
     }
 
-    // ChatGPT draws its message box over the bottom of a full-screen app. The bottom padding lets the last row
-    // scroll above it.
+    // ChatGPT draws its message box over the bottom of a full-screen app and reports no safe area inset for it, so the
+    // page leaves room for the last row to scroll above it. A host that reports the inset gets it from the app wrapper.
+    const hostContext = app?.getHostContext()
+    const roomForMessageBox = hostContext?.displayMode !== 'inline' && !hostContext?.safeAreaInsets?.bottom
+
     return (
-        <div className="@container mx-auto flex w-full max-w-6xl flex-col gap-6 px-6 pt-6 pb-48">
+        <div
+            className={`@container mx-auto flex w-full max-w-6xl flex-col gap-6 px-6 pt-6 ${roomForMessageBox ? 'pb-48' : 'pb-6'}`}
+        >
             <HomeHeader
                 projectName={data.project_name}
                 posthogUrl={data._posthogUrl}

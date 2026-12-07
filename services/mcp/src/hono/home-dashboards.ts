@@ -243,8 +243,8 @@ async function dashboardCandidates(
 ): Promise<{ candidates: DashboardCandidate[]; complete: boolean }> {
     const deadline = startDeadline(LOOKUP_BUDGET_MS)
     try {
-        const [homepage, fields, pinned, recent] = await Promise.all([
-            homepageDashboardId(context, projectId, deadline.signal).catch(recover(context, 'dashboard', undefined)),
+        const [settings, fields, pinned, recent] = await Promise.all([
+            homeSettingsDashboards(context, projectId, deadline.signal).catch(recover(context, 'dashboard', undefined)),
             project,
             listDashboards(context, projectId, { pinned: true }, deadline.signal).catch(
                 recover(context, 'dashboard', null)
@@ -253,9 +253,11 @@ async function dashboardCandidates(
                 recover(context, 'dashboard', null)
             ),
         ])
-        // PostHog's own home opens the user's homepage, then the primary dashboard, so the page opens the same one.
+        // PostHog's own home opens the user's homepage, then the user's own Today dashboard or the project's primary
+        // dashboard, so the page opens the same one.
         const ordered: [number | null | undefined, HomeDashboardSource][] = [
-            [homepage, 'homepage'],
+            [settings?.homepage, 'homepage'],
+            [settings?.today, 'primary'],
             [fields?.primary_dashboard, 'primary'],
             // `HomeDashboardSource` has no value for the product analytics Home tab, which shows the project's main dashboard.
             [fields?.home_tab_dashboard, 'primary'],
@@ -270,14 +272,27 @@ async function dashboardCandidates(
         }
         return {
             candidates,
-            complete: homepage !== undefined && fields !== null && pinned !== null && recent !== null,
+            complete: settings !== undefined && fields !== null && pinned !== null && recent !== null,
         }
     } finally {
         deadline.clear()
     }
 }
 
-async function homepageDashboardId(context: Context, projectId: number, signal: AbortSignal): Promise<number | null> {
+interface HomeSettingsDashboards {
+    homepage: number | null
+    today: number | null
+}
+
+const NO_SETTINGS_DASHBOARDS: HomeSettingsDashboards = { homepage: null, today: null }
+
+// The settings belong to the user's current project. A Today dashboard from another project fails to open, and the
+// page falls through to the next candidate.
+async function homeSettingsDashboards(
+    context: Context,
+    projectId: number,
+    signal: AbortSignal
+): Promise<HomeSettingsDashboards> {
     try {
         const settings = await context.api.request<Schemas.PinnedSceneTabs>({
             method: 'GET',
@@ -286,11 +301,14 @@ async function homepageDashboardId(context: Context, projectId: number, signal: 
             signal,
         })
         const match = DASHBOARD_PATHNAME.exec(settings.homepage?.pathname ?? '')
-        return match && Number(match[1]) === projectId ? Number(match[2]) : null
+        return {
+            homepage: match && Number(match[1]) === projectId ? Number(match[2]) : null,
+            today: settings.primary_dashboard_is_personal ? (settings.primary_dashboard ?? null) : null,
+        }
     } catch (error) {
-        // The setting belongs to the user's current project, which a token limited to other projects cannot read.
+        // A token limited to other projects cannot read the settings.
         if (isAccessDenied(error)) {
-            return null
+            return NO_SETTINGS_DASHBOARDS
         }
         throw error
     }

@@ -11,6 +11,7 @@ import {
     type HomePartRequest,
     type HomePartResult,
     type HomeProjectLoad,
+    type HomeRevision,
     type HomeTileLoad,
     homeDataCall,
 } from '../../apps/home-data'
@@ -33,6 +34,7 @@ interface HomePartResults {
     dashboards: HomeDashboardList
     dashboard: HomeDashboard
     tile: HomeTileLoad
+    revision: HomeRevision
 }
 
 export type HomePartAnswer<R extends HomePartRequest> = HomePartResults[R['part']] | HomePartFailure

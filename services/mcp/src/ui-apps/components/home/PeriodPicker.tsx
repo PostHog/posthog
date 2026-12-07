@@ -1,11 +1,16 @@
-import { CalendarDays, Check } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { CalendarDays } from 'lucide-react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 
 import {
     Button,
-    NumberFieldGroup,
-    NumberFieldInput,
-    NumberFieldRoot,
+    Field,
+    FieldError,
+    FieldLabel,
+    InputGroup,
+    InputGroupAddon,
+    InputGroupNumberInput,
+    InputGroupText,
+    ItemRadio,
     Popover,
     PopoverContent,
     PopoverTrigger,
@@ -28,14 +33,40 @@ export interface HomePeriod {
 }
 
 const PRESETS: HomeBriefingDays[] = [1, 7, 14, 30, 90]
+const CUSTOM_DAYS_ERROR = `Enter a whole number from ${HOME_BRIEFING_MIN_DAYS} to ${HOME_BRIEFING_MAX_DAYS}`
+
+function isPeriodDays(value: number): boolean {
+    return Number.isInteger(value) && value >= HOME_BRIEFING_MIN_DAYS && value <= HOME_BRIEFING_MAX_DAYS
+}
 
 export function PeriodPicker({ days, onChange }: HomePeriod): JSX.Element {
     const [open, setOpen] = useState(false)
     const [customDays, setCustomDays] = useState<number | null>(null)
+    const [customUnparsed, setCustomUnparsed] = useState(false)
+    const customParsedRef = useRef(false)
     const currentPresetRef = useRef<HTMLButtonElement>(null)
     const customInputRef = useRef<HTMLInputElement>(null)
+    const customInputId = useId()
+    const customErrorId = useId()
     const label = homePeriodLabel(days)
     const isPreset = PRESETS.includes(days)
+    const customInvalid = customUnparsed || (customDays !== null && !isPeriodDays(customDays))
+
+    // InputGroupNumberInput passes its props to the number field's root element, not to the input,
+    // so the input's validity attributes are set on the input here.
+    useLayoutEffect(() => {
+        const input = customInputRef.current
+        if (!input) {
+            return
+        }
+        if (customInvalid) {
+            input.setAttribute('aria-invalid', 'true')
+            input.setAttribute('aria-describedby', customErrorId)
+        } else {
+            input.removeAttribute('aria-invalid')
+            input.removeAttribute('aria-describedby')
+        }
+    }, [customInvalid, customErrorId])
 
     const choose = (next: HomeBriefingDays, source: HomePeriodSource): void => {
         setOpen(false)
@@ -45,7 +76,7 @@ export function PeriodPicker({ days, onChange }: HomePeriod): JSX.Element {
     }
 
     const applyCustom = (): void => {
-        if (customDays !== null) {
+        if (!customUnparsed && customDays !== null && isPeriodDays(customDays)) {
             choose(customDays, 'custom')
         }
     }
@@ -56,14 +87,12 @@ export function PeriodPicker({ days, onChange }: HomePeriod): JSX.Element {
             onOpenChange={(nextOpen) => {
                 if (nextOpen) {
                     setCustomDays(isPreset ? null : days)
+                    setCustomUnparsed(false)
                 }
                 setOpen(nextOpen)
             }}
         >
-            <PopoverTrigger
-                aria-label={`Change period, current: ${label}`}
-                render={<Button variant="outline" size="sm" />}
-            >
+            <PopoverTrigger aria-label={`${label}, change period`} render={<Button variant="outline" size="sm" />}>
                 <CalendarDays data-icon="inline-start" aria-hidden />
                 {label}
                 <SelectTriggerIcon data-icon="inline-end" aria-hidden />
@@ -80,35 +109,49 @@ export function PeriodPicker({ days, onChange }: HomePeriod): JSX.Element {
                 }}
                 className="w-56 gap-1 p-1"
             >
-                {PRESETS.map((preset) => (
-                    <Button
-                        key={preset}
-                        ref={preset === days ? currentPresetRef : undefined}
-                        variant="default"
-                        size="row"
-                        left
-                        aria-pressed={preset === days}
-                        onClick={() => choose(preset, 'preset')}
-                    >
-                        {homePeriodLabel(preset)}
-                        {preset === days ? <Check data-icon="inline-end" aria-hidden className="ms-auto" /> : null}
-                    </Button>
-                ))}
+                <div role="radiogroup" aria-label="Preset periods" className="flex flex-col">
+                    {PRESETS.map((preset) => (
+                        <ItemRadio
+                            key={preset}
+                            ref={preset === days ? currentPresetRef : undefined}
+                            aria-checked={preset === days}
+                            onClick={() => choose(preset, 'preset')}
+                        >
+                            {homePeriodLabel(preset)}
+                        </ItemRadio>
+                    ))}
+                </div>
                 <Separator className="my-1" />
-                <div role="group" aria-label="Custom period" className="flex items-center gap-2 px-2 pb-1">
-                    <span>Last</span>
-                    <NumberFieldRoot
-                        value={customDays}
-                        onValueChange={(value) => setCustomDays(value)}
-                        min={HOME_BRIEFING_MIN_DAYS}
-                        max={HOME_BRIEFING_MAX_DAYS}
-                        format={{ maximumFractionDigits: 0 }}
-                        className="w-12"
-                    >
-                        <NumberFieldGroup className="h-6">
-                            <NumberFieldInput
-                                ref={customInputRef}
-                                aria-label="Number of days"
+                <Field className="px-2 pb-1">
+                    <FieldLabel htmlFor={customInputId} className="sr-only">
+                        Custom period in days
+                    </FieldLabel>
+                    <div className="flex items-center gap-2">
+                        <InputGroup
+                            size="sm"
+                            // The number field keeps its last value while the typed text doesn't parse, such as a
+                            // lone "-". These handlers run before and after the field's own change handler, so an
+                            // edit that ends without onValueChange is one the field couldn't parse.
+                            onChangeCapture={() => {
+                                customParsedRef.current = false
+                            }}
+                            onChange={() => setCustomUnparsed(!customParsedRef.current)}
+                        >
+                            <InputGroupAddon align="inline-start">
+                                <InputGroupText>Last</InputGroupText>
+                            </InputGroupAddon>
+                            <InputGroupNumberInput
+                                id={customInputId}
+                                inputRef={customInputRef}
+                                value={customDays}
+                                onValueChange={(value) => {
+                                    customParsedRef.current = true
+                                    setCustomDays(value)
+                                    setCustomUnparsed(false)
+                                }}
+                                min={HOME_BRIEFING_MIN_DAYS}
+                                max={HOME_BRIEFING_MAX_DAYS}
+                                allowOutOfRange
                                 onKeyDown={(event) => {
                                     if (event.key === 'Enter') {
                                         event.preventDefault()
@@ -116,19 +159,26 @@ export function PeriodPicker({ days, onChange }: HomePeriod): JSX.Element {
                                     }
                                 }}
                             />
-                        </NumberFieldGroup>
-                    </NumberFieldRoot>
-                    <span>days</span>
-                    <Button
-                        variant="outline"
-                        size="sm"
-                        className="ms-auto"
-                        disabled={customDays === null}
-                        onClick={applyCustom}
-                    >
-                        Apply
-                    </Button>
-                </div>
+                            <InputGroupAddon align="inline-end">
+                                <InputGroupText>days</InputGroupText>
+                            </InputGroupAddon>
+                        </InputGroup>
+                        <Button
+                            variant="outline"
+                            disabledReason={
+                                customInvalid
+                                    ? CUSTOM_DAYS_ERROR
+                                    : customDays === null
+                                      ? 'Enter a number of days'
+                                      : undefined
+                            }
+                            onClick={applyCustom}
+                        >
+                            Apply
+                        </Button>
+                    </div>
+                    {customInvalid ? <FieldError id={customErrorId}>{CUSTOM_DAYS_ERROR}</FieldError> : null}
+                </Field>
             </PopoverContent>
         </Popover>
     )

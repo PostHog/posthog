@@ -1,6 +1,6 @@
 import { RefreshCw, Sparkles } from 'lucide-react'
 
-import { Button, Heading, Text } from '@posthog/quill'
+import { Button, Dot, Heading, Text } from '@posthog/quill'
 
 import { PostHogLogo } from '../PostHogLogo'
 import type { HomeStatus } from './home-view'
@@ -17,10 +17,7 @@ export interface HomeBriefMe {
 function LiveDot(): JSX.Element {
     return (
         <span className="flex items-center gap-1.5">
-            <span className="relative flex size-2">
-                <span className="absolute inline-flex size-full rounded-full bg-success opacity-60 motion-safe:animate-ping" />
-                <span className="relative inline-flex size-2 rounded-full bg-success" />
-            </span>
+            <Dot variant="success" pulse aria-hidden />
             <Text size="xs" variant="muted" render={<span />}>
                 Live
             </Text>
@@ -54,7 +51,7 @@ export function HomeHeader({
         <header className="flex flex-col gap-1">
             <div className="flex flex-wrap items-center gap-3">
                 <PostHogLogo size={24} />
-                <div className="flex min-w-0 flex-1 items-center gap-3">
+                <div className="flex min-w-0 grow basis-48 items-center gap-3">
                     <Heading size="xl" render={<h1 />} className="truncate">
                         {projectName}
                     </Heading>

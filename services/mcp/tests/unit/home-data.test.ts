@@ -39,7 +39,11 @@ function fakeApi(routes: Record<string, Route>): {
         return route(call)
     })
     const context = {
-        api: { request, getProjectBaseUrl: (projectId: string) => `https://app.example.com/project/${projectId}` },
+        api: {
+            request,
+            config: { baseUrl: 'https://app.example.com' },
+            getProjectBaseUrl: (projectId: string) => `https://app.example.com/project/${projectId}`,
+        },
         getDistinctId: async () => 'user-1',
         stateManager: { getApiKey: async () => ({ suppress_analytics: false }) },
     } as unknown as Context
@@ -100,7 +104,7 @@ describe('home data', () => {
 
     it('advertises every part, and a project_id that the home part can leave null', () => {
         expect(buildHomeDataToolEntry().inputSchema.properties).toMatchObject({
-            part: { enum: ['home', 'briefing', 'events', 'dashboards', 'dashboard', 'tile'] },
+            part: { enum: ['home', 'briefing', 'events', 'dashboards', 'dashboard', 'tile', 'revision'] },
             project_id: { anyOf: expect.arrayContaining([{ type: 'null' }]) },
         })
     })
@@ -170,6 +174,18 @@ describe('home data', () => {
                 expected: { dashboard: { id: 45, source: 'homepage' } },
             },
             {
+                name: "the user's own Today dashboard comes before the project's primary dashboard",
+                today: 45,
+                project: { home_tab_dashboard: 42, primary_dashboard: 43 },
+                expected: { dashboard: { id: 45, source: 'primary' } },
+            },
+            {
+                name: 'a homepage in another project is skipped',
+                homepage: '/project/8/dashboard/45',
+                project: { primary_dashboard: 43 },
+                expected: { dashboard: { id: 43, source: 'primary' } },
+            },
+            {
                 name: 'the primary dashboard comes before the Home tab dashboard',
                 project: { home_tab_dashboard: 42, primary_dashboard: 43 },
                 expected: { dashboard: { id: 43, source: 'primary' } },
@@ -231,6 +247,7 @@ describe('home data', () => {
             async ({
                 dashboardId = null,
                 homepage = null,
+                today,
                 homepageStatus,
                 recent = [],
                 pinned = [viewed(44, null)],
@@ -244,7 +261,12 @@ describe('home data', () => {
                         if (homepageStatus) {
                             throw apiError(homepageStatus)
                         }
-                        return { tabs: [], homepage: homepage ? { pathname: homepage } : null }
+                        return {
+                            tabs: [],
+                            homepage: homepage ? { pathname: homepage } : null,
+                            primary_dashboard: today ?? null,
+                            primary_dashboard_is_personal: today !== undefined,
+                        }
                     },
                     '/api/projects/7/dashboards/': ({ query }) => {
                         if (listsFail) {
@@ -610,6 +632,12 @@ describe('home data', () => {
                     visitors: 300,
                     change: { percent: 45, direction: 'Up' },
                 },
+                {
+                    host: 'www.example.com',
+                    path: '/pricing',
+                    visitors: 40,
+                    change: { percent: 10, direction: 'Up' },
+                },
             ],
             top_sources: [{ name: 'news.example.com', visitors: 90, change: null }],
             highlights: [
@@ -958,31 +986,50 @@ describe('home data', () => {
                       ]
                     : [],
                 url: `${BASE_URL}/activity/live`,
+            })
+        })
+    })
+
+    describe('revision', () => {
+        function store(): ConstructorParameters<typeof HomeRevisions>[0] {
+            const values = new Map<string, string>()
+            return {
+                get: vi.fn(async (key: string) => values.get(key) ?? null),
+                set: vi.fn(async (key: string, value: string) => {
+                    values.set(key, value)
+                    return 'OK'
+                }),
+            }
+        }
+
+        it('answers the time of the last write by this user in this project, and 0 for anyone else', async () => {
+            vi.useFakeTimers({ toFake: ['Date'], now: 1_765_000_000_000 })
+            const { context } = fakeApi({})
+            const revisions = new HomeRevisions(store())
+            await revisions.bump({ ...context, stateManager: { getProjectId: async () => '7' } } as unknown as Context)
+            const otherUser = { ...context, getDistinctId: async () => 'user-2' } as Context
+
+            expect(await runHomeData(context, { part: 'revision', project_id: 7 }, revisions)).toEqual({
+                part: 'revision',
+                state: 'ready',
+                rev: 1_765_000_000_000,
+            })
+            expect(await runHomeData(otherUser, { part: 'revision', project_id: 7 }, revisions)).toMatchObject({
+                rev: 0,
+            })
+            expect(await runHomeData(context, { part: 'revision', project_id: 8 }, revisions)).toMatchObject({
                 rev: 0,
             })
         })
 
-        it('returns the revision stored for this user and project', async () => {
-            const { context } = fakeApi({ '/api/projects/7/query/': () => ({ results: [] }) })
-            const get = vi.fn(async (key: string) => (key === 'mcp:home-revision:user-1:7' ? '3' : '9'))
-            const revisions = new HomeRevisions({ get, incr: vi.fn(), expire: vi.fn() })
+        it('answers no revision when the store cannot be read, so the page skips that answer', async () => {
+            vi.spyOn(console, 'warn').mockImplementation(() => {})
+            const { context } = fakeApi({})
+            const revisions = new HomeRevisions({ ...store(), get: vi.fn().mockRejectedValue(new Error('redis down')) })
 
-            const result = await runHomeData(context, { part: 'events', project_id: 7, after: null }, revisions)
+            const result = await runHomeData(context, { part: 'revision', project_id: 7 }, revisions)
 
-            expect(result).toMatchObject({ state: 'ready', rev: 3 })
-        })
-
-        it('still answers the events when the revision cannot be read', async () => {
-            const { context } = fakeApi({ '/api/projects/7/query/': () => ({ results: [] }) })
-            const revisions = new HomeRevisions({
-                get: vi.fn().mockRejectedValue(new Error('redis down')),
-                incr: vi.fn(),
-                expire: vi.fn(),
-            })
-
-            const result = await runHomeData(context, { part: 'events', project_id: 7, after: null }, revisions)
-
-            expect(result).toMatchObject({ state: 'ready', rev: 0 })
+            expect(result).toEqual({ part: 'revision', state: 'ready', rev: null })
         })
     })
 })
