@@ -22,7 +22,7 @@ Tools are opt-in: `pnpm --filter=@posthog/mcp run scaffold-yaml -- --candidates 
 
 **User-facing** — creating and inspecting pipelines: `autoresearch-resolve-template-create`, `-validate-create`, `-create`, `-train-create`, `-score-create`, `-list`, `-retrieve`, `-training-runs-list`, `-online-performance-retrieve` (realized metrics per model per validated date), `-suggestions-create`, `-suggestions-list` (to read the agent's response), `-limits-partial-update` (sets or clears the project's monthly training budget).
 
-`autoresearch-limits-partial-update` returns every limit with its usage, so `autoresearch-limits-retrieve` stays disabled. The endpoint refuses every sandbox request, so the training agent sees the tool and gets a 403 from it.
+`autoresearch-limits-partial-update` returns every limit with its usage, so `autoresearch-limits-retrieve` stays disabled. It is marked destructive, because clearing the budget lets training spend up to the staff ceiling. The endpoint refuses every sandbox request, so the training agent sees the tool and gets a 403 from it.
 
 `autoresearch-score-create` scores today's prediction date on demand, so an MCP caller does not have to wait for the daily run after a champion is promoted. The training sandbox never sees it, because `TRAINING_MCP_SCOPES` has no `person:write`.
 
