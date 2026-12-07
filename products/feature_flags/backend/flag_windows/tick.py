@@ -4,7 +4,7 @@ that `life_cycle.plan_tick` opens and closes."""
 import json
 import uuid
 import dataclasses
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -199,6 +199,12 @@ def _excluded_flag_ids(team_id: int, flag_ids: set[int]) -> frozenset[int]:
 
 
 def _dump(config: FlagExposureConfig) -> dict[str, Any]:
+    # The classification of an edit reads who gets which value, never the payloads. A payload can hold an encrypted
+    # remote config value, and a stored window would keep it outside the rotation of the payload keys.
+    if isinstance(config.filters, Mapping) and "payloads" in config.filters:
+        config = dataclasses.replace(
+            config, filters={name: value for name, value in config.filters.items() if name != "payloads"}
+        )
     return dataclasses.asdict(config)
 
 

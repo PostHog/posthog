@@ -30,8 +30,11 @@ STARTED_AT = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
 HOUR = timedelta(hours=1)
 
 
-def _filters(rollout: int) -> dict[str, Any]:
-    return {"groups": [{"properties": [], "rollout_percentage": rollout}]}
+def _filters(rollout: int, payloads: dict[str, Any] | None = None) -> dict[str, Any]:
+    filters: dict[str, Any] = {"groups": [{"properties": [], "rollout_percentage": rollout}]}
+    if payloads is not None:
+        filters["payloads"] = payloads
+    return filters
 
 
 class TestTickTeam(BaseTest):
@@ -41,14 +44,20 @@ class TestTickTeam(BaseTest):
         ActivityLog.objects.filter(team_id=self.team.pk, item_id=str(flag.pk)).delete()
         return flag
 
-    def _edit(self, flag: FeatureFlag, before: int, after: int, at: datetime) -> None:
-        FeatureFlag.objects.filter(pk=flag.pk).update(filters=_filters(after))
+    def _edit(
+        self, flag: FeatureFlag, before: int, after: int, at: datetime, payloads: dict[str, Any] | None = None
+    ) -> None:
+        FeatureFlag.objects.filter(pk=flag.pk).update(filters=_filters(after, payloads))
         entry = ActivityLog.objects.create(
             team_id=self.team.pk,
             scope="FeatureFlag",
             item_id=str(flag.pk),
             activity="updated",
-            detail={"changes": [{"field": "filters", "before": _filters(before), "after": _filters(after)}]},
+            detail={
+                "changes": [
+                    {"field": "filters", "before": _filters(before, payloads), "after": _filters(after, payloads)}
+                ]
+            },
         )
         ActivityLog.objects.filter(pk=entry.pk).update(created_at=at)
 
@@ -73,6 +82,15 @@ class TestTickTeam(BaseTest):
         assert self._windows() == ["10% to 25%: closed superseded", "25% to 50%: open None"]
         first, second = FlagObservationWindow.objects.for_team(self.team.pk).order_by("edited_at")
         assert second.previous_window_id == first.id
+
+    def test_a_window_stores_the_configs_without_the_payloads(self) -> None:
+        flag = self._flag(10)
+        tick_team(self.team.pk, STARTED_AT)
+        self._edit(flag, 10, 50, STARTED_AT + HOUR, payloads={"true": "encrypted-value"})
+        tick_team(self.team.pk, STARTED_AT + 2 * HOUR)
+
+        [window] = FlagObservationWindow.objects.for_team(self.team.pk)
+        assert (window.config_before["filters"], window.config_after["filters"]) == (_filters(10), _filters(50))
 
     def test_the_first_tick_opens_no_window_for_the_edits_before_it(self) -> None:
         flag = self._flag(10)
