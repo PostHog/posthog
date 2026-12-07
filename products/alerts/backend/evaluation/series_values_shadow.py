@@ -320,11 +320,13 @@ def _with_decision(
     as_served = precomputed.as_served
     if request.threshold is None or as_served is None:
         return comparison
+    checked = {datetime.fromisoformat(day) for day in request.live_days}
+    split_checked = as_served.split_bucket in checked
     comparison = replace(
         comparison,
         as_served_settled_hours=as_served.settled_hours,
-        as_served_buckets=len(as_served.stored_buckets) + (as_served.split_bucket is not None),
-        as_served_split_bucket=as_served.split_bucket is not None,
+        as_served_buckets=len(as_served.stored_buckets & checked) + split_checked,
+        as_served_split_bucket=split_checked,
     )
     if not comparison.as_served_buckets:
         return replace(comparison, decision_unknown="not_served")

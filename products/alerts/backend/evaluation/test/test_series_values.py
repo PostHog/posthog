@@ -746,6 +746,19 @@ class TestAsServedDecision(BaseTest):
             ),
             ("nothing_would_be_served", _stored(SeriesValuesAsServed(settled_hours=6)), (None, None, "not_served", 0)),
             (
+                "stored_buckets_only_before_the_checked_days",
+                _stored(SeriesValuesAsServed(settled_hours=6, stored_buckets=frozenset({datetime(2024, 1, 12)}))),
+                (None, None, "not_served", 0),
+            ),
+            (
+                "events_side_of_the_partly_stored_bucket_decides",
+                _stored(
+                    SeriesValuesAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER}), split_bucket=_LATER),
+                    {_EARLIER: 8.0, _LATER: 23.0},
+                ),
+                (True, False, None, 2),
+            ),
+            (
                 "compared_bucket_read_partly_from_stored_values_without_a_stored_value",
                 _stored(
                     SeriesValuesAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER}), split_bucket=_LATER),
