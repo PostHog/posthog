@@ -1,5 +1,9 @@
 {
     "skills": {
+        "ab-testing-workflows": {
+            "audience": "customer",
+            "feature_flag": "workflows-ab-tests"
+        },
         "adding-warehouse-person-properties": {
             "audience": "customer",
             "feature_flag": "customer-analytics-csp"
