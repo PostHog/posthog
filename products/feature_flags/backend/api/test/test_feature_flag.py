@@ -6236,7 +6236,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         self, _name: str, change_filters: bool, expected_status: int
     ) -> None:
         cohort = self._cohort_of_another_member()
-        # Stored in the shape an API save writes, so the resent filters can equal the opened ones.
+        # The test stores the filters in the shape an API save writes, so the resent filters can equal the opened ones.
         cohort_group = {
             "properties": [{"key": "id", "type": "cohort", "value": cohort.pk}],
             "rollout_percentage": 100,
@@ -10737,6 +10737,20 @@ class TestFeatureFlagPropertyAccessControl(APIBaseTest):
             write()
         flag.refresh_from_db()
         self.assertEqual(flag.filters["groups"][0]["rollout_percentage"], 50 if expected_status == 200 else 100)
+
+    def test_write_by_a_user_outside_the_organization_is_refused(self):
+        restrict_properties(self, [SALARY])
+        flag = self._create_flag([{"properties": [], "rollout_percentage": 100}])
+        former_member = User.objects.create_and_join(self.organization, "former@example.com", "password123")
+        self.organization.memberships.filter(user=former_member).delete()
+        groups = [{"properties": [SALARY_CONDITION], "rollout_percentage": 100}]
+
+        with self.assertRaises(ValidationError) as caught:
+            update_flag(flag, {"filters": {"groups": groups}}, team=self.team, user=former_member)
+
+        self.assertIn("no longer in the organization", str(caught.exception.detail))
+        flag.refresh_from_db()
+        self.assertEqual(flag.filters["groups"], [{"properties": [], "rollout_percentage": 100}])
 
     def test_system_write_changes_targeting_of_a_flag_using_a_restricted_property(self):
         restrict_properties(self, [SALARY])
