@@ -28,7 +28,7 @@ export const ENGINES_DISCLAIMER =
     "Each engine that's on gets the full text of your prompts to answer them, so don't include personal data. AI data processing must be on for your organization to use any engine."
 
 const ACCESS_TOOLTIP =
-    "Direct: PostHog asks the engine's own API. Third party: a data provider runs the prompt on the engine for PostHog."
+    'Proxy means we use a third party to collect the answer instead of going directly to the model provider.'
 
 export const AiVisibilityEnginesTable = ({
     engines,
@@ -102,7 +102,7 @@ export const AiVisibilityEnginesTable = ({
                               </TableCell>
                               <TableCell>
                                   <Text size="xs" render={<span className="whitespace-nowrap" />}>
-                                      {setting.notice ? 'Third party' : 'Direct'}
+                                      {setting.notice ? 'Proxy' : 'Direct'}
                                   </Text>
                               </TableCell>
                               <TableCell>

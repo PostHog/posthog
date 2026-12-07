@@ -20,7 +20,7 @@ describe('AiVisibilityEnginesTable', () => {
 
     it.each([
         ['claude-web-search', null, 'Direct'],
-        ['chatgpt-app', 'Sent to a data provider.', 'Third party'],
+        ['chatgpt-app', 'Sent to a data provider.', 'Proxy'],
     ])('the %s row reads %s access as "%s"', (engine, notice, access) => {
         const { container } = render(
             <AiVisibilityEnginesTable
