@@ -225,7 +225,7 @@ def _fits_group_key(variant: str | None) -> str | None:
 def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> bool:
     """Flip pending/running → succeeded and persist the scanner result. Idempotent: SUCCEEDED is not in the source filter.
 
-    Returns False when a retry superseded this attempt, so the caller must not publish its result."""
+    Returns False when the row did not settle as this attempt's success, so the caller must not publish its result."""
     with transaction.atomic():
         updated = ReplayObservation.objects.filter(
             pk=inputs.observation_id,
@@ -240,7 +240,13 @@ def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> bool:
             group_key=_fits_group_key(inputs.scanner_result.experiment_variant),
         )
         if not updated:
-            if not attempt_is_current(inputs.observation_id, inputs.attempt_created_at):
+            # Only this attempt's own earlier success makes this a retry; a row failed or retaken since means the
+            # result belongs to no one, and publishing it would dedup the next attempt's deliveries away.
+            if not ReplayObservation.objects.filter(
+                pk=inputs.observation_id,
+                status=ObservationStatus.SUCCEEDED,
+                **_this_attempt(inputs.attempt_created_at),
+            ).exists():
                 return False
             # A retry of a scan that already succeeded resends its usage, because a worker lost after the commit never sent it.
             receipt = ReplayObservationUsage.objects.filter(observation_id=inputs.observation_id).first()

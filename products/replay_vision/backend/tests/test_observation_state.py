@@ -208,7 +208,8 @@ class TestObservationStateActivities:
         )
         result = ScannerResult(model_output=MonitorOutput(verdict="yes", reasoning="late", confidence=0.9))
 
-        mark_observation_succeeded(
+        # A finalize its workflow abandoned must not go on to publish under keys the retry shares.
+        assert not mark_observation_succeeded(
             MarkObservationSucceededInputs(
                 observation_id=observation.id, scanner_result=result, scanner_type=ScannerType.MONITOR
             )
