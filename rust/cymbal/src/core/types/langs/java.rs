@@ -168,14 +168,14 @@ impl RawJavaFrame {
             .iter()
             .rev()
             .enumerate()
-            .map(|(i, line)| ContextLine::new_rel(lineno, -(i as i32) - 1, line.clone()))
+            .map(|(i, line)| ContextLine::new_rel(lineno, -(i as i32) - 1, line))
             .collect();
         let after = self
             .post_context
             .iter()
             .take(context_lines)
             .enumerate()
-            .map(|(i, line)| ContextLine::new_rel(lineno, (i as i32) + 1, line.clone()))
+            .map(|(i, line)| ContextLine::new_rel(lineno, (i as i32) + 1, line))
             .collect();
         Some(Context {
             before,

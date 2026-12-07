@@ -272,7 +272,11 @@ impl Countable for OwnedSourceMapCache {
             .dart2js_unmapped_segments
             .as_ref()
             .map_or(0, Vec::capacity);
+        // The cache a map serializes to can outgrow the source and map it came from, for example
+        // when names keep the writer from merging neighbouring mappings, so it counts at least the
+        // bytes it holds.
         self.decompressed_bytes
+            .max(self.data.capacity())
             .saturating_add(
                 self.ignored_source_ranges
                     .capacity()
@@ -1004,6 +1008,21 @@ mod test {
             decompressed_bytes,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_cache_counts_at_least_the_bytes_it_holds() {
+        // As if the serialized cache outgrew the source and map it came from.
+        let source_map = OwnedSourceMapCache::from_source_and_map(
+            SourceAndMap {
+                minified_source: "function vendor(){} function app(){}".to_string(),
+                sourcemap: source_map_with_ignore_list("ignoreList"),
+            },
+            0,
+        )
+        .unwrap();
+
+        assert!(source_map.byte_count() >= source_map.data.len());
     }
 
     #[test]
