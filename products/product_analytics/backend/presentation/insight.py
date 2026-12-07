@@ -208,6 +208,7 @@ from products.product_analytics.backend.facade.api import (
     lock_insight_for_evaluation,
     map_stale_to_latest,
     recent_viewers_by_insight,
+    recently_viewed_insights,
     record_agent_insight_read,
     record_insight_view,
     record_insight_views,
@@ -225,7 +226,6 @@ from products.product_analytics.backend.facade.enums import (
     InsightDataChecksStatus,
 )
 from products.product_analytics.backend.facade.models import Insight, resolve_insight_by_id_or_short_id
-from products.product_analytics.backend.logic import recently_viewed_insights
 from products.product_analytics.backend.presentation.insight_metadata import (
     InsightMetadataTimeoutError,
     generate_insight_metadata,
@@ -2508,7 +2508,7 @@ class InsightViewSet(
             team_id=self.team.pk,
             user_id=cast(User, request.user).pk,
             limit=5,
-            visible_insights=self._insights_visible_to_user(Insight.objects.filter(team_id=self.team.pk)),
+            viewable_only=True,
         )
 
         response = InsightBasicSerializer(recently_viewed, many=True)
