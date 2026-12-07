@@ -26,7 +26,7 @@ export const Default: Story = {
         <Breadcrumb>
             <BreadcrumbList>
                 <BreadcrumbItem>
-                    <BreadcrumbLink render={<a href="#flags" />}>
+                    <BreadcrumbLink>
                         <BreadcrumbText>Feature flags</BreadcrumbText>
                     </BreadcrumbLink>
                 </BreadcrumbItem>
@@ -49,14 +49,14 @@ export const WithIcons: Story = {
             <Breadcrumb>
                 <BreadcrumbList>
                     <BreadcrumbItem>
-                        <BreadcrumbLink render={<a href="#flags" />}>
+                        <BreadcrumbLink>
                             <FlagIcon />
                             <BreadcrumbText>Feature flags</BreadcrumbText>
                         </BreadcrumbLink>
                     </BreadcrumbItem>
                     <BreadcrumbSeparator />
                     <BreadcrumbItem>
-                        <BreadcrumbLink render={<a href="#folder" />}>
+                        <BreadcrumbLink>
                             <FolderIcon />
                             <BreadcrumbText>Onboarding experiments for the second half</BreadcrumbText>
                         </BreadcrumbLink>

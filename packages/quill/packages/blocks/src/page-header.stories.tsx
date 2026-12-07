@@ -67,7 +67,7 @@ function DashboardHeader({ className }: { className?: string }): React.ReactElem
                     <Breadcrumb>
                         <BreadcrumbList>
                             <BreadcrumbItem>
-                                <BreadcrumbLink render={<a href="#dashboards" />}>
+                                <BreadcrumbLink>
                                     <LayoutDashboardIcon />
                                     <BreadcrumbText>Dashboards</BreadcrumbText>
                                 </BreadcrumbLink>
