@@ -37,6 +37,9 @@ pub fn get_git_info(dir: Option<PathBuf>) -> Result<Option<GitInfo>> {
         get_branch_name(&repository_paths.git_dir).context("Failed to determine current branch")?;
     let commit =
         get_commit_sha(&repository_paths, &branch).context("Failed to determine commit sha")?;
+    if !is_commit_id(&commit) {
+        anyhow::bail!("Failed to determine commit sha: branch {branch} points to no commit ID");
+    }
 
     Ok(Some(GitInfo {
         remote_url,
@@ -533,11 +536,7 @@ fn get_commit_sha(paths: &GitRepositoryPaths, branch: &str) -> Result<String> {
             .read_to_string(&mut commit_id)
             .context("Failed to read branch reference file")?;
 
-        let commit_id = commit_id.trim();
-        if !is_commit_id(commit_id) {
-            anyhow::bail!("The branch reference at {ref_path:?} holds no commit ID")
-        }
-        return Ok(commit_id.to_string());
+        return Ok(commit_id.trim().to_string());
     }
 
     // Fall back to packed-refs — Git packs loose refs into this file during

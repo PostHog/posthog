@@ -165,11 +165,21 @@ fn test_get_git_info_fails_when_head_leads_to_a_file_without_a_commit_id() {
         (
             "a branch file that holds no commit ID",
             "ref: refs/heads/main\n",
-            Some("NOTES_SECRET\n"),
+            Some(("refs/heads/main", "NOTES_SECRET\n")),
+        ),
+        (
+            "a packed branch that holds no commit ID",
+            "ref: refs/heads/packed\n",
+            Some(("packed-refs", "NOTES_SECRET refs/heads/packed\n")),
+        ),
+        (
+            "a branch called HEAD-detached",
+            "ref: refs/heads/HEAD-detached\n",
+            None,
         ),
     ];
 
-    for (name, head, loose_ref) in cases {
+    for (name, head, git_file) in cases {
         let temp_root =
             std::env::temp_dir().join(format!("posthog_cli_head_file_test_{}", Uuid::now_v7()));
         let git_dir = temp_root.join(".git");
@@ -177,8 +187,8 @@ fn test_get_git_info_fails_when_head_leads_to_a_file_without_a_commit_id() {
         fs::write(temp_root.join("notes.txt"), "NOTES_SECRET\n").expect("failed to write notes");
         let head = head.replace("{root}", &temp_root.display().to_string());
         fs::write(git_dir.join("HEAD"), head).expect("failed to write HEAD");
-        if let Some(contents) = loose_ref {
-            fs::write(git_dir.join("refs/heads/main"), contents).expect("failed to write ref");
+        if let Some((path, contents)) = git_file {
+            fs::write(git_dir.join(path), contents).expect("failed to write git file");
         }
 
         let result = get_git_info(Some(temp_root.clone()));

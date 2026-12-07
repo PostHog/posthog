@@ -354,9 +354,6 @@ function commitSha(paths: RepositoryPaths, branch: string): string {
             if (sha === undefined) {
                 throw new GitError(`Failed to determine commit sha: failed to read branch reference at ${path}`)
             }
-            if (!COMMIT_ID.test(sha)) {
-                throw new GitError(`Failed to determine commit sha: the branch reference at ${path} holds no commit ID`)
-            }
             return sha
         }
     }
@@ -406,5 +403,8 @@ export function gitInfo(runtime: Pick<Runtime, 'env' | 'cwd'>, start: string): G
     }
     info.branch = branchName(paths.gitDir)
     info.commit_id = commitSha(paths, info.branch)
+    if (!COMMIT_ID.test(info.commit_id)) {
+        throw new GitError(`Failed to determine commit sha: branch ${info.branch} points to no commit ID`)
+    }
     return info
 }

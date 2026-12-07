@@ -758,6 +758,11 @@ describe('hog error-tracking upload', () => {
     test.each([
         ['HEAD names a branch outside .git', { '.git/HEAD': 'ref: refs/heads/../../../notes.txt\n' }],
         ['the branch file holds no commit ID', { '.git/refs/heads/main': 'NOTES_SECRET\n' }],
+        [
+            'the packed branch holds no commit ID',
+            { '.git/HEAD': 'ref: refs/heads/packed\n', '.git/packed-refs': 'NOTES_SECRET refs/heads/packed\n' },
+        ],
+        ['HEAD names a branch called HEAD-detached', { '.git/HEAD': 'ref: refs/heads/HEAD-detached\n' }],
     ])('--dry-run fails without reading a release version when %s', async (_name, git) => {
         const folder = project({ ...GIT_REPO, ...git, 'notes.txt': 'NOTES_SECRET\n', 'mapping.txt': SMALL_MAPPING })
         const result = await runHog(['et', 'upload', '--dry-run', 'mapping.txt', '--map-id', 'map-1'], {
