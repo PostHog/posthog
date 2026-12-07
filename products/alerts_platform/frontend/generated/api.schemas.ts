@@ -581,6 +581,11 @@ export type PlatformAlertConfigurationApiLabels = { [key: string]: string }
  */
 export type PlatformAlertConfigurationApiAnnotations = { [key: string]: string }
 
+/**
+ * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
+ */
+export type PlatformAlertConfigurationApiManagedVia = { [key: string]: string }
+
 export interface PlatformAlertConfigurationApi {
     /** Unique identifier of the alert configuration. */
     readonly id: string
@@ -672,6 +677,8 @@ export interface PlatformAlertConfigurationApi {
     readonly labels: PlatformAlertConfigurationApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
     readonly annotations: PlatformAlertConfigurationApiAnnotations
+    /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
+    readonly managed_via: PlatformAlertConfigurationApiManagedVia
     /** Who created the alert. Null when it was created by a system or the user is gone. Set on reads of the list and of one alert. */
     readonly created_by: UserBasicApi | null
     /**

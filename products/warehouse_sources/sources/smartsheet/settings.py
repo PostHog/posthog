@@ -84,6 +84,27 @@ _SHEET_PARENT_FANOUT = DependentEndpointConfig(
     parent_params={"pageSize": PAGE_SIZE},
 )
 
+# List Asset Shares takes the asset as query params rather than a path segment, and pages by token.
+_SHEET_SHARES_FANOUT = DependentEndpointConfig(
+    parent_name="sheets",
+    resolve_param="sheet_id",
+    resolve_field="id",
+    include_from_parent=["id"],
+    parent_field_renames={"id": "sheetId"},
+    parent_params={"pageSize": PAGE_SIZE},
+    child_params={"maxItems": PAGE_SIZE},
+)
+
+_WORKSPACE_PARENT_FANOUT = DependentEndpointConfig(
+    parent_name="workspaces",
+    resolve_param="workspace_id",
+    resolve_field="id",
+    include_from_parent=["id"],
+    parent_field_renames={"id": "workspaceId"},
+    parent_params={"pageSize": PAGE_SIZE},
+    child_params={"maxItems": PAGE_SIZE},
+)
+
 _GROUP_PARENT_FANOUT = DependentEndpointConfig(
     parent_name="groups",
     resolve_param="group_id",
@@ -207,6 +228,51 @@ SMARTSHEET_ENDPOINTS: dict[str, SmartsheetEndpointConfig] = {
         fanout=_GROUP_PARENT_FANOUT,
         pagination="single_page",
         data_selector="members",
+    ),
+    # A share id identifies a user or group grant, so it repeats across assets; `scope` separates an
+    # item-level grant from one inherited through the asset's workspace.
+    "sheet_shares": SmartsheetEndpointConfig(
+        name="sheet_shares",
+        path="/shares?assetType=sheet&assetId={sheet_id}",
+        incremental_fields=[],
+        primary_key=["sheetId", "scope", "id"],
+        fanout=_SHEET_SHARES_FANOUT,
+        pagination="token",
+        data_selector="items",
+    ),
+    "report_shares": SmartsheetEndpointConfig(
+        name="report_shares",
+        path="/shares?assetType=report&assetId={report_id}",
+        incremental_fields=[],
+        primary_key=["reportId", "scope", "id"],
+        fanout=_REPORT_PARENT_FANOUT,
+        pagination="token",
+        data_selector="items",
+    ),
+    "workspace_shares": SmartsheetEndpointConfig(
+        name="workspace_shares",
+        path="/shares?assetType=workspace&assetId={workspace_id}",
+        incremental_fields=[],
+        primary_key=["workspaceId", "scope", "id"],
+        fanout=_WORKSPACE_PARENT_FANOUT,
+        pagination="token",
+        data_selector="items",
+    ),
+    # Covers sheet-level and row-level discussions; `include=comments` nests each thread's comments.
+    "sheet_discussions": SmartsheetEndpointConfig(
+        name="sheet_discussions",
+        path="/sheets/{sheet_id}/discussions?include=comments",
+        incremental_fields=[],
+        primary_key=["sheetId", "id"],
+        fanout=_SHEET_PARENT_FANOUT,
+    ),
+    # Covers sheet, row and comment attachments.
+    "sheet_attachments": SmartsheetEndpointConfig(
+        name="sheet_attachments",
+        path="/sheets/{sheet_id}/attachments",
+        incremental_fields=[],
+        primary_key=["sheetId", "id"],
+        fanout=_SHEET_PARENT_FANOUT,
     ),
 }
 

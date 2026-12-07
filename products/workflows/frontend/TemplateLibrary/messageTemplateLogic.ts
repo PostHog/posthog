@@ -70,6 +70,7 @@ function warnAboutPendingTags(event: BeforeUnloadEvent): void {
 
 /** Content as the server stores it: without unset keys or a null design, which the form may still hold. */
 function asStored(content: TemplateContent | null): TemplateContent | null {
+    // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
     return content ? JSON.parse(JSON.stringify({ ...content, email: omitNullDesign(content.email) })) : null
 }
 

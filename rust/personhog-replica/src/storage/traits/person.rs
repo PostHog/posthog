@@ -3,9 +3,8 @@ use uuid::Uuid;
 
 use crate::storage::error::StorageResult;
 use crate::storage::types::{
-    DeletePersonsOutcome, Person, PersonListEntry, PersonTombstoneQueueEntry,
-    PersonVersionFloorResult, SplitResult, TombstoneTarget, TombstonedDeleteOutcome,
-    TombstonedPerson,
+    Person, PersonListEntry, PersonVersionFloorResult, SplitResult, TombstoneTarget,
+    TombstonedDeleteOutcome, TombstonedPerson,
 };
 
 /// Person lookup operations by ID, UUID, and distinct ID
@@ -55,13 +54,6 @@ pub trait PersonLookup: Send + Sync {
 
     // Deletes
 
-    /// Tombstones the persons and reports the versions written for the ClickHouse tombstones.
-    async fn delete_persons(
-        &self,
-        team_id: i64,
-        uuids: &[Uuid],
-    ) -> StorageResult<DeletePersonsOutcome>;
-
     /// Delete persons that are still tombstoned, at most `max_rows` dependent rows per call:
     /// persons that fit the budget go whole, the first that does not is trimmed with the leftover
     /// and returned pending, the rest are returned pending untouched. A revival either wins the
@@ -81,19 +73,6 @@ pub trait PersonLookup: Send + Sync {
         team_id: i64,
         uuids: &[Uuid],
     ) -> StorageResult<Vec<TombstonedPerson>>;
-
-    async fn ack_person_tombstones(
-        &self,
-        team_id: i64,
-        acked: &[(Uuid, i64)],
-    ) -> StorageResult<i64>;
-
-    async fn list_person_tombstone_queue(
-        &self,
-        after: (i64, Uuid),
-        team_id: Option<i64>,
-        limit: i64,
-    ) -> StorageResult<Vec<PersonTombstoneQueueEntry>>;
 
     /// Delete up to `batch_size` persons for a team. Selects person IDs with
     /// FOR UPDATE SKIP LOCKED, then splits them into fixed-size chunks and

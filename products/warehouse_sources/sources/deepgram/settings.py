@@ -1,5 +1,5 @@
 from dataclasses import field
-from typing import Optional
+from typing import Any, Optional
 
 from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType, frozen
 
@@ -33,6 +33,7 @@ class DeepgramEndpointConfig:
     # groups the results. The dimensions themselves are null under some groupings and cannot key.
     grouping_dimensions: list[str] = field(default_factory=list)
     should_sync_default: bool = True
+    params: dict[str, Any] = field(default_factory=dict)
 
 
 DEEPGRAM_ENDPOINTS: dict[str, DeepgramEndpointConfig] = {
@@ -63,6 +64,16 @@ DEEPGRAM_ENDPOINTS: dict[str, DeepgramEndpointConfig] = {
         path="/balances",
         data_key="balances",
         primary_keys=["project_id", "balance_id"],
+    ),
+    # Deepgram defaults limit to 10 on /purchases with no page or cursor param, so request the
+    # documented max of 1000 to avoid truncating projects with more than 10 purchase orders.
+    "purchases": DeepgramEndpointConfig(
+        name="purchases",
+        path="/purchases",
+        data_key="orders",
+        primary_keys=["project_id", "order_id"],
+        partition_key="created",
+        params={"limit": 1000},
     ),
     "invites": DeepgramEndpointConfig(
         name="invites",

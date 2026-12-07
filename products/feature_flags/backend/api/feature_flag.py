@@ -7,15 +7,23 @@ import math
 import logging
 import builtins
 import functools
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import nullcontext
+import collections
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+    Set as AbstractSet,
+)
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, NoReturn, Optional, cast
 
 from django.conf import settings
 from django.contrib.postgres.aggregates import ArrayAgg
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, OperationalError, router, transaction
 from django.db.models import Count, Prefetch, Q, QuerySet, deletion
 from django.http.request import RawPostDataException
 
@@ -89,7 +97,7 @@ from posthog.models.person.point_in_time_properties import (
 )
 from posthog.models.property import Property
 from posthog.models.tag import tagify_filter
-from posthog.permissions import get_authenticator_scopes, is_service_auth
+from posthog.permissions import get_authenticator_scopes, is_service_auth, request_subject
 from posthog.ph_client import feature_enabled_or_false
 from posthog.rate_limit import (
     ClickHouseBurstRateThrottle,
@@ -108,6 +116,8 @@ from products.access_control.backend.facade.api import (
     split_restricted_property_names,
 )
 from products.access_control.backend.facade.contracts import RestrictedPropertyNames, UserNotOrganizationMemberError
+from products.access_control.backend.facade.list_access import list_access_filter
+from products.access_control.backend.facade.user_access_control import ListAccessFilter
 from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
@@ -117,6 +127,10 @@ from products.approvals.backend.models import ApprovalPolicy
 from products.approvals.backend.ownership import scope_by_owner_enabled
 from products.approvals.backend.policies import lock_approval_policies
 from products.approvals.backend.presentation.mixins import ApprovalHandlingMixin
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.cohorts.backend.models.cohort import Cohort, CohortType
 from products.cohorts.backend.models.util import get_all_cohort_dependencies
 from products.dashboards.backend.facade import api as dashboards_api
@@ -135,10 +149,17 @@ from products.feature_flags.backend.api.filters_schema import (
     PRESERVE_UNKNOWN_KEYS_CONTEXT_KEY,
     FeatureFlagFiltersSerializer,
     FinitePercentageField,
+    FlagPropertySerializer,
     PropertyKeyField,
 )
 from products.feature_flags.backend.api.remote_config_shadow import shadow_compare_remote_config
-from products.feature_flags.backend.dependency_formats import DependencyConfigFormatError, validate_dependency_formats
+from products.feature_flags.backend.dependency_formats import (
+    DependencyConfigFormatError,
+    dependency_ids as flag_dependency_ids,
+    dependency_references as flag_dependency_references,
+    parse_flag_reference,
+    validate_dependency_formats,
+)
 from products.feature_flags.backend.encrypted_flag_payloads import (
     REDACTED_PAYLOAD_VALUE,
     apply_approved_encrypted_payloads,
@@ -184,7 +205,9 @@ from products.feature_flags.backend.flag_status import (
     FeatureFlagStatusChecker,
     exclude_archived_unless_requested,
     filter_flags_by_active_param,
+    jsonb_array_or_empty,
 )
+from products.feature_flags.backend.flag_version_sync import dependent_flag_ids
 from products.feature_flags.backend.models.evaluation_context import normalize_context_names
 from products.feature_flags.backend.models.feature_flag import FeatureFlag, FeatureFlagDashboards
 from products.feature_flags.backend.models.team_feature_flag_policy_config import team_requires_flag_tags
@@ -222,6 +245,7 @@ from products.surveys.backend.models import Survey
 
 if TYPE_CHECKING:
     from pydantic import JsonValue
+
 
 logger = logging.getLogger(__name__)
 # Dedicated logger name (not `__name__`) so the underlying stdlib logger is created
@@ -611,37 +635,40 @@ def _describe_behavioral_properties(behavioral_props: list[Property]) -> str | N
 
 
 def _validate_behavioral_cohort_for_feature_flag(
-    cohort: Cohort, behavioral_props: list[Property], *, allow_realtime_backfilled: bool = False
+    cohort: Cohort, behavioral_props: list[Property], *, allow_realtime_backfilled: bool = False, request: Any = None
 ) -> None:
     """
     Raises a validation error unless the cohort is flag-compatible.
 
     When allow_realtime_backfilled is True, realtime cohorts that have been backfilled
-    are permitted. Otherwise all behavioral cohorts are rejected.
+    are permitted. Otherwise all behavioral cohorts are rejected. The error names the cohort
+    only when the request's user can view it.
     """
-    condition_description = _describe_behavioral_properties(behavioral_props)
+    if allow_realtime_backfilled and cohort.is_flag_compatible:
+        return
+    viewable = bool(_viewable_cohort_ids([cohort], request))
+    condition_description = _describe_behavioral_properties(behavioral_props) if viewable else None
     condition_clause = f" on {condition_description}" if condition_description else ""
+    label = f"'{cohort.name}'" if viewable else f"with id {cohort.pk}"
 
     if allow_realtime_backfilled:
-        if cohort.is_flag_compatible:
-            return
         if cohort.cohort_type != CohortType.REALTIME:
             raise serializers.ValidationError(
-                detail=f"Cohort '{cohort.name}' has an event-based condition{condition_clause} and isn't a real-time cohort, so feature flags can't target it. Open the cohort's page to see why it isn't real-time.",
+                detail=f"Cohort {label} has an event-based condition{condition_clause} and isn't a real-time cohort, so feature flags can't target it. Open the cohort's page to see why it isn't real-time.",
                 code=BEHAVIOURAL_COHORT_FOUND_ERROR_CODE,
             )
         if not cohort.realtime_enabled:
             raise serializers.ValidationError(
-                detail=f"Real-time is off for cohort '{cohort.name}', so feature flags can't target it. Open the cohort's page to turn real-time on, or to see why it can't be turned on.",
+                detail=f"Real-time is off for cohort {label}, so feature flags can't target it. Open the cohort's page to turn real-time on, or to see why it can't be turned on.",
                 code=REALTIME_COHORT_NOT_READY_ERROR_CODE,
             )
         raise serializers.ValidationError(
-            detail=f"Cohort '{cohort.name}' isn't ready for feature flags yet. Preparing a cohort usually takes under 30 minutes. Open the cohort to see whether PostHog is still preparing it, and try again once it shows as real-time.",
+            detail=f"Cohort {label} isn't ready for feature flags yet. Preparing a cohort usually takes under 30 minutes. Open the cohort to see whether PostHog is still preparing it, and try again once it shows as real-time.",
             code=REALTIME_COHORT_NOT_READY_ERROR_CODE,
         )
 
     raise serializers.ValidationError(
-        detail=f"Cohort '{cohort.name}' has an event-based condition{condition_clause} and cannot be used in feature flags.",
+        detail=f"Cohort {label} has an event-based condition{condition_clause} and cannot be used in feature flags.",
         code=BEHAVIOURAL_COHORT_FOUND_ERROR_CODE,
     )
 
@@ -688,28 +715,38 @@ def flag_edit_conflict_message(last_modified_by: User | None, editor: Any) -> st
     return f"{last_modified_by.email} changed this feature flag since you started editing it. {next_step}"
 
 
+# Legacy rows can hold a non-array `groups` or `properties`. jsonb_array_elements raises on those values.
+_GROUP_PROPERTIES = jsonb_array_or_empty("grp->'properties'")
+
+# A write locks its flags until no pass finds a new dependency or dependent. A pass can only find more after a
+# concurrent write changed a locked row, so a few passes cover any realistic interleaving.
+_MAX_LOCK_PASSES = 4
+
+
+# The flags service reads a reference as an integer, so "007", "+7" and "7" name the same flag. Trimming the sign
+# and the zeros once per reference lets one array comparison cover every flag id.
+_FLAG_KEY_IS_ONE_OF = "regexp_replace(prop->>'key', '^[+]?0*', '') = ANY(%s)"
+
+
 def find_dependent_flags(flag_to_check: FeatureFlag) -> list[FeatureFlag]:
     """Find all active flags that depend on the given flag via flag-type filter properties."""
     return list(
         # nosemgrep: python.django.security.audit.query-set-extra.avoid-query-set-extra (parameterized via params)
-        FeatureFlag.objects.filter(team=flag_to_check.team, active=True)
+        FeatureFlag.objects.using(router.db_for_write(FeatureFlag))
+        .filter(team__project_id=flag_to_check.team.project_id, active=True)
         .exclude(id=flag_to_check.id)
         .extra(
             where=[
-                """
+                f"""
                     EXISTS (
-                        SELECT 1 FROM jsonb_array_elements(
-                            CASE WHEN jsonb_typeof(filters->'groups') = 'array' THEN filters->'groups' ELSE '[]'::jsonb END
-                        ) AS grp
-                        CROSS JOIN jsonb_array_elements(
-                            CASE WHEN jsonb_typeof(grp->'properties') = 'array' THEN grp->'properties' ELSE '[]'::jsonb END
-                        ) AS prop
+                        SELECT 1 FROM jsonb_array_elements({jsonb_array_or_empty("filters->'groups'")}) AS grp
+                        CROSS JOIN jsonb_array_elements({_GROUP_PROPERTIES}) AS prop
                         WHERE prop->>'type' = 'flag'
-                        AND prop->>'key' = %s
+                        AND {_FLAG_KEY_IS_ONE_OF}
                     )
                     """
             ],
-            params=[str(flag_to_check.id)],
+            params=[[str(flag_to_check.id)]],
         )
         .order_by("key")
     )
@@ -727,22 +764,83 @@ def _transitive_dependent_flags(flag: FeatureFlag) -> list[FeatureFlag]:
     return list(found.values())
 
 
-def raise_if_flag_has_dependents(flag: FeatureFlag, action: str = "disable") -> None:
+def raise_if_flag_has_dependents(
+    flag: FeatureFlag,
+    action: str = "disable",
+    visible: Optional[Callable[[list[FeatureFlag]], list[FeatureFlag]]] = None,
+) -> None:
     """Raise ValidationError if any active flags depend on *flag*.
 
     Centralises the format-and-raise logic so every caller (flag serializer,
     experiment service, bulk-delete) stays in sync automatically.
+    `visible` narrows the flags the error names to the ones the caller can read.
     """
     dependent_flags = find_dependent_flags(flag)
     if not dependent_flags:
         return
-    names = ", ".join(f"{f.key} (ID: {f.id})" for f in dependent_flags[:5])
-    if len(dependent_flags) > 5:
-        names += f", and {len(dependent_flags) - 5} more"
     raise exceptions.ValidationError(
-        f"Cannot {action} this feature flag because other flags depend on it: {names}. "
+        f"Cannot {action} this feature flag because other flags depend on it: {_describe_flags(dependent_flags, visible)}. "
         "Please update or disable the dependent flags first."
     )
+
+
+def _describe_flags(
+    flags: list[FeatureFlag], visible: Optional[Callable[[list[FeatureFlag]], list[FeatureFlag]]] = None
+) -> str:
+    """Name the flags the caller can read, without naming or counting the ones they cannot."""
+    readable = visible(flags) if visible else flags
+    names = [f"{f.key} (ID: {f.id})" for f in readable[:5]]
+    if len(readable) > 5:
+        names.append(f"and {len(readable) - 5} more")
+    if len(readable) < len(flags):
+        names.append("other flags you don't have access to")
+    return ", ".join(names)
+
+
+DEPENDENCY_RUNTIME_MISMATCH = "dependency_runtime_mismatch"
+
+_RUNTIME_DESCRIPTIONS = {
+    "client": "client-side only",
+    "server": "server-side only",
+    "all": "on both client and server",
+}
+
+
+def _runtime(flag_runtime: str | None) -> str:
+    # The flags service reads the stored runtime case-insensitively.
+    return (flag_runtime or "all").lower()
+
+
+def _describe_runtime(flag_runtime: str | None) -> str:
+    runtime = _runtime(flag_runtime)
+    return _RUNTIME_DESCRIPTIONS.get(runtime, runtime)
+
+
+def _narrow_to_readable_flags(
+    queryset: QuerySet[FeatureFlag], user: Any, access: Optional[ListAccessFilter]
+) -> QuerySet[FeatureFlag]:
+    """Apply a list-access decision to a flag queryset. A creator keeps access to their own flags."""
+    if user is not None and user.is_anonymous:
+        return queryset.none()
+    if access is None:
+        return queryset
+    if access.only_allowed:
+        return queryset.filter(Q(id__in=access.allowed_ids) | Q(created_by=user))
+    if access.blocked_ids:
+        return queryset.exclude(Q(id__in=access.blocked_ids) & ~Q(created_by=user))
+    return queryset
+
+
+def _runtime_supports_dependency(dependent_runtime: str | None, dependency_runtime: str | None) -> bool:
+    # The flags service drops a flag outside the request's runtime and evaluates a dependency on it
+    # as false. The dependency must therefore evaluate everywhere the dependent does.
+    dependency = _runtime(dependency_runtime)
+    return dependency == "all" or dependency == _runtime(dependent_runtime)
+
+
+def _missing_dependency_error(flag_id: int) -> serializers.ValidationError:
+    # A flag the caller cannot read raises this error too, so both cases must produce the same message.
+    return serializers.ValidationError(f"Flag dependency references non-existent flag with ID {flag_id}")
 
 
 def find_dependent_flags_batch(
@@ -760,47 +858,44 @@ def find_dependent_flags_batch(
     team = flags_to_check[0].team
     flag_ids = [f.id for f in flags_to_check]
 
-    # Build OR conditions for each flag ID we're checking
-    # We need to find any flag that depends on ANY of these flags
-    or_conditions = " OR ".join(["prop->>'key' = %s" for _ in flag_ids])
-
     dependent_flags = list(
         # nosemgrep: python.django.security.audit.query-set-extra.avoid-query-set-extra (parameterized via params)
-        FeatureFlag.objects.filter(team=team, active=True)
+        FeatureFlag.objects.filter(team__project_id=team.project_id, active=True)
         .exclude(id__in=flag_ids)
         .extra(
             where=[
                 f"""
                     EXISTS (
-                        SELECT 1 FROM jsonb_array_elements(
-                            CASE WHEN jsonb_typeof(filters->'groups') = 'array' THEN filters->'groups' ELSE '[]'::jsonb END
-                        ) AS grp
-                        CROSS JOIN jsonb_array_elements(
-                            CASE WHEN jsonb_typeof(grp->'properties') = 'array' THEN grp->'properties' ELSE '[]'::jsonb END
-                        ) AS prop
+                        SELECT 1 FROM jsonb_array_elements({jsonb_array_or_empty("filters->'groups'")}) AS grp
+                        CROSS JOIN jsonb_array_elements({_GROUP_PROPERTIES}) AS prop
                         WHERE prop->>'type' = 'flag'
-                        AND ({or_conditions})
+                        AND {_FLAG_KEY_IS_ONE_OF}
                     )
                     """
             ],
-            params=[str(fid) for fid in flag_ids],
+            params=[[str(fid) for fid in flag_ids]],
         )
         .order_by("key")
     )
 
     # Build the result mapping by checking which flags each dependent flag depends on
     result: dict[int, list[FeatureFlag]] = {fid: [] for fid in flag_ids}
-    flag_id_strs = {str(fid) for fid in flag_ids}
 
     for dep_flag in dependent_flags:
-        groups = dep_flag.filters.get("groups") or []
-        for group in groups:
-            properties = group.get("properties") or []
-            for prop in properties:
-                if prop.get("type") == "flag" and prop.get("key") in flag_id_strs:
-                    dep_flag_id = int(prop["key"])
-                    if dep_flag_id in result and dep_flag not in result[dep_flag_id]:
-                        result[dep_flag_id].append(dep_flag)
+        try:
+            conditions = dep_flag.conditions
+        except ConfigFormatError:
+            # The SQL candidate query matched this row on a flag reference, so keep it as a dependent of
+            # every flag it names: deleting one of them would break a dependency we cannot read.
+            for flag_id in set(flag_dependency_ids(dep_flag.filters or {})) & result.keys():
+                result[flag_id].append(dep_flag)
+            continue
+        for located in _iter_flag_filter_properties(conditions):
+            prop = located.prop
+            if prop.get("type") == "flag" and parse_flag_reference(prop.get("key")) in result:
+                dep_flag_id = parse_flag_reference(prop.get("key"))
+                if dep_flag_id in result and dep_flag not in result[dep_flag_id]:
+                    result[dep_flag_id].append(dep_flag)
 
     return result
 
@@ -1626,22 +1721,101 @@ def _condition_cohort_id(value: Any) -> int | None:
     return None
 
 
-def _validate_cohort_reference(cohort_id: Any, project_id: int) -> Cohort:
+# The evaluator parses these fields and keeps every other key, display keys included, without checking it.
+_EVALUATED_PROPERTY_FIELDS = ("key", "value", "type", "operator", "negation", "group_type_index")
+
+
+def _cohort_condition_effect(prop: Mapping[str, Any]) -> tuple[str, bool]:
+    """Return how the evaluator applies a cohort condition: its operator effect and its negation.
+
+    The evaluator rejects a property that FlagPropertySerializer rejects, and an ORM write can store one.
+    It reads an absent operator as `in`, and any operator except `in` or `not_in` matches nobody.
+    """
+    operator = prop.get("operator")
+    if operator not in (None, "in", "not_in"):
+        return "matches_nobody", False
+    evaluated = {field: prop[field] for field in _EVALUATED_PROPERTY_FIELDS if field in prop}
+    if not FlagPropertySerializer(data=evaluated).is_valid():
+        return "matches_nobody", False
+    return operator or "in", bool(prop.get("negation"))
+
+
+def _aggregation_key(aggregation: Any) -> Any:
+    # Python hashes False like 0 and can't hash a list, but the evaluator accepts only an int or null.
+    if aggregation is None or (isinstance(aggregation, int) and not isinstance(aggregation, bool)):
+        return aggregation
+    return f"invalid:{json.dumps(aggregation, sort_keys=True, default=str)}"
+
+
+def _cohort_references(filters: Mapping[str, Any]) -> collections.Counter:
+    """Count the cohort conditions in `filters`.
+
+    Two conditions count as one reference when the evaluator applies them to the same cohort the same way.
+    """
+    groups = filters.get("groups") or []
+    flag_aggregation = filters.get("aggregation_group_type_index")
+    references: collections.Counter = collections.Counter()
+    for located in _iter_flag_filter_properties(groups):
+        prop = located.prop
+        cohort_id = _condition_cohort_id(prop.get("value"))
+        if prop.get("type") != "cohort" or cohort_id is None:
+            continue
+        aggregation = flag_filters.condition_aggregation(groups[located.group_index], flag_aggregation)
+        references[(cohort_id, *_cohort_condition_effect(prop), _aggregation_key(aggregation))] += 1
+    return references
+
+
+def _cohort_access_denied(cohort_id: int) -> serializers.ValidationError:
+    return serializers.ValidationError(
+        detail=f"You don't have access to cohort with id {cohort_id}. Choose another cohort or remove this condition.",
+        code="cohort_access_denied",
+    )
+
+
+def _load_condition_cohort_objects(values: Iterable[Any], project_id: int) -> dict[int, Cohort]:
+    """Return the project's cohorts that the condition values name, deleted cohorts included."""
+    ids = {cohort_id for cohort_id in map(_condition_cohort_id, values) if cohort_id is not None}
+    # A batched lookup would be a new query shape into the cohorts product, which the boundary check refuses.
+    cohorts = (Cohort.objects.filter(pk=cohort_id, team__project_id=project_id).first() for cohort_id in ids)
+    return {cohort.pk: cohort for cohort in cohorts if cohort is not None}
+
+
+def _viewable_cohort_ids(cohorts: Iterable[Cohort], request: Any) -> set[int]:
+    """Return the ids of the cohorts that the request's user can view.
+
+    A request without a user, such as a facade system write or a restore check that names no user,
+    can view every cohort.
+    """
+    cohorts = list(cohorts)
+    if not cohorts or getattr(request, "user", None) is None:
+        return {cohort.pk for cohort in cohorts}
+    subject = request_subject(request)
+    viewable = authorization.check(
+        [CheckRequest(resource=resource_for_object(cohort), action=Action.VIEW, subject=subject) for cohort in cohorts]
+    )
+    return {cohort.pk for cohort, ok in zip(cohorts, viewable, strict=True) if ok}
+
+
+def _validate_cohort_reference(cohort_id: Any, cohorts_by_id: Mapping[int, Cohort], viewable_ids: set[int]) -> Cohort:
     """Return the cohort a release condition targets, or raise if the flag cannot evaluate it.
 
     The flag evaluator loads only non-deleted cohorts. A request that reaches a condition on a
     deleted cohort therefore fails the whole flag. The lookup includes deleted cohorts so that the
-    error can name the cohort.
+    error can name the cohort. The error names a cohort only when the user can view it.
     """
     parsed_id = _condition_cohort_id(cohort_id)
-    cohort = Cohort.objects.filter(pk=parsed_id, team__project_id=project_id).first() if parsed_id is not None else None
+    cohort = cohorts_by_id.get(parsed_id) if parsed_id is not None else None
     if cohort is None:
         raise serializers.ValidationError(
             detail=f"Cohort with id {cohort_id} does not exist",
             code="cohort_does_not_exist",
         )
     if cohort.deleted:
-        label = f"Cohort '{cohort.name}' (ID {cohort.pk})" if cohort.name else f"Cohort with id {cohort.pk}"
+        label = (
+            f"Cohort '{cohort.name}' (ID {cohort.pk})"
+            if cohort.name and cohort.pk in viewable_ids
+            else f"Cohort with id {cohort.pk}"
+        )
         raise serializers.ValidationError(
             detail=f"{label} has been deleted. Restore the cohort, choose another cohort, or remove this condition.",
             code="cohort_does_not_exist",
@@ -1656,13 +1830,22 @@ def _cohort_properties(groups: Any) -> Iterator[dict[str, Any]]:
             yield located.prop
 
 
-def validate_stored_cohort_references(flag: FeatureFlag) -> None:
-    """Raise if a stored release condition targets a cohort the flag cannot evaluate."""
+def validate_stored_cohort_references(flag: FeatureFlag, request: Any = None) -> None:
+    """Raise if a stored release condition targets a cohort the flag cannot evaluate.
+
+    The error names a cohort only when the request's user can view it.
+    """
     # Only config version 1 can reference a cohort.
     if detect_config_format(flag.filters).kind != "v1":
         return
-    for prop in _cohort_properties(flag.conditions):
-        _validate_cohort_reference(prop.get("value"), flag.team.project_id)
+    values = [prop.get("value") for prop in _cohort_properties(flag.conditions)]
+    if not values:
+        return
+    cohorts_by_id = _load_condition_cohort_objects(values, flag.team.project_id)
+    # View access only decides whether a deleted cohort's error names it.
+    viewable_ids = _viewable_cohort_ids([cohort for cohort in cohorts_by_id.values() if cohort.deleted], request)
+    for value in values:
+        _validate_cohort_reference(value, cohorts_by_id, viewable_ids)
 
 
 class FeatureFlagCreateRequestSchemaSerializer(serializers.Serializer):
@@ -2071,6 +2254,108 @@ class FeatureFlagSerializer(
         # Fallback to database query if annotation is not available
         return teams_gating_replay_on_flag(feature_flag, key=feature_flag.key).exists()
 
+    def _request_body(self) -> dict:
+        # Service-layer callers may carry no body, and an endpoint that declares no request schema
+        # can hand us a non-dict one (e.g. a JSON array posted to /experiments/:id/launch/).
+        request = self.context.get("request")
+        request_data = getattr(request, "data", None) if request else None
+        return request_data if isinstance(request_data, dict) else {}
+
+    def _is_stale_version_write(self) -> bool:
+        # update() reads the version from the same body, so the check deferred here always runs there.
+        version = self._request_body().get("version", -1)
+        return self.instance is not None and version != -1 and version != (self.instance.version or 0)
+
+    def _lock_flag_rows(
+        self,
+        own_ids: Collection[int],
+        *filter_documents: object,
+        include_stored: bool = False,
+        with_dependents: bool = False,
+    ) -> dict[int, FeatureFlag]:
+        """Lock the flags being written, the flags they depend on and the flags that depend on them, in id order.
+
+        Every writer takes these locks in the same order, so two writers cannot wait on each other. A writer
+        that adds a dependency waits for a concurrent change to the dependency, and a change to a flag waits
+        for a concurrent write that adds a dependent. Whichever runs second then reads the other's committed state.
+
+        The dependencies come from `filter_documents` and, with `include_stored`, from the stored filters of the
+        flags being written. A save that changes a flag's definition bumps the version of every flag that depends
+        on it, so `with_dependents` locks those flags in the same pass. Locking them after the flag would let two
+        writers each hold one row of a dependent and dependency pair while they wait for the other.
+
+        A concurrent write can change the filters or the dependents of a row before this request locks it. After
+        each pass the method reads them again from the locked rows and locks what it finds, until nothing new
+        appears. Every read here uses the primary, because a replica can lag behind the commit that released a lock.
+        """
+        project_id = self.context["project_id"]
+        manager = FeatureFlag.objects_including_soft_deleted.using(router.db_for_write(FeatureFlag))
+        documents = [filters for filters in filter_documents if isinstance(filters, Mapping)]
+        locked: dict[int, FeatureFlag] = {}
+        absent: set[int] = set()
+        own = set(own_ids)
+        stored_documents_read: set[int] = set()
+        if include_stored and own:
+            # Reading the stored filters first lets the first pass lock the dependencies in id order with the flag itself.
+            # The locked rows are read again below, so a concurrent change is still caught.
+            documents.extend(
+                filters
+                for filters in manager.filter(id__in=own, team__project_id=project_id).values_list("filters", flat=True)
+                if isinstance(filters, Mapping)
+            )
+        for _ in range(_MAX_LOCK_PASSES):
+            wanted = own | {dependency for filters in documents for dependency in flag_dependency_ids(filters)}
+            if with_dependents:
+                for flag_id in own:
+                    wanted |= dependent_flag_ids(flag_id, project_id)
+            pending = wanted - locked.keys() - absent
+            if not pending:
+                break
+            rows = (
+                manager.select_for_update(of=("self",))
+                .filter(id__in=pending, team__project_id=project_id)
+                .order_by("id")
+            )
+            for row in rows:
+                locked[row.pk] = row
+            absent |= pending - locked.keys()
+            if include_stored:
+                for flag_id in own & locked.keys() - stored_documents_read:
+                    stored_documents_read.add(flag_id)
+                    if isinstance(locked[flag_id].filters, Mapping):
+                        documents.append(locked[flag_id].filters)
+        return locked
+
+    def lock_and_check_activation(self, attrs: Mapping[str, JsonValue] | None = None) -> None:
+        """Lock the flag and its stored dependencies, then check that the flag can evaluate them once it is back in use.
+
+        `attrs` is the write that brings the flag back: turning it on by default, or restoring it from the trash.
+        """
+        attrs = attrs or {"active": True}
+        instance = self.instance
+        if instance is None or self._v2_write or not self._reactivates_flag(attrs, instance):
+            return
+        locked = self._lock_flag_rows([instance.pk], include_stored=True)
+        self._validate_dependency_runtimes(dict(attrs), locked.get(instance.pk, instance))
+
+    def lock_flags_with_dependencies(self, flag_ids: Sequence[int]) -> dict[int, FeatureFlag]:
+        """Lock the flags, their stored dependencies and their dependents in id order, for a write that skips update()."""
+        return self._lock_flag_rows(flag_ids, include_stored=True, with_dependents=True)
+
+    @staticmethod
+    def _reraise_deadlock(error: OperationalError) -> None:
+        if getattr(error.__cause__, "sqlstate", None) == "40P01":
+            raise Conflict("The feature flag was changed by another request at the same time. Please try again.")
+
+    def _reactivates_flag(self, attrs: Mapping[str, JsonValue], instance: FeatureFlag) -> bool:
+        enabling = attrs.get("active") is True and not instance.active
+        # The cohort delete guard skips deleted and archived flags. Once a flag is neither, a writer
+        # that skips this serializer can enable it. Survey resume is one such writer.
+        returning = (instance.deleted or instance.archived) and not (
+            attrs.get("deleted", instance.deleted) or attrs.get("archived", instance.archived)
+        )
+        return bool(enabling or returning)
+
     def _validate_reactivated_references(self, attrs: Mapping[str, JsonValue]) -> None:
         """Check stored references when a write turns the flag on or brings it back.
 
@@ -2081,22 +2366,16 @@ class FeatureFlagSerializer(
         """
         # A v2 document cannot be walked as v1; enabling one validates the stored document
         # strictly under the lock instead, and that validator admits no flag or cohort reference.
-        if self.instance is None or self.initial_data.get("filters") or self._v2_write:
+        if self.instance is None or self._checked_filter_cohorts or self._v2_write:
             return
 
-        enabling = attrs.get("active") is True and not self.instance.active
-        # The cohort delete guard skips deleted and archived flags. Once a flag is neither, a writer
-        # that skips this serializer can enable it. Survey resume is one such writer.
-        returning = (self.instance.deleted or self.instance.archived) and not (
-            attrs.get("deleted", self.instance.deleted) or attrs.get("archived", self.instance.archived)
-        )
-        if not (enabling or returning):
+        if not self._reactivates_flag(attrs, self.instance):
             return
 
         try:
             if attrs.get("active", self.instance.active):
                 self._validate_dependency_formats(self.instance.filters or {}, traverse=True)
-            validate_stored_cohort_references(self.instance)
+            validate_stored_cohort_references(self.instance, self.context.get("request"))
         except serializers.ValidationError as exc:
             raise serializers.ValidationError({"filters": exc.detail}) from exc
 
@@ -2133,6 +2412,9 @@ class FeatureFlagSerializer(
         # update() runs this check again on the row it locks, which another writer may have changed since.
         self._reject_unreadable_bucketing_change(attrs, cast(FeatureFlag | None, self.instance))
         self._reject_answer_change_under_restricted_dependents(attrs, cast(FeatureFlag | None, self.instance))
+        # A stale write is checked in update(), after its unchanged stale fields are dropped.
+        if not self._is_stale_version_write():
+            self._validate_dependency_runtimes(attrs)
         self._validate_flag_limits()
 
         # Materialize the remote-config 100% rollout default here, before the approval gate runs in
@@ -2165,6 +2447,124 @@ class FeatureFlagSerializer(
         self._validate_tags_requirement(attrs, team, creation_context)
 
         return attrs
+
+    def _validate_dependency_runtimes(self, attrs: dict, instance: Optional[FeatureFlag] = None) -> None:
+        # The check reads only the dependencies this write adds, or all of them when the write changes the runtime
+        # or turns the flag on. An edit to a flag that already holds a mismatched dependency therefore still saves,
+        # and so does turning it off.
+        if self._v2_write:
+            return
+        instance = instance or self.instance
+        stored_runtime = instance.evaluation_runtime if instance is not None else None
+        runtime = attrs.get("evaluation_runtime", stored_runtime)
+        runtime_changed = instance is not None and _runtime(runtime) != _runtime(stored_runtime)
+
+        if instance is not None and runtime_changed:
+            # A dependent the caller cannot read is ignored, so the write reveals neither its runtime nor its existence.
+            dependents = find_dependent_flags(instance)
+            readable_ids = set(
+                self._readable_flags(
+                    FeatureFlag.objects.using(router.db_for_write(FeatureFlag)).filter(
+                        id__in=[d.id for d in dependents], team__project_id=self.context["project_id"]
+                    )
+                ).values_list("id", flat=True)
+            )
+            broken_dependents = [
+                dependent
+                for dependent in dependents
+                if dependent.id in readable_ids
+                and not _runtime_supports_dependency(dependent.evaluation_runtime, runtime)
+            ]
+            if broken_dependents:
+                raise serializers.ValidationError(
+                    {
+                        "evaluation_runtime": ErrorDetail(
+                            f"Cannot make this flag evaluate {_describe_runtime(runtime)} because "
+                            f"{len(broken_dependents)} flag(s) that evaluate elsewhere depend on it. Remove the "
+                            f"dependency from those flags, or set this flag to evaluate {_RUNTIME_DESCRIPTIONS['all']}.",
+                            code=DEPENDENCY_RUNTIME_MISMATCH,
+                        )
+                    }
+                )
+
+        stored_filters = (instance.filters if instance is not None else None) or {}
+        stored_dependency_ids = set(flag_dependency_ids(stored_filters))
+        checked_ids = set(flag_dependency_ids(attrs.get("get_filters", attrs.get("filters", stored_filters)) or {}))
+        reactivating = (
+            instance is not None
+            and self._reactivates_flag(attrs, instance)
+            and bool(attrs.get("active", instance.active))
+        )
+        stays_active = instance is None or bool(attrs.get("active", instance.active))
+        if not ((runtime_changed and stays_active) or reactivating):
+            checked_ids -= stored_dependency_ids
+        if not checked_ids:
+            return
+
+        readable = list(
+            self._readable_flags(
+                FeatureFlag.objects.using(router.db_for_write(FeatureFlag)).filter(
+                    id__in=checked_ids, team__project_id=self.context["project_id"]
+                )
+            )
+            .only("id", "key", "evaluation_runtime")
+            .order_by("key")
+        )
+        readable_ids = {dependency.id for dependency in readable}
+        # A flag the caller cannot read looks missing. A stored dependency is skipped instead: the caller did not
+        # add it and cannot act on it, so rejecting the write would block it with no way to fix it.
+        if hidden_ids := checked_ids - readable_ids - stored_dependency_ids:
+            raise _missing_dependency_error(min(hidden_ids))
+        for dependency in readable:
+            if _runtime_supports_dependency(runtime, dependency.evaluation_runtime):
+                continue
+            if dependency.id not in stored_dependency_ids:
+                attr = "filters"
+            else:
+                attr = "evaluation_runtime" if runtime_changed else "active"
+            message = (
+                f"Cannot depend on flag (ID: {dependency.id}) because it evaluates "
+                f"{_describe_runtime(dependency.evaluation_runtime)} and this flag evaluates "
+                f"{_describe_runtime(runtime)}. Where flag {dependency.id} doesn't evaluate, this flag reads it "
+                f"as false. Set flag {dependency.id} to evaluate {_RUNTIME_DESCRIPTIONS['all']}, or set this "
+                f"flag to evaluate {_describe_runtime(dependency.evaluation_runtime)}."
+            )
+            raise serializers.ValidationError({attr: ErrorDetail(message, code=DEPENDENCY_RUNTIME_MISMATCH)})
+
+    @functools.cached_property
+    def _read_list_access(self) -> Optional[ListAccessFilter]:
+        """The flags the caller may list in the write team's organization, read once per serializer.
+
+        None for a system write, which has no caller to narrow for, and for a caller who may list every flag.
+        """
+        user = getattr(self.context.get("request"), "user", None)
+        if user is None:
+            return None
+        team: Optional[Team]
+        if "get_team" in self.context or "team_id" in self.context or self.instance is not None:
+            team = self._write_team
+        else:
+            team = Team.objects.filter(project_id=self.context["project_id"]).order_by("id").first()
+        return list_access_filter(
+            user=user,
+            team=team,
+            resource="feature_flag",
+        )
+
+    def _readable_flags(self, queryset: QuerySet[FeatureFlag]) -> QuerySet[FeatureFlag]:
+        """Narrow a flag queryset to the flags the caller can read, as the retrieve and keys endpoints do."""
+        user = getattr(self.context.get("request"), "user", None)
+        return _narrow_to_readable_flags(queryset, user, self._read_list_access)
+
+    def _visible_flags(self, flags: list[FeatureFlag]) -> list[FeatureFlag]:
+        readable_ids = set(
+            self._readable_flags(
+                FeatureFlag.objects.using(router.db_for_write(FeatureFlag)).filter(
+                    id__in=[flag.id for flag in flags], team__project_id=self.context["project_id"]
+                )
+            ).values_list("id", flat=True)
+        )
+        return [flag for flag in flags if flag.id in readable_ids]
 
     def _validate_evaluation_contexts_requirement(self, attrs: dict, team: Team, creation_context: str | None) -> None:
         """Enforce the team's "require evaluation contexts" setting."""
@@ -2385,6 +2785,10 @@ class FeatureFlagSerializer(
                 "This flag's stored configuration cannot be updated through this API. Contact support.",
                 code="unsupported_config_version",
             )
+
+    # Whether _validate_filters_inner checked the cohorts of the request's filters. A form-encoded `filters`
+    # value parses as empty and keeps the stored filters unchecked.
+    _checked_filter_cohorts = False
 
     @functools.cached_property
     def _v2_write(self) -> bool:
@@ -2677,6 +3081,7 @@ class FeatureFlagSerializer(
                 # update() restores ciphertext for this sentinel without encrypting it again.
                 stored["payloads"] = dict.fromkeys(stored["payloads"], REDACTED_PAYLOAD_VALUE)
             return stored
+        self._checked_filter_cohorts = True
 
         # `filters` arrives as the raw request dict, so the structural tier runs once below,
         # on the merged state.
@@ -2902,51 +3307,120 @@ class FeatureFlagSerializer(
                     if p.get("operator") in ("regex", "not_regex") and isinstance(p.get("value"), str):
                         existing_patterns.add(p["value"])
 
+        cohort_conditions: list[_FlagFilterProperty] = []
         for located in _iter_flag_filter_properties(merged.get("groups")):
             if located.prop.get("operator") in ("regex", "not_regex"):
                 pattern = located.prop.get("value")
                 if isinstance(pattern, str) and pattern not in existing_patterns and not is_valid_regex(pattern):
                     raise serializers.ValidationError(f"{located.path}.value: invalid regex pattern")
-
             if located.prop.get("type") == "cohort":
-                initial_cohort = _validate_cohort_reference(located.prop.get("value"), self.context["project_id"])
-                # Static cohorts (including one-time snapshots) hold a
-                # materialised person list.  The populating criteria may
-                # still be stored on the record, but they are inert – the
-                # cohort no longer re-evaluates them, and the Rust engine's
-                # extract_dependencies returns an empty set for them.  Skip
-                # both the behavioural property check and the dependency walk
-                # so snapshot cohorts can be used in flags without an extra
-                # export step, even when their inert criteria reference
-                # another cohort.  See #65270.
-                dependency_cohorts = (
-                    []
-                    if initial_cohort.is_static
-                    else get_all_cohort_dependencies(initial_cohort, stop_traversal_at_static=True)
-                )
-                for cohort in [initial_cohort, *dependency_cohorts]:
-                    # Static cohorts have materialized membership, any preserved behavioral
-                    # filters are display-only and never evaluated, so skip them.
-                    if cohort.is_static:
-                        continue
-                    behavioral_props = [
-                        cohort_prop for cohort_prop in cohort.properties.flat if cohort_prop.type == "behavioral"
-                    ]
-                    # Gate on both signals: cohort.properties.flat parses each leaf into a
-                    # Property() object, so a leaf shape the parser doesn't recognize would
-                    # silently vanish from it and defeat this guard; _has_filter_type walks
-                    # the raw filters JSON instead, so it can't miss an unparsable leaf. But
-                    # _has_filter_type only reads `filters` — legacy cohorts that store their
-                    # condition in the deprecated `groups` field instead (see Cohort.properties)
-                    # would defeat *that* check, so behavioral_props still needs to cover them.
-                    if cohort._has_filter_type("behavioral") or behavioral_props:
-                        _validate_behavioral_cohort_for_feature_flag(
-                            cohort, behavioral_props, allow_realtime_backfilled=self._allow_realtime_backfilled
-                        )
+                cohort_conditions.append(located)
+
+        for initial_cohort in self._validate_condition_cohorts(cohort_conditions, merged, stored_filters):
+            # Static cohorts (including one-time snapshots) hold a
+            # materialised person list.  The populating criteria may
+            # still be stored on the record, but they are inert – the
+            # cohort no longer re-evaluates them, and the Rust engine's
+            # extract_dependencies returns an empty set for them.  Skip
+            # both the behavioural property check and the dependency walk
+            # so snapshot cohorts can be used in flags without an extra
+            # export step, even when their inert criteria reference
+            # another cohort.  See #65270.
+            dependency_cohorts = (
+                []
+                if initial_cohort.is_static
+                else get_all_cohort_dependencies(initial_cohort, stop_traversal_at_static=True)
+            )
+            for cohort in [initial_cohort, *dependency_cohorts]:
+                # Static cohorts have materialized membership, any preserved behavioral
+                # filters are display-only and never evaluated, so skip them.
+                if cohort.is_static:
+                    continue
+                behavioral_props = [
+                    cohort_prop for cohort_prop in cohort.properties.flat if cohort_prop.type == "behavioral"
+                ]
+                # Gate on both signals: cohort.properties.flat parses each leaf into a
+                # Property() object, so a leaf shape the parser doesn't recognize would
+                # silently vanish from it and defeat this guard; _has_filter_type walks
+                # the raw filters JSON instead, so it can't miss an unparsable leaf. But
+                # _has_filter_type only reads `filters` — legacy cohorts that store their
+                # condition in the deprecated `groups` field instead (see Cohort.properties)
+                # would defeat *that* check, so behavioral_props still needs to cover them.
+                if cohort._has_filter_type("behavioral") or behavioral_props:
+                    _validate_behavioral_cohort_for_feature_flag(
+                        cohort,
+                        behavioral_props,
+                        allow_realtime_backfilled=self._allow_realtime_backfilled,
+                        request=self.context.get("request"),
+                    )
 
         self._reject_oversized_filters(merged)
 
         return merged
+
+    @functools.cached_property
+    def _cohort_viewable(self) -> dict[int, bool]:
+        """Whether the user can view each cohort that this write has looked up."""
+        return {}
+
+    def _added_hidden_cohort(self, filters: Mapping[str, Any], baseline: Mapping[str, Any]) -> int | None:
+        """Return a cohort the user can't view that `filters` references more often than `baseline` does.
+
+        A write may keep the references to such a cohort, but it may not add one. Changing the operator,
+        the negation, or the aggregation of a reference counts as adding one.
+        """
+        added = _cohort_references(filters) - _cohort_references(baseline)
+        unknown = {key[0] for key in added} - self._cohort_viewable.keys()
+        if unknown:
+            cohorts = _load_condition_cohort_objects(unknown, self.context["project_id"])
+            viewable_ids = _viewable_cohort_ids(cohorts.values(), self.context.get("request"))
+            # A missing cohort fails with its own error, so it counts as viewable here and is not looked up again.
+            self._cohort_viewable.update({pk: pk not in cohorts or pk in viewable_ids for pk in unknown})
+        return next((key[0] for key in added if self._cohort_viewable.get(key[0]) is False), None)
+
+    def _recheck_cohort_references(self, locked: FeatureFlag, write: Mapping[str, Any]) -> None:
+        """Repeat the hidden-cohort check against the locked row.
+
+        Validation compares with the flag loaded before the lock. Another writer can remove a reference
+        in between, and a write that resends it, or that keeps the stored filters, then adds it back.
+        """
+        if "filters" not in write:
+            return
+        cohort_id = self._added_hidden_cohort(write["filters"] or {}, locked.filters or {})
+        if cohort_id is not None:
+            raise serializers.ValidationError({"filters": _cohort_access_denied(cohort_id).detail})
+
+    def _validate_condition_cohorts(
+        self,
+        cohort_conditions: list[_FlagFilterProperty],
+        merged: Mapping[str, Any],
+        stored_filters: Mapping[str, Any],
+    ) -> list[Cohort]:
+        """Return the cohort each cohort condition targets, or raise if a condition can't be saved."""
+        if not cohort_conditions:
+            return []
+        cohorts_by_id = _load_condition_cohort_objects(
+            [located.prop.get("value") for located in cohort_conditions], self.context["project_id"]
+        )
+        viewable_ids = _viewable_cohort_ids(cohorts_by_id.values(), self.context.get("request"))
+        self._cohort_viewable.update({pk: pk in viewable_ids for pk in cohorts_by_id})
+        # update() does not write the filters of a stale save that equal its `original_flag`'s, so they add
+        # nothing. It reads a null stored version as 0. It also checks the filters it writes against the locked row.
+        version = self.initial_data.get("version", -1)
+        original_flag = self.initial_data.get("original_flag")
+        unwritten = (
+            self.instance is not None
+            and version not in (-1, self.instance.version or 0)
+            and isinstance(original_flag, dict)
+            and _unchanged_from_original("filters", merged, original_flag)
+        )
+        added = None if unwritten else self._added_hidden_cohort(merged, stored_filters)
+        if added is not None:
+            raise _cohort_access_denied(added)
+        return [
+            _validate_cohort_reference(located.prop.get("value"), cohorts_by_id, viewable_ids)
+            for located in cohort_conditions
+        ]
 
     def _reject_unreadable_targeting(
         self,
@@ -3185,7 +3659,9 @@ class FeatureFlagSerializer(
     ) -> None:
         try:
             if traverse:
-                validate_dependency_formats(filters, project_id=self.context["project_id"])
+                validate_dependency_formats(
+                    filters, project_id=self.context["project_id"], readable=self._readable_flags
+                )
             else:
                 require_v1_config(filters)
         except ConfigFormatError as exc:
@@ -3197,31 +3673,42 @@ class FeatureFlagSerializer(
                 code="unsupported_dependency_config_version",
             ) from exc
 
-    def _validate_flag_reference(self, flag_reference):
-        """Validate and convert flag reference to flag key."""
-        from posthog.utils import safe_int
+    def _validate_flag_reference(self, flag_reference, *, required: bool, stored: bool = False) -> Optional[str]:
+        """Validate a flag reference and return the referenced flag's key.
 
-        flag_id = safe_int(flag_reference)
+        A flag the caller cannot read, or that does not exist, is an error when ``required`` (a dependency this
+        write adds) and is skipped otherwise (a stored reference). Both cases skip alike, so a caller cannot tell a
+        hidden flag from a deleted one.
+        """
+        flag_id = parse_flag_reference(flag_reference)
         if flag_id is None:
+            # A stored reference written before this check cannot be repaired by an edit that rejects it.
+            # Respelling a stored reference is a new reference, because the dependents queries cannot match it.
+            if stored and not required:
+                return None
             raise serializers.ValidationError(
                 f"Flag dependencies must reference flag IDs (integers), not flag keys. "
                 f"Invalid reference: '{flag_reference}'"
             )
 
+        queryset = FeatureFlag.objects.filter(id=flag_id, team__project_id=self.context["project_id"])
         try:
-            flag = FeatureFlag.objects.get(id=flag_id, team__project_id=self.context["project_id"])
-
-            # Check if the referenced flag is active
-            if not flag.active:
-                raise serializers.ValidationError(
-                    f"Cannot create dependency on disabled flag '{flag.key}' (ID: {flag_id}). "
-                    f"Flag dependencies must reference active flags only."
-                )
-
-            self._validate_dependency_formats(flag.filters, flag_id=flag_id)
-            return flag.key
+            flag = self._readable_flags(queryset).get()
         except FeatureFlag.DoesNotExist:
-            raise serializers.ValidationError(f"Flag dependency references non-existent flag with ID {flag_id}")
+            # A reference below the first hop is not stored on this flag, and a missing target breaks every flag
+            # above it. A target the caller cannot read is skipped, because the flag still evaluates it.
+            if required or (not stored and not queryset.exists()):
+                raise _missing_dependency_error(flag_id)
+            return None
+
+        if not flag.active:
+            raise serializers.ValidationError(
+                f"Cannot create dependency on disabled flag '{flag.key}' (ID: {flag_id}). "
+                f"Flag dependencies must reference active flags only."
+            )
+
+        self._validate_dependency_formats(flag.filters, flag_id=flag_id)
+        return flag.key
 
     def _get_properties_from_filters(self, filters: dict, property_type: PropertyFilterType | None = None):
         """
@@ -3247,14 +3734,28 @@ class FeatureFlagSerializer(
             if prop.get("key") == "$group_key"
         ]
 
-    def _extract_flag_dependencies(self, filters):
-        """Extract flag dependencies from filters."""
+    def _extract_flag_dependencies(
+        self,
+        filters,
+        *,
+        added_ids: AbstractSet[int] = frozenset(),
+        stored_references: AbstractSet[str] = frozenset(),
+    ) -> set[str]:
+        """Extract flag dependency keys from filters, skipping stored references the caller cannot read.
+
+        A reference in ``added_ids`` must point at a flag the caller can read.
+        """
         dependencies = set()
         for flag_prop in self._get_properties_from_filters(filters, PropertyFilterType.FLAG):
             flag_reference = flag_prop.get("key")
             if flag_reference:
-                flag_key = self._validate_flag_reference(flag_reference)
-                dependencies.add(flag_key)
+                flag_key = self._validate_flag_reference(
+                    flag_reference,
+                    required=parse_flag_reference(flag_reference) in added_ids,
+                    stored=str(flag_reference) in stored_references,
+                )
+                if flag_key is not None:
+                    dependencies.add(flag_key)
         return dependencies
 
     def _check_flag_circular_dependencies(self, filters):
@@ -3264,35 +3765,59 @@ class FeatureFlagSerializer(
         if not current_flag_key:
             return
 
-        flag_dependencies = self._extract_flag_dependencies(filters)
-        if not flag_dependencies:
+        # Only dependencies this write adds must be readable. A hidden stored dependency must not fail the
+        # active or format checks, but the cycle walk still refuses a cycle through it.
+        stored_filters = (self.instance.filters if self.instance is not None else None) or {}
+        added_ids = set(flag_dependency_ids(filters)) - set(flag_dependency_ids(stored_filters))
+        project_flags = FeatureFlag.objects.filter(team__project_id=self.context["project_id"])
+
+        def unchecked_dependency_keys(flag_filters: dict, checked_keys: set[str]) -> set[str]:
+            dependency_ids = set(flag_dependency_ids(flag_filters))
+            if len(dependency_ids) == len(checked_keys):
+                return set()
+            return set(
+                project_flags.filter(id__in=dependency_ids).exclude(key__in=checked_keys).values_list("key", flat=True)
+            )
+
+        stored_references = {str(reference) for reference in flag_dependency_references(stored_filters) if reference}
+        flag_dependencies = self._extract_flag_dependencies(
+            filters, added_ids=added_ids, stored_references=stored_references
+        )
+        hidden_dependencies = unchecked_dependency_keys(filters, flag_dependencies)
+        if not flag_dependencies and not hidden_dependencies:
             return
 
         # Check for self-reference
         if current_flag_key in flag_dependencies:
             raise serializers.ValidationError(f"Feature flag '{current_flag_key}' cannot depend on itself")
 
-        # Check for cycles using DFS
-        def has_cycle(flag_key, path):
+        # A flag that is hidden, or that is reached only through a hidden flag, skips the active and format
+        # checks because their messages would name it or reveal the hidden flag's dependencies.
+        def has_cycle(flag_key, path, checked):
             if flag_key in path:
+                if not checked:
+                    raise serializers.ValidationError(
+                        "Circular dependency detected. Remove this dependency to continue."
+                    )
                 cycle_path = [*path[path.index(flag_key) :], flag_key]
                 cycle_display = " → ".join(cycle_path)
                 raise serializers.ValidationError(f"Circular dependency detected: {cycle_display}")
 
             try:
-                flag = FeatureFlag.objects.get(
-                    key=flag_key,
-                    team__project_id=self.context["project_id"],
-                )
-                flag_deps = self._extract_flag_dependencies(flag.filters or {})
-                for dep_key in flag_deps:
-                    has_cycle(dep_key, [*path, flag_key])
+                flag = project_flags.get(key=flag_key)
             except FeatureFlag.DoesNotExist:
                 return  # Non-existent flags have no dependencies
+            flag_filters = flag.filters or {}
+            checked_deps = self._extract_flag_dependencies(flag_filters) if checked else set()
+            for dep_key in checked_deps:
+                has_cycle(dep_key, [*path, flag_key], checked=True)
+            for dep_key in unchecked_dependency_keys(flag_filters, checked_deps):
+                has_cycle(dep_key, [*path, flag_key], checked=False)
 
-        # Check each dependency for cycles
         for dep_flag_key in flag_dependencies:
-            has_cycle(dep_flag_key, [current_flag_key])
+            has_cycle(dep_flag_key, [current_flag_key], checked=True)
+        for dep_flag_key in hidden_dependencies:
+            has_cycle(dep_flag_key, [current_flag_key], checked=False)
 
     def _free_key_held_by_soft_deleted_flags(self, key: str, exclude_pk: int | None = None) -> None:
         # The (team, key) unique constraint spans soft-deleted rows, so we must
@@ -3386,7 +3911,10 @@ class FeatureFlagSerializer(
         analytics_dashboards = validated_data.pop("analytics_dashboards", None)
 
         try:
-            with ImpersonatedContext(request), transaction.atomic() if self._v2_write else nullcontext():
+            with ImpersonatedContext(request), transaction.atomic():
+                if not self._v2_write:
+                    self._lock_flag_rows([], validated_data.get("filters"))
+                    self._validate_dependency_runtimes(validated_data)
                 if self._v2_write:
                     # Same lock as update(): a policy enabled after validate() must still deny the write.
                     lock_approval_policies(self._write_team.organization_id, shared=True)
@@ -3396,6 +3924,9 @@ class FeatureFlagSerializer(
                 instance: FeatureFlag = super().create(validated_data)
         except IntegrityError as e:
             self._reraise_duplicate_key_violation(e)
+        except OperationalError as e:
+            self._reraise_deadlock(e)
+            raise
 
         self._attempt_set_tags(tags, instance)
         self._attempt_set_evaluation_contexts(evaluation_contexts, instance)
@@ -3437,11 +3968,7 @@ class FeatureFlagSerializer(
     @approval_gate(list(FLAG_WRITE_APPROVAL_ACTIONS))
     def update(self, instance: FeatureFlag, validated_data: dict, *args: Any, **kwargs: Any) -> FeatureFlag:
         request = self.context["request"]
-        # Service-layer callers may carry no body, and an endpoint that declares no request schema
-        # can hand us a non-dict one (e.g. a JSON array posted to /experiments/:id/launch/).
-        request_data = getattr(request, "data", None) if request else None
-        if not isinstance(request_data, dict):
-            request_data = {}
+        request_data = self._request_body()
 
         # These are not flag fields, so they never reach the model. They come from the data this serializer validates,
         # not from the request body, because a service caller can pass a request whose body is for another endpoint.
@@ -3474,35 +4001,19 @@ class FeatureFlagSerializer(
                     f"Cannot delete a feature flag that is linked to running experiment(s): {experiment_names}. Please stop the experiment(s) before deleting the flag."
                 )
 
-            # Check for other flags that depend on this flag
-            raise_if_flag_has_dependents(instance, action="delete")
-
             # Asks the database rather than reading `is_used_in_replay_settings`. That field is
             # annotated on the list action alone, so a delete never sees it today, and querying
             # here keeps the guard reading live state if the annotation ever widens.
             if teams_gating_replay_on_flag(instance, key=instance.key).exists():
                 raise exceptions.ValidationError(REPLAY_GATE_DELETE_ERROR)
 
-        # Check for dependency conflicts when disabling a flag
-        if "active" in validated_data and validated_data["active"] is False and instance.active is True:
-            raise_if_flag_has_dependents(instance)
-
-        # Check for dependency conflicts when enabling a flag
-        if "active" in validated_data and validated_data["active"] is True and instance.active is False:
-            # Check if this flag depends on any disabled flags
-            disabled_dependencies = self._find_disabled_dependencies(instance)
-            if disabled_dependencies:
-                disabled_flag_names = [f"{flag.key} (ID: {flag.id})" for flag in disabled_dependencies[:5]]
-                if len(disabled_dependencies) > 5:
-                    disabled_flag_names.append(f"and {len(disabled_dependencies) - 5} more")
-                raise exceptions.ValidationError(
-                    f"Cannot enable this feature flag because it depends on disabled flags: {', '.join(disabled_flag_names)}. "
-                    f"Please enable the dependency flags first."
-                )
-
         self._update_filters(validated_data)
+        # The same checks run again on the locked rows, which is where they decide. This early run rejects a write
+        # before the approval gate records a change request for it.
+        self._recheck_lifecycle_dependencies(validated_data, instance)
 
         version = request_data.get("version", -1)
+        runtime_checked = False
 
         try:
             with transaction.atomic():
@@ -3511,7 +4022,23 @@ class FeatureFlagSerializer(
                 # select_for_update locks the database row so we ensure version updates are atomic.
                 # Uses objects_including_soft_deleted so that restoring a soft-deleted flag
                 # (setting deleted=False) can acquire the lock.
-                locked_instance = FeatureFlag.objects_including_soft_deleted.select_for_update().get(pk=instance.pk)
+                # A runtime or status change also reads the dependencies stored on the flag, so lock those too.
+                reads_stored_dependencies = any(
+                    name in validated_data for name in ("evaluation_runtime", "active", "deleted", "archived")
+                )
+                documents = [] if self._v2_write else [validated_data.get("filters")]
+                changes_definition = not self._v2_write and any(
+                    name in validated_data for name in ("filters", "active", "deleted", "key")
+                )
+                locked_rows = self._lock_flag_rows(
+                    [instance.pk],
+                    *documents,
+                    include_stored=reads_stored_dependencies and not self._v2_write,
+                    with_dependents=changes_definition,
+                )
+                locked_instance = locked_rows.get(instance.pk)
+                if locked_instance is None:
+                    raise FeatureFlag.DoesNotExist
                 locked_version = locked_instance.version or 0
                 launch_before = None if self._v2_write else _describe_for_launch_check(locked_instance)
 
@@ -3544,11 +4071,21 @@ class FeatureFlagSerializer(
                     if len(conflicting_changes) > 0:
                         raise Conflict(flag_edit_conflict_message(locked_instance.last_modified_by, request.user))
                     validated_data = self._discard_unchanged_stale_fields(validated_data, original_flag)
+                    self._validate_dependency_runtimes(validated_data, locked_instance)
+                    runtime_checked = True
+
+                # validate() checked the rows as loaded before the locks, or deferred the check for a stale version.
+                # A concurrent write can change the locked rows, so check them again.
+                if not runtime_checked:
+                    self._validate_dependency_runtimes(validated_data, locked_instance)
+                self._recheck_lifecycle_dependencies(validated_data, locked_instance)
 
                 # Evaluation contexts are a reverse relation. The model update below cannot set them.
                 evaluation_contexts = validated_data.pop("evaluation_contexts", None)
 
                 if not self._v2_write:
+                    # Runs after the version check, which drops the stale fields this write leaves unchanged.
+                    self._recheck_cohort_references(locked_instance, validated_data)
                     rollback = rollback_input.validated_data
                     rollback_change = self._classify_for_rollback_reason(locked_instance, validated_data, rollback)
                     if rollback_change is not None:
@@ -3614,6 +4151,9 @@ class FeatureFlagSerializer(
                 instance = saved_instance
         except IntegrityError as e:
             self._reraise_duplicate_key_violation(e)
+        except OperationalError as e:
+            self._reraise_deadlock(e)
+            raise
 
         # Continue with the update outside of the transaction. This is an intentional choice
         # to avoid deadlocks. Not to mention, before making the concurrency changes, these
@@ -3791,9 +4331,31 @@ class FeatureFlagSerializer(
                 conflicts.append(field)
         return conflicts
 
-    def _find_disabled_dependencies(self, flag_to_check: FeatureFlag) -> list[FeatureFlag]:
-        """Find all disabled flags that the given flag depends on."""
-        config = decode_config(flag_to_check.filters)
+    def _recheck_lifecycle_dependencies(self, validated_data: dict, instance: FeatureFlag) -> None:
+        """Refuse a write that deletes or disables a flag that others depend on, or enables one with a disabled dependency.
+
+        Called before the row locks and again under them. Only the second call is race-free, because it reads rows
+        that no other writer can change until this transaction ends.
+        """
+        if validated_data.get("deleted") is True:
+            raise_if_flag_has_dependents(instance, action="delete", visible=self._visible_flags)
+        if validated_data.get("active") is False and instance.active:
+            raise_if_flag_has_dependents(instance, visible=self._visible_flags)
+        if validated_data.get("active") is True and not instance.active:
+            filters = validated_data["filters"] if "filters" in validated_data else instance.filters
+            disabled_dependencies = self._find_disabled_dependencies(filters)
+            if disabled_dependencies:
+                raise exceptions.ValidationError(
+                    f"Cannot enable this feature flag because it depends on disabled flags: {_describe_flags(disabled_dependencies)}. "
+                    f"Please enable the dependency flags first."
+                )
+
+    def _find_disabled_dependencies(self, filters: Mapping[str, JsonValue] | None) -> list[FeatureFlag]:
+        """Find the disabled flags that the filters depend on and the caller can read.
+
+        A disabled dependency the caller cannot read does not block the write, because the error would name it.
+        """
+        config = decode_config(filters)
         if isinstance(config, UnsupportedConfig):
             # validate() rejected every other unsupported format, so this is a v2 document parse_v2_config
             # cannot read. Under the row lock _apply_v2_update rejects it through config_writes.validate_stored,
@@ -3807,10 +4369,12 @@ class FeatureFlagSerializer(
 
         # Find disabled dependency flags
         return list(
-            FeatureFlag.objects.filter(
-                team=flag_to_check.team,
-                id__in=dependency_ids,
-                active=False,
+            self._readable_flags(
+                FeatureFlag.objects.using(router.db_for_write(FeatureFlag)).filter(
+                    team__project_id=self.context["project_id"],
+                    id__in=dependency_ids,
+                    active=False,
+                )
             ).order_by("key")
         )
 
@@ -4254,7 +4818,10 @@ class FeatureFlagTestEvaluationRequestSerializer(serializers.Serializer):
 class FeatureFlagConditionPropertyAnalysisSerializer(serializers.Serializer):
     key = serializers.CharField(help_text="Property key")
     operator = serializers.CharField(help_text="Comparison operator")
-    value = serializers.JSONField(help_text="Expected property value")
+    value = serializers.JSONField(
+        allow_null=True,
+        help_text="Expected property value. Null for operators that take no value, such as `is_set` and `is_not_set`.",
+    )
     type = serializers.CharField(help_text="Property type (person, group, etc.)")
     actual_value = serializers.JSONField(
         allow_null=True,
@@ -4902,6 +5469,23 @@ class FlagVersionCheckedWriteRequest(FlagLifecycleWriteRequest):
         self.data = {"version": version}
 
 
+def lock_flag_for_write(flag_id: int) -> FeatureFlag:
+    """Lock a flag with its stored dependencies and its dependents in the order every flag write uses.
+
+    For a writer that locks the flag itself before it calls the flag serializer. Taking the flag row first would
+    reverse the lock order of a serializer write to a flag with a lower dependency id. Call it inside a transaction
+    before any other flag lock. Raises `FeatureFlag.DoesNotExist` for a missing flag.
+    """
+    project_id = (
+        FeatureFlag.objects_including_soft_deleted.using(router.db_for_write(FeatureFlag))
+        # nosemgrep: idor-lookup-without-team (the id comes from a validated change request or a team-scoped caller)
+        .values_list("team__project_id", flat=True)
+        .get(id=flag_id)
+    )
+    locked = FeatureFlagSerializer(context={"project_id": project_id}).lock_flags_with_dependencies([flag_id])
+    return locked[flag_id]
+
+
 class CreateStaticCohortForFlagResponseSerializer(serializers.Serializer):
     cohort = CohortSerializer(
         read_only=True,
@@ -5283,7 +5867,7 @@ class FeatureFlagViewSet(
     def dependent_flags(self, request: request.Request, **kwargs):
         """Get other active flags that depend on this flag."""
         feature_flag: FeatureFlag = self.get_object()
-        dependent_flags = find_dependent_flags(feature_flag)
+        dependent_flags = self._visible_flags(find_dependent_flags(feature_flag))
         return Response(
             [
                 {
@@ -5996,6 +6580,17 @@ class FeatureFlagViewSet(
 
         return Response(response_data)
 
+    def _visible_flags(self, flags: builtins.list[FeatureFlag]) -> builtins.list[FeatureFlag]:
+        """The flags the caller can read, in the order given."""
+        user = self.request.user
+        readable = _narrow_to_readable_flags(
+            FeatureFlag.objects.filter(id__in=[flag.id for flag in flags], team__project_id=self.project_id),
+            user,
+            list_access_filter(user=cast(User, user), team=self.team, resource="feature_flag"),
+        )
+        readable_ids = set(readable.values_list("id", flat=True))
+        return [flag for flag in flags if flag.id in readable_ids]
+
     def _ids_user_can_edit(self, queryset: QuerySet[FeatureFlag]) -> builtins.list[int]:
         """IDs of the flags in `queryset` that the user can edit, with the same check as the serializer's `get_can_edit`."""
         from products.access_control.backend.facade.user_access_control import access_level_satisfied_for_resource
@@ -6213,9 +6808,12 @@ class FeatureFlagViewSet(
             # Check for dependent flags
             dependent_flags = dependent_flags_map.get(flag_id, [])
             if dependent_flags:
-                dependent_flag_names = [f"{f.key} (ID: {f.id})" for f in dependent_flags[:3]]
-                if len(dependent_flags) > 3:
-                    dependent_flag_names.append(f"and {len(dependent_flags) - 3} more")
+                readable = self._visible_flags(dependent_flags)
+                dependent_flag_names = [f"{f.key} (ID: {f.id})" for f in readable[:3]]
+                if len(readable) > 3:
+                    dependent_flag_names.append(f"and {len(readable) - 3} more")
+                if len(readable) < len(dependent_flags):
+                    dependent_flag_names.append("other flags you don't have access to")
                 errors.append(
                     {
                         "id": flag_id,
