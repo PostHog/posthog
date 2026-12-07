@@ -42,22 +42,37 @@ class TestRepoViewSet(VisualReviewTeamScopedTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("installed", 12345, "org/my-repo", False, status.HTTP_201_CREATED),
-            ("installed_other_case", 12345, "Org/My-Repo", False, status.HTTP_201_CREATED),
-            ("not_installed", 777, "org/elsewhere", False, status.HTTP_400_BAD_REQUEST),
-            ("name_of_another_id", 12345, "org/other-repo", False, status.HTTP_400_BAD_REQUEST),
-            ("taken_by_another_team", 12345, "org/my-repo", True, status.HTTP_409_CONFLICT),
+            ("installed", 12345, "org/my-repo", False, "fresh", status.HTTP_201_CREATED),
+            ("installed_other_case", 12345, "Org/My-Repo", False, "fresh", status.HTTP_201_CREATED),
+            ("not_installed", 777, "org/elsewhere", False, "fresh", status.HTTP_400_BAD_REQUEST),
+            ("name_of_another_id", 12345, "org/other-repo", False, "fresh", status.HTTP_400_BAD_REQUEST),
+            ("renamed_since_cached", 12345, "org/my-repo", False, "renamed", status.HTTP_400_BAD_REQUEST),
+            ("taken_by_another_team", 12345, "org/my-repo", True, "fresh", status.HTTP_409_CONFLICT),
+            ("rate_limited", 12345, "org/my-repo", False, "rate_limited", status.HTTP_429_TOO_MANY_REQUESTS),
         ]
     )
-    def test_create_repo(self, _name: str, repo_id: int, full_name: str, taken: bool, expected: int):
+    def test_create_repo(self, _name: str, repo_id: int, full_name: str, taken: bool, github_state: str, expected: int):
         if taken:
             other_team = Team.objects.create(organization=self.organization, name="Other project")
             Repo.objects.unscoped().create(team_id=other_team.id, repo_external_id=12345, repo_full_name="org/my-repo")
+        live_names = {12345: "org/my-repo", 23456: "org/other-repo"}
+        if github_state == "renamed":
+            live_names[12345] = "org/my-repo-renamed"
+
+        def repository_by_id(method: str, path: str, **kwargs) -> MagicMock:
+            repo_id_in_path = int(path.removeprefix("/repositories/"))
+            if repo_id_in_path not in live_names:
+                return MagicMock(status_code=404)
+            return MagicMock(status_code=200, json=lambda: {"full_name": live_names[repo_id_in_path]})
+
         github = MagicMock()
         github.list_all_cached_repositories.return_value = [
             {"id": 12345, "name": "my-repo", "full_name": "org/my-repo"},
             {"id": 23456, "name": "other-repo", "full_name": "org/other-repo"},
         ]
+        github.api_request.side_effect = repository_by_id
+        if github_state == "rate_limited":
+            github.list_all_cached_repositories.side_effect = GitHubRateLimitError("limited", retry_after=30)
 
         with patch.object(github_api, "get_github_integration_for_team", return_value=github):
             response = self.client.post(
@@ -73,6 +88,8 @@ class TestRepoViewSet(VisualReviewTeamScopedTestMixin, APIBaseTest):
             self.assertEqual(list(created.values_list("repo_full_name", flat=True)), ["org/my-repo"])
         else:
             self.assertFalse(created.exists())
+        if expected == status.HTTP_429_TOO_MANY_REQUESTS:
+            self.assertEqual(response["Retry-After"], "30")
 
     def test_create_repo_without_a_github_integration_is_refused(self):
         response = self.client.post(

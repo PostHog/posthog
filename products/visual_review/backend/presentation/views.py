@@ -262,6 +262,7 @@ class RepoViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 description="No GitHub integration, or the integration does not cover a repo with this id and name."
             ),
             409: OpenApiResponse(description="Another project already has this repo."),
+            429: OpenApiResponse(response=ErrorDetailSerializer, description="GitHub rate limit. See Retry-After."),
         },
     )
     def create(self, request: TypedRequest[CreateRepoInput], **kwargs) -> Response:
@@ -287,6 +288,15 @@ class RepoViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 {"detail": "Another project already uses Visual Review for this repo."},
                 status=status.HTTP_409_CONFLICT,
             )
+        except (api.GitHubRateLimitError, api.GitHubEgressBudgetExhausted) as e:
+            response = Response(
+                {"detail": "GitHub API rate limit exceeded. Please retry later.", "code": "rate_limited"},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+            retry_after = getattr(e, "retry_after", None)
+            if retry_after:
+                response["Retry-After"] = str(retry_after)
+            return response
         return Response(RepoSerializer(instance=repo).data, status=status.HTTP_201_CREATED)
 
     @extend_schema(responses={200: RepoSerializer})

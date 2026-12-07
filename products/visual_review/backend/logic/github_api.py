@@ -284,7 +284,7 @@ def get_github_integration_for_repo(repo: Repo, priority: Priority = Priority.CR
     return get_github_integration_for_team(repo.team_id, priority)
 
 
-def _resolve_repo_by_id(github, repo_external_id: int) -> str | None:
+def resolve_repo_by_id(github, repo_external_id: int) -> str | None:
     """
     Look up the current full_name of a repo by its numeric GitHub ID.
 
@@ -329,7 +329,7 @@ def _github_api_request(
     )
 
     if response.status_code == 404 and repo.repo_external_id:
-        new_full_name = _resolve_repo_by_id(github, repo.repo_external_id)
+        new_full_name = resolve_repo_by_id(github, repo.repo_external_id)
         if new_full_name and new_full_name != repo.repo_full_name:
             logger.info(
                 "visual_review.repo_renamed",

@@ -24,7 +24,7 @@ from django.contrib.auth import get_user_model
 from django.utils import timezone
 
 from posthog.dataclasses import frozen
-from posthog.egress.github.transport import GitHubRateLimitError
+from posthog.egress.github.transport import GitHubEgressBudgetExhausted, GitHubRateLimitError
 from posthog.helpers.trigram_search import search_match_type_from_instance
 from posthog.paging import Page, PageRequest
 from posthog.queryset_paging import select_page
@@ -131,6 +131,7 @@ GitHubIntegrationNotFoundError = errors.GitHubIntegrationNotFoundError
 GitHubCommitError = errors.GitHubCommitError
 LiftCommitUnknownError = errors.LiftCommitUnknownError
 GitHubRateLimitError = GitHubRateLimitError
+GitHubEgressBudgetExhausted = GitHubEgressBudgetExhausted
 PRSHAMismatchError = errors.PRSHAMismatchError
 StaleRunError = errors.StaleRunError
 RunNotFullyResolvedError = errors.RunNotFullyResolvedError
