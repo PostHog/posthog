@@ -202,8 +202,6 @@ def table_reached_through_dashboard_filters(user: User, team: Team, tiles: Seque
     """
     if not team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
         return None
-    if UserAccessControl(user=user, team=team).is_organization_admin:
-        return None
 
     def rendered(query: dict[str, Any], filters: TileFilters) -> dict[str, Any] | None:
         try:
@@ -217,8 +215,10 @@ def table_reached_through_dashboard_filters(user: User, team: Team, tiles: Seque
     before: list[dict[str, Any]] = []
     after: list[dict[str, Any]] = []
     for tile in tiles:
-        leaves = [*dashboard_filter_leaves(tile.after.dashboard), *dashboard_filter_leaves(tile.after.overrides)]
-        if not reaches_warehouse(leaves):
+        layers = [layer for layer in (tile.after.dashboard, tile.after.overrides) if isinstance(layer, dict)]
+        leaves = [leaf for layer in layers for leaf in dashboard_filter_leaves(layer)]
+        # The project's test account filters run in the tile too, and they can read a warehouse table.
+        if not reaches_warehouse(leaves) and not any(layer.get("filterTestAccounts") for layer in layers):
             continue
         if (query_after := rendered(tile.query, tile.after)) is not None:
             before.append(rendered(tile.query, tile.before) or tile.query)

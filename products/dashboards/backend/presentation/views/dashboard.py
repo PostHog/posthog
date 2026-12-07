@@ -2679,7 +2679,10 @@ class DashboardSerializer(DashboardMetadataSerializer):
             if DashboardSerializer._delivery_exposure(dashboard) is None:
                 return
             raise
-        if not properties:
+        turns_on_test_account_filters = any(
+            isinstance(filters, dict) and filters.get("filterTestAccounts") for filters in filter_sets
+        )
+        if not properties and not turns_on_test_account_filters:
             return
         exposure = DashboardSerializer._delivery_exposure(dashboard)
         if exposure is None:

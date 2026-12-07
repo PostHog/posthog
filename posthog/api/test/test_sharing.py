@@ -3277,6 +3277,27 @@ class TestSaveTimeAccessBlock(APIBaseTest):
         if expected == status.HTTP_400_BAD_REQUEST:
             assert "denied_warehouse_table" in str(response.json())
 
+    @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
+    def test_override_that_turns_on_denied_test_account_filters_on_shared_dashboard(self, _flag: Mock) -> None:
+        self.team.test_account_filters = [deny_warehouse_table_to_member(self.organization, self.team, self.user)]
+        self.team.save()
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
+        insight = Insight.objects.create(
+            team=self.team,
+            created_by=self.user,
+            query={"kind": "HogQLQuery", "query": "SELECT count() FROM events WHERE {filters}"},
+        )
+        tile = DashboardTile.objects.create(dashboard=dashboard, insight=insight)
+        SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/dashboards/{dashboard.id}",
+            {"tiles": [{"id": tile.id, "filters_overrides": {"filterTestAccounts": True}}]},
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert "denied_warehouse_table" in str(response.json())
+
     @parameterized.expand([("shared", "widget"), ("subscription", "widget"), ("shared", "text")])
     @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
     def test_rejected_tile_duplicate_rolls_back_dashboard_update(
