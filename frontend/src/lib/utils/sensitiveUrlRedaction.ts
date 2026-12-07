@@ -22,11 +22,12 @@ const PROVISIONING_LOGIN_QUERY = new RegExp(
 const URL_TOKEN = /[^\s"'<>]+/g
 const QUERY_OR_FRAGMENT = /\?|#|%(?:25)*(?:3f|23)/gi
 const ESCAPE = /%([0-7][0-9a-f])/gi
-const MESSAGING_PATH_END = /\/messaging(?:\/[\w-]+)?\/?$/i
-const MESSAGING_PATH = /^\/?messaging(?:\/[\w-]+)?\/?$/i
+const MESSAGING_PATH_END = /\/messaging(?:\/[\w-]+)?$/i
+const MESSAGING_PATH = /^\/?messaging(?:\/[\w-]+)?$/i
 // Long enough for a hub path whose every character is encoded three times. Reading a bounded window before each
 // separator keeps the scan linear, whatever the number of separators in a token.
 const PATH_WINDOW = 256
+const ENCODED_SLASH_PREFIX = '25'
 const DECODE_PASSES = 3
 // Password reset, two-factor reset and email verification links carry a token after the user id.
 // The id of an invite link is itself the secret: anyone who has it can accept the invite.
@@ -61,11 +62,39 @@ function decodePath(path: string): string {
     return decoded
 }
 
+/**
+ * Where the run of trailing slashes before `end` starts, counting `%2F` escaped up to any depth as a slash. The router
+ * strips any number of trailing slashes, so they must not move the path out of the window. Every slash before a
+ * separator is read by that separator only, because a run of slashes holds no separator, so the scan stays linear.
+ */
+function trailingSlashesStart(token: string, end: number): number {
+    let start = end
+    while (start > 0) {
+        if (token[start - 1] === '/') {
+            start -= 1
+            continue
+        }
+        if (token[start - 2] !== '2' || token[start - 1]?.toLowerCase() !== 'f') {
+            return start
+        }
+        let escape = start - 2
+        while (token.slice(escape - 2, escape) === ENCODED_SLASH_PREFIX) {
+            escape -= 2
+        }
+        if (token[escape - 1] !== '%') {
+            return start
+        }
+        start = escape - 1
+    }
+    return start
+}
+
 function redactMessagingSearch(token: string): string {
     for (const separator of token.matchAll(QUERY_OR_FRAGMENT)) {
         const end = separator.index ?? 0
-        const start = Math.max(0, end - PATH_WINDOW)
-        const path = decodePath(token.slice(start, end))
+        const pathEnd = trailingSlashesStart(token, end)
+        const start = Math.max(0, pathEnd - PATH_WINDOW)
+        const path = decodePath(token.slice(start, pathEnd))
         // A window that starts inside the token may start inside a segment, so it needs the slash before `messaging`.
         if (start === 0 ? MESSAGING_PATH.test(path) || MESSAGING_PATH_END.test(path) : MESSAGING_PATH_END.test(path)) {
             const fragment = !/\?|3f$/i.test(separator[0])

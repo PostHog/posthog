@@ -34,6 +34,13 @@ export function HealthSection(): JSX.Element {
     const searching = !!search.trim()
     // The rows on screen answer another search, so showing them under this one would mislead.
     const searchFailed = reputationFailed && !unavailable && loadedSearch !== search.trim()
+    // The server caps a search at the riskiest matches too. Rows that answer another search say nothing about this one.
+    const capped =
+        !unavailable &&
+        !searchFailed &&
+        !reputationResponseLoading &&
+        loadedSearch === search.trim() &&
+        workflowSnapshots.length >= WORKFLOW_LIMIT
 
     return (
         <div className="flex flex-col gap-4" data-attr="messaging-hub-health">
@@ -81,9 +88,11 @@ export function HealthSection(): JSX.Element {
                         className="max-w-80"
                         data-attr="messaging-hub-health-workflow-search"
                     />
-                    {!searching && workflowSnapshots.length >= WORKFLOW_LIMIT && (
-                        <span className="text-xs text-secondary">
-                            {`Showing the top ${WORKFLOW_LIMIT} workflows by risk. Use search to find others.`}
+                    {capped && (
+                        <span className="text-xs text-secondary" data-attr="messaging-hub-health-workflow-cap">
+                            {searching
+                                ? `Showing the top ${WORKFLOW_LIMIT} matching workflows by risk. Narrow your search to find others.`
+                                : `Showing the top ${WORKFLOW_LIMIT} workflows by risk. Use search to find others.`}
                         </span>
                     )}
                 </div>

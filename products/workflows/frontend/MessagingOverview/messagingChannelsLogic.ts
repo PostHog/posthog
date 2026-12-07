@@ -51,8 +51,12 @@ export interface messagingChannelsLogicActions {
         check: DomainCheck
         status: EmailDomainStatusApi | null
     }
-    pruneDomainStatuses: (domains: string[]) => {
+    pruneDomainStatuses: (
+        domains: string[],
+        statusDomains: string[]
+    ) => {
         domains: string[]
+        statusDomains: string[]
     }
     queueDomainChecks: (domains: string[]) => {
         domains: string[]
@@ -126,7 +130,8 @@ export const messagingChannelsLogic = kea<messagingChannelsLogicType>([
         queueDomainChecks: (domains: string[]) => ({ domains }),
         finishDomainCheck: (check: DomainCheck, status: EmailDomainStatusApi | null) => ({ check, status }),
         dropDomainCheck: (domain: string) => ({ domain }),
-        pruneDomainStatuses: (domains: string[]) => ({ domains }),
+        /** Keeps the results of `statusDomains`, and the fingerprints of `domains`, which still name the last check. */
+        pruneDomainStatuses: (domains: string[], statusDomains: string[]) => ({ domains, statusDomains }),
         resetDomainStatuses: true,
     }),
     reducers({
@@ -141,7 +146,7 @@ export const messagingChannelsLogic = kea<messagingChannelsLogicType>([
             {} as Record<string, EmailDomainStatusApi | null>,
             {
                 finishDomainCheck: (state, { check, status }) => ({ ...state, [check.domain]: status }),
-                pruneDomainStatuses: (state, { domains }) => pickDomains(state, domains),
+                pruneDomainStatuses: (state, { statusDomains }) => pickDomains(state, statusDomains),
                 resetDomainStatuses: () => ({}),
             },
         ],
@@ -268,7 +273,13 @@ export const messagingChannelsLogic = kea<messagingChannelsLogicType>([
                 }
             },
             loadIntegrationsSuccess: () => {
-                actions.pruneDomainStatuses(values.domainGroupedEmailIntegrations.map(({ domain }) => domain))
+                // A result for senders that changed describes their old setup, so it goes while the new check runs.
+                // Its fingerprint stays until that check finishes, so the check still skips the status cache.
+                const groups = values.domainGroupedEmailIntegrations
+                actions.pruneDomainStatuses(
+                    groups.map(({ domain }) => domain),
+                    groups.filter((group) => !changedSinceCheck(group)).map(({ domain }) => domain)
+                )
                 const isCurrent = (queued: DomainCheck): boolean => {
                     const group = currentGroup(queued.domain)
                     return !!group && domainFingerprint(group) === queued.fingerprint
