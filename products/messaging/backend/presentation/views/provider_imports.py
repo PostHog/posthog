@@ -215,6 +215,11 @@ class CheckDomainSetupSerializer(serializers.Serializer):
         max_length=512,
         help_text="The provider's API key, the same one you'd start the import with. It isn't stored.",
     )
+    settings = serializers.DictField(
+        child=serializers.CharField(max_length=64),
+        required=False,
+        help_text="The same `settings` you'd start the import with, such as Mailgun's `region`.",
+    )
 
 
 class DomainSetupCheckSerializer(serializers.Serializer):
@@ -434,7 +439,13 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             case BucketUnavailable(error=error):
                 logger.warning("email_import_domain_check_budget_unavailable", team_id=self.team_id, error=error)
         try:
-            check = check_domain_setup(self.team_id, str(self.team.organization_id), data["provider"], data["api_key"])
+            check = check_domain_setup(
+                self.team_id,
+                str(self.team.organization_id),
+                data["provider"],
+                data["api_key"],
+                data.get("settings") or {},
+            )
         except ProviderImportRejected as e:
             raise ValidationError(str(e)) from e
         except ProviderImportUnavailable as e:

@@ -31,8 +31,8 @@ from products.messaging.backend.provider_imports.base import (
     UnknownImportStep,
 )
 from products.messaging.backend.provider_imports.contacts import NEW_PEOPLE_STEP
+from products.messaging.backend.provider_imports.domain_setup import DOMAIN_SETUP_STEP as DOMAIN_SETUP_STEP
 from products.messaging.backend.provider_imports.registry import PROVIDERS, UnknownImportProvider, get_provider
-from products.messaging.backend.provider_imports.resend import DOMAIN_SETUP_STEP as DOMAIN_SETUP_STEP
 
 IMPORT_PROVIDER_CHOICES: list[tuple[str, str]] = [(value, str(label)) for value, label in ImportProviderKey.choices]
 PROVIDER_IMPORT_STATUS_CHOICES: list[tuple[str, str]] = [
@@ -238,7 +238,7 @@ class DomainSetupCheckResult:
 
 
 def check_domain_setup(
-    team_id: int, organization_id: str, provider: str, api_key: str | None
+    team_id: int, organization_id: str, provider: str, api_key: str | None, settings: Mapping[str, str] | None = None
 ) -> DomainSetupCheckResult:
     """Say which domains an import's domain setup step would add before the organization's limit stops it.
 
@@ -246,8 +246,16 @@ def check_domain_setup(
     when the provider can't answer.
     """
     try:
-        check = get_provider(provider).check_domain_setup(team_id, organization_id, api_key)
-    except (UnknownImportProvider, UnknownImportStep, ImportCredentialsMissing, ImportCredentialsInvalid) as e:
+        import_provider = get_provider(provider)
+        resolved_settings = runs.resolve_settings(import_provider, settings or {})
+        check = import_provider.check_domain_setup(team_id, organization_id, api_key, resolved_settings)
+    except (
+        UnknownImportProvider,
+        UnknownImportStep,
+        runs.InvalidImportSettings,
+        ImportCredentialsMissing,
+        ImportCredentialsInvalid,
+    ) as e:
         raise ProviderImportRejected(_rejection_message(e), _rejection_reason(e)) from e
     except ImportProviderUnavailable as e:
         raise ProviderImportUnavailable(f"{e} Try again in a few minutes.") from e

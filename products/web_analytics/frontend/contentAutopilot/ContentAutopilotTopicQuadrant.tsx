@@ -31,7 +31,7 @@ const CONFIG: ScatterChartConfig<TopicQuadrantPoint> = {
     tooltip: {
         labelFormatter: (point) => point.meta?.topic ?? point.label,
         xFormatter: (value, point) =>
-            `Visibility ${formatRate(value)} of ${pluralize(point.meta?.answers ?? 0, 'answer')}`,
+            `Visibility ${formatRate(value)}, from ${pluralize(point.meta?.answers ?? 0, 'answer')}`,
         yFormatter: (value) => `Cited ${formatRate(value)}`,
     },
 }

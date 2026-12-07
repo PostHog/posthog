@@ -29,6 +29,7 @@ from posthog.security.llm_prompt_sanitization import sanitize_user_text
 
 from products.aeo.backend import catalog, jev
 from products.aeo.backend.brand import brand_names
+from products.aeo.backend.cache_aliases import SUGGESTION_CACHE_ALIAS
 from products.aeo.backend.engines import AICreditsExhausted
 from products.aeo.backend.facade.contracts import (
     KEYWORD_MAX_LENGTH,
@@ -49,12 +50,7 @@ from products.aeo.backend.facade.contracts import (
 from products.aeo.backend.keywords import normalize_keyword
 from products.aeo.backend.llm import DEADLINE_SECONDS, UnreadableAnswerError, answer_items, ask_with_web_search, visible
 from products.aeo.backend.models import AEOBrand, AEOCitationCheck, AEOKeyword, AEOPrompt
-from products.aeo.backend.suggestions import (
-    REASON_MAX_LENGTH,
-    SUGGESTION_CACHE_ALIAS,
-    SUGGESTION_JOB_STALE_SECONDS,
-    SUGGESTION_JOB_TTL_SECONDS,
-)
+from products.aeo.backend.suggestions import REASON_MAX_LENGTH, SUGGESTION_JOB_STALE_SECONDS, SUGGESTION_JOB_TTL_SECONDS
 from products.ml_inference.backend.facade.contracts import DecisionQuestion
 from products.ml_inference.backend.facade.enums import DecisionQuestionType
 

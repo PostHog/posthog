@@ -5,8 +5,8 @@ import type { CSSProperties } from 'react'
 import { IconCheck, IconX } from '@posthog/icons'
 import { Popover, PopoverContent, PopoverTrigger, cn } from '@posthog/quill'
 
-import { AnimatedWizardHog } from 'scenes/onboarding/shared/AnimatedWizardHog'
-import { WizardHog } from 'scenes/onboarding/shared/wizardHog'
+import { AnimatedWizardHog } from 'lib/onboarding/AnimatedWizardHog'
+import { WizardHog } from 'lib/onboarding/wizardHog'
 
 import { TodayRailTile } from '~/layout/today/TodayRailTile'
 

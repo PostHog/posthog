@@ -1020,7 +1020,7 @@ describe('inboxReportDetailLogic', () => {
                 await expectLogic(logic).toFinishAllListeners()
                 expect(logic.values.displayReviewers).toEqual([savedReviewer])
                 expect(logic.values.isUpdatingReviewers).toBe(false)
-                expect(broadcast).toHaveBeenCalledWith(REPORT.id, [savedReviewer.user_uuid])
+                expect(broadcast).toHaveBeenCalledWith(REPORT.id, [savedReviewer.user_uuid], 1)
             } finally {
                 resumeKeaLoadersErrors()
                 bulk.unmount()
@@ -1052,7 +1052,7 @@ describe('inboxReportDetailLogic', () => {
                 await waitFor(() => expect(saveStarted).toBe(true))
                 logic.unmount()
                 releaseSave()
-                await waitFor(() => expect(broadcast).toHaveBeenCalledWith(REPORT.id, [savedReviewer.user_uuid]))
+                await waitFor(() => expect(broadcast).toHaveBeenCalledWith(REPORT.id, [savedReviewer.user_uuid], 1))
                 expect(toastError).not.toHaveBeenCalled()
             } finally {
                 releaseSave()

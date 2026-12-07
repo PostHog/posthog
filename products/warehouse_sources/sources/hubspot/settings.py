@@ -45,6 +45,12 @@ USERS_SCOPE = "crm.objects.users.read"
 TEAMS_SCOPE = "settings.users.teams.read"
 # Marketing Hub Professional+ only.
 MARKETING_CAMPAIGNS_SCOPE = "marketing.campaigns.read"
+GOALS_SCOPE = "crm.objects.goals.read"
+MARKETING_EVENTS_SCOPE = "crm.objects.marketing_events.read"
+# The audit log also accepts `account.audit_logs.read`, but HubSpot offers that scope to user-level
+# apps only. Audit logs need an Enterprise portal.
+AUDIT_LOGS_SCOPE = "account-info.security.read"
+BLOG_POSTS_SCOPE = "cms.blogs.blog_posts.read"
 
 CONTACT = "contact"
 COMPANY = "company"
@@ -112,6 +118,7 @@ ENDPOINTS = (
     "commerce_payments",
     "forecasts",
     "users",
+    "goal_targets",
     # Tables that are not CRM objects (see HUBSPOT_METADATA_ENDPOINTS).
     "pipelines",
     "pipeline_stages",
@@ -120,6 +127,9 @@ ENDPOINTS = (
     "conversation_threads",
     "teams",
     "marketing_campaigns",
+    "marketing_events",
+    "audit_logs",
+    "blog_posts",
 )
 
 # CRM search API constants — shared between windowing and pagination logic
@@ -255,10 +265,11 @@ DEFAULT_PROPS = {
     "commerce_payments": BASE_OBJECT_PROPS,
     "forecasts": BASE_OBJECT_PROPS,
     "users": BASE_OBJECT_PROPS,
+    "goal_targets": BASE_OBJECT_PROPS,
 }
 
 
-def _incremental_field(name: str) -> IncrementalField:
+def datetime_incremental_field(name: str) -> IncrementalField:
     return IncrementalField(
         label=name,
         type=IncrementalFieldType.DateTime,
@@ -305,7 +316,7 @@ HUBSPOT_ENDPOINTS: dict[str, HubspotEndpointConfig] = {
         associations=["deals", "tickets", "quotes"],
         partition_key="createdate",
         cursor_filter_property_field="lastmodifieddate",
-        incremental_fields=[_incremental_field("lastmodifieddate")],
+        incremental_fields=[datetime_incremental_field("lastmodifieddate")],
     ),
     "companies": HubspotEndpointConfig(
         name="companies",
@@ -313,7 +324,7 @@ HUBSPOT_ENDPOINTS: dict[str, HubspotEndpointConfig] = {
         associations=["contacts", "deals", "tickets", "quotes"],
         partition_key="createdate",
         cursor_filter_property_field="hs_lastmodifieddate",
-        incremental_fields=[_incremental_field("hs_lastmodifieddate")],
+        incremental_fields=[datetime_incremental_field("hs_lastmodifieddate")],
     ),
     "deals": HubspotEndpointConfig(
         name="deals",
@@ -321,7 +332,7 @@ HUBSPOT_ENDPOINTS: dict[str, HubspotEndpointConfig] = {
         associations=[],
         partition_key="createdate",
         cursor_filter_property_field="hs_lastmodifieddate",
-        incremental_fields=[_incremental_field("hs_lastmodifieddate")],
+        incremental_fields=[datetime_incremental_field("hs_lastmodifieddate")],
     ),
     "tickets": HubspotEndpointConfig(
         name="tickets",
@@ -329,7 +340,7 @@ HUBSPOT_ENDPOINTS: dict[str, HubspotEndpointConfig] = {
         associations=[],
         partition_key="createdate",
         cursor_filter_property_field="hs_lastmodifieddate",
-        incremental_fields=[_incremental_field("hs_lastmodifieddate")],
+        incremental_fields=[datetime_incremental_field("hs_lastmodifieddate")],
     ),
     "quotes": HubspotEndpointConfig(
         name="quotes",
@@ -337,7 +348,7 @@ HUBSPOT_ENDPOINTS: dict[str, HubspotEndpointConfig] = {
         associations=[],
         partition_key="hs_createdate",
         cursor_filter_property_field="hs_lastmodifieddate",
-        incremental_fields=[_incremental_field("hs_lastmodifieddate")],
+        incremental_fields=[datetime_incremental_field("hs_lastmodifieddate")],
     ),
     "emails": HubspotEndpointConfig(
         name="emails",
@@ -345,7 +356,7 @@ HUBSPOT_ENDPOINTS: dict[str, HubspotEndpointConfig] = {
         associations=[],
         partition_key="hs_timestamp",
         cursor_filter_property_field="hs_lastmodifieddate",
-        incremental_fields=[_incremental_field("hs_lastmodifieddate")],
+        incremental_fields=[datetime_incremental_field("hs_lastmodifieddate")],
     ),
     "meetings": HubspotEndpointConfig(
         name="meetings",
@@ -353,7 +364,7 @@ HUBSPOT_ENDPOINTS: dict[str, HubspotEndpointConfig] = {
         associations=[],
         partition_key="hs_timestamp",
         cursor_filter_property_field="hs_lastmodifieddate",
-        incremental_fields=[_incremental_field("hs_lastmodifieddate")],
+        incremental_fields=[datetime_incremental_field("hs_lastmodifieddate")],
     ),
     # Leads need the `crm.objects.leads.read` scope, which existing connections weren't granted,
     # and the object must be enabled in the portal (Sales Hub Pro+). Default-disabled so existing
@@ -364,7 +375,7 @@ HUBSPOT_ENDPOINTS: dict[str, HubspotEndpointConfig] = {
         associations=[],
         partition_key="hs_createdate",
         cursor_filter_property_field="hs_lastmodifieddate",
-        incremental_fields=[_incremental_field("hs_lastmodifieddate")],
+        incremental_fields=[datetime_incremental_field("hs_lastmodifieddate")],
         should_sync_default=False,
         required_scope=LEADS_SCOPE,
     ),
@@ -377,7 +388,7 @@ HUBSPOT_ENDPOINTS: dict[str, HubspotEndpointConfig] = {
         associations=[],
         partition_key="hs_timestamp",
         cursor_filter_property_field="hs_lastmodifieddate",
-        incremental_fields=[_incremental_field("hs_lastmodifieddate")],
+        incremental_fields=[datetime_incremental_field("hs_lastmodifieddate")],
         discover_all_properties=True,
     ),
     "notes": HubspotEndpointConfig(
@@ -386,7 +397,7 @@ HUBSPOT_ENDPOINTS: dict[str, HubspotEndpointConfig] = {
         associations=[],
         partition_key="hs_timestamp",
         cursor_filter_property_field="hs_lastmodifieddate",
-        incremental_fields=[_incremental_field("hs_lastmodifieddate")],
+        incremental_fields=[datetime_incremental_field("hs_lastmodifieddate")],
         discover_all_properties=True,
     ),
     "tasks": HubspotEndpointConfig(
@@ -395,7 +406,7 @@ HUBSPOT_ENDPOINTS: dict[str, HubspotEndpointConfig] = {
         associations=[],
         partition_key="hs_timestamp",
         cursor_filter_property_field="hs_lastmodifieddate",
-        incremental_fields=[_incremental_field("hs_lastmodifieddate")],
+        incremental_fields=[datetime_incremental_field("hs_lastmodifieddate")],
         discover_all_properties=True,
     ),
     "communications": HubspotEndpointConfig(
@@ -404,7 +415,7 @@ HUBSPOT_ENDPOINTS: dict[str, HubspotEndpointConfig] = {
         associations=[],
         partition_key="hs_timestamp",
         cursor_filter_property_field="hs_lastmodifieddate",
-        incremental_fields=[_incremental_field("hs_lastmodifieddate")],
+        incremental_fields=[datetime_incremental_field("hs_lastmodifieddate")],
         discover_all_properties=True,
     ),
     "feedback_submissions": HubspotEndpointConfig(
@@ -412,7 +423,7 @@ HUBSPOT_ENDPOINTS: dict[str, HubspotEndpointConfig] = {
         path="/crm/v3/objects/feedback_submissions",
         associations=[],
         cursor_filter_property_field="hs_lastmodifieddate",
-        incremental_fields=[_incremental_field("hs_lastmodifieddate")],
+        incremental_fields=[datetime_incremental_field("hs_lastmodifieddate")],
         discover_all_properties=True,
     ),
     # Commerce and product objects. Each needs its own read scope that existing connections were
@@ -424,7 +435,7 @@ HUBSPOT_ENDPOINTS: dict[str, HubspotEndpointConfig] = {
         path="/crm/v3/objects/line_items",
         associations=["deals"],
         cursor_filter_property_field="hs_lastmodifieddate",
-        incremental_fields=[_incremental_field("hs_lastmodifieddate")],
+        incremental_fields=[datetime_incremental_field("hs_lastmodifieddate")],
         should_sync_default=False,
         discover_all_properties=True,
     ),
@@ -433,7 +444,7 @@ HUBSPOT_ENDPOINTS: dict[str, HubspotEndpointConfig] = {
         path="/crm/v3/objects/products",
         associations=[],
         cursor_filter_property_field="hs_lastmodifieddate",
-        incremental_fields=[_incremental_field("hs_lastmodifieddate")],
+        incremental_fields=[datetime_incremental_field("hs_lastmodifieddate")],
         should_sync_default=False,
         discover_all_properties=True,
     ),
@@ -442,7 +453,7 @@ HUBSPOT_ENDPOINTS: dict[str, HubspotEndpointConfig] = {
         path="/crm/v3/objects/invoices",
         associations=[],
         cursor_filter_property_field="hs_lastmodifieddate",
-        incremental_fields=[_incremental_field("hs_lastmodifieddate")],
+        incremental_fields=[datetime_incremental_field("hs_lastmodifieddate")],
         should_sync_default=False,
         discover_all_properties=True,
     ),
@@ -451,7 +462,7 @@ HUBSPOT_ENDPOINTS: dict[str, HubspotEndpointConfig] = {
         path="/crm/v3/objects/orders",
         associations=[],
         cursor_filter_property_field="hs_lastmodifieddate",
-        incremental_fields=[_incremental_field("hs_lastmodifieddate")],
+        incremental_fields=[datetime_incremental_field("hs_lastmodifieddate")],
         should_sync_default=False,
         discover_all_properties=True,
     ),
@@ -460,7 +471,7 @@ HUBSPOT_ENDPOINTS: dict[str, HubspotEndpointConfig] = {
         path="/crm/v3/objects/subscriptions",
         associations=[],
         cursor_filter_property_field="hs_lastmodifieddate",
-        incremental_fields=[_incremental_field("hs_lastmodifieddate")],
+        incremental_fields=[datetime_incremental_field("hs_lastmodifieddate")],
         should_sync_default=False,
         discover_all_properties=True,
     ),
@@ -469,7 +480,7 @@ HUBSPOT_ENDPOINTS: dict[str, HubspotEndpointConfig] = {
         path="/crm/v3/objects/commerce_payments",
         associations=[],
         cursor_filter_property_field="hs_lastmodifieddate",
-        incremental_fields=[_incremental_field("hs_lastmodifieddate")],
+        incremental_fields=[datetime_incremental_field("hs_lastmodifieddate")],
         should_sync_default=False,
         discover_all_properties=True,
     ),
@@ -478,7 +489,7 @@ HUBSPOT_ENDPOINTS: dict[str, HubspotEndpointConfig] = {
         path="/crm/v3/objects/forecasts",
         associations=[],
         cursor_filter_property_field="hs_lastmodifieddate",
-        incremental_fields=[_incremental_field("hs_lastmodifieddate")],
+        incremental_fields=[datetime_incremental_field("hs_lastmodifieddate")],
         should_sync_default=False,
         required_scope=FORECASTS_SCOPE,
         discover_all_properties=True,
@@ -489,9 +500,20 @@ HUBSPOT_ENDPOINTS: dict[str, HubspotEndpointConfig] = {
         path="/crm/v3/objects/users",
         associations=[],
         cursor_filter_property_field="hs_lastmodifieddate",
-        incremental_fields=[_incremental_field("hs_lastmodifieddate")],
+        incremental_fields=[datetime_incremental_field("hs_lastmodifieddate")],
         should_sync_default=False,
         required_scope=USERS_SCOPE,
+        discover_all_properties=True,
+    ),
+    # Sales goals per user, team and period: the quota side of forecasts.
+    "goal_targets": HubspotEndpointConfig(
+        name="goal_targets",
+        path="/crm/v3/objects/goal_targets",
+        associations=[],
+        cursor_filter_property_field="hs_lastmodifieddate",
+        incremental_fields=[datetime_incremental_field("hs_lastmodifieddate")],
+        should_sync_default=False,
+        required_scope=GOALS_SCOPE,
         discover_all_properties=True,
     ),
 }
@@ -499,8 +521,8 @@ HUBSPOT_ENDPOINTS: dict[str, HubspotEndpointConfig] = {
 
 @frozen
 class HubspotMetadataEndpointConfig:
-    """A HubSpot table that is not a CRM object: no properties, no search endpoint, and no
-    server-side timestamp filter on the last change, so it is always a full refresh."""
+    """A HubSpot table that is not a CRM object: no properties and no search endpoint. It is a full
+    refresh unless its list endpoint filters on a timestamp server-side (`incremental_field`)."""
 
     name: str
     primary_keys: list[str]
@@ -509,6 +531,9 @@ class HubspotMetadataEndpointConfig:
     columns: list[str]
     should_sync_default: bool = True
     required_scope: Optional[str] = None
+    # Column the list endpoint can filter on server-side; its fetcher takes the lower bound.
+    incremental_field: Optional[str] = None
+    partition_key: Optional[str] = None
 
 
 # The campaign list returns only the properties it is asked for. These are the ones HubSpot documents.
@@ -657,6 +682,95 @@ HUBSPOT_METADATA_ENDPOINTS: dict[str, HubspotMetadataEndpointConfig] = {
         should_sync_default=False,
         required_scope=MARKETING_CAMPAIGNS_SCOPE,
     ),
+    "marketing_events": HubspotMetadataEndpointConfig(
+        name="marketing_events",
+        primary_keys=["objectId"],
+        columns=[
+            "objectId",
+            "externalEventId",
+            "eventName",
+            "eventType",
+            "eventStatus",
+            "eventStatusV2",
+            "eventDescription",
+            "eventOrganizer",
+            "eventUrl",
+            "eventCancelled",
+            "eventCompleted",
+            "startDateTime",
+            "endDateTime",
+            "registrants",
+            "attendees",
+            "cancellations",
+            "noShows",
+            "appInfo",
+            "customProperties",
+            "createdAt",
+            "updatedAt",
+        ],
+        should_sync_default=False,
+        required_scope=MARKETING_EVENTS_SCOPE,
+        partition_key="createdAt",
+    ),
+    "audit_logs": HubspotMetadataEndpointConfig(
+        name="audit_logs",
+        primary_keys=["id"],
+        columns=[
+            "id",
+            "category",
+            "subCategory",
+            "action",
+            "targetObjectId",
+            "occurredAt",
+            "actingUserId",
+            "actingUserEmail",
+        ],
+        should_sync_default=False,
+        required_scope=AUDIT_LOGS_SCOPE,
+        incremental_field="occurredAt",
+        partition_key="occurredAt",
+    ),
+    # Only these fields are kept: the post also carries its access `password` and large layout and
+    # widget blobs.
+    "blog_posts": HubspotMetadataEndpointConfig(
+        name="blog_posts",
+        primary_keys=["id"],
+        columns=[
+            "id",
+            "name",
+            "slug",
+            "url",
+            "domain",
+            "language",
+            "translatedFromId",
+            "contentGroupId",
+            "blogAuthorId",
+            "authorName",
+            "tagIds",
+            "campaign",
+            "state",
+            "currentState",
+            "currentlyPublished",
+            "htmlTitle",
+            "metaDescription",
+            "postSummary",
+            "postBody",
+            "featuredImage",
+            "featuredImageAltText",
+            "publishDate",
+            "publishedAt",
+            "created",
+            "createdById",
+            "updated",
+            "updatedById",
+            "archivedAt",
+            "archivedInDashboard",
+        ],
+        should_sync_default=False,
+        required_scope=BLOG_POSTS_SCOPE,
+        incremental_field="updated",
+        partition_key="created",
+    ),
 }
 
 
@@ -682,3 +796,21 @@ def marketing_campaigns_path(api_version: str) -> str:
     if api_version == HUBSPOT_API_VERSION_V3:
         return "/marketing/v3/campaigns"
     return f"/marketing/campaigns/{HUBSPOT_API_VERSION_2026_03}"
+
+
+def marketing_events_path(api_version: str) -> str:
+    if api_version == HUBSPOT_API_VERSION_V3:
+        return "/marketing/v3/marketing-events"
+    return f"/marketing/marketing-events/{api_version}"
+
+
+def audit_logs_path(api_version: str) -> str:
+    if api_version == HUBSPOT_API_VERSION_V3:
+        return "/account-info/v3/activity/audit-logs"
+    return f"/account-info/{api_version}/activity/audit-logs"
+
+
+def blog_posts_path(api_version: str) -> str:
+    if api_version == HUBSPOT_API_VERSION_V3:
+        return "/cms/v3/blogs/posts"
+    return f"/cms/blogs/{api_version}/posts"
