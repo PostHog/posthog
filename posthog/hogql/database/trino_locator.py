@@ -36,5 +36,12 @@ def missing_trino_locator_error_code(table: Table) -> str:
     return "TRINO_TABLE_LOCATOR_MISSING"
 
 
+def trino_model_locator_key(saved_query_id: str) -> str:
+    return f"model:{saved_query_id}"
+
+
 def _logical_name(table: Table) -> str:
+    saved_query_id = getattr(table, "saved_query_id", None)
+    if saved_query_id:
+        return trino_model_locator_key(saved_query_id)
     return getattr(table, "trino_locator_name", None) or table.name or table.to_printed_hogql()
