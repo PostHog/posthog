@@ -79,21 +79,26 @@ def issue_state_changed_within_window(
     return watermark >= (current_time or timezone.now()) - RECENT_ISSUE_STATE_WINDOW
 
 
-def load_recent_issue_states(team_id: int, *, current_time: datetime.datetime | None = None) -> list[RecentIssueState]:
+class RecentIssueStateOverflow(Exception):
+    pass
+
+
+def load_recent_issue_states(
+    team_id: int,
+    *,
+    current_time: datetime.datetime | None = None,
+    status_only: bool = False,
+    require_complete: bool = False,
+) -> list[RecentIssueState]:
     threshold = (current_time or timezone.now()) - RECENT_ISSUE_STATE_WINDOW
+    fields: tuple[str, ...] = ("id", "status")
+    if not status_only:
+        fields += ("severity", "name", "description", "assignment__user_id", "assignment__role_id")
     # The filter matches the partial (team, state_updated_at) index, which this read depends on.
     rows = list(
         ErrorTrackingIssue.objects.using(DEFAULT_DB_ALIAS)
         .filter(team_id=team_id, state_updated_at__gte=threshold)
-        .values(
-            "id",
-            "status",
-            "severity",
-            "name",
-            "description",
-            "assignment__user_id",
-            "assignment__role_id",
-        )[: MAX_RECENT_ISSUE_STATES + 1]
+        .values(*fields)[: MAX_RECENT_ISSUE_STATES + 1]
     )
 
     RECENT_ISSUE_STATE_ROW_COUNT.observe(len(rows))
@@ -101,6 +106,8 @@ def load_recent_issue_states(team_id: int, *, current_time: datetime.datetime | 
     # they did not change and makes it use their stale ClickHouse state. Discard the whole overlay so
     # that every issue falls back to ClickHouse together.
     if len(rows) > MAX_RECENT_ISSUE_STATES:
+        if require_complete:
+            raise RecentIssueStateOverflow
         return []
 
     return [
@@ -108,11 +115,11 @@ def load_recent_issue_states(team_id: int, *, current_time: datetime.datetime | 
             team_id=team_id,
             issue_id=row["id"],
             issue_status=row["status"],
-            issue_severity=row["severity"],
-            issue_name=row["name"],
-            issue_description=row["description"],
-            assigned_user_id=row["assignment__user_id"],
-            assigned_role_id=row["assignment__role_id"],
+            issue_severity=row.get("severity"),
+            issue_name=row.get("name"),
+            issue_description=row.get("description"),
+            assigned_user_id=row.get("assignment__user_id"),
+            assigned_role_id=row.get("assignment__role_id"),
         )
         for row in rows
     ]

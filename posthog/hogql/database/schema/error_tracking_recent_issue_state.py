@@ -86,10 +86,11 @@ class ErrorTrackingRecentIssueStateTable(LazyTable):
         node: ast.SelectQuery,
     ) -> ast.SelectQuery:
         rows: list[dict[str, Any]] = context.data_to_ingest.get(RECENT_ISSUE_STATE_HOGQL_CONTEXT_KEY) or []
+        selected_fields = set(table_to_add.fields_accessed) | {"team_id"}
         context.external_tables[RECENT_ISSUE_STATE_EXTERNAL_TABLE_NAME] = {
             "name": RECENT_ISSUE_STATE_EXTERNAL_TABLE_NAME,
-            "structure": RECENT_ISSUE_STATE_EXTERNAL_STRUCTURE,
-            "data": rows,
+            "structure": [field for field in RECENT_ISSUE_STATE_EXTERNAL_STRUCTURE if field[0] in selected_fields],
+            "data": [{field: row[field] for field in selected_fields} for row in rows],
         }
         if context.database is not None:
             context.database.tables.add_child(
@@ -102,7 +103,6 @@ class ErrorTrackingRecentIssueStateTable(LazyTable):
                 children_conflict_mode="override",
             )
 
-        selected_fields = set(table_to_add.fields_accessed) | {"team_id"}
         return ast.SelectQuery(
             select=[
                 ast.Field(chain=[field_name])

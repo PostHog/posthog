@@ -3,6 +3,7 @@ import uuid
 import asyncio
 import dataclasses
 from collections import Counter
+from contextlib import nullcontext
 from datetime import timedelta
 from uuid import uuid4
 
@@ -10,6 +11,7 @@ import pytest
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, _create_person, flush_persons_and_events
 from unittest.mock import patch
 
+from django.db import DEFAULT_DB_ALIAS, OperationalError
 from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 
@@ -25,6 +27,7 @@ from posthog.models.messaging import MessagingRecord
 from posthog.models.utils import uuid7
 
 from products.access_control.backend.facade.testing import create_access_control
+from products.error_tracking.backend.hogql_queries.issue_state_overlay import MAX_RECENT_ISSUE_STATES
 from products.error_tracking.backend.models import (
     ErrorTrackingIssue,
     ErrorTrackingIssueFingerprintV2,
@@ -419,22 +422,28 @@ class TestSendOrgDigest(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("before_last_two_attempts_no_fallback", _MAX_ATTEMPTS - 2, 0),
-            ("second_to_last_attempt_falls_back", _MAX_ATTEMPTS - 1, 1),
-            ("final_attempt_falls_back", _MAX_ATTEMPTS, 1),
+            ("before_last_two_attempts_no_fallback", _MAX_ATTEMPTS - 2, 0, "filters"),
+            ("second_to_last_attempt_falls_back", _MAX_ATTEMPTS - 1, 1, "filters"),
+            ("final_attempt_falls_back", _MAX_ATTEMPTS, 1, "filters"),
+            ("second_to_last_attempt_read_failure", _MAX_ATTEMPTS - 1, 0, "read"),
+            ("final_attempt_read_failure", _MAX_ATTEMPTS, 0, "read"),
+            ("second_to_last_attempt_overflow", _MAX_ATTEMPTS - 1, 0, "overflow"),
+            ("final_attempt_overflow", _MAX_ATTEMPTS, 0, "overflow"),
         ]
     )
-    def test_broken_test_account_filter_falls_back_to_unfiltered_on_last_two_attempts(
-        self, _name, attempt, expected_sends
-    ):
+    def test_test_account_filter_fallback_depends_on_failure_source(
+        self, _name: str, attempt: int, expected_sends: int, failure_source: str
+    ) -> None:
         # RE2 rejects negative lookahead, so every filtered digest query for this team raises during
         # HogQL preparation (the failure shape seen in production). Only the unfiltered rebuild on the
         # last two attempts can ever deliver this team's digest, and it must disclose itself via
         # test_account_filters_skipped; falling back any earlier would mean a transient error could
         # ship an unfiltered digest for a team whose filters work.
-        self.team.test_account_filters = [
-            {"key": "$host", "type": "event", "operator": "regex", "value": "^(?!.*localhost).*$"}
-        ]
+        self.team.test_account_filters = (
+            [{"key": "$host", "type": "event", "operator": "regex", "value": "^(?!.*localhost).*$"}]
+            if failure_source == "filters"
+            else []
+        )
         self.team.save()
         _create_event(distinct_id="user_a", event="$exception", team=self.team, properties={}, timestamp=_days_ago(1))
         flush_persons_and_events()
@@ -444,7 +453,24 @@ class TestSendOrgDigest(ClickhouseTestMixin, APIBaseTest):
         }
         self.user.save()
 
-        with patch(_WEBHOOK_POST) as mock_post:
+        if failure_source == "overflow":
+            ErrorTrackingIssue.objects.bulk_create(
+                ErrorTrackingIssue(team=self.team, state_updated_at=timezone.now())
+                for _ in range(MAX_RECENT_ISSUE_STATES + 1)
+            )
+        read_failure = (
+            patch.object(
+                ErrorTrackingIssue.objects,
+                "using",
+                side_effect=[
+                    OperationalError("database unavailable"),
+                    ErrorTrackingIssue.objects.using(DEFAULT_DB_ALIAS),
+                ],
+            )
+            if failure_source == "read"
+            else nullcontext()
+        )
+        with patch(_WEBHOOK_POST) as mock_post, read_failure:
             if expected_sends:
                 result = self._run(attempt=attempt)
                 assert result == SendOrgDigestResult(sent=1, teams_built=1)

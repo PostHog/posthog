@@ -6,10 +6,15 @@ from uuid import uuid4
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, _create_person, flush_persons_and_events
 from unittest.mock import patch
 
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from parameterized import parameterized
 
+from posthog.hogql.database.schema.error_tracking_recent_issue_state import RECENT_ISSUE_STATE_EXTERNAL_TABLE_NAME
+
+from posthog.clickhouse.client import sync_execute
 from posthog.models import Team, User
 from posthog.models.organization import Organization
 from posthog.models.utils import uuid7
@@ -288,9 +293,26 @@ class TestWeeklyDigest(ClickhouseTestMixin, APIBaseTest):
                 sync_issues_to_clickhouse(issue_ids=inactive_ids, team_id=self.team.pk)
         flush_persons_and_events()
 
-        result = get_issues(self.team)
+        with (
+            CaptureQueriesContext(connection) as postgres_queries,
+            patch("posthog.hogql.query.sync_execute", wraps=sync_execute) as clickhouse_execute,
+        ):
+            result = get_issues(self.team)
         assert len(result) == min(5, active_count)
         assert all(str(issue["id"]) in active_ids for issue in result)
+        external_table = next(
+            table
+            for table in clickhouse_execute.call_args.kwargs["external_tables"]
+            if table["name"] == RECENT_ISSUE_STATE_EXTERNAL_TABLE_NAME
+        )
+        status_fields = {"team_id", "issue_id", "issue_status", "is_present"}
+        assert {name for name, _ in external_table["structure"]} == status_fields
+        assert all(len(row) == len(status_fields) for row in external_table["data"])
+        overlay_sql = next(
+            query["sql"] for query in postgres_queries.captured_queries if '"state_updated_at" >=' in query["sql"]
+        )
+        selected_columns = overlay_sql.partition(" FROM ")[0]
+        assert all(field not in selected_columns for field in ("description", "severity", "name", "assignment"))
 
     def test_get_new_issues_for_team(self):
         new_issue = self._create_issue(name="NewBug")

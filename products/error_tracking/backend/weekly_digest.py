@@ -26,6 +26,10 @@ logger = structlog.get_logger(__name__)
 DIGEST_MAX_EXECUTION_TIME_SECONDS = 120
 
 
+class WeeklyDigestIssueStateError(Exception):
+    pass
+
+
 def get_org_ids_with_exceptions() -> list[str]:
     """Return distinct organization IDs that have teams with exceptions in the last 7 days"""
     teams_with_exceptions = get_exception_counts()
@@ -298,8 +302,12 @@ def _query_issue_rows(team: Team, filter_test_accounts: bool = True) -> list:
     tag_queries(product=ProductKey.ERROR_TRACKING, team_id=team.pk, name="weekly_digest:issue_rows")
 
     context = HogQLContext(team_id=team.pk, team=team, enable_select_queries=True)
+    try:
+        recent_issue_states = load_recent_issue_states(team.pk, status_only=True, require_complete=True)
+    except Exception as error:
+        raise WeeklyDigestIssueStateError from error
     context.data_to_ingest[RECENT_ISSUE_STATE_HOGQL_CONTEXT_KEY] = [
-        state.as_external_table_row() for state in load_recent_issue_states(team.pk)
+        state.as_external_table_row() for state in recent_issue_states
     ]
 
     response = execute_hogql_query(
