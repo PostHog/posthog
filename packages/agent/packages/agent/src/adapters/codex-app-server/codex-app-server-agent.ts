@@ -1269,7 +1269,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       dirname(parentPath),
       parentFile.replace(parentId, copyId),
     );
-    let forked = false;
+    let keepCopy = false;
     try {
       await writeRolloutWithoutReasoning(
         parentPath,
@@ -1292,10 +1292,11 @@ export class CodexAppServerAgent extends BaseAcpAgent {
         },
       );
       const forkId = result?.thread?.id;
-      if (!forkId || this.reasoningFork !== attempt) return false;
+      if (!forkId) return false;
+      keepCopy = true;
+      if (this.reasoningFork !== attempt) return false;
       this.threadId = forkId;
       this.threadPath = result.thread?.path ?? undefined;
-      forked = true;
       await recordCodexSessionThread(
         this.codexHome,
         this.sessionId ?? parentId,
@@ -1312,7 +1313,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       });
       return false;
     } finally {
-      if (!forked) await rm(copyPath, { force: true }).catch(() => undefined);
+      if (!keepCopy) await rm(copyPath, { force: true }).catch(() => undefined);
     }
   }
 
