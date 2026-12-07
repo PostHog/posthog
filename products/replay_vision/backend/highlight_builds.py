@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from django.db import connection, transaction
-from django.db.models import Case, Exists, F, OuterRef, Q, Value, When
+from django.db.models import Exists, F, OuterRef, Q
 from django.utils import timezone
 
 import structlog
@@ -232,8 +232,8 @@ def stored_generation(team_id: int, as_of: datetime) -> int | None:
 
 
 def rebuild_changed_feeds(anchor_version: int, *, on_team: Callable[[], bool] | None = None) -> int:
-    """Rebuild teams whose ranks changed since their last build, then teams whose non-empty build went stale, least
-    recently tried first, skipping any team another process is building. A team whose build fails waits behind the
+    """Rebuild teams whose ranks changed since their last build, or whose non-empty build went stale, least recently tried
+    first, skipping any team another process is building. A team whose build fails waits behind the
     others. `on_team` runs before each team's build, and a false return stops the sweep.
     Returns how many it built."""
     now = timezone.now()
@@ -250,8 +250,8 @@ def rebuild_changed_feeds(anchor_version: int, *, on_team: Callable[[], bool] | 
         states.filter(changed | (Q(built_at__lt=now - STALE_AFTER) & has_entries))
         .filter(Q(built_at__isnull=True) | Q(built_at__lt=now - REBUILD_DEBOUNCE))
         .filter(Q(attempted_at__isnull=True) | Q(attempted_at__lt=now - REBUILD_DEBOUNCE))
-        # A stale build only slides its windows forward, so new ranks take the sweep's slots first.
-        .order_by(Case(When(changed, then=Value(0)), default=Value(1)), F("attempted_at").asc(nulls_first=True))
+        # Least recently tried first, so neither a run of changed teams nor a run of stale ones starves the other.
+        .order_by(F("attempted_at").asc(nulls_first=True))
         .values_list("team_id", flat=True)[:REBUILDS_PER_SWEEP]
     )
     states.filter(team_id__in=due).update(attempted_at=now)

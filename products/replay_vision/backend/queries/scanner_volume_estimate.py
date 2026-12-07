@@ -230,19 +230,19 @@ def estimate_scanner_session_volume(
             return ScannerVolumeEstimate(**cached)
         except TypeError:
             pass  # Written before a deploy that changed the fields, so it is recomputed.
-    # Planning can run a group-key lookup, so the tags cover the whole estimate and not only its count queries.
-    with tags_context(product=Product.REPLAY_VISION, feature=Feature.QUERY):
-        estimate = _estimate_scanner_session_volume(
-            team=team,
-            query=query,
-            user=user,
-            ch_user=ch_user,
-            budget=budget,
-            sample_factor=sample_factor,
-            scan_window_days=scan_window_days,
-            exact_skip_key=f"{filter_key}:exact-skip",
-            timeout_budget=budget.max_execution_seconds,
-        )
+    # Only the count queries carry the product tag: a planning group-key lookup tagged with the scanner would be
+    # metered as a fast-sweep read and throttle the scanner's sweep.
+    estimate = _estimate_scanner_session_volume(
+        team=team,
+        query=query,
+        user=user,
+        ch_user=ch_user,
+        budget=budget,
+        sample_factor=sample_factor,
+        scan_window_days=scan_window_days,
+        exact_skip_key=f"{filter_key}:exact-skip",
+        timeout_budget=budget.max_execution_seconds,
+    )
     if budget.result_cache_seconds:
         safe_cache_set(result_key, dataclasses.asdict(estimate), budget.result_cache_seconds)
     return estimate

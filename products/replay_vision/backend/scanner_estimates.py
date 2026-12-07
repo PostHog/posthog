@@ -1,4 +1,5 @@
-"""Persisting a scanner's projected monthly volume. The estimate query itself lives in `queries/` and never writes."""
+"""Persisting a scanner's projected monthly volume. The estimate query itself lives in `queries/` and stores no
+scanner state."""
 
 from typing import Any
 
