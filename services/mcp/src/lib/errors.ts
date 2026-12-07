@@ -539,7 +539,9 @@ export function formatPermissionErrorMessage(error: PostHogPermissionError): str
             '',
             `Your Personal API key is missing the ${scopes} ${noun}, which ${error.missingScopes.length === 1 ? 'is' : 'are'} required to call ${callTarget}.`,
             '',
-            `To fix: edit the Personal API key in PostHog (User settings → Personal API keys) and add the ${scopes} ${noun}. Alternatively, select the "MCP Server" scope preset which includes every scope the MCP needs.`,
+            `To fix: edit the Personal API key in PostHog (User settings → Personal API keys) and add the ${scopes} ${noun}. Nothing else about the key changes.`,
+            '',
+            'If the user wants every MCP tool to work with this key, the "MCP Server" scope preset adds every scope the MCP uses. It also gives the key write access to each of them, which is a much bigger change.',
             '',
             `See: ${PERSONAL_API_KEY_DOCS_URL}`,
         ].join('\n')

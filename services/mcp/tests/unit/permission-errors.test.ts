@@ -86,7 +86,8 @@ describe('formatPermissionErrorMessage', () => {
         const text = formatPermissionErrorMessage(error)
 
         expect(text).toContain(fix)
-        expect(text).toContain('MCP Server')
+        expect(text).toContain('"MCP Server" scope preset adds every scope the MCP uses')
+        expect(text).toContain('write access to each of them')
         expect(text).toContain('GET /api/users/@me/')
         expect(text).not.toContain('have access to this project')
     })
