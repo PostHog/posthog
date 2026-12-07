@@ -533,14 +533,14 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                                 >
                                                     {mounted && width > 0 && (
                                                         <ChartHoverSync enabled={syncTooltips}>
-                                                        <DashboardTileGrid
-                                                            key={`${activeTab.id}-${stacked ? 'stacked' : 'grid'}`}
-                                                            gridId={activeTab.id}
-                                                            tiles={tiles}
-                                                            cols={GRID.columns}
-                                                            width={width}
-                                                            editable={isAbleTo('placeTiles')}
-                                                        />
+                                                            <DashboardTileGrid
+                                                                key={`${activeTab.id}-${stacked ? 'stacked' : 'grid'}`}
+                                                                gridId={activeTab.id}
+                                                                tiles={tiles}
+                                                                cols={GRID.columns}
+                                                                width={width}
+                                                                editable={isAbleTo('placeTiles')}
+                                                            />
                                                         </ChartHoverSync>
                                                     )}
                                                     {activeTab.tiles.length === 0 && (

@@ -1,7 +1,6 @@
 import { useActions, useValues } from 'kea'
 import { type ReactNode, Suspense, lazy, useEffect, useMemo, useRef } from 'react'
 
-import { isSystemAnnotation } from 'lib/components/AnnotationsOverlay/AnnotationsOverlay'
 import { dayjs } from 'lib/dayjs'
 import { humanFriendlyDetailedTime } from 'lib/utils/datetime'
 import { fullName } from 'lib/utils/strings'
@@ -54,7 +53,8 @@ export function AnnotationsProvider({ timezone, children }: { timezone: string; 
                 if (!annotation.date_marker || !scope) {
                     return []
                 }
-                const system = isSystemAnnotation(annotation)
+                // PostHog's own incident annotations carry these ids.
+                const system = annotation.id === -1 || annotation.id === -2
                 const author =
                     annotation.creation_type === 'GIT'
                         ? { first_name: 'GitHub automation' }

@@ -292,7 +292,11 @@ function ChartData({
                                     frames={result.frames}
                                     options={options}
                                     onItemClick={itemsClickable ? onItemClick : undefined}
-                                    overlay={viz.drawsAnnotations ? <AnnotationMarkers /> : undefined}
+                                    overlay={
+                                        viz.drawsAnnotations ? (
+                                            <AnnotationMarkers interval={result.frames[0]?.meta?.interval} />
+                                        ) : undefined
+                                    }
                                 />
                             </AnnotationsContext.Provider>
                         </Suspense>
