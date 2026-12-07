@@ -84,12 +84,11 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
             if saved is None:
                 # A saved filter the user can't view, or that is gone, matches nothing rather than every recording.
                 return query.model_copy(update={"session_ids": []}), required
-            # The saved filter supplies the criteria and its own date range, as in v1; this query keeps its order,
-            # limit and the like.
+            # The saved filter supplies the criteria and its own date range, as in v1; this query keeps only its
+            # paging and order, so a caller can't widen the filter with an operand or a test-account flag.
             own = {
                 field: getattr(query, field)
-                for field in query.model_fields_set
-                - {"kind", "scope", "properties", "response", "date_from", "date_to"}
+                for field in query.model_fields_set & {"limit", "offset", "after", "order", "order_direction"}
                 # A serialized query carries its defaults, so a default value is no override.
                 if getattr(query, field) is not None
                 and getattr(query, field) != RecordingsQuery.model_fields[field].default
@@ -141,6 +140,8 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
             hogql_query_modifiers=self.modifiers,
             user=self.user,
             required_properties=self._scoped[1],
+            # Pinned recordings stay listed however old they are, as on the collection's own page.
+            bypass_date_window_for_session_ids=bool(self.query.scope and self.query.scope.collection),
         )
 
     def _calculate(self) -> RecordingsQueryResponse:

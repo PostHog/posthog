@@ -138,7 +138,7 @@ class TestRecordingsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         collection = SessionRecordingPlaylist.objects.create(team=self.team, name="Pinned", type="collection")
         if kind == "collection":
             SessionRecordingPlaylistItem.objects.create(
-                playlist=collection, recording=SessionRecording.objects.create(team=self.team, session_id="recent")
+                playlist=collection, recording=SessionRecording.objects.create(team=self.team, session_id="old")
             )
         else:
             collection.deleted = True
@@ -148,7 +148,7 @@ class TestRecordingsQueryRunner(ClickhouseTestMixin, APIBaseTest):
     @parameterized.expand(
         [
             ("saved_filter", ["recent"]),
-            ("collection", ["recent"]),
+            ("collection", ["old"]),
             ("unreachable_collection", []),
             ("unreachable_saved_filter", []),
         ]
@@ -157,9 +157,9 @@ class TestRecordingsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         self._produce_replay("recent")
         self._produce_replay("old", first_timestamp="2020-12-20T12:00:00", last_timestamp="2020-12-20T12:10:00")
 
-        # Unset for the saved filter, whose own range is what leaves the old recording out.
-        date_from = None if kind.endswith("saved_filter") else "-30d"
-        query = RecordingsQuery(date_from=date_from, scope=self._scope(kind))
+        # The caller's own criteria never replace a saved filter's.
+        session_ids = ["old"] if kind == "saved_filter" else None
+        query = RecordingsQuery(session_ids=session_ids, scope=self._scope(kind))
         response = RecordingsQueryRunner(query=query, team=self.team, user=self.user).calculate()
 
         assert sorted(recording.id for recording in response.results) == expected
