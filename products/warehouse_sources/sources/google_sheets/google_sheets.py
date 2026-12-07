@@ -521,13 +521,20 @@ def _retry_on_transient_api_error(execute: Callable[[], T], budget: _RetryBudget
             # `ConnectionError` entry above would not catch it.
             #
             # `RefreshError`/`TransportError` come from `AuthorizedSession` refreshing our own
-            # service-account token as a side effect of this call (see `_is_transient_refresh_error`)
-            # — gate those on the frontend-error signature rather than treating every auth failure
-            # as transient, since a persistent problem (e.g. a rotated/invalid key) should still fail
-            # fast instead of spending the whole retry budget first.
+            # service-account token as a side effect of this call. `TransportError` only ever
+            # wraps a failure in the HTTP layer itself (a dropped connection, a read timeout, a
+            # TLS error) — google-auth reports an actual credential rejection (e.g. invalid_grant)
+            # as a `RefreshError` instead, never as a `TransportError` — so it can't represent a
+            # persistent problem with our key and is always a transient blip, like the raw
+            # `requests` network errors above. `RefreshError` can mean either, so gate it on the
+            # frontend-error signature (see `_is_transient_refresh_error`) rather than treating
+            # every auth failure as transient, since a persistent problem (e.g. a rotated/invalid
+            # key) should still fail fast instead of spending the whole retry budget first.
             if isinstance(e, gspread.exceptions.APIError):
                 is_retryable = _is_retryable_api_error(e)
-            elif isinstance(e, google_auth_exceptions.RefreshError | google_auth_exceptions.TransportError):
+            elif isinstance(e, google_auth_exceptions.TransportError):
+                is_retryable = True
+            elif isinstance(e, google_auth_exceptions.RefreshError):
                 is_retryable = _is_transient_refresh_error(e)
             else:
                 is_retryable = True

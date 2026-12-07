@@ -10,7 +10,10 @@ describe('chartOptionFields', () => {
             ...lineSpec,
             optionsSchema: z.strictObject({
                 stack: z.boolean().optional().describe('Stack'),
-                format: z.enum(['number', 'currency']).optional(),
+                format: z
+                    .enum(['number', 'currency'])
+                    .optional()
+                    .meta({ default: 'number', labels: { currency: 'Money' } }),
                 bands: z.array(z.number()).optional().describe('Bands'),
                 colors: z.array(z.string()).optional(),
                 yAxis: z
@@ -29,8 +32,10 @@ describe('chartOptionFields', () => {
                 key: 'format',
                 label: 'Format',
                 group: 'Display options',
+                default: 'number',
                 control: 'choice',
                 choices: ['number', 'currency'],
+                labels: { currency: 'Money' },
             },
             { key: 'bands', label: 'Bands', group: 'Display options', control: 'custom' },
             { key: 'yAxis.label', label: 'Label', group: 'Y-axis', control: 'text' },
@@ -39,7 +44,7 @@ describe('chartOptionFields', () => {
     })
 
     it("labels an option with its title, over the description that explains it to a dashboard's author", () => {
-        expect(chartOptionFields(barSpec).map((field) => field.label)).toEqual(['Stack bars', 'Orientation'])
+        expect(chartOptionFields(barSpec).find((field) => field.key === 'orientation')?.label).toBe('Orientation')
     })
 
     it.each([

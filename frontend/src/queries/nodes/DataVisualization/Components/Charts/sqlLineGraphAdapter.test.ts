@@ -386,7 +386,9 @@ describe('sqlLineGraphAdapter', () => {
                 { total: false, valueLabel: false },
             ],
         ])('%s', (_name, settings, expected) => {
-            const [series] = buildSeries([ySeries('target', [5], settings)], ChartDisplayType.ActionsStackedBar, true)
+            const [series] = buildSeries([ySeries('target', [5], settings)], ChartDisplayType.ActionsStackedBar, {
+                showValuesOnSeries: true,
+            })
             expect(series.visibility).toEqual(expected)
         })
 
@@ -394,7 +396,7 @@ describe('sqlLineGraphAdapter', () => {
             const [bars, target] = buildSeries(
                 [ySeries('bars', [1]), ySeries('target', [5], { display: { valueLabels: 'show' } })],
                 ChartDisplayType.ActionsStackedBar,
-                false
+                { showValuesOnSeries: false }
             )
             expect(bars.visibility).toEqual({ valueLabel: false })
             expect(target.visibility).toEqual({})
@@ -434,6 +436,43 @@ describe('sqlLineGraphAdapter', () => {
             )
             expect(series.type).toBe('bar')
             expect(series.fill).toBeUndefined()
+        })
+
+        it.each<[string, ChartDisplayType, boolean, AxisSeries<number | null>['settings'], Series['stroke']]>([
+            [
+                'dashes the last line segment',
+                ChartDisplayType.ActionsLineGraph,
+                true,
+                {},
+                { partial: { fromIndex: 2 } },
+            ],
+            [
+                'dashes the last area segment',
+                ChartDisplayType.ActionsAreaGraph,
+                true,
+                {},
+                { partial: { fromIndex: 2 } },
+            ],
+            [
+                'leaves a bar column on a line chart solid',
+                ChartDisplayType.ActionsLineGraph,
+                true,
+                { display: { displayType: 'bar' } },
+                undefined,
+            ],
+            [
+                'leaves a line column on a bar chart solid',
+                ChartDisplayType.ActionsBar,
+                true,
+                { display: { displayType: 'line' } },
+                undefined,
+            ],
+            ['leaves the line solid when the setting is off', ChartDisplayType.ActionsLineGraph, false, {}, undefined],
+        ])('%s', (_name, displayType, showLastPointAsIncomplete, settings, expected) => {
+            const [series] = buildSeries([ySeries('a', [1, 2, 3], settings)], displayType, {
+                showLastPointAsIncomplete,
+            })
+            expect(series.stroke).toEqual(expected)
         })
 
         it('keeps measures with the same breakdown value distinct, including their trend lines', () => {

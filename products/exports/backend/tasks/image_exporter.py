@@ -17,12 +17,15 @@ import structlog
 import posthoganalytics
 from playwright.sync_api import (
     Browser,
+    BrowserContext,
     Error as PlaywrightError,
     Page,
     Playwright,
     Request,
     Response,
+    Route,
     TimeoutError as PlaywrightTimeoutError,
+    WebSocketRoute,
     sync_playwright,
 )
 from prometheus_client import Counter, Histogram
@@ -56,7 +59,7 @@ from products.exports.backend.tasks.failure_handler import (
     is_reportable_export_failure,
 )
 from products.exports.backend.tasks.image_size import fit_image_to_size
-from products.exports.backend.url_security import is_heatmap_url_allowed
+from products.exports.backend.url_security import is_heatmap_url_allowed, is_render_request_allowed
 from products.product_analytics.backend.facade.api import insight_variables_for_team, map_stale_to_latest
 
 logger = structlog.get_logger(__name__)
@@ -602,6 +605,69 @@ def _save_debug_screenshot(take_screenshot: Callable[[str], object], image_path:
         pass
 
 
+_RENDER_MAX_ORIGINS = 100
+_RENDER_ORIGIN_CHECK_BUDGET_SECONDS = 10.0
+
+
+def _render_request_checker() -> Callable[[str], bool]:
+    """A check per render that resolves each origin once, because a page can send hundreds of requests to one host."""
+    verdicts: dict[tuple[str, str], bool] = {}
+    check_seconds_left = _RENDER_ORIGIN_CHECK_BUDGET_SECONDS
+
+    def is_allowed(url: str) -> bool:
+        nonlocal check_seconds_left
+        try:
+            parsed = urlparse(url)
+        except ValueError:
+            return False
+        key = (parsed.scheme, parsed.netloc)
+        if key not in verdicts:
+            # Each check can block Playwright's only dispatch thread on a DNS lookup, so a page that
+            # asks for many slow hosts would stall the render past every timeout. Past the budget,
+            # new origins are refused instead.
+            if len(verdicts) >= _RENDER_MAX_ORIGINS or check_seconds_left <= 0:
+                return False
+            started_at = time.monotonic()
+            verdicts[key] = is_render_request_allowed(url)
+            check_seconds_left -= time.monotonic() - started_at
+        return verdicts[key]
+
+    return is_allowed
+
+
+def _guard_render_requests(context: BrowserContext) -> list[str]:
+    """Stop the browser from reaching internal addresses, and return the redirect hops that tried to.
+
+    The page in the browser can come from a customer's site, and that page can redirect or
+    navigate anywhere. The returned list fills while the page loads.
+    """
+    is_allowed = _render_request_checker()
+    blocked_redirects: list[str] = []
+
+    def handle_route(route: Route) -> None:
+        if is_allowed(route.request.url):
+            route.continue_()
+        else:
+            route.abort("blockedbyclient")
+
+    def handle_web_socket(web_socket: WebSocketRoute) -> None:
+        # WebSocketRoute.close() from a sync handler blocks the render, so it is not used.
+        if is_allowed(web_socket.url):
+            web_socket.connect_to_server()
+
+    def handle_request(request: Request) -> None:
+        # Playwright calls the route handler only for the first URL of a redirect chain. When this
+        # event fires, Chromium has already sent the redirected request, so the render must fail
+        # before it takes a screenshot of the response.
+        if request.redirected_from is not None and not is_allowed(request.url):
+            blocked_redirects.append(request.url)
+
+    context.route("**/*", handle_route)
+    context.route_web_socket("**/*", handle_web_socket)
+    context.on("request", handle_request)
+    return blocked_redirects
+
+
 # Exports can set their own selector, so the metric label maps the known ones and buckets the rest.
 _RENDER_STAGE_CONTENT = {
     ".DashboardTileCard": "dashboard",
@@ -741,7 +807,9 @@ class BrowserlessRenderSession:
             context = browser.new_context(
                 device_scale_factor=device_scale_factor,
                 viewport={"width": screenshot_width, "height": screenshot_height},
+                service_workers="block",
             )
+            blocked_redirects = _guard_render_requests(context)
             page = context.new_page()
             failed_stylesheets = _watch_failed_stylesheets(page) if read_site_style else []
             posthoganalytics.tag("url_to_render", url_to_render)
@@ -773,7 +841,9 @@ class BrowserlessRenderSession:
             stages.done("content")
 
             if export_pdf:
+                _reject_blocked_redirects(blocked_redirects)
                 render_dashboard_pdf(page, image_path)
+                _reject_blocked_redirects(blocked_redirects)
                 stages.done("screenshot")
                 return None
 
@@ -800,11 +870,15 @@ class BrowserlessRenderSession:
                 page.set_viewport_size({"width": width, "height": final_height})
                 # Charts redraw their canvas after a resize, so a screenshot taken at once can catch them blank.
                 page.wait_for_timeout(500)
+            _reject_blocked_redirects(blocked_redirects)
             page.screenshot(path=image_path)
+            # A redirect can land while the screenshot is taken, so the capture is checked again.
+            _reject_blocked_redirects(blocked_redirects)
             stages.done("screenshot")
             if not read_site_style:
                 return None
             site_style = _read_site_style(page, failed_stylesheets)
+            _reject_blocked_redirects(blocked_redirects)
             stages.done("site_style")
             return site_style
         except BrowserlessUnavailable:
@@ -829,6 +903,14 @@ class BrowserlessRenderSession:
                     context.close()
                 except Exception:
                     pass
+
+
+def _reject_blocked_redirects(blocked_redirects: list[str]) -> None:
+    if not blocked_redirects:
+        return
+    parsed = urlparse(blocked_redirects[0])
+    logger.warning("image_exporter.blocked_redirect", blocked_scheme=parsed.scheme, blocked_host=parsed.hostname)
+    raise InvalidExportContext("The page redirected to an address that exports can't load")
 
 
 def _screenshot_asset_browserless(
