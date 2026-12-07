@@ -105,6 +105,11 @@ CONSTANCE_CONFIG = {
         "Comma-separated project IDs that read the native JSON events table (events_json) in insights, SQL, cohorts and the background jobs that run per project. Changes reach workers within about a minute.",
         str,
     ),
+    "HOGQL_WHOLE_PROPERTIES_CALCULATION_TEAMS": (
+        "",
+        "Comma-separated project IDs whose queries may filter, sort or calculate on the whole properties column on the native JSON events table (events_json). HogQL rejects such a query from every other project when an API key, an OAuth token or PostHog AI sends it. A listed project runs these queries at the native table's higher cost. Changes reach workers within about a minute.",
+        str,
+    ),
     "PERSON_ON_EVENTS_V2_ENABLED": (
         # Person-on-events v2 reads are the production default for every project created
         # since 2024-06-14, and both CI lanes set this variable so their runs match it. A
@@ -336,6 +341,7 @@ SETTINGS_ALLOWING_API_OVERRIDE = (
     "PERSON_ON_EVENTS_V2_ENABLED",
     "CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA",
     "CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS",
+    "HOGQL_WHOLE_PROPERTIES_CALCULATION_TEAMS",
     "STRICT_CACHING_TEAMS",
     "RATE_LIMIT_ENABLED",
     "RATE_LIMITING_ALLOW_LIST_TEAMS",

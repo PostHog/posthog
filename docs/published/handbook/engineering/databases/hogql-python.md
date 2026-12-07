@@ -363,11 +363,13 @@ On the native table HogQL therefore rejects a calculation on the whole document:
 A query can still return the document: as a column, under an alias or inside a tuple, and through a subquery, a CTE, a view or `UNION ALL`.
 The check follows the document through aliases, tuples and subqueries.
 A calculation in the select around a subquery that returns the document is rejected as well, and so is a column number in ORDER BY or LIMIT BY that points at the document.
-`may_calculate_on_whole_document` names the queries that are rejected: a query signed in with an API key or an OAuth token, which includes a call to an endpoint, and a PostHog AI query.
+`may_calculate_on_whole_document` decides which queries are rejected: a query signed in with anything but a shared link, which is an API key, an OAuth token or another token and includes a call to an endpoint, and a PostHog AI query.
 The sender of such a query gets the error back and can rewrite the query.
 Every other query is allowed.
 A person in the app or on a shared link runs a query a few times and sees the result.
 A job that runs unattended, such as a batch export, an alert check, a view build or a subscription delivery, would stop working with nobody there to read the error, so a query with no sender is allowed as well.
+A project listed in the instance setting `HOGQL_WHOLE_PROPERTIES_CALCULATION_TEAMS` is never rejected.
+Staff list a project there when its queries have to keep running, and each listed project runs them at the native table's higher cost.
 A query that a test compiles directly has no sender, so a test of the rejection tags its query as an API-key query with `tags_context`.
 Grouping keys and expressions evaluated after grouping use the general property reader so conversions reference the same expression as GROUP BY.
 This includes window inputs, HAVING, ORDER BY and LIMIT BY; ordinary aggregate inputs and row-level predicates retain direct-path optimizations.

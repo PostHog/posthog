@@ -292,7 +292,11 @@ def prepare_ast_for_printing(
         else:
             node = resolve(node)
 
-    if dialect == "clickhouse" and context.uses_new_events_schema() and not may_calculate_on_whole_document():
+    if (
+        dialect == "clickhouse"
+        and context.uses_new_events_schema()
+        and not may_calculate_on_whole_document(context.team_id)
+    ):
         with context.timings.measure("whole_document_use"):
             raise_on_whole_document_use(node, context)
 
