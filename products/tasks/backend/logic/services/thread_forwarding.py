@@ -1,17 +1,27 @@
+from datetime import timedelta
 from typing import Literal
 from uuid import UUID
 
 from django.db import transaction
 from django.utils import timezone
 
+from posthog.dataclasses import frozen
+
 from products.tasks.backend.models import Task, TaskRun, TaskThreadMessage
 
 ClaimOutcome = Literal["claimed", "not_found", "already_forwarded", "no_run"]
 
+UNCONFIRMED_CLAIM_TIMEOUT = timedelta(minutes=5)
 
-def claim_thread_message_forward(
-    message_id: str | UUID, task: Task, team_id: int, user_id: int | None
-) -> tuple[ClaimOutcome, TaskThreadMessage | None]:
+
+@frozen
+class ForwardClaim:
+    outcome: ClaimOutcome
+    message: TaskThreadMessage | None = None
+    run: TaskRun | None = None
+
+
+def claim_thread_message_forward(message_id: str | UUID, task: Task, team_id: int, user_id: int | None) -> ForwardClaim:
     # Lock the message row so concurrent forwards of the same message can't
     # both pass the forwarded_to_agent_at check and double-signal the agent.
     with transaction.atomic():
@@ -24,17 +34,26 @@ def claim_thread_message_forward(
             .first()
         )
         if message is None:
-            return "not_found", None
-        if message.forwarded_to_agent_at is not None:
-            return "already_forwarded", message
+            return ForwardClaim(outcome="not_found")
+        now = timezone.now()
+        if message.forwarded_to_agent_at is not None and (
+            message.forwarded_run_id is not None or message.forwarded_to_agent_at > now - UNCONFIRMED_CLAIM_TIMEOUT
+        ):
+            return ForwardClaim(outcome="already_forwarded", message=message)
         run = task.latest_run
         if run is None or run.status in (TaskRun.Status.COMPLETED, TaskRun.Status.FAILED, TaskRun.Status.CANCELLED):
-            return "no_run", None
-        message.forwarded_to_agent_at = timezone.now()
+            return ForwardClaim(outcome="no_run")
+        message.forwarded_to_agent_at = now
         message.forwarded_by_id = user_id
-        message.forwarded_run = run
+        message.forwarded_run = None
         message.save(update_fields=["forwarded_to_agent_at", "forwarded_by", "forwarded_run"])
-    return "claimed", message
+    return ForwardClaim(outcome="claimed", message=message, run=run)
+
+
+def confirm_thread_message_forward(message: TaskThreadMessage, run: TaskRun) -> None:
+    TaskThreadMessage.objects.filter(
+        id=message.id, team_id=message.team_id, forwarded_to_agent_at=message.forwarded_to_agent_at
+    ).update(forwarded_run=run)
 
 
 def release_thread_message_forward(message: TaskThreadMessage) -> None:

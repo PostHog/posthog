@@ -11,6 +11,7 @@ from django.utils import timezone as django_timezone
 from parameterized import parameterized
 from rest_framework import status
 from rest_framework.test import APIClient
+from temporalio.service import RPCError, RPCStatusCode
 
 from posthog.integrations import IntegrationManager
 from posthog.models import Integration, Organization, OrganizationMembership, PersonalAPIKey, Team, User
@@ -1015,20 +1016,57 @@ class ThreadMessagesAPITestCase(ChannelTaskAPITestCase):
         self.assertTrue(run.state["warm_activation_started"])
         self.assertEqual(depths, [outside])
 
-    def test_send_to_agent_can_retry_after_signal_failure(self):
-        TaskRun.objects.create(task=self.task, team=self.team, status=TaskRun.Status.IN_PROGRESS)
+    @parameterized.expand(
+        [
+            ("cold_run_workflow_gone", {}, RPCStatusCode.NOT_FOUND, status.HTTP_502_BAD_GATEWAY),
+            (
+                "warm_run_temporal_unavailable",
+                {"await_user_message": True},
+                RPCStatusCode.UNAVAILABLE,
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+            ),
+        ]
+    )
+    def test_send_to_agent_can_retry_after_signal_failure(
+        self, _name: str, state: dict, code: RPCStatusCode, failed_status: int
+    ):
+        TaskRun.objects.create(task=self.task, team=self.team, status=TaskRun.Status.IN_PROGRESS, state=state)
         message_id = self.peer_client.post(self._thread_url(), {"content": "try X"}).json()["id"]
         url = f"{self._thread_url()}{message_id}/send_to_agent/"
+        signal = "products.tasks.backend.temporal.client.signal_task_followup_message"
 
-        with patch("products.tasks.backend.facade.api.signal_task_run_user_message", return_value=False):
+        with patch(signal, side_effect=RPCError("signal failed", code, b"")):
             failed = self.author_client.post(url)
-        self.assertEqual(failed.status_code, status.HTTP_502_BAD_GATEWAY)
+        self.assertEqual(failed.status_code, failed_status)
         self.assertIsNone(TaskThreadMessage.objects.unscoped().get(id=message_id).forwarded_to_agent_at)
 
-        with patch("products.tasks.backend.facade.api.signal_task_run_user_message", return_value=True):
+        with patch(signal):
             retried = self.author_client.post(url)
         self.assertEqual(retried.status_code, status.HTTP_200_OK, retried.content)
         self.assertIsNotNone(retried.json()["forwarded_to_agent_at"])
+
+    @parameterized.expand(
+        [
+            ("stale_unconfirmed_claim", timedelta(minutes=10), False, status.HTTP_200_OK),
+            ("fresh_unconfirmed_claim", timedelta(seconds=5), False, status.HTTP_400_BAD_REQUEST),
+            ("old_confirmed_forward", timedelta(minutes=10), True, status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_send_to_agent_reclaims_only_stale_unconfirmed_claims(
+        self, _name: str, age: timedelta, confirmed: bool, expected_status: int
+    ):
+        run = TaskRun.objects.create(task=self.task, team=self.team, status=TaskRun.Status.IN_PROGRESS)
+        message_id = self.peer_client.post(self._thread_url(), {"content": "try X"}).json()["id"]
+        TaskThreadMessage.objects.unscoped().filter(id=message_id).update(
+            forwarded_to_agent_at=django_timezone.now() - age,
+            forwarded_by=self.author,
+            forwarded_run=run if confirmed else None,
+        )
+
+        with patch("products.tasks.backend.temporal.client.signal_task_followup_message"):
+            response = self.author_client.post(f"{self._thread_url()}{message_id}/send_to_agent/")
+
+        self.assertEqual(response.status_code, expected_status, response.content)
 
     def test_send_to_agent_records_last_client(self):
         TaskRun.objects.create(task=self.task, team=self.team, status=TaskRun.Status.IN_PROGRESS)

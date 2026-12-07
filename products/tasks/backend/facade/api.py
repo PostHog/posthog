@@ -195,6 +195,7 @@ from products.tasks.backend.logic.services.space_setup import (
 )
 from products.tasks.backend.logic.services.thread_forwarding import (
     claim_thread_message_forward,
+    confirm_thread_message_forward,
     release_thread_message_forward,
 )
 from products.tasks.backend.logic.services.unattended_plan import (
@@ -13355,11 +13356,12 @@ def forward_thread_message(
     if task.created_by_id != user_id:
         return "forbidden", None
 
-    claim, message = claim_thread_message_forward(message_id, task, team_id, user_id)
-    if claim == "already_forwarded" and message is not None:
-        return claim, _thread_message_to_dto(message)
-    if claim != "claimed" or message is None or message.forwarded_run_id is None:
-        return claim, None
+    claim = claim_thread_message_forward(message_id, task, team_id, user_id)
+    if claim.outcome == "already_forwarded" and claim.message is not None:
+        return claim.outcome, _thread_message_to_dto(claim.message)
+    message, run = claim.message, claim.run
+    if message is None or run is None:
+        return claim.outcome, None
 
     author = message.author
     author_name = (author.get_full_name() or author.email) if author else "A teammate"
@@ -13368,13 +13370,21 @@ def forward_thread_message(
     outcome = "signal_failed"
     try:
         if signal_task_run_user_message(
-            message.forwarded_run_id, task.id, team_id, content=content, artifact_ids=[], actor_user_id=user_id
+            run.id,
+            task.id,
+            team_id,
+            content=content,
+            artifact_ids=[],
+            actor_user_id=user_id,
+            message_id=str(message.id),
         ):
             outcome = "ok"
     except (TaskDoneError, TaskRunAlreadyLiveError):
         outcome = "no_run"
     finally:
-        if outcome != "ok":
+        if outcome == "ok":
+            confirm_thread_message_forward(message, run)
+        else:
             release_thread_message_forward(message)
     if outcome != "ok":
         return outcome, None
