@@ -54,7 +54,11 @@ def retry_wait_seconds(raw_retry_after: Optional[str], attempt: int) -> float:
 def _sort_capture_results(
     response: requests.Response, pending: list[dict[str, Any]], rejected: Counter[str]
 ) -> list[dict[str, Any]]:
-    """Counts the events capture did not store into `rejected` and returns the ones it marked `retry`."""
+    """Counts the events capture did not fully process into `rejected` and returns the ones it marked `retry`.
+
+    An event stored with person processing off (a `warning`, or `ok` with `person_processing_disabled`) counts as
+    not processed, because ingestion then skips person updates such as `$unset`.
+    """
     try:
         results = response.json()["results"]
     except (ValueError, KeyError, TypeError):
@@ -67,7 +71,9 @@ def _sort_capture_results(
             rejected["unconfirmed (no result for the event)"] += 1
         elif outcome.get("result") == "retry":
             retry.append(event)
-        elif outcome.get("result") not in ("ok", "warning"):
+        elif outcome.get("result") == "warning" or outcome.get("details") == "person_processing_disabled":
+            rejected["stored with person processing off"] += 1
+        elif outcome.get("result") != "ok":
             rejected[printable(f"{outcome.get('result')} ({outcome.get('details') or 'no details'})")] += 1
     return retry
 
@@ -79,7 +85,7 @@ def send_capture_batch(
     events: list[dict[str, Any]],
     max_retries: int = MAX_RETRIES,
 ) -> Counter[str]:
-    """Send events (each with a uuid) to capture v1. Returns the events it did not store, counted by `result (details)`.
+    """Send events (each with a uuid) to capture v1. Returns the events it did not fully process, counted by reason.
 
     Capture v1 answers with one result per event (https://posthog.com/docs/api/capture-v1). This resends only the
     events marked `retry`, keeping their uuids, the request id and `created_at`, with `PostHog-Attempt` raised and
@@ -113,7 +119,8 @@ def send_capture_batch(
         except requests.RequestException as err:
             last_error = str(err)
             continue
-        if response.status_code == 408 or response.status_code >= 500:
+        # Capture never answers 429, but the network edge in front of it can.
+        if response.status_code in (408, 429) or response.status_code >= 500:
             last_error = f"HTTP {response.status_code}"
             retry_after = response.headers.get("Retry-After")
             continue

@@ -190,8 +190,8 @@ def find_affected_persons(
 
 def scrub_via_events(
     host: str, project_api_key: str, affected: list[dict[str, Any]], batch_size: int
-) -> tuple[int, int]:
-    """Send batched $delete_person_property events with $unset. Returns (persons_scrubbed, requests_made)."""
+) -> tuple[int, int, Counter[str]]:
+    """Send batched $delete_person_property events with $unset. Returns (persons_scrubbed, requests_made, not_scrubbed)."""
     session = requests.Session()
     events = []
     for person in affected:
@@ -211,6 +211,7 @@ def scrub_via_events(
 
     sent = 0
     request_count = 0
+    not_scrubbed: Counter[str] = Counter()
     for start in range(0, len(events), batch_size):
         chunk = events[start : start + batch_size]
         rejected = send_capture_batch(session, host, project_api_key, chunk)
@@ -218,8 +219,9 @@ def scrub_via_events(
         request_count += 1
         log(f"  sent {sent}/{len(events)} scrub events ({request_count} batch requests)")
         if rejected:
-            log(f"  capture did not store {rejected.total()} events in this batch: {format_status_counts(rejected)}")
-    return sent, request_count
+            log(f"  capture did not process {rejected.total()} events in this batch: {format_status_counts(rejected)}")
+        not_scrubbed += rejected
+    return sent, request_count, not_scrubbed
 
 
 def scrub_via_api(
@@ -403,10 +405,13 @@ def execute_scrub(
     session: requests.Session, args: argparse.Namespace, affected: list[dict[str, Any]], pair_count: int
 ) -> int:
     if args.mode == "events":
-        sent, request_count = scrub_via_events(args.host, args.project_api_key, affected, args.batch_size)
+        sent, request_count, not_scrubbed = scrub_via_events(args.host, args.project_api_key, affected, args.batch_size)
         log("")
         log(f"Done: sent {sent} scrub events in {request_count} batch requests.")
         log("Ingestion is asynchronous - properties disappear once the events are processed.")
+        if not_scrubbed:
+            log(f"  {not_scrubbed.total()} persons not scrubbed: {format_status_counts(not_scrubbed)}")
+            return 1
         return 0
 
     status_counts, failures, values_deleted = scrub_via_api(session, args.host, args.project_id, affected)
