@@ -84,9 +84,11 @@ describe("RunBudgetGuard", () => {
   );
 
   test.each([
-    ["claude-fable-5-2", 48.2],
-    ["claude-fable-5-1", 61],
-  ])("prices %s at its own fable rates", (model, perMillionEach) => {
+    ["claude-fable-5-2", 58.2],
+    ["claude-fable-5-1", 73.5],
+    ["claude-opus-5-5", 29.2],
+    ["claude-opus-5", 36.75],
+  ])("prices %s at its own rates", (model, perMillionEach) => {
     const cost = estimateMessageCostUsd(
       {
         id: "m1",
@@ -95,7 +97,7 @@ describe("RunBudgetGuard", () => {
           input_tokens: 1_000_000,
           output_tokens: 1_000_000,
           cache_read_input_tokens: 1_000_000,
-          cache_creation_input_tokens: 0,
+          cache_creation_input_tokens: 1_000_000,
         },
       },
       DEFAULT_MODEL_PRICES,
