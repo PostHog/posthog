@@ -29,14 +29,18 @@ PAGE_SIZE = 250
 DEFAULT_PROBE_PATH = "/user"
 
 # Every list response is `{"items": [...], "next": {"page": "..."}}`; `next` is omitted on the last
-# page. The parent list of a space-, site- or team-scoped endpoint is enumerated per organization
-# (orgs -> spaces/sites/teams).
+# page. The parent list of a space-, site-, team- or change-request-scoped endpoint is enumerated
+# per organization (orgs -> spaces/sites/teams/change requests).
 _ORGS_PATH = "/orgs"
 _INTERMEDIATE_PARENTS: dict[str, tuple[str, str]] = {
     "space": ("spaces", "/orgs/{parent_id}/spaces"),
     "site": ("sites", "/orgs/{parent_id}/sites"),
     "team": ("teams", "/orgs/{parent_id}/teams"),
+    "change_request": ("change_requests", "/orgs/{parent_id}/change-requests"),
 }
+# The change request list returns only open change requests unless a status is given, and reviews
+# and changes of merged change requests are the review history.
+_ALL_CHANGE_REQUEST_STATUSES = ["draft", "open", "archived", "merged"]
 
 
 @dataclasses.dataclass(frozen=False)
@@ -126,7 +130,23 @@ def _lift_site_space_space_id(row: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+def _lift_change_subject_id(row: dict[str, Any]) -> dict[str, Any]:
+    # Each change type names its subject under its own key; tags are keyed by slug, and a variables
+    # change has no subject object, so it gets a fixed id to keep the primary key non-null.
+    if row.get("type") == "variables_edited":
+        row["subject_id"] = "variables"
+        return row
+    for key, id_field in (("page", "id"), ("file", "id"), ("reusableContent", "id"), ("tag", "slug")):
+        subject = row.get(key)
+        if isinstance(subject, dict):
+            row["subject_id"] = subject.get(id_field)
+            return row
+    row["subject_id"] = None
+    return row
+
+
 _ROW_MAPS: dict[str, Callable[[dict[str, Any]], dict[str, Any] | list[dict[str, Any]]]] = {
+    "change_request_changes": _lift_change_subject_id,
     "pages": _flatten_pages,
     "site_spaces": _lift_site_space_space_id,
     "team_members": _lift_team_member_user_id,
@@ -140,6 +160,7 @@ def _child_resource(
     inject: dict[str, str],
     bind: Optional[dict[str, str]] = None,
     paginated: bool = True,
+    extra_params: Optional[dict[str, Any]] = None,
     data_selector: str = "items",
     row_map: Optional[Callable[[dict[str, Any]], dict[str, Any] | list[dict[str, Any]]]] = None,
     incremental: Optional[IncrementalConfig] = None,
@@ -147,6 +168,7 @@ def _child_resource(
     # `bind` maps each path placeholder to the parent row field it is resolved from; `inject` maps
     # parent row fields to the columns they are copied into on every child row.
     params: dict[str, Any] = {"limit": PAGE_SIZE} if paginated else {}
+    params.update(extra_params or {})
     for placeholder, parent_field in (bind or {"parent_id": "id"}).items():
         params[placeholder] = {"type": "resolve", "resource": parent_name, "field": parent_field}
     endpoint: Endpoint = {
@@ -267,7 +289,8 @@ def gitbook_source(
         resource = next(r for r in built if r.name == endpoint)
         return _source_response(config, resource)
 
-    # Space-, site- and team-scoped fan-out: a two-level chain orgs -> spaces/sites/teams -> child.
+    # Space-, site-, team- and change-request-scoped fan-out: a two-level chain
+    # orgs -> spaces/sites/teams/change requests -> child.
     # With more than one dependent resource the framework disables resume; a retry re-fetches and
     # the merge dedupes on the primary key.
     parent_name, parent_path = _INTERMEDIATE_PARENTS[config.parent]
@@ -275,6 +298,19 @@ def gitbook_source(
         intermediate = _child_resource(parent_name, parent_path, parent_name="orgs", inject={})
         bind = None
         inject = {"id": config.parent_id_key} if config.parent_id_key else {}
+    elif config.parent == "change_request":
+        # Change request rows carry their space id, which the space-scoped child path binds.
+        intermediate = _child_resource(
+            parent_name,
+            parent_path,
+            parent_name="orgs",
+            inject={},
+            extra_params={"status": _ALL_CHANGE_REQUEST_STATUSES},
+        )
+        bind = {"space_id": "space", "parent_id": "id"}
+        inject = {"space": "space_id"}
+        if config.parent_id_key:
+            inject["id"] = config.parent_id_key
     else:
         # Site and team paths are nested under the organization, so the intermediate rows carry
         # the organization id for the child path to bind.
@@ -295,6 +331,7 @@ def gitbook_source(
                 inject=inject,
                 bind=bind,
                 paginated=config.paginated,
+                extra_params=config.params,
                 data_selector=config.data_selector,
                 row_map=_ROW_MAPS.get(endpoint),
                 incremental=_incremental_config(config, should_use_incremental_field, incremental_field),

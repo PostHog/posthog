@@ -137,6 +137,14 @@ class TestFanOut:
                 {"id": "q1"},
             ),
             (
+                "site_scans",
+                "sites",
+                "/orgs/{org}/sites/{parent}/scans",
+                "site_id",
+                {"id": "scan1", "status": "done"},
+                {"id": "scan1", "status": "done"},
+            ),
+            (
                 "site_spaces",
                 "sites",
                 "/orgs/{org}/sites/{parent}/site-spaces",
@@ -231,6 +239,69 @@ class TestFanOut:
         assert len(child_requests) == 2
         # The watermark filter stays on every page, not just the first.
         assert all(request.param(param) == expected_param for request in child_requests)
+
+    @parameterized.expand(
+        [
+            (
+                "change_request_reviews",
+                "reviews",
+                _page([{"id": "r1", "status": "approved"}]),
+                [{"id": "r1", "status": "approved"}],
+                str(PAGE_SIZE),
+            ),
+            (
+                "change_request_changes",
+                "changes",
+                ScriptedResponse(
+                    json={
+                        "changes": [
+                            {"type": "page_edited", "page": {"id": "p1"}},
+                            {"type": "file_created", "file": {"id": "f1"}},
+                            {"type": "reusable_content_deleted", "reusableContent": {"id": "rc1"}},
+                            {"type": "tag_created", "tag": {"slug": "beta"}},
+                            {"type": "variables_edited", "variables": {}},
+                        ],
+                        "more": 0,
+                    }
+                ),
+                [
+                    {"type": "page_edited", "page": {"id": "p1"}, "subject_id": "p1"},
+                    {"type": "file_created", "file": {"id": "f1"}, "subject_id": "f1"},
+                    {"type": "reusable_content_deleted", "reusableContent": {"id": "rc1"}, "subject_id": "rc1"},
+                    {"type": "tag_created", "tag": {"slug": "beta"}, "subject_id": "beta"},
+                    {"type": "variables_edited", "variables": {}, "subject_id": "variables"},
+                ],
+                # The changes endpoint returns 10 changes unless a larger limit is sent.
+                "1000",
+            ),
+        ]
+    )
+    def test_change_request_fanout_covers_every_status_and_binds_space_and_id(
+        self,
+        endpoint: str,
+        segment: str,
+        child_response: ScriptedResponse,
+        expected_rows: list[dict[str, Any]],
+        expected_limit: str,
+    ) -> None:
+        result = _driver().run(
+            endpoint,
+            route(
+                {
+                    "/orgs": [_page([{"id": "org1"}])],
+                    "/orgs/org1/change-requests": [_page([{"id": "cr1", "space": "sp1", "status": "merged"}])],
+                    f"/spaces/sp1/change-requests/cr1/{segment}": [child_response],
+                }
+            ),
+        )
+        assert result.raised is None
+        assert result.rows == [{**row, "space_id": "sp1", "change_request_id": "cr1"} for row in expected_rows]
+        list_request = next(r for r in result.requests if r.path == "/v1/orgs/org1/change-requests")
+        # Without an explicit status the API lists only open change requests.
+        assert list_request.query["status"] == ("draft", "open", "archived", "merged")
+        child_request = result.requests[-1]
+        assert child_request.path == f"/v1/spaces/sp1/change-requests/cr1/{segment}"
+        assert child_request.param("limit") == expected_limit
 
     def test_resume_skips_completed_parents_and_resumes_current_at_token(self) -> None:
         result = _driver().run(
