@@ -545,6 +545,7 @@ CREDENTIAL_KINDS: Mapping[str, str] = {
     "GcpSecurityCommandCenter": "gcp-security-command-center",
     "Gdelt": "gdelt",
     "Gem": "gem",
+    "Gemini": "gemini",
     "GenesysCloud": "genesys-cloud",
     "Gerrit": "gerrit",
     "GetStream": "get-stream",

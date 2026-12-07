@@ -537,6 +537,7 @@ GcpRecommender,,,,,,gcp-recommender
 GcpSecurityCommandCenter,,,,,,gcp-security-command-center
 Gdelt,,,,,,gdelt
 Gem,,,,,,gem
+Gemini,api_key,,,,,gemini
 GenesysCloud,region client_id client_secret,,,,,genesys-cloud
 Gerrit,host username http_password,,,,,gerrit
 GetStream,,,,,,get-stream

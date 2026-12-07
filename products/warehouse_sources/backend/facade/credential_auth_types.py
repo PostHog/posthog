@@ -546,6 +546,7 @@ CREDENTIAL_AUTH_TYPES: Mapping[str, str] = {
     "gcp-security-command-center": "credentials",
     "gdelt": "credentials",
     "gem": "credentials",
+    "gemini": "token",
     "genesys-cloud": "credentials",
     "gerrit": "credentials",
     "get-stream": "credentials",
