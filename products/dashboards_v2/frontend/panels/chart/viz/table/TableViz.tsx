@@ -89,7 +89,8 @@ export function TableViz({ frames }: { frames: DataFrame[]; options: NoOptions }
             fullWidth
             stickyHeader
             pageSize={PAGE_SIZE}
-            className="TableViz"
+            // SQL rows can be customer data, so they stay out of app replay like the v1 SQL table.
+            className="TableViz ph-no-capture"
         />
     )
 }
