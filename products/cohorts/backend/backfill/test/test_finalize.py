@@ -395,16 +395,28 @@ class TestBackfillFinalizer(BaseTest):
             "posthoganalytics.feature_enabled", side_effect=lambda flag, *a, **kw: flag == "real-time-notifications"
         )
 
-    def test_tells_the_person_who_turned_realtime_on_once_flags_can_target_the_cohort(self) -> None:
+    def test_tells_the_person_who_turned_realtime_on_once_flags_can_target_the_cohort_but_not_one_made_static(
+        self,
+    ) -> None:
         _run, cohort = self._turned_on_cohort_missing_only_its_events_stamp()
         Cohort.objects.filter(id=cohort.id).update(name="Weekly " * 20)
         self._waiting_for(cohort)
+        made_static = Cohort.objects.create(
+            team=self.team,
+            cohort_type=CohortType.REALTIME,
+            is_static=True,
+            realtime_enabled_at=timezone.now(),
+            filters=self._behavioral_filters(),
+            realtime_ready_notify_user_id=self.user.id,
+        )
 
         with self._notifications_enabled():
             finalize_backfill_runs()
 
         cohort.refresh_from_db()
+        made_static.refresh_from_db()
         self.assertIsNone(cohort.realtime_ready_notify_user_id)
+        self.assertEqual(made_static.realtime_ready_notify_user_id, self.user.id)
         self.assertEqual(
             [
                 (n.notification_type, n.title, n.resolved_user_ids, n.resource_id, n.source_url)
