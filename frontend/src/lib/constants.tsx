@@ -321,6 +321,7 @@ export const FEATURE_FLAGS = {
     DASHBOARD_V2_USERS: 'dashboard-v2-users', // owner: @DanielVisca, aggregated by person. Who sees dashboard-v2 behaviour in the UI; it applies only together with DASHBOARD_V2
     DATA_AREA: 'data-area', // owner: #team-platform-ux, the Data and Automate rail entries under today-rail-nav. Data groups sources, pipelines, the warehouse, definitions and setup tools; Automate groups workflows, transactional email, destinations, subscriptions and scouts
     DATA_CATALOG_USAGE: 'data-catalog-usage', // owner: #team-data-modeling, the usage tab on the data catalog scene and the metric page
+    DATA_MODELING_CONNECTION_MATERIALIZATION: 'data-modeling-connection-materialization', // owner: #team-data-modeling, lets HogQL views on a direct Postgres connection be saved and built inside that database
     DATA_MODELING_USAGE: 'data-modeling-usage', // owner: #team-data-modeling, gates the Models usage tab
     DATA_WAREHOUSE_CUSTOM_SOURCE_AI_BUILDER: 'dwh-custom-source-ai-builder', // owner: #team-warehouse-sources
     DATA_WAREHOUSE_CUSTOM_SOURCE_OAUTH2: 'dwh-custom-source-oauth2', // owner: #team-warehouse-sources

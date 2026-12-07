@@ -1,4 +1,5 @@
 import uuid
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any, cast
 
@@ -25,10 +26,19 @@ from rest_framework.test import APIRequestFactory
 from temporalio.client import WorkflowExecutionStatus
 from temporalio.service import RPCError, RPCStatusCode
 
+from posthog.schema import (
+    DatabaseSchemaQuery,
+    DatabaseSchemaQueryResponse,
+    HogLanguage,
+    HogQLAutocomplete,
+    HogQLAutocompleteResponse,
+)
+
 from posthog.hogql.database.database import Database
 from posthog.hogql.errors import ExposedHogQLError
 from posthog.hogql.query import HogQLQueryExecutor
 
+from posthog.api.services.query import process_query_model
 from posthog.constants import AvailableFeature
 from posthog.errors import CHQueryErrorS3Error, wrap_clickhouse_query_error
 from posthog.models import ActivityLog
@@ -52,6 +62,7 @@ from products.data_modeling.backend.facade.api import (
     resolve_write_plan,
     suspension_state,
 )
+from products.data_modeling.backend.facade.flags import CONNECTION_MODELS_FEATURE_FLAG
 from products.data_modeling.backend.facade.models import (
     CONNECTION_SAVE_REASON,
     DAG,
@@ -287,13 +298,7 @@ class TestSavedQuery(APIBaseTest):
         self.assertEqual(engine["target"], "connection")
         self.assertFalse(engine["capabilities"]["materialize"]["available"])
 
-    @parameterized.expand(
-        [
-            ("hogql", "SELECT id FROM orders WHERE id > 1", False),
-            ("raw", "SELECT id FROM orders WHERE payload->>'kind' = 'paid'", True),
-        ]
-    )
-    def test_saving_a_view_on_a_direct_connection_is_refused(self, _name: str, sql: str, send_raw: bool) -> None:
+    def _direct_postgres_source_with_orders(self) -> ExternalDataSource:
         source = ExternalDataSource.objects.create(
             team=self.team,
             source_id=str(uuid.uuid4()),
@@ -312,6 +317,16 @@ class TestSavedQuery(APIBaseTest):
             url_pattern="",
             columns={"id": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "valid": True}},
         )
+        return source
+
+    @parameterized.expand(
+        [
+            ("hogql", "SELECT id FROM orders WHERE id > 1", False),
+            ("raw", "SELECT id FROM orders WHERE payload->>'kind' = 'paid'", True),
+        ]
+    )
+    def test_saving_a_view_on_a_direct_connection_is_refused(self, _name: str, sql: str, send_raw: bool) -> None:
+        source = self._direct_postgres_source_with_orders()
         query = {
             "kind": "HogQLQuery",
             "query": sql,
@@ -340,6 +355,83 @@ class TestSavedQuery(APIBaseTest):
         existing.refresh_from_db()
         self.assertEqual(existing.query, {"kind": "HogQLQuery", "query": "SELECT 1 AS x"})
         self.assertFalse(Node.objects.filter(team=self.team).exists())
+
+    def _save_view_on_connection(self, source: ExternalDataSource, sql: str, name: str = "paid_orders") -> Any:
+        return self.client.post(
+            f"/api/environments/{self.team.id}/warehouse_saved_queries/",
+            {
+                "name": name,
+                "query": {"kind": "HogQLQuery", "query": sql, "connectionId": str(source.pk)},
+                "types": [["id", "Int64"]],
+            },
+            format="json",
+        )
+
+    def test_a_hogql_view_on_a_direct_connection_saves_with_the_connection_models_flag(self) -> None:
+        source = self._direct_postgres_source_with_orders()
+
+        with patch(
+            "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
+        ):
+            saved = self._save_view_on_connection(source, "SELECT id FROM orders WHERE id > 1")
+
+        self.assertEqual(saved.status_code, 201, saved.content)
+        self.assertFalse(saved.json()["engine"]["capabilities"]["materialize"]["available"])
+        self.assertTrue(Node.objects.filter(team=self.team, saved_query__name="paid_orders").exists())
+
+    def test_views_on_a_direct_connection_are_in_its_schema_autocomplete_and_lineage(self) -> None:
+        source = self._direct_postgres_source_with_orders()
+
+        with patch(
+            "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
+        ):
+            upstream = self._save_view_on_connection(source, "SELECT id FROM orders WHERE id > 1")
+            downstream = self._save_view_on_connection(source, "SELECT id FROM paid_orders", name="big_orders")
+            schema = cast(
+                DatabaseSchemaQueryResponse,
+                process_query_model(self.team, DatabaseSchemaQuery(connectionId=str(source.pk))),
+            )
+            typed = "SELECT * FROM paid"
+            autocomplete = cast(
+                HogQLAutocompleteResponse,
+                process_query_model(
+                    self.team,
+                    HogQLAutocomplete(
+                        query=typed,
+                        language=HogLanguage.HOG_QL,
+                        startPosition=len(typed),
+                        endPosition=len(typed),
+                        connectionId=str(source.pk),
+                    ),
+                    user=self.user,
+                ),
+            )
+
+        self.assertEqual((upstream.status_code, downstream.status_code), (201, 201), downstream.content)
+        self.assertEqual(
+            (schema.tables["paid_orders"].type, list(schema.tables["paid_orders"].fields)), ("view", ["id"])
+        )
+        self.assertIn("paid_orders", [suggestion.label for suggestion in autocomplete.suggestions])
+        self.assertEqual(
+            {
+                (edge.source.name, edge.target.name)
+                for edge in Edge.objects.filter(team=self.team).select_related("source", "target")
+            },
+            {("shop.orders", "paid_orders"), ("paid_orders", "big_orders")},
+        )
+
+    def test_a_view_on_a_direct_connection_cannot_read_posthog_tables(self) -> None:
+        source = self._direct_postgres_source_with_orders()
+
+        with patch(
+            "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
+        ):
+            response = self._save_view_on_connection(
+                source, "SELECT orders.id FROM orders JOIN events ON events.event = 'x'"
+            )
+
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertFalse(DataWarehouseSavedQuery.objects.filter(team=self.team, name="paid_orders").exists())
 
     @parameterized.expand(
         [
@@ -3922,6 +4014,23 @@ class TestViewEngineFromQuery(SimpleTestCase):
             engine.column_source,
             ViewColumnSource.CLICKHOUSE_PROBE if runs_on_posthog else ViewColumnSource.CLIENT_TYPES,
         )
+
+    @parameterized.expand(
+        [
+            ("hogql", {"connectionId": "conn-1"}, True),
+            ("raw", {"connectionId": "conn-1", "sendRawQuery": True}, False),
+        ]
+    )
+    def test_connection_models_flag_opens_hogql_connection_views_only(
+        self, _name: str, keys: dict, opens: bool
+    ) -> None:
+        engine = replace(
+            ViewEngine.from_query({"kind": "HogQLQuery", "query": "SELECT 1", **keys}),
+            connection_models_enabled=True,
+        )
+        self.assertEqual(engine.has_lineage.available, opens)
+        self.assertFalse(engine.can_materialize.available)
+        self.assertFalse(engine.referenceable_from_clickhouse.available)
 
 
 class TestSavedQueryNameValidation(SimpleTestCase):

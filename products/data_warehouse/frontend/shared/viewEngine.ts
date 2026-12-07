@@ -32,6 +32,12 @@ export function queryEngineTarget(
     return source.connectionId ? 'connection' : 'clickhouse'
 }
 
-export function saveAsViewDisabledReason(source: Pick<HogQLQuery, 'executionTarget' | 'connectionId'>): string | null {
-    return queryEngineTarget(source) === 'connection' ? CONNECTION_SAVE_AS_VIEW_REASON : null
+export function saveAsViewDisabledReason(
+    source: Pick<HogQLQuery, 'executionTarget' | 'connectionId' | 'sendRawQuery'>,
+    connectionModelsEnabled: boolean
+): string | null {
+    if (queryEngineTarget(source) !== 'connection') {
+        return null
+    }
+    return connectionModelsEnabled && !source.sendRawQuery ? null : CONNECTION_SAVE_AS_VIEW_REASON
 }

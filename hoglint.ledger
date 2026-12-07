@@ -5377,7 +5377,7 @@ model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTab
 model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTable	posthog.hogql_queries.access_controlled_resources	instance-many(only)	1
 model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTable	products.data_catalog.backend.logic.certifications	instance-many(select_related)	1
 model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTable	products.data_modeling.backend.logic.node_frequency	instance-many(exclude)	1
-model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTable	products.data_modeling.backend.logic.saved_query_dag_sync	instance-single	2
+model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTable	products.data_modeling.backend.logic.saved_query_dag_sync	instance-single	1
 model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTable	products.data_warehouse.backend.direct_clickhouse	write(create)	1
 model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTable	products.data_warehouse.backend.direct_motherduck	write(create)	1
 model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTable	products.data_warehouse.backend.direct_mysql	write(create)	1

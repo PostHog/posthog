@@ -658,6 +658,7 @@ class ViewEngine:
     target: ViewEngineTarget
     dialect: ViewEngineDialect
     connection_id: str | None = None
+    connection_models_enabled: bool = False
 
     def __post_init__(self) -> None:
         if (self.target == ViewEngineTarget.CONNECTION) != (self.connection_id is not None):
@@ -697,12 +698,22 @@ class ViewEngine:
         return self.target == ViewEngineTarget.MANAGED_TRINO and self.dialect == ViewEngineDialect.RAW
 
     @property
+    def runs_hogql_on_connection(self) -> bool:
+        return self.target == ViewEngineTarget.CONNECTION and self.dialect == ViewEngineDialect.HOGQL
+
+    @property
+    def is_connection_model(self) -> bool:
+        return self.runs_hogql_on_connection and self.connection_models_enabled
+
+    @property
     def can_materialize(self) -> ViewCapability:
         return self._capability(raw_trino=RAW_TRINO_MATERIALIZE_REASON, connection=CONNECTION_MATERIALIZE_REASON)
 
     @property
     def has_lineage(self) -> ViewCapability:
         """Whether the view gets parsed for lineage and a node in the team's DAG."""
+        if self.is_connection_model:
+            return _AVAILABLE
         return self._capability(raw_trino=RAW_TRINO_LINEAGE_REASON, connection=CONNECTION_LINEAGE_REASON)
 
     @property

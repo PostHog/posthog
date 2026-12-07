@@ -37,8 +37,10 @@ import {
 import api, { ApiConfig, ApiError } from 'lib/api'
 import { tryShowMCPHint } from 'lib/components/MCPHint/mcpHintLogic'
 import { SetupTaskId, globalSetupLogic } from 'lib/components/ProductSetup'
+import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonDialogLogic } from 'lib/lemon-ui/LemonDialog/lemonDialogLogic'
 import { LemonField } from 'lib/lemon-ui/LemonField'
+import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { trackedActionToUrl } from 'lib/logic/scenes/trackedActionToUrl'
 import { clearLogicReference, initModel } from 'lib/monaco/CodeEditor'
 import { codeEditorLogic } from 'lib/monaco/codeEditorLogic'
@@ -696,6 +698,7 @@ export interface sqlEditorLogicValues {
     databaseConnectionId: string | null // databaseTableListLogic
     databaseLoading: boolean // databaseTableListLogic
     drafts: DataWarehouseSavedQueryDraft[] // draftsLogic
+    featureFlags: FeatureFlagsSet // featureFlagLogic
     fixErrorsLoading: boolean // fixSQLErrorsLogic
     outputActiveTab: OutputTab // outputPaneLogic
     user: UserType | null // userLogic
@@ -1388,7 +1391,7 @@ export interface sqlEditorLogicMeta {
         ) => boolean
         exportContext: (sourceQuery: DataVisualizationNode) => ExportContext
         selectedConnectionId: (sourceQuery: DataVisualizationNode) => string | undefined
-        saveAsViewDisabledReason: (sourceQuery: DataVisualizationNode) => string | null
+        saveAsViewDisabledReason: (sourceQuery: DataVisualizationNode, featureFlags: FeatureFlagsSet) => string | null
         selectedSchemaConnectionId: (
             sourceQuery: DataVisualizationNode,
             selectedConnectionId: string | undefined
@@ -1473,6 +1476,8 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
             ['database', 'databaseLoading', 'connectionId as databaseConnectionId'],
             outputPaneLogic({ tabId: props.tabId }),
             ['activeTab as outputActiveTab'],
+            featureFlagLogic,
+            ['featureFlags'],
         ],
         actions: [
             dataWarehouseViewsLogic,
@@ -4090,8 +4095,12 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
             },
         ],
         saveAsViewDisabledReason: [
-            (s) => [s.sourceQuery],
-            (sourceQuery: DataVisualizationNode): string | null => saveAsViewDisabledReason(sourceQuery.source),
+            (s) => [s.sourceQuery, s.featureFlags],
+            (sourceQuery: DataVisualizationNode, featureFlags: FeatureFlagsSet): string | null =>
+                saveAsViewDisabledReason(
+                    sourceQuery.source,
+                    !!featureFlags[FEATURE_FLAGS.DATA_MODELING_CONNECTION_MATERIALIZATION]
+                ),
         ],
         selectedSchemaConnectionId: [
             (s) => [s.sourceQuery, s.selectedConnectionId],

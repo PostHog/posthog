@@ -28,7 +28,7 @@ from posthog.hogql.database.database import (
 )
 from posthog.hogql.database.models import SavedQuery, TableNode
 from posthog.hogql.direct_sql.trino_adapter import ensure_read_only_raw_trino_statement
-from posthog.hogql.errors import ExposedHogQLError
+from posthog.hogql.errors import ExposedHogQLError, ResolutionError
 from posthog.hogql.metadata import get_table_names
 from posthog.hogql.parser import parse_select
 from posthog.hogql.placeholders import FindPlaceholders
@@ -488,9 +488,14 @@ class DataWarehouseSavedQuerySerializer(
         view.refresh_from_db()
 
     @tracer.start_as_current_span("saved_query.validate_dependencies")
-    def _validate_view_dependencies(self, team: Team, name: str, query: str) -> None:
+    def _validate_view_dependencies(self, team: Team, name: str, query: str, connection_id: str | None) -> None:
+        database = (
+            modeling_api.lineage_database(team, connection_id=connection_id)
+            if connection_id is not None
+            else self.context["database"]
+        )
         try:
-            get_parents_from_model_query(team, name, query, database=self.context["database"])
+            get_parents_from_model_query(team, name, query, database=database)
         except (RecursionError, ResolutionCycleError):
             raise serializers.ValidationError("Model contains a cycle")
         except Exception as error:
@@ -643,7 +648,9 @@ class DataWarehouseSavedQuerySerializer(
         if engine.column_source == ViewColumnSource.CLIENT_TYPES:
             view.set_columns(self._columns_from_request_types())
         if engine.has_lineage.available:
-            self._validate_view_dependencies(self.context["get_team"](), view.name, validated_data["query"]["query"])
+            self._validate_view_dependencies(
+                self.context["get_team"](), view.name, validated_data["query"]["query"], engine.connection_id
+            )
 
         if not soft_update and engine.column_source == ViewColumnSource.CLICKHOUSE_PROBE:
             try:
@@ -742,7 +749,9 @@ class DataWarehouseSavedQuerySerializer(
 
         frequency_given = "sync_frequency" in validated_data
         sync_frequency = validated_data.pop("sync_frequency", None)
-        engine = ViewEngine.from_query(validated_data.get("query", instance.query))
+        engine = modeling_api.with_connection_models_flag(
+            ViewEngine.from_query(validated_data.get("query", instance.query)), instance.team_id
+        )
 
         if sync_frequency not in (None, "never") and not engine.can_materialize.available:
             raise serializers.ValidationError(engine.can_materialize.reason)
@@ -787,6 +796,7 @@ class DataWarehouseSavedQuerySerializer(
                 instance.team,
                 validated_data.get("name", instance.name),
                 validated_data.get("query", instance.query)["query"],
+                engine.connection_id,
             )
         if "query" in validated_data and not soft_update and engine.column_source == ViewColumnSource.CLICKHOUSE_PROBE:
             # Inference runs the query on ClickHouse, so it happens before the row lock, on a probe
@@ -957,7 +967,7 @@ class DataWarehouseSavedQuerySerializer(
         return view
 
     @tracer.start_as_current_span("saved_query.validate_query")
-    def validate_query(self, query):
+    def validate_query(self, query: object) -> dict[str, Any]:
         if not isinstance(query, dict):
             raise exceptions.ValidationError(
                 detail=(
@@ -973,7 +983,16 @@ class DataWarehouseSavedQuerySerializer(
 
         team_id = self.context["team_id"]
         user = self.context["request"].user
-        engine = ViewEngine.from_query(query)
+        engine = modeling_api.with_connection_models_flag(ViewEngine.from_query(query), team_id)
+
+        if engine.is_connection_model:
+            try:
+                modeling_api.compile_connection_view(
+                    self.context["get_team"](), query["query"], engine.connection_id, user=user
+                )
+            except (ExposedHogQLError, ResolutionError) as err:
+                raise exceptions.ValidationError(detail=f"Invalid query: {err}")
+            return query
 
         # Saved connection views stay as they are; this only blocks writing a connection query.
         if engine.target == ViewEngineTarget.CONNECTION:

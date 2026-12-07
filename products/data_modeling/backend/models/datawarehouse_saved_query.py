@@ -50,6 +50,7 @@ from posthog.sync import database_sync_to_async
 
 from products.data_modeling.backend.facade.contracts import SchedulingUnavailableError, ViewEngine
 from products.data_modeling.backend.facade.enums import MaterializationRunTrigger
+from products.data_modeling.backend.logic.flags import with_connection_models_flag
 from products.data_modeling.backend.logic.incremental_filter import bind_window_start_sql
 from products.warehouse_sources.backend.facade.hogql import (
     LEGACY_CLICKHOUSE_HOGQL_MAPPING,
@@ -280,7 +281,8 @@ class DataWarehouseSavedQuery(CreatedMetaFields, UUIDTModel, UpdatedMetaFields, 
     @property
     def engine(self) -> ViewEngine:
         # The list defers `query` and annotates its engine keys, so reading `query` there would load it once per row.
-        return ViewEngine.from_annotated(self) or ViewEngine.from_query(self.query)
+        engine = ViewEngine.from_annotated(self) or ViewEngine.from_query(self.query)
+        return with_connection_models_flag(engine, self.team_id)
 
     @tracer.start_as_current_span("saved_query.schedule_materialization")
     def schedule_materialization(

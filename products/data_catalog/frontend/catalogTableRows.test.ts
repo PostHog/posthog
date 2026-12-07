@@ -355,6 +355,26 @@ describe('catalogTableRows', () => {
         ])
     })
 
+    it('lists a view that runs on a direct connection once, though the schema leaves it out', () => {
+        const connectionView = savedQuery('query-paid', 'paid_orders', {
+            is_materialized: true,
+            engine: { target: 'connection', connection_id: 'source-1' } as DataWarehouseSavedQuerySummary['engine'],
+        })
+        const rows = buildRows({
+            savedQueries: [savedQuery('query-orders', 'orders_daily'), connectionView],
+            views: [view('query-orders', 'orders_daily'), view('query-paid', 'paid_orders')],
+        })
+        const rowsWithoutSchemaEntry = buildRows({
+            savedQueries: [savedQuery('query-orders', 'orders_daily'), connectionView],
+        })
+
+        expect(rows.filter((row) => row.name === 'paid_orders')).toHaveLength(1)
+        expect(rowNamed(rowsWithoutSchemaEntry, 'paid_orders')).toMatchObject({
+            key: 'view:query-paid',
+            subtitle: 'Materialized view',
+        })
+    })
+
     it('lists managed views and counts checks from the health rollup when check rows are missing', () => {
         const rows = buildRows({
             managedViews: [

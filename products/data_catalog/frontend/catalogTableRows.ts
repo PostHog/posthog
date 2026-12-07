@@ -369,7 +369,11 @@ export function buildCatalogTableRows(sources: CatalogTableSources): CatalogTabl
         )
     })
 
-    const viewRows = sources.views
+    const schemaViewIds = new Set(sources.views.map((view) => view.id))
+    const connectionViews = sources.savedQueries.filter(
+        (savedQuery) => savedQuery.engine?.target === 'connection' && !schemaViewIds.has(savedQuery.id)
+    )
+    const viewRows = [...sources.views, ...connectionViews]
         .filter((view) => savedQueriesById.get(view.id)?.origin !== DataWarehouseSavedQueryOrigin.ENDPOINT)
         .map((view) => {
             const key = `${SubjectTypeEnumApi.View}:${view.id}`

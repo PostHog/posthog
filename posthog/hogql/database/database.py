@@ -1553,7 +1553,7 @@ class Database(BaseModel):
                 warehouse_table_names.append(table_name)
 
         if self._is_direct_query():
-            return sorted(set(warehouse_table_names))
+            return sorted(set(warehouse_table_names)) + self._view_table_names
 
         return (
             self.get_posthog_table_names()
@@ -1743,7 +1743,9 @@ class Database(BaseModel):
             # rather than reading from it, and it is how a caller discovers these table names at all.
             system_node = self.tables.children.get("system")
             catalog_table_names = set(system_node.resolve_visible_table_names()) if system_node is not None else set()
-            self.prune_to_table_names(set(self._warehouse_table_names) | catalog_table_names)
+            self.prune_to_table_names(
+                set(self._warehouse_table_names) | set(self._view_table_names) | catalog_table_names
+            )
             return
 
         allowed_table_names = set(self.tables.resolve_all_table_names())
@@ -2017,7 +2019,7 @@ class Database(BaseModel):
         warehouse_table_names = self.get_warehouse_table_names()
         # Raw name cache, not get_view_names(): whether deferred revenue views belong in this
         # serialization was decided once at the top, and get_view_names would force the build.
-        views = [] if self._is_direct_query() else list(self._view_table_names)
+        views = list(self._view_table_names)
         if include_only:
             views = [name for name in views if name in include_only]
 
@@ -2678,24 +2680,29 @@ class Database(BaseModel):
         with timings.measure("data_warehouse_saved_query", emit_span=True):
             saved_queries: list[DataWarehouseSavedQuery] = []
             all_saved_queries: list[DataWarehouseSavedQuery] = []
-            # Direct-connection queries do not expose saved queries.
-            if not is_direct_query:
-                with timings.measure("select"):
-                    queryset = (
-                        DataWarehouseSavedQuery.objects.filter(team_id=team.pk)
-                        .exclude(deleted=True)
-                        .order_by("name")
-                        # credential attached in bulk below, not joined per row; the access-control
-                        # creator check compares created_by_id, so created_by is not joined either
-                        .select_related("table", "managed_viewset")
-                    )
-                    all_saved_queries = list(queryset)
-                    saved_queries = [
-                        sq
-                        for sq in all_saved_queries
-                        if (is_managed_viewset_enabled or sq.managed_viewset_id is None)
-                        and sq.engine.referenceable_from_clickhouse.available
-                    ]
+            with timings.measure("select"):
+                queryset = (
+                    DataWarehouseSavedQuery.objects.filter(team_id=team.pk)
+                    .exclude(deleted=True)
+                    .order_by("name")
+                    # credential attached in bulk below, not joined per row; the access-control
+                    # creator check compares created_by_id, so created_by is not joined either
+                    .select_related("table", "managed_viewset")
+                )
+                # Direct-connection queries expose only the views that build on that connection.
+                if is_direct_query:
+                    queryset = queryset.filter(query__connectionId=str(connection_id))
+                all_saved_queries = list(queryset)
+            if is_direct_query:
+                all_saved_queries = [sq for sq in all_saved_queries if sq.engine.is_connection_model]
+                saved_queries = all_saved_queries
+            else:
+                saved_queries = [
+                    sq
+                    for sq in all_saved_queries
+                    if (is_managed_viewset_enabled or sq.managed_viewset_id is None)
+                    and sq.engine.referenceable_from_clickhouse.available
+                ]
 
         with timings.measure("endpoint_saved_query", emit_span=True):
             # Endpoint-origin rows are a subset of the non-deleted saved queries fetched above,

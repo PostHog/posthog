@@ -10,6 +10,7 @@ import structlog
 from opentelemetry import trace
 
 from posthog.hogql.database.database import Database
+from posthog.hogql.database.direct_sql_table import DirectSQLTable
 from posthog.hogql.database.models import SavedQuery as HogQLSavedQuery
 from posthog.hogql.database.s3_table import DataWarehouseTable as HogQLDataWarehouseTable
 from posthog.hogql.errors import QueryError
@@ -130,35 +131,69 @@ def resolve_dependency_to_node(
             if matview_saved_query is not None:
                 return _saved_query_node(team, dag, dependency_name, matview_saved_query)
             # warehouse table
-            warehouse_table = (
-                DataWarehouseTable.objects.filter(team=team, id=table.table_id).exclude(deleted=True).first()
-            )
+            warehouse_table = _live_warehouse_table(team, id=table.table_id)
         else:
-            warehouse_table = (
-                DataWarehouseTable.objects.filter(team=team, name=dependency_name).exclude(deleted=True).first()
-            )
+            warehouse_table = _live_warehouse_table(team, name=dependency_name)
         if not warehouse_table:
             raise UnknownParentError(dependency_name, "")
-        node, _ = Node.objects.get_or_create(
-            team=team,
-            dag=dag,
-            name=dependency_name,
-            type=NodeType.TABLE,
-            defaults={
-                "properties": {"origin": "warehouse", "warehouse_table_id": str(warehouse_table.id)},
-            },
-        )
-        properties = {
-            **(node.properties if isinstance(node.properties, dict) else {}),
-            "origin": "warehouse",
-            "warehouse_table_id": str(warehouse_table.id),
-        }
-        if node.properties != properties:
-            node.properties = properties
-            node.save(update_fields=["properties", "updated_at"])
-        return node
+        return _warehouse_table_node(team, dag, dependency_name, warehouse_table)
+    if isinstance(table, DirectSQLTable):
+        return _direct_table_node(team, dag, dependency_name, table)
     # system table
     return _source_table_node(team, dag, dependency_name, SYSTEM_TABLE_ORIGIN)
+
+
+def _direct_table_node(team: "Team", dag: DAG, dependency_name: str, table: DirectSQLTable) -> Node:
+    from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
+
+    view = (
+        DataWarehouseSavedQuery.objects.filter(
+            team=team, name=dependency_name, query__connectionId=table.external_data_source_id
+        )
+        .exclude(deleted=True)
+        .first()
+    )
+    if view is not None:
+        return _saved_query_node(team, dag, dependency_name, view)
+    warehouse_table = _live_warehouse_table(
+        team, external_data_source_id=table.external_data_source_id, name=dependency_name
+    )
+    if warehouse_table is None:
+        raise UnknownParentError(dependency_name, "")
+    source = warehouse_table.external_data_source
+    assert source is not None
+    connection_label = source.prefix or source.source_type.lower()
+    return _warehouse_table_node(team, dag, f"{connection_label}.{dependency_name}", warehouse_table)
+
+
+def _live_warehouse_table(team: "Team", **lookup: object) -> DataWarehouseTable | None:
+    return (
+        DataWarehouseTable.objects.filter(team=team, **lookup)
+        .exclude(deleted=True)
+        .select_related("external_data_source")
+        .first()
+    )
+
+
+def _warehouse_table_node(team: "Team", dag: DAG, name: str, warehouse_table: DataWarehouseTable) -> Node:
+    node, _ = Node.objects.get_or_create(
+        team=team,
+        dag=dag,
+        name=name,
+        type=NodeType.TABLE,
+        defaults={
+            "properties": {"origin": "warehouse", "warehouse_table_id": str(warehouse_table.id)},
+        },
+    )
+    properties = {
+        **(node.properties if isinstance(node.properties, dict) else {}),
+        "origin": "warehouse",
+        "warehouse_table_id": str(warehouse_table.id),
+    }
+    if node.properties != properties:
+        node.properties = properties
+        node.save(update_fields=["properties", "updated_at"])
+    return node
 
 
 def _is_in_memory_view(table: HogQLSavedQuery) -> bool:
@@ -305,12 +340,13 @@ def replace_incoming_edges(
     return unresolved
 
 
-def lineage_database(team: "Team") -> Database:
+def lineage_database(team: "Team", *, connection_id: str | None = None) -> Database:
     """The HogQL database a DAG sync resolves dependencies against."""
     # Internal DAG sync (no user); bypass warehouse HogQL access control so dependency resolution
     # sees every referenced table/view.
     return Database.create_for(
         team=team,
+        connection_id=connection_id,
         bypass_warehouse_access_control=True,
         allowed_system_tables=DATA_MODELING_ALLOWED_SYSTEM_TABLES,
         trigger="saved_query_dag_sync",
@@ -351,7 +387,10 @@ def sync_saved_query_to_dag(
 
     node_type = node_type_for(saved_query)
 
-    if database is None:
+    connection_id = saved_query.engine.connection_id
+    if connection_id is not None:
+        database = lineage_database(team, connection_id=connection_id)
+    elif database is None:
         database = lineage_database(team)
     # parsed before the node exists, so a query that cannot be parsed leaves nothing to undo
     model_name = saved_query.name

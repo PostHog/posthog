@@ -8,7 +8,8 @@ import * as dashboardsApi from '@posthog/products-dashboards/frontend/generated/
 
 import { ApiError } from 'lib/api'
 import { tryShowMCPHint } from 'lib/components/MCPHint/mcpHintLogic'
-import { OrganizationMembershipLevel } from 'lib/constants'
+import { FEATURE_FLAGS, OrganizationMembershipLevel } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import {
     MANAGED_TRINO_SCHEMA_SCOPE,
     databaseTableListLogic,
@@ -2317,30 +2318,51 @@ describe('sqlEditorLogic', () => {
         })
 
         it.each([
-            { source: { connectionId: 'source-id' }, reason: CONNECTION_SAVE_AS_VIEW_REASON },
-            { source: { connectionId: 'source-id', sendRawQuery: true }, reason: CONNECTION_SAVE_AS_VIEW_REASON },
-            { source: { executionTarget: 'managed_trino' as const, sendRawQuery: true }, reason: null },
-            { source: {}, reason: null },
-        ])('gates saving as a view on the query engine ($source)', async ({ source, reason }) => {
-            const openForm = jest.spyOn(LemonDialog, 'openForm').mockImplementation(() => {})
-            logic = sqlEditorLogic({
-                tabId: TAB_ID,
-                monaco: createMockMonaco(),
-                editor: createMockEditor(),
-            })
-            logic.mount()
-            logic.actions.setQueryInput('SELECT 1 AS value')
-            logic.actions.setSourceQuery({
-                ...logic.values.sourceQuery,
-                source: { ...logic.values.sourceQuery.source, ...source },
-            })
+            { source: { connectionId: 'source-id' }, connectionModels: false, reason: CONNECTION_SAVE_AS_VIEW_REASON },
+            {
+                source: { connectionId: 'source-id', sendRawQuery: true },
+                connectionModels: false,
+                reason: CONNECTION_SAVE_AS_VIEW_REASON,
+            },
+            { source: { connectionId: 'source-id' }, connectionModels: true, reason: null },
+            {
+                source: { connectionId: 'source-id', sendRawQuery: true },
+                connectionModels: true,
+                reason: CONNECTION_SAVE_AS_VIEW_REASON,
+            },
+            {
+                source: { executionTarget: 'managed_trino' as const, sendRawQuery: true },
+                connectionModels: false,
+                reason: null,
+            },
+            { source: {}, connectionModels: false, reason: null },
+        ])(
+            'gates saving as a view on the query engine ($source, $connectionModels)',
+            async ({ source, connectionModels, reason }) => {
+                const openForm = jest.spyOn(LemonDialog, 'openForm').mockImplementation(() => {})
+                featureFlagLogic.actions.setFeatureFlags(
+                    connectionModels ? [FEATURE_FLAGS.DATA_MODELING_CONNECTION_MATERIALIZATION] : [],
+                    { [FEATURE_FLAGS.DATA_MODELING_CONNECTION_MATERIALIZATION]: connectionModels }
+                )
+                logic = sqlEditorLogic({
+                    tabId: TAB_ID,
+                    monaco: createMockMonaco(),
+                    editor: createMockEditor(),
+                })
+                logic.mount()
+                logic.actions.setQueryInput('SELECT 1 AS value')
+                logic.actions.setSourceQuery({
+                    ...logic.values.sourceQuery,
+                    source: { ...logic.values.sourceQuery.source, ...source },
+                })
 
-            await logic.asyncActions.saveAsView()
+                await logic.asyncActions.saveAsView()
 
-            expect(logic.values.saveAsViewDisabledReason).toEqual(reason)
-            expect(openForm).toHaveBeenCalledTimes(reason ? 0 : 1)
-            openForm.mockRestore()
-        })
+                expect(logic.values.saveAsViewDisabledReason).toEqual(reason)
+                expect(openForm).toHaveBeenCalledTimes(reason ? 0 : 1)
+                openForm.mockRestore()
+            }
+        )
 
         // Monaco reports a non-empty selection after a double-click, which is the editor state
         // that let a single identifier reach the API as the query to save.
