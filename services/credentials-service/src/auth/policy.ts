@@ -228,7 +228,6 @@ const TABLE: Record<string, DeploymentPolicy> = {
     'ingestion-analytics-main': RESOLVE_ANY_KIND,
     'ingestion-analytics-overflow': RESOLVE_ANY_KIND,
     'ingestion-analytics-team2': RESOLVE_ANY_KIND,
-    'ingestion-analytics-turbo': RESOLVE_ANY_KIND,
     'ingestion-clientwarnings-main': RESOLVE_ANY_KIND,
     'ingestion-errortracking-main': RESOLVE_ANY_KIND,
     'ingestion-errortracking-overflow': RESOLVE_ANY_KIND,

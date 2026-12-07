@@ -420,12 +420,6 @@ describe('integration policy', () => {
               "ops": "resolve",
               "sourceRows": false,
             },
-            "ingestion-analytics-turbo": {
-              "kinds": "*",
-              "opKinds": {},
-              "ops": "resolve",
-              "sourceRows": false,
-            },
             "ingestion-clientwarnings-main": {
               "kinds": "*",
               "opKinds": {},
