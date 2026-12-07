@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import secrets
 from datetime import datetime
-from typing import Literal, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 from uuid import UUID
 
 from django.db import transaction
@@ -38,6 +38,7 @@ from products.signals.backend.billing import (
     mark_report_billing_exempt,
     system_billing_exempt_reason,
 )
+from products.signals.backend.constants import BEST_MATCH_REASON_PREFIX
 from products.signals.backend.default_owner import resolve_signals_enabler
 from products.signals.backend.enums import ReportLinkKind
 from products.signals.backend.free_trial import capture_signal_report_free_trial_paused, self_driving_free_trial_enabled
@@ -64,6 +65,7 @@ from products.signals.backend.quota import (
 )
 from products.signals.backend.report_assignments import release_claim
 from products.signals.backend.report_claims import get_active_claim
+from products.signals.backend.report_content_gates import team_may_be_in_research_reviewer_selection
 from products.signals.backend.report_generation.research import (
     ActionabilityAssessment,
     ActionabilityChoice,
@@ -84,6 +86,7 @@ from products.signals.backend.report_steering import NO_STEERING, ReportSteering
 from products.signals.backend.report_urls import ReportLinkSource, build_report_url
 from products.signals.backend.reviewer_rules import ReviewerRules, contains_reviewer
 from products.signals.backend.scout_authorship import report_is_from_background_scout, resolve_touching_scout_skills
+from products.signals.backend.scout_experiments import ScoutPromptSection, experiment_prompt_text
 from products.signals.backend.scout_harness.skill_loader import resolve_skill_owner_user_uuids
 from products.signals.backend.signal_metadata import (
     SignalSourceReference,
@@ -115,6 +118,9 @@ from products.signals.backend.typed_report_links import (
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.profiles import SourceKind, TaskRunOptions, TaskSource
 from products.tasks.backend.facade.usage import task_run_usage_limited
+
+if TYPE_CHECKING:
+    from products.signals.backend.scout_experiments import ScoutExperimentResolution
 
 logger = structlog.get_logger(__name__)
 
@@ -372,6 +378,13 @@ def _superseded_pr_instruction(supersede: SupersedeDecision) -> str:
     )
 
 
+_IMPLEMENTATION_WRITING_STYLE = (
+    "Write everything you produce in Simplified Technical English, following the "
+    "`writing-simplified-technical-english` skill: one meaning per word, active voice, simple tenses, "
+    "one idea per sentence.\n\n"
+)
+
+
 def _build_autostart_task_description(
     *,
     report_id: str,
@@ -382,6 +395,7 @@ def _build_autostart_task_description(
     source_references: list[SignalSourceReference] | None = None,
     steering: ReportSteering = NO_STEERING,
     supersede: SupersedeDecision = NO_SUPERSEDE,
+    scout_experiments: ScoutExperimentResolution | None = None,
 ) -> str:
     priority_line = f"Priority: {priority.priority.value}\nReason: {priority.explanation}\n\n" if priority else ""
     report_link = build_report_url(team_id, report_id, ReportLinkSource.TASK)
@@ -399,6 +413,13 @@ def _build_autostart_task_description(
     )
     footer_source_refs = f", addressing {source_links}" if source_links else ""
     steering_section = f"{steering.section}\n\n" if steering.section else ""
+    writing_style = experiment_prompt_text(
+        scout_experiments,
+        ScoutPromptSection.IMPLEMENTATION_WRITING_STYLE,
+        default=_IMPLEMENTATION_WRITING_STYLE.rstrip("\n"),
+    )
+    default_style = _IMPLEMENTATION_WRITING_STYLE if writing_style is None else ""
+    variant_style_block = f"\n\n{writing_style}" if writing_style else ""
     return (
         f"{summary}\n\n"
         f"{priority_line}"
@@ -442,9 +463,7 @@ def _build_autostart_task_description(
         "the scaffolding a first draft accumulates, and any comment that only narrates the code. Only "
         "remove, never widen the change, and rerun the tests if you removed anything. If you are told "
         "the run is short on budget or time, skip this polish pass: the pushed branch is what matters.\n\n"
-        "Write everything you produce in Simplified Technical English, following the "
-        "`writing-simplified-technical-english` skill: one meaning per word, active voice, simple tenses, "
-        "one idea per sentence.\n\n"
+        f"{default_style}"
         f"{_PR_DESCRIPTION_FORM_RULES}"
         f"{source_reference_instruction}"
         "When opening the PR, include this report link in the description footer, "
@@ -452,6 +471,7 @@ def _build_autostart_task_description(
         f"from [this inbox report]({report_link}){footer_source_refs}.' - "
         "so the human reviewer can jump straight to it."
         f"{_superseded_pr_instruction(supersede)}"
+        f"{variant_style_block}"
     )
 
 
@@ -1255,6 +1275,7 @@ def _resolve_autostart_assignee(
     team_default_priority: Priority,
     live_owner_identities: ReviewerIdentitySet | None = None,
     confirmed_research_user_uuids: set[str] | None = None,
+    exclude_scout_picks: bool = False,
 ) -> User | None:
     """Return the first suggested reviewer whose effective priority threshold allows auto-start.
 
@@ -1273,6 +1294,14 @@ def _resolve_autostart_assignee(
     identity time) is excluded too — an owner added after the stamp must not slip through as a stale
     ``False``.
 
+    A scout's best-match pick (its ``reason`` starts with `BEST_MATCH_REASON_PREFIX`) is excluded
+    too: it names someone near the affected file or team, not someone tied to the behavior, so it
+    routes the report without becoming the runner.
+
+    With *exclude_scout_picks* (teams that may be in the reviewer-selection trial, which includes a
+    team whose flag read failed), every entry a scout run wrote (``source_skill`` set) is excluded. The trial lets a scout route on weaker evidence, and
+    the label above is scout-written, so a pick that omits it must not select the runner either.
+
     Walks *reviewers_content* in order (most relevant first). A reviewer's effective threshold is
     their personal autonomy setting when present, otherwise the team default from
     ``effective_autostart_priority``. A lower rank means higher priority. Returns
@@ -1288,6 +1317,8 @@ def _resolve_autostart_assignee(
         for r in reviewers_content
         if not r.get("is_skill_owner")
         and not r.get("is_default_owner")
+        and not (r.get("reason") or "").lstrip().lower().startswith(BEST_MATCH_REASON_PREFIX.lower())
+        and not (exclude_scout_picks and r.get("source_skill"))
         and (not r.get("is_research_selected") or r.get("user_uuid") in confirmed_uuids)
         and not owners.covers(user_uuid=r.get("user_uuid"), github_login=r.get("github_login"))
     ]
@@ -1627,6 +1658,9 @@ async def maybe_autostart_implementation_task(
             if any(entry.get("is_research_selected") for entry in reviewers_content)
             else set()
         )
+        exclude_scout_picks = any(entry.get("source_skill") for entry in reviewers_content) and (
+            await database_sync_to_async(team_may_be_in_research_reviewer_selection, thread_sensitive=False)(team_id)
+        )
         task_user = await database_sync_to_async(_resolve_autostart_assignee, thread_sensitive=False)(
             team_id,
             priority.priority,
@@ -1634,6 +1668,7 @@ async def maybe_autostart_implementation_task(
             team_default_priority,
             live_owner_identities,
             confirmed_uuids,
+            exclude_scout_picks,
         )
         if task_user is None and _report_meets_team_autostart_threshold(priority.priority, team_default_priority):
             # No suggested reviewer resolved to a connected-GitHub member, but the report meets the

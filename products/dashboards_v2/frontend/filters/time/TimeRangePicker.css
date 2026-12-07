@@ -3,7 +3,8 @@
     padding: 0;
 }
 
-.TimeRangePicker__clear {
-    padding: 0.5rem;
-    border-top: 1px solid var(--border);
+.TimeRangePicker__cleared {
+    display: inline-flex;
+    gap: 0.125rem;
+    align-items: center;
 }

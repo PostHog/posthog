@@ -97,5 +97,6 @@ export async function imagesMatch(first: Blob, second: Blob): Promise<boolean> {
         return false
     }
     const [a, b] = await Promise.all([first, second].map(async (blob) => new Uint8Array(await blob.arrayBuffer())))
+    // oxlint-disable-next-line react-doctor/js-length-check-first
     return a.every((byte, index) => byte === b[index])
 }

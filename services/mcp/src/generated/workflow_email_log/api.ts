@@ -37,7 +37,7 @@ export const WorkflowEmailLogListQueryParams = () => zod.object({
         .min(1)
         .max(workflowEmailLogListQueryLimitMax)
         .default(workflowEmailLogListQueryLimitDefault)
-        .describe('Page size.'),
+        .describe('Page size, at most 200.'),
     offset: zod
         .number()
         .min(workflowEmailLogListQueryOffsetMin)

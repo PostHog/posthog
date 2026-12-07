@@ -10,7 +10,15 @@ import { initKeaTests } from '~/test/init'
 import { clearCachedChecklistVerdict } from '../../instrumentationChecklist/instrumentationChecklistLogic'
 import { makePersonListPage, PEOPLE_URL } from '../people/testFixtures'
 import { shellScopeLogic } from '../shell/shellScopeLogic'
-import { CHECKLIST_ALL_OK, CHECKLIST_WARNING, METRICS } from './homeFixtures'
+import { traceCellsMocks } from '../traces/testFixtures'
+import {
+    CHECKLIST_ALL_OK,
+    CHECKLIST_WARNING,
+    EVALS_OVERVIEW,
+    LATEST_CLUSTER_RUN,
+    METRICS,
+    TO_REVIEW_PAGE,
+} from './homeFixtures'
 import { HomeHost } from './HomeHost'
 
 type Answer = [number, unknown]
@@ -46,8 +54,12 @@ describe('HomeHost', () => {
                     return [200, refresh === 'true' ? CHECKLIST_ALL_OK : CHECKLIST_WARNING]
                 },
                 '/api/projects/:team_id/dashboards/': () => [200, { count: dashboards.length, results: dashboards }],
+                '/api/projects/:team_id/ai_observability/traces/': () => [200, TO_REVIEW_PAGE],
+                '/api/projects/:team_id/evaluations/overview/': () => [200, EVALS_OVERVIEW],
+                '/api/projects/:team_id/ai_observability/cluster_runs/latest/': () => [200, LATEST_CLUSTER_RUN],
             },
             post: {
+                ...traceCellsMocks(),
                 '/api/projects/:team_id/ai_observability/instrumentation_checklist/dismiss/': async ({ request }) => {
                     dismissBodies.push(await request.json())
                     return [200, CHECKLIST_ALL_OK]
@@ -67,13 +79,22 @@ describe('HomeHost', () => {
         resumeKeaLoadersErrors()
     })
 
-    it('renders tiles, the three placeholders, the expensive users and the old dashboard link', async () => {
+    it('renders tiles, the To review traces, the evals to inspect, the top topics, the expensive users and the old dashboard link', async () => {
         const { container } = render(<HomeHost />)
 
         await waitFor(() => expect(container.textContent).toContain('52,118'))
         await waitFor(() => expect(container.querySelector('[data-attr="home-open-dashboard"]')).not.toBeNull())
         expect(container.querySelectorAll('[data-attr^="home-tile-"]')).toHaveLength(6)
         expect(container.querySelectorAll('[data-attr^="home-section-"]')).toHaveLength(4)
+        expect(container.querySelector('[data-attr="home-section-to-review"]')?.textContent).not.toContain(
+            'Under construction'
+        )
+        await waitFor(() => expect(container.querySelectorAll('[data-attr="home-to-review-trace"]')).toHaveLength(2))
+        await waitFor(() => expect(container.textContent).toContain('Why was I charged twice this month?'))
+        await waitFor(() => expect(container.querySelectorAll('[data-attr="home-eval-row"]')).toHaveLength(5))
+        expect(container.querySelector('[data-attr="home-eval-row"]')?.textContent).toContain('0 graded')
+        await waitFor(() => expect(container.querySelectorAll('[data-attr="home-topic-row"]')).toHaveLength(4))
+        expect(container.textContent).not.toContain('Under construction')
         await waitFor(() => expect(container.querySelectorAll('[data-attr="home-expensive-person"]')).toHaveLength(2))
         expect(container.querySelector('[data-attr="home-expensive-people-view-all"]')?.getAttribute('href')).toContain(
             '/ai-observability/users?'

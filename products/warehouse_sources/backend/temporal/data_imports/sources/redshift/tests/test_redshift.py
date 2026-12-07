@@ -13,7 +13,7 @@ from psycopg import sql
 from psycopg.pq import TransactionStatus
 from sshtunnel import BaseSSHTunnelForwarderError
 
-from posthog.psycopg_helpers import HOST_RESOLUTION_TIMEOUT_ERROR, TEMPORARY_HOST_RESOLUTION_ERROR
+from posthog.psycopg_helpers import BINARY_RESULT_ERROR, HOST_RESOLUTION_TIMEOUT_ERROR, TEMPORARY_HOST_RESOLUTION_ERROR
 
 from products.warehouse_sources.backend.models.ssh_tunnel import SSHGatewayClosedBeforeBannerError
 from products.warehouse_sources.backend.temporal.data_imports.external_data_job import Any_Source_Errors
@@ -1009,6 +1009,22 @@ class TestRedshiftSourceNonRetryableErrors:
     @pytest.mark.parametrize(
         "error_msg",
         [
+            # The endpoint answers libpq's SSL request with an error, so every attempt fails the same
+            # way. Schema discovery must skip it rather than retry and report each attempt.
+            'connection failed: connection to server at "10.0.0.1", port 5439 failed: '
+            "server sent an error response during SSL exchange",
+            str(psycopg.errors.ProtocolViolation(BINARY_RESULT_ERROR)),
+        ],
+        ids=["ssl_exchange_error_response", "binary_result_refused"],
+    )
+    def test_permanent_server_failures_are_non_retryable(self, error_msg):
+        source = RedshiftSource()
+        assert error_message_matches(error_msg, {**Any_Source_Errors, **source.get_non_retryable_errors()})
+        assert not error_message_matches(error_msg, source.get_retryable_errors())
+
+    @pytest.mark.parametrize(
+        "error_msg",
+        [
             f"{HOST_RESOLUTION_TIMEOUT_ERROR} after 15.0s",
             TEMPORARY_HOST_RESOLUTION_ERROR,
             "connection timeout expired",
@@ -1058,8 +1074,13 @@ class TestRedshiftValidateCredentials:
                 "terminated abnormally\n\tbefore or while processing the request.",
                 "bastion can reach the cluster",
             ),
+            (
+                'connection failed: connection to server at "10.0.0.1", port 5439 failed: '
+                "server sent an error response during SSL exchange",
+                "not at a proxy or load balancer",
+            ),
         ],
-        ids=["ssl_unsupported", "ssh_forward_closed"],
+        ids=["ssl_unsupported", "ssh_forward_closed", "ssl_exchange_error_response"],
     )
     def test_known_connect_failures_return_friendly_error_without_capturing(self, mocker, raw_error, expected_fragment):
         config = _make_config()

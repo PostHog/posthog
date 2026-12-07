@@ -30,14 +30,13 @@ func easyjson4d398eaaDecodeGithubComPosthogPosthogLivestreamEvents(in *jlexer.Le
 	for !in.IsDelim('}') {
 		key := in.UnsafeFieldName(false)
 		in.WantColon()
-		if in.IsNull() {
-			in.Skip()
-			in.WantComma()
-			continue
-		}
 		switch key {
 		case "uuid":
-			out.Uuid = string(in.String())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Uuid = string(in.String())
+			}
 		case "timestamp":
 			if m, ok := out.Timestamp.(easyjson.Unmarshaler); ok {
 				m.UnmarshalEasyJSON(in)
@@ -47,11 +46,23 @@ func easyjson4d398eaaDecodeGithubComPosthogPosthogLivestreamEvents(in *jlexer.Le
 				out.Timestamp = in.Interface()
 			}
 		case "distinct_id":
-			out.DistinctId = string(in.String())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.DistinctId = string(in.String())
+			}
 		case "person_id":
-			out.PersonId = string(in.String())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.PersonId = string(in.String())
+			}
 		case "event":
-			out.Event = string(in.String())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Event = string(in.String())
+			}
 		case "properties":
 			if in.IsNull() {
 				in.Skip()
@@ -185,22 +196,37 @@ func easyjson4d398eaaDecodeGithubComPosthogPosthogLivestreamEvents1(in *jlexer.L
 	for !in.IsDelim('}') {
 		key := in.UnsafeFieldName(false)
 		in.WantColon()
-		if in.IsNull() {
-			in.Skip()
-			in.WantComma()
-			continue
-		}
 		switch key {
 		case "lat":
-			out.Lat = float64(in.Float64())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Lat = float64(in.Float64())
+			}
 		case "lng":
-			out.Lng = float64(in.Float64())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Lng = float64(in.Float64())
+			}
 		case "country_code":
-			out.CountryCode = string(in.String())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.CountryCode = string(in.String())
+			}
 		case "distinct_id":
-			out.DistinctId = string(in.String())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.DistinctId = string(in.String())
+			}
 		case "count":
-			out.Count = uint(in.Uint())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Count = uint(in.Uint())
+			}
 		default:
 			in.SkipRecursive()
 		}

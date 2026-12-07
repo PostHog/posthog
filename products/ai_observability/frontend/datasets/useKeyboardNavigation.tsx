@@ -11,6 +11,7 @@ export function useKeyboardNavigation<R extends HTMLElement = HTMLElement, I ext
 } {
     const [focusedItemIndex, setFocusedItemIndex] = useState(-1)
     const referenceRef = useRef<R>(null)
+    // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
     const itemsRef = useRef(Array.from({ length: itemCount }, () => createRef<I>()))
 
     useEffect(() => {
@@ -27,12 +28,14 @@ export function useKeyboardNavigation<R extends HTMLElement = HTMLElement, I ext
             if (e.key === 'ArrowDown') {
                 if (focusedItemIndex < itemCount - 1) {
                     focus(focusedItemIndex + 1)
+                    // oxlint-disable-next-line react-doctor/rerender-functional-setstate
                     setFocusedItemIndex(focusedItemIndex + 1)
                     e.preventDefault() // Prevents scroll
                 }
             } else if (e.key === 'ArrowUp') {
                 if (focusedItemIndex > 0) {
                     focus(focusedItemIndex - 1)
+                    // oxlint-disable-next-line react-doctor/rerender-functional-setstate
                     setFocusedItemIndex(focusedItemIndex - 1)
                     e.preventDefault() // Prevents scroll
                 }

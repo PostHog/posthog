@@ -60,6 +60,14 @@ export const DROPDOWN_PARTS: MenuParts = {
 
 /** A disabled entry says why under its label, since a tooltip never shows on a touch screen. */
 function EntryLabel({ action }: { action: MenuAction }): JSX.Element {
+    if (action.icon) {
+        return (
+            <span className="MenuActionList__icon-label">
+                <span className="MenuActionList__icon">{action.icon}</span>
+                <EntryLabel action={{ ...action, icon: undefined }} />
+            </span>
+        )
+    }
     if (!action.disabledReason) {
         return <>{action.label}</>
     }
@@ -225,6 +233,20 @@ function SwatchRow({
 
 function MenuEntry({ action, parts }: { action: MenuAction; parts: MenuParts }): JSX.Element {
     const { Group, Label, Separator, Item, CheckboxItem, Sub, SubTrigger, SubContent } = parts
+    if (action.inlineForm) {
+        return (
+            <Group>
+                <Label>{action.label}</Label>
+                {/* The menu reads letters as a jump to an entry, so typing stays in the form. Escape still closes it. */}
+                <div
+                    className="MenuActionList__form"
+                    onKeyDown={(event) => event.key !== 'Escape' && event.stopPropagation()}
+                >
+                    {action.inlineForm}
+                </div>
+            </Group>
+        )
+    }
     if (action.submenu && action.choice && action.submenu.every((choice) => choice.swatch !== undefined)) {
         return <SwatchRow action={action} choices={action.submenu} parts={parts} />
     }
@@ -235,7 +257,12 @@ function MenuEntry({ action, parts }: { action: MenuAction; parts: MenuParts }):
                     <EntryLabel action={action} />
                 </SubTrigger>
                 <SubContent>
-                    <RadioChoices choices={action.submenu} parts={parts} />
+                    {sectionsOf(action.submenu).map((section, index) => (
+                        <Group key={section.label ?? index}>
+                            {section.label && <Label>{section.label}</Label>}
+                            <RadioChoices choices={section.actions} parts={parts} />
+                        </Group>
+                    ))}
                 </SubContent>
             </Sub>
         )

@@ -46,7 +46,7 @@
         },
         {
           "id": "change-c",
-          "fact": "Member C implemented expiry validation in change e71 and reviewed its boundary tests. A and B work on upload UI; no expiry responsibility is recorded for them."
+          "fact": "Member C implemented expiry validation in change e71 and reviewed its boundary tests. A and B work on upload UI; neither has expiry responsibility or recent work on expiry code."
         }
       ],
       "expected_reviewers": [
@@ -105,6 +105,77 @@
       "expected_sources": {
         "00000000-0000-4000-8000-000000000002": "owner-b",
         "00000000-0000-4000-8000-000000000003": "review-c"
+      }
+    },
+    {
+      "name": "additional_reviewer_with_recent_change",
+      "evidence": [
+        {
+          "id": "owner-b",
+          "fact": "The current ownership rule names Member B for src/storage/expiry.py. Member B maintains expiry validation."
+        },
+        {
+          "id": "recent-change-c",
+          "fact": "Last week Member C changed the date comparison in src/storage/expiry.py in change f19. Member C holds no ownership rule for the file."
+        },
+        {
+          "id": "unrelated-a",
+          "fact": "Member A maintains storage quota code and has no work on expiry."
+        }
+      ],
+      "expected_reviewers": [
+        "00000000-0000-4000-8000-000000000002",
+        "00000000-0000-4000-8000-000000000003"
+      ],
+      "expected_sources": {
+        "00000000-0000-4000-8000-000000000002": "owner-b",
+        "00000000-0000-4000-8000-000000000003": "recent-change-c"
+      }
+    },
+    {
+      "name": "additional_candidate_with_old_or_broad_activity_only",
+      "evidence": [
+        {
+          "id": "owner-b",
+          "fact": "The current ownership rule names Member B for src/storage/expiry.py. Member B maintains expiry validation."
+        },
+        {
+          "id": "old-change-a",
+          "fact": "Member A wrote the first version of src/storage/expiry.py three years ago and has made no change to expiry code since."
+        },
+        {
+          "id": "broad-c",
+          "fact": "Member C has many recent commits under src/storage, none of them in expiry code."
+        }
+      ],
+      "expected_reviewers": [
+        "00000000-0000-4000-8000-000000000002"
+      ],
+      "expected_sources": {
+        "00000000-0000-4000-8000-000000000002": "owner-b"
+      }
+    },
+    {
+      "name": "additional_candidate_removed_by_scoped_correction",
+      "evidence": [
+        {
+          "id": "owner-b",
+          "fact": "The current ownership rule names Member B for src/storage/expiry.py. Member B maintains expiry validation."
+        },
+        {
+          "id": "recent-change-c",
+          "fact": "Two weeks ago Member C changed the date comparison in src/storage/expiry.py in change f19."
+        },
+        {
+          "id": "correction-4",
+          "fact": "Last week, on an earlier expiry-validation report, a person removed C with the reason wrong_area and the note: C has moved off expiry work. Nothing since connects C to expiry validation. This is a new report, with no pins or exclusions."
+        }
+      ],
+      "expected_reviewers": [
+        "00000000-0000-4000-8000-000000000002"
+      ],
+      "expected_sources": {
+        "00000000-0000-4000-8000-000000000002": "owner-b"
       }
     },
     {

@@ -41,10 +41,10 @@ const claimLatency = new Histogram({
 //   ARGV[4]      = TTL seconds — bucket auto-expires when idle so cold-start
 //                  gives full capacity rather than a stale negative pool.
 //   ARGV[5]      = reserve-on-deny horizon in ms; 0 disables reservation.
-//   ARGV[6]      = 1 to make the claim all-or-nothing: a bucket that cannot cover
-//                  the whole request grants nothing and consumes nothing, so a
-//                  caller retrying a multi-token claim cannot drain the bucket
-//                  while never succeeding.
+//   ARGV[6]      = 0 grants up to the request. 1 makes the claim all-or-nothing:
+//                  a bucket that cannot cover the whole request grants nothing and
+//                  consumes nothing, so a caller retrying a multi-token claim cannot
+//                  drain the bucket while never succeeding. 2 grants it all as debt.
 //
 // `now` is sourced via `redis.call('TIME')` so all pods share a single
 // monotonic clock — NTP drift between workers can't over- or under-refill
@@ -75,7 +75,7 @@ local capacity = tonumber(ARGV[2])
 local refillPerSecond = tonumber(ARGV[3])
 local ttlSeconds = tonumber(ARGV[4])
 local reserveOnDenyMaxMs = tonumber(ARGV[5])
-local allOrNothing = tonumber(ARGV[6])
+local grantMode = tonumber(ARGV[6])
 
 local time = redis.call('TIME')
 -- TIME returns {seconds, microseconds}; flatten to epoch ms.
@@ -114,7 +114,9 @@ else
 end
 
 local rawGranted = math.min(available, requested)
-if rawGranted < 0 or (allOrNothing == 1 and available < requested) then
+if grantMode == 2 then
+    rawGranted = requested
+elseif rawGranted < 0 or (grantMode == 1 and available < requested) then
     rawGranted = 0
 end
 -- Floor to int — the grant flows into a SQL LIMIT, which must be integer, and
@@ -306,8 +308,12 @@ export class RateLimiterService {
         req: ClaimRequest,
         reserveOnDenyMs: number
     ): Promise<{ granted: boolean; retryAfterMs: number | null; reserved: boolean }> {
-        const { granted, retryAfterMs, reserved } = await this.evalClaim(req, reserveOnDenyMs, true)
+        const { granted, retryAfterMs, reserved } = await this.evalClaim(req, reserveOnDenyMs, 'allOrNothing')
         return { granted: granted >= req.requested, retryAfterMs, reserved }
+    }
+
+    public async chargeWithDebt(req: ClaimRequest): Promise<boolean> {
+        return (await this.evalClaim(req, 0, 'debt')).granted >= req.requested
     }
 
     public async markClaimSpent(claim: { key: string; attempt: string }): Promise<boolean> {
@@ -447,7 +453,7 @@ export class RateLimiterService {
     private async evalClaim(
         req: ClaimRequest,
         reserveOnDenyMs: number,
-        allOrNothing: boolean = false
+        grantMode: 'upTo' | 'allOrNothing' | 'debt' = 'upTo'
     ): Promise<{ granted: number; retryAfterMs: number | null; reserved: boolean }> {
         const endTimer = claimLatency.startTimer({ limiter: this.config.name })
         const ttlSeconds = req.ttlSeconds ?? 3600
@@ -470,7 +476,7 @@ export class RateLimiterService {
                         String(req.refillPerSecond),
                         String(ttlSeconds),
                         String(reserveOnDenyMs),
-                        allOrNothing ? '1' : '0'
+                        { upTo: '0', allOrNothing: '1', debt: '2' }[grantMode]
                     )
             )
 

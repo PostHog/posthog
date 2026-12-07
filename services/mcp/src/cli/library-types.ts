@@ -81,8 +81,13 @@ export interface ApiCatalogStatus {
 
 export type AnalyticsEventHandler = (event: string, properties: Record<string, unknown>) => void
 
+/** The user's feature flags by key: `true` or `false`, or the variant of a multivariate flag. */
+export type FeatureFlagValues = Record<string, boolean | string | undefined>
+
 export interface ApiToolLibraryOptions {
     catalog?: unknown
+    /** Gets the values of the flags the catalog's tools name. Without it, every tool behind a flag stays hidden. */
+    featureFlags?: (keys: string[]) => Promise<FeatureFlagValues>
     // Takes each analytics event, such as `$mcp_tool_call`, instead of the library sending it. The
     // caller sends it under its own identity, after its opt-outs and without making the call wait.
     onEvent?: AnalyticsEventHandler
@@ -232,13 +237,15 @@ export interface SkillsLibraryOptions {
     responseTimeoutMs?: number
     downloadTimeoutMs?: number
     now?: () => number
+    /** Gets the values of the flags the downloaded skills name. Without it, every skill behind a flag stays hidden. */
+    featureFlags?: (keys: string[]) => Promise<FeatureFlagValues>
 }
 
 export interface SkillsLibrary {
     read(request: SkillReadRequest): Promise<SkillsResult<SkillReadResult>>
     /** Finds skills whose name, description or files contain the keywords. */
     search(keywords: string): Promise<SkillsResult<SkillSearchResult>>
-    /** The `posthog:instrument-*` skills. Downloads only context-mill, not the product skills. */
+    /** Every `posthog:instrument-*` name that `read` resolves, a skill's own name or an alias of it. */
     instrumentSkills(): Promise<SkillsResult<{ skills: string[]; assets: SkillAssetStatus[] }>>
     /** Every skill `read` serves. Each one can be installed. */
     catalog(): Promise<SkillsResult<{ skills: CatalogSkill[]; assets: SkillAssetStatus[]; release: SkillsRelease }>>

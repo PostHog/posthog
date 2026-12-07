@@ -36,6 +36,19 @@ def copy_to_stdout(_logger: WrappedLogger, method_name: str, event_dict: EventDi
     return event_dict
 
 
+def _with_batch_marker(message: str) -> str:
+    # Parallel CDC batches of one sync write the same lines, so the sync log tells them apart by resource and batch.
+    # Kept in step with the marker that `LogMessagesRenderer` in posthog/temporal/common/logger.py appends.
+    bound = structlog.contextvars.get_contextvars()
+    resource = bound.get("resource_name") or bound.get("resource")
+    if resource:
+        message = f"{message} [{resource}]"
+    batch_index = bound.get("batch_index")
+    if batch_index is not None:
+        message = f"{message} #{batch_index}"
+    return message
+
+
 def to_log_entry(_logger: WrappedLogger, method_name: str, event_dict: EventDict) -> EventDict:
     """Turns a customer line into the `log_entries` row of the sync bound to the current context."""
     job = current_job_context()
@@ -48,7 +61,7 @@ def to_log_entry(_logger: WrappedLogger, method_name: str, event_dict: EventDict
         "instance_id": job.workflow_run_id,
         "timestamp": dt.datetime.now(dt.UTC).strftime("%Y-%m-%d %H:%M:%S.%f"),
         "level": method_name,
-        "message": event_dict["event"],
+        "message": _with_batch_marker(event_dict["event"]),
     }
 
 

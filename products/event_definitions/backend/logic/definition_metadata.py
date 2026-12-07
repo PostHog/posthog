@@ -1,26 +1,19 @@
-"""Reads and writes the team-scoped definition metadata tables, and copies the ee definition columns to them.
+"""Reads and writes the team-scoped definition metadata tables.
 
-The metadata tables are the source of truth: every edit writes them through `update_definition_metadata`.
-The copy from the ee tables stays until the ee tables are dropped. It adds the metadata row of an ee row
-that has none, where an ee row is still saved and in the `backfill_definition_metadata` command, and
-never overwrites a metadata row. The copy reads the definition tables only by
-primary key, for the team_id, and never writes or locks them.
+Every edit writes them through `update_definition_metadata`.
 """
 
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass
-from functools import partial
 from typing import cast
 from uuid import UUID
 
 from django.db import connection, transaction
+from django.db.backends.utils import CursorWrapper
 from django.utils import timezone
 
-import structlog
-
-from posthog.exceptions_capture import capture_exception
+from posthog.dataclasses import frozen
 
 from products.event_definitions.backend.facade.contracts import (
     DefinitionKind,
@@ -36,168 +29,85 @@ from products.event_definitions.backend.models import (
 )
 from products.event_definitions.backend.models.definition_metadata import DefinitionMetadata as MetadataRow
 
-logger = structlog.get_logger(__name__)
 
-_SHARED_COLUMNS = (
-    "description",
-    "updated_at",
-    "updated_by_id",
-    "verified",
-    "verified_at",
-    "verified_by_id",
-    "hidden",
-)
-
-
-@dataclass(frozen=True)
-class _MetadataCopy:
-    metadata_table: str
+# The ee definition tables stay in Postgres until a later migration drops them. No foreign key or Django
+# cascade reaches them any more, so a definition or team delete clears their rows itself until then.
+@frozen
+class _RetainedTable:
+    table: str
     link_column: str
-    enterprise_table: str
-    enterprise_link_column: str
-    definition_table: str
-    columns: tuple[str, ...]
-
-    def copy_sql(self) -> str:
-        insert_columns = ", ".join(self.columns)
-        select_columns = ", ".join(f"ee.{column}" for column in self.columns)
-        # FOR SHARE makes a save of one of these ee rows wait until this statement commits, so the copy
-        # of an older save never lands after the copy of a newer one. It locks each ee row, in id order,
-        # before it writes the metadata row. Every writer must lock in the same order: definition row,
-        # then ee row, then metadata row. A save and a bulk edit do. A delete must start with
-        # `lock_definition_for_delete`, because Django's cascade deletes the metadata row first.
-        # The metadata row is the source of truth, so the copy only adds a missing one and never
-        # overwrites an edit with the ee row's older values. The row count is the rows it added.
-        return f"""
-            INSERT INTO {self.metadata_table} AS metadata ({self.link_column}, team_id, {insert_columns})
-            SELECT ee.{self.enterprise_link_column}, definition.team_id, {select_columns}
-            FROM {self.enterprise_table} ee
-            JOIN {self.definition_table} definition ON definition.id = ee.{self.enterprise_link_column}
-            WHERE ee.{self.enterprise_link_column} = ANY(%s::uuid[])
-            ORDER BY ee.{self.enterprise_link_column}
-            FOR SHARE OF ee
-            ON CONFLICT ({self.link_column}) DO NOTHING
-        """
-
-    def lock_for_delete_sqls(self) -> list[str]:
-        """The statements that lock one definition for a delete, in the order to run them."""
-        return [
-            f"SELECT 1 FROM {self.definition_table} WHERE id = %s FOR UPDATE",
-            f"SELECT 1 FROM {self.enterprise_table} WHERE {self.enterprise_link_column} = %s FOR UPDATE",
-        ]
-
-    def next_ids_sql(self) -> str:
-        return f"""
-            SELECT {self.enterprise_link_column} FROM {self.enterprise_table}
-            WHERE %s::uuid IS NULL OR {self.enterprise_link_column} > %s::uuid
-            ORDER BY {self.enterprise_link_column}
-            LIMIT %s
-        """
 
 
-_COPIES: dict[DefinitionKind, _MetadataCopy] = {
-    "event": _MetadataCopy(
-        metadata_table=EventDefinitionMetadata._meta.db_table,
-        link_column="event_definition_id",
-        enterprise_table="ee_enterpriseeventdefinition",
-        enterprise_link_column="eventdefinition_ptr_id",
-        definition_table="posthog_eventdefinition",
-        columns=(*_SHARED_COLUMNS, "owner_id", "default_columns"),
-    ),
-    "property": _MetadataCopy(
-        metadata_table=PropertyDefinitionMetadata._meta.db_table,
-        link_column="property_definition_id",
-        enterprise_table="ee_enterprisepropertydefinition",
-        enterprise_link_column="propertydefinition_ptr_id",
-        definition_table="posthog_propertydefinition",
-        columns=_SHARED_COLUMNS,
-    ),
+_RETAINED_EE_TABLES: dict[DefinitionKind, _RetainedTable] = {
+    "event": _RetainedTable(table="ee_enterpriseeventdefinition", link_column="eventdefinition_ptr_id"),
+    "property": _RetainedTable(table="ee_enterprisepropertydefinition", link_column="propertydefinition_ptr_id"),
 }
 
 
-def copy_definition_metadata(kind: DefinitionKind, definition_ids: Sequence[UUID | str]) -> int:
-    """Copy the ee rows of these definitions that have no metadata row. Returns the number of rows added."""
-    if not definition_ids:
-        return 0
-    with connection.cursor() as cursor:
-        cursor.execute(_COPIES[kind].copy_sql(), [[str(definition_id) for definition_id in definition_ids]])
-        return cursor.rowcount
+def _retained_ee_table(cursor: CursorWrapper, kind: DefinitionKind) -> _RetainedTable | None:
+    """The retained ee table of this kind, or None once the table is gone."""
+    retained = _RETAINED_EE_TABLES[kind]
+    cursor.execute("SELECT to_regclass(%s) IS NOT NULL", [retained.table])
+    return retained if cursor.fetchone()[0] else None
 
 
 @contextmanager
 def lock_definition_for_delete(kind: DefinitionKind, definition_id: UUID | str) -> Iterator[None]:
-    """A transaction for the delete of one definition, which first locks its definition row, then its ee row.
+    """A transaction for the delete of one definition, which first locks its definition row.
 
-    Django's cascade deletes the metadata row, then the ee row, then the definition row: the reverse of
-    the order in which a save and the copy lock them. These locks make the delete wait for a running save
-    or copy, and make a save or copy that starts later wait for the delete, so the two never deadlock. A
-    copy that waited finds no ee row and writes nothing.
+    Django's cascade deletes the metadata row before the definition row: the reverse of the order in
+    which `update_definition_metadata` locks them. Locking the definition row first makes the delete wait
+    for a running write, and makes a write that starts later wait for the delete, so the two never deadlock.
+    It also deletes the definition's row in the retained ee table.
     """
+    definition_table = _MODELS[kind].definition_model._meta.db_table
     with transaction.atomic():
         with connection.cursor() as cursor:
-            for statement in _COPIES[kind].lock_for_delete_sqls():
-                cursor.execute(statement, [str(definition_id)])
+            cursor.execute(f"SELECT 1 FROM {definition_table} WHERE id = %s FOR UPDATE", [str(definition_id)])
+        delete_retained_ee_rows(kind, [definition_id])
         yield
 
 
-# The ids that saves collect inside `batch_definition_metadata_copies`, by kind
-_batched_copies: ContextVar[dict[DefinitionKind, list[str]] | None] = ContextVar(
-    "definition_metadata_batched_copies", default=None
-)
-
-
-def copy_definition_metadata_on_commit(kind: DefinitionKind, definition_id: UUID | str) -> None:
-    """Copy one ee row once its save commits.
-
-    After the commit, the save no longer holds its lock on the definition row, so ingestion never
-    waits for the copy. A failed copy must not fail the edit, because the ee row is still the source
-    of truth and the backfill repairs the copy.
-    """
-    batch = _batched_copies.get()
-    if batch is not None:
-        batch.setdefault(kind, []).append(str(definition_id))
+def delete_retained_ee_rows(kind: DefinitionKind, definition_ids: Sequence[UUID | str]) -> None:
+    """Delete these definitions' rows in the retained ee table. Call it in the transaction that deletes them."""
+    if not definition_ids:
         return
-    transaction.on_commit(partial(_copy_and_log_failure, kind, [definition_id]))
-
-
-@contextmanager
-def batch_definition_metadata_copies() -> Iterator[None]:
-    """Copy the definitions saved in this block in one statement per kind, not one per save.
-
-    Use it inside the transaction of a bulk edit: the copy runs when that transaction commits. A save
-    that rolls back to a savepoint leaves its id in the batch, which is safe, because the copy reads
-    the committed ee row.
-    """
-    batch: dict[DefinitionKind, list[str]] = {}
-    token = _batched_copies.set(batch)
-    try:
-        yield
-    finally:
-        _batched_copies.reset(token)
-    for kind, definition_ids in batch.items():
-        transaction.on_commit(partial(_copy_and_log_failure, kind, definition_ids))
-
-
-def _copy_and_log_failure(kind: DefinitionKind, definition_ids: Sequence[UUID | str]) -> None:
-    try:
-        # The atomic block keeps a failed statement out of an enclosing transaction, as in tests
-        with transaction.atomic():
-            copy_definition_metadata(kind, definition_ids)
-    except Exception as error:
-        logger.exception(
-            "definition_metadata_copy_failed",
-            kind=kind,
-            definition_count=len(definition_ids),
-            first_definition_id=str(definition_ids[0]),
-        )
-        capture_exception(error)
-
-
-def next_enterprise_definition_ids(kind: DefinitionKind, *, after: str | None, limit: int) -> list[str]:
-    """The ids of the ee rows after `after`, in id order, for a resumable backfill."""
     with connection.cursor() as cursor:
-        cursor.execute(_COPIES[kind].next_ids_sql(), [after, after, limit])
-        return [str(row[0]) for row in cursor.fetchall()]
+        if retained := _retained_ee_table(cursor, kind):
+            cursor.execute(
+                f"DELETE FROM {retained.table} WHERE {retained.link_column} = ANY(%s::uuid[])",
+                [[str(definition_id) for definition_id in definition_ids]],
+            )
+
+
+def delete_retained_ee_rows_for_teams(team_ids: Sequence[int], batch_size: int = 10000) -> None:
+    """Delete the rows of the teams' definitions in the retained ee tables, in batches.
+
+    It finds the rows through the definitions, so it runs before the team's definitions are deleted.
+    """
+    if not team_ids:
+        return
+    with connection.cursor() as cursor:
+        for kind, spec in _MODELS.items():
+            retained = _retained_ee_table(cursor, kind)
+            if retained is None:
+                continue
+            table, link_column = retained.table, retained.link_column
+            definition_table = spec.definition_model._meta.db_table
+            while True:
+                cursor.execute(
+                    f"""
+                    DELETE FROM {table} WHERE ctid IN (
+                        SELECT retained.ctid FROM {table} retained
+                        JOIN {definition_table} definition ON definition.id = retained.{link_column}
+                        WHERE definition.team_id = ANY(%s)
+                        LIMIT %s
+                    )
+                    """,
+                    [list(team_ids), batch_size],
+                )
+                if cursor.rowcount < batch_size:
+                    break
 
 
 @dataclass(frozen=True)

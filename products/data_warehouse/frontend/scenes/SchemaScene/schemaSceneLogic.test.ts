@@ -1,6 +1,8 @@
 import { expectLogic } from 'kea-test-utils'
+import posthog from 'posthog-js'
 
 import api from 'lib/api'
+import { ApiError } from 'lib/api-error'
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 
@@ -12,6 +14,8 @@ import * as warehouseSourcesApi from 'products/warehouse_sources/frontend/genera
 import { schemaSceneLogic } from './schemaSceneLogic'
 
 jest.mock('lib/api')
+
+const MESSAGE = 'Could not connect to the database.'
 
 const makeSchema = (overrides: Partial<ExternalDataSchemaWithSource> = {}): ExternalDataSchemaWithSource =>
     ({
@@ -183,5 +187,26 @@ describe('schemaSceneLogic', () => {
             'schema-1',
             expect.objectContaining({ should_sync: true, sync_frequency: expectedFrequency })
         )
+    })
+
+    describe('loading the sync methods fails', () => {
+        it.each([
+            ['a database the user must make reachable', 400, false],
+            ['a server error', 500, true],
+        ])('for %s, shows one toast and reports only when the cause is ours', async (_, status, reported) => {
+            await expectLogic(logic).toFinishAllListeners()
+            const error = new ApiError(MESSAGE, status, undefined, { detail: MESSAGE })
+            jest.spyOn(api.externalDataSchemas, 'incremental_fields').mockRejectedValue(error)
+            const captureSpy = jest.spyOn(posthog, 'captureException').mockImplementation(() => undefined as any)
+            const errorToastSpy = jest.spyOn(lemonToast, 'error')
+
+            logic.actions.loadSchemaIncrementalFields('schema-1')
+            await expectLogic(logic).toDispatchActions(['loadSchemaIncrementalFieldsFailure']).toFinishAllListeners()
+
+            expect(captureSpy.mock.calls.filter(([captured]) => captured === error)).toHaveLength(reported ? 1 : 0)
+            expect(errorToastSpy.mock.calls.map(([toast]) => toast)).toEqual(
+                reported ? [MESSAGE, `Load schema incremental fields failed: ${MESSAGE}`] : [MESSAGE]
+            )
+        })
     })
 })

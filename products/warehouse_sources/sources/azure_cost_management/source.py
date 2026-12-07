@@ -139,10 +139,22 @@ The scope is the Azure Resource Manager path to read cost for, without a leading
             "401 Client Error: Unauthorized for url: https://login.microsoftonline.com": "Azure AD rejected the service principal credentials. Check the application (client) ID and client secret, then reconnect.",
             "401 Client Error: Unauthorized for url: https://management.azure.com": "Azure rejected the access token for Cost Management. Check that the app registration is still enabled, then reconnect.",
             "403 Client Error: Forbidden for url: https://management.azure.com": "The service principal cannot read Cost Management on this scope. Give it the Cost Management Reader role on the scope, then reconnect.",
+            # Azure refuses to forecast a scope with no cost history to train on (a new subscription,
+            # or one with no spend yet). Retrying the same request doesn't change that.
+            "Can't do forecast - cost training data is empty": "Azure can't forecast this scope yet because it has no cost history to train on. Turn the forecast schema back on once it has some spend.",
         }
 
     def get_retryable_errors(self) -> set[str]:
-        return {"Azure Cost Management error (retryable)"}
+        return {
+            "Azure Cost Management error (retryable)",
+            # requests/urllib3 raises this when the connection carrying a query or forecast
+            # response drops mid-stream — `AzureCostManagementClient.request` only retries a
+            # handled status code or a malformed-but-complete body, so this reaches here raw. A
+            # fresh Temporal attempt reopens the connection and resumes from the last saved
+            # window/page, so it's a self-recovering blip (see the ClickHouse source's identical
+            # "Connection broken: IncompleteRead" entry). The byte counts vary; the wording is stable.
+            "Connection broken: IncompleteRead",
+        }
 
     def get_schemas(
         self,

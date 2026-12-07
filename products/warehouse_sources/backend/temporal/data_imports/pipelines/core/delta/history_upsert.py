@@ -2,10 +2,10 @@
 
 A history write per batch rewrites every `current` file that holds a changed key, so its cost grows
 with the table on every batch. Here each batch only appends to a staging table. `finalize` hands the
-staged rows to deltalite's `history_upsert`, which opens new versions, closes the versions they
+staged rows to deltalite's `scd2_upsert`, which opens new versions, closes the versions they
 replace, and commits both in one Delta commit.
 
-`history_upsert` drops every row that is not newer than its key's open version, so a call with input
+`scd2_upsert` drops every row that is not newer than its key's open version, so a call with input
 it already applied changes nothing. A crash after a commit and before the staging cleanup is
 therefore harmless: the re-run applies nothing twice.
 """
@@ -452,7 +452,7 @@ async def _history_upsert(
         data = align_incoming_decimals_to_delta(await asyncio.to_thread(load), history_table.schema())
 
         def _upsert() -> Any:
-            return handle.history_upsert(
+            return handle.scd2_upsert(
                 data,
                 list(key_columns),
                 naming.valid_from,

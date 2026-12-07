@@ -3,7 +3,7 @@ import pytest
 from parameterized import parameterized
 
 from products.engineering_analytics.backend.facade import api
-from products.engineering_analytics.backend.facade.contracts import CIEngine
+from products.engineering_analytics.backend.facade.contracts import CIEngine, NotFoundError
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource
 from products.engineering_analytics.backend.logic.queries.workflow_jobs import query_workflow_job
 from products.engineering_analytics.backend.logic.views.source_schema import (
@@ -125,16 +125,20 @@ class TestWorkflowJobScope(_WarehouseMixin):
             old_start, old_end = _ago_with_duration(20, 120)
             jobs.append(_job_row(92000, 9200, "Django Tests Pass", "failure", started=old_start, completed=old_end))
         self._create_table("github_workflow_jobs", WORKFLOW_JOBS_COLUMNS, jobs)
-        observed = api.list_workflow_jobs(team=self.team, run_id=9200, ci_engine=CIEngine.GITHUB_ACTIONS)
-        assert {job.id for job in observed} == ({92001, 92002} if had_old_failure else set())
         curated = CuratedGitHubSource.for_team(self.team)
         detail = query_workflow_job(curated=curated, run_id=9200, job_id=92002, ci_engine=CIEngine.GITHUB_ACTIONS)
         assert (detail is not None) == had_old_failure
         if had_old_failure:
+            observed = api.list_workflow_jobs(team=self.team, run_id=9200, ci_engine=CIEngine.GITHUB_ACTIONS)
+            assert {job.id for job in observed} == {92001, 92002}
             earlier = api.list_workflow_jobs(
                 team=self.team, run_id=9200, run_attempt=1, ci_engine=CIEngine.GITHUB_ACTIONS
             )
             assert [job.id for job in earlier] == [92000]
+        else:
+            for read in (api.get_workflow_run, api.list_workflow_jobs):
+                with pytest.raises(NotFoundError):
+                    read(team=self.team, run_id=9200, ci_engine=CIEngine.GITHUB_ACTIONS)
         listed = api.list_pull_requests(team=self.team).items[0]
         lifetime_cost = api.get_pr_cost(team=self.team, pr_number=62, repo="PostHog/posthog")
         assert listed.estimated_cost_usd == lifetime_cost.estimated_cost_usd

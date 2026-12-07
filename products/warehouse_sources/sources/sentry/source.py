@@ -23,6 +23,7 @@ from products.warehouse_sources.sources.sdk import (
 )
 from products.warehouse_sources.sources.sentry._config import SentrySourceConfig
 from products.warehouse_sources.sources.sentry.sentry import (
+    SENTRY_APP_INSTALLATIONS_NOT_FOUND_MESSAGE,
     SENTRY_RATE_LIMITED_MESSAGE,
     SESSIONS_REJECTED_MESSAGE,
     STATS_SUMMARY_REJECTED_MESSAGE,
@@ -370,7 +371,7 @@ class SentrySource(ResumableSource[SentrySourceConfig, SentryResumeConfig]):
 
     def get_non_retryable_errors(self) -> dict[str, str | None]:
         return {
-            "401 Client Error": "Invalid Sentry auth token. Please update your token and reconnect.",
+            "401 Client Error": "Your Sentry auth token is invalid or has been revoked. Create a new personal token in your Sentry account settings, then reconnect.",
             "403 Client Error": "Sentry token is missing required scopes. Make sure it includes the scopes required for your schemas — the full set is: "
             + ", ".join(REQUIRED_SENTRY_SCOPES)
             + ".",
@@ -387,6 +388,9 @@ class SentrySource(ResumableSource[SentrySourceConfig, SentryResumeConfig]):
             STATS_SUMMARY_REJECTED_MESSAGE: None,
             # Raised as `SentrySessionsRejectedError` for the same reason — see sentry.py.
             SESSIONS_REJECTED_MESSAGE: None,
+            # Raised as `SentryAppInstallationsNotFoundError` in place of the generic 404 above, because
+            # that 404 most often comes from an internal integration token (see sentry.py).
+            SENTRY_APP_INSTALLATIONS_NOT_FOUND_MESSAGE: None,
         }
 
     def get_retryable_errors(self) -> set[str]:

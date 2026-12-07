@@ -25,6 +25,7 @@ from products.warehouse_sources.sources.hubspot.settings import (
     HUBSPOT_API_VERSION_V3,
     HUBSPOT_ENDPOINTS as HUBSPOT_ENDPOINT_CONFIGS,
     HUBSPOT_METADATA_ENDPOINTS as HUBSPOT_METADATA_ENDPOINT_CONFIGS,
+    datetime_incremental_field,
 )
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
@@ -315,13 +316,16 @@ class HubspotSource(ResumableSource[HubspotSourceConfig | HubspotSourceOldConfig
         for endpoint in HUBSPOT_ENDPOINTS:
             metadata_config = HUBSPOT_METADATA_ENDPOINT_CONFIGS.get(endpoint)
             if metadata_config is not None:
-                # Lookup tables have no server-side timestamp filter, so they are full refresh only.
+                # Most of these tables have no server-side timestamp filter, so they are full refresh.
+                # Those that do are offered merge only: the filter bound is not documented as
+                # exclusive, so append could repeat the boundary row.
+                incremental_field = metadata_config.incremental_field
                 schemas.append(
                     SourceSchema(
                         name=endpoint,
-                        supports_incremental=False,
+                        supports_incremental=incremental_field is not None,
                         supports_append=False,
-                        incremental_fields=[],
+                        incremental_fields=[datetime_incremental_field(incremental_field)] if incremental_field else [],
                         should_sync_default=metadata_config.should_sync_default,
                     )
                 )
@@ -453,6 +457,7 @@ class HubspotSource(ResumableSource[HubspotSourceConfig | HubspotSourceOldConfig
             source_id=inputs.source_id,
             db_incremental_field_last_value=inputs.db_incremental_field_last_value,
             use_search_path=use_search_path,
+            should_use_incremental_field=inputs.should_use_incremental_field,
             api_version=self.resolve_api_version(inputs.api_version),
         )
 
