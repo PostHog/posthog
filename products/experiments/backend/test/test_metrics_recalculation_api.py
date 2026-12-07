@@ -1,3 +1,4 @@
+import contextlib
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
@@ -527,29 +528,48 @@ class TestMetricsRecalculationAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("reused_active_run", "reuse"),
-            ("workflow_start_failure", "start_failure"),
+            ("reused_active_run", "reuse", status.HTTP_201_CREATED),
+            ("workflow_start_failure", "start_failure", status.HTTP_201_CREATED),
+            ("admission_failure", "admission_failure", status.HTTP_201_CREATED),
+            ("start_accepted_then_timed_out", "accepted_then_timed_out", status.HTTP_429_TOO_MANY_REQUESTS),
         ]
     )
     @mock.patch(_BUDGET, Budget(burst=1, per_hour=1))
     @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.sync_connect")
     @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.asyncio.run")
-    def test_post_without_a_started_workflow_keeps_the_organization_budget(
-        self, _name: str, case: str, mock_run, mock_connect
+    def test_post_charges_the_organization_budget_only_for_work_a_workflow_does(
+        self, _name: str, case: str, expected_second_status: int, mock_run, mock_connect
     ):
         first, second = self._launched_experiment("budget-a"), self._launched_experiment("budget-b")
         headers = _personal_api_key_headers(self)
+
+        def accept_then_time_out(*args, **kwargs):
+            ExperimentMetricsRecalculation.objects.filter(experiment=first).update(
+                status=ExperimentMetricsRecalculation.Status.IN_PROGRESS, query_to=timezone.now()
+            )
+            raise TimeoutError("response deadline exceeded")
 
         if case == "reuse":
             ExperimentMetricsRecalculation.objects.create(team=self.team, experiment=first, status="pending")
             assert self._post_manual(first, headers).status_code == status.HTTP_200_OK
         else:
-            mock_connect.side_effect = RuntimeError("temporal down")
-            with mock.patch("posthog.exceptions.capture_exception", return_value=None):
+            if case == "start_failure":
+                mock_connect.side_effect = RuntimeError("temporal down")
+            elif case == "accepted_then_timed_out":
+                mock_run.side_effect = accept_then_time_out
+            payload_failure = (
+                mock.patch(
+                    "products.experiments.backend.recalculation.admission.payloads.build_job_payload",
+                    side_effect=RuntimeError("payload failed"),
+                )
+                if case == "admission_failure"
+                else contextlib.nullcontext()
+            )
+            with payload_failure, mock.patch("posthog.exceptions.capture_exception", return_value=None):
                 assert self._post_manual(first, headers).status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
-            mock_connect.side_effect = None
+            mock_connect.side_effect = mock_run.side_effect = None
 
-        assert self._post_manual(second, headers).status_code == status.HTTP_201_CREATED
+        assert self._post_manual(second, headers).status_code == expected_second_status
 
     @mock.patch(
         "products.experiments.backend.recalculation.rate_limit.consume",

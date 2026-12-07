@@ -8,6 +8,7 @@ from django.utils import timezone
 from prometheus_client import Counter
 from rest_framework.exceptions import Throttled
 
+from posthog.redis import get_client
 from posthog.token_bucket import BucketUnavailable, Budget, consume, refund
 
 from products.experiments.backend.models.experiment import Experiment, ExperimentMetricsRecalculation
@@ -43,6 +44,10 @@ _FAILED_RUN_RATE_LIMITED_TRIGGERS = frozenset(
 # One budget per organization for token clients, because their bursts spread across many experiments and the
 # per-experiment window never sees them. The burst covers the busiest hour of most organizations.
 ORGANIZATION_RECALCULATION_BUDGET = Budget(burst=10, per_hour=20)
+
+# Admission spends the token while it holds the experiment row lock. The default Redis timeout would keep that lock,
+# and every request waiting on it, through a Redis that accepts connections but does not answer.
+_BUDGET_REDIS_TIMEOUT_SECONDS = 0.5
 
 _ORGANIZATION_BUDGET_TRIGGERS = frozenset(
     {
@@ -126,7 +131,10 @@ def spend_organization_budget(experiment: Experiment, trigger: str) -> None:
     if trigger not in _ORGANIZATION_BUDGET_TRIGGERS:
         return
 
-    decision = consume(_organization_bucket_key(experiment), ORGANIZATION_RECALCULATION_BUDGET)
+    client = get_client(
+        socket_timeout=_BUDGET_REDIS_TIMEOUT_SECONDS, socket_connect_timeout=_BUDGET_REDIS_TIMEOUT_SECONDS
+    )
+    decision = consume(_organization_bucket_key(experiment), ORGANIZATION_RECALCULATION_BUDGET, client=client)
     if isinstance(decision, BucketUnavailable):
         # Fail open, so a Redis outage never blocks recalculations; the counter makes the outage visible.
         _organization_budget_counter.labels(outcome="unavailable").inc()

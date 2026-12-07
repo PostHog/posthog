@@ -294,7 +294,14 @@ def _start(experiment: Experiment, job: dict[str, Any], trigger: str) -> Metrics
             organization_id=str(experiment.team.organization_id),
         )
     except Exception as error:
-        rate_limit.refund_organization_budget(experiment, trigger)
+        # Temporal can accept the start and then time out on the response. Dispatch then leaves the run to its
+        # workflow, so only a run that dispatch failed proves that no workflow does the work.
+        if (
+            ExperimentMetricsRecalculation.objects.for_team(experiment.team_id)
+            .filter(id=recalculation_id, status=ExperimentMetricsRecalculation.Status.FAILED, query_to__isnull=True)
+            .exists()
+        ):
+            rate_limit.refund_organization_budget(experiment, trigger)
         raise RecalculationWorkflowNotStarted(recalculation_id, error) from error
     return MetricsRecalculationStart(outcome=MetricsRecalculationStartOutcome.STARTED, job=job)
 
@@ -380,8 +387,6 @@ def _request_recalculation(
             rejected = _create_rejected_recalculation(experiment, user, trigger, experiment_age, max_age)
             return payloads.build_job_payload(rejected, is_existing=False)
 
-        rate_limit.spend_organization_budget(experiment, trigger)
-
         # Set total_metrics up front from the experiment definition so the client can show progress
         # ("N of M") immediately, before the workflow's discovery activity confirms the same count.
         metrics = get_metrics_for_calculation(experiment)
@@ -394,7 +399,10 @@ def _request_recalculation(
             total_metrics=len(metrics),
             metric_uuids=[m.uuid for m in metrics],
         )
-        return payloads.build_job_payload(recalc, is_existing=False)
+        payload = payloads.build_job_payload(recalc, is_existing=False)
+        # Last, because Redis keeps the charge when the transaction rolls back. A 429 here rolls back the new row.
+        rate_limit.spend_organization_budget(experiment, trigger)
+        return payload
 
 
 def results_stale_before(experiment: Experiment, now: datetime) -> datetime:
