@@ -1,8 +1,11 @@
 from datetime import UTC, date, datetime
+from itertools import count
 from typing import Any
 
 import pytest
 from unittest import mock
+
+import requests
 
 from products.warehouse_sources.sources.dixa._config import DixaSourceConfig
 from products.warehouse_sources.sources.dixa.dixa import (
@@ -112,19 +115,24 @@ class TestGetRowsExport:
 
 
 class TestGetRowsMain:
-    def test_paginates_via_meta_next_and_absolutizes(self) -> None:
+    @pytest.mark.parametrize("second_page_status", [200, 400])
+    def test_paginates_via_meta_next_and_absolutizes(self, second_page_status: int) -> None:
         result = _driver().run(
             "endusers",
             [
                 ScriptedResponse(json={"data": [{"id": "1"}], "meta": {"next": "/v1/endusers?pageKey=abc"}}),
-                ScriptedResponse(json={"data": [{"id": "2"}], "meta": {}}),
+                ScriptedResponse(status=second_page_status, json={"data": [{"id": "2"}], "meta": {}}),
             ],
         )
 
-        assert result.raised is None
-        assert [item["id"] for item in result.rows] == ["1", "2"]
+        if second_page_status == 200:
+            assert result.raised is None
+            assert [item["id"] for item in result.rows] == ["1", "2"]
+        else:
+            assert isinstance(result.raised, requests.HTTPError)
+            assert [item["id"] for item in result.rows] == ["1"]
         saved_url = "https://dev.dixa.io/v1/endusers?pageKey=abc"
-        assert result.saved_states == [DixaResumeConfig(next_url=saved_url)]
+        assert result.committed_states == [DixaResumeConfig(next_url=saved_url)]
         assert result.urls[1] == saved_url
 
     def test_resumes_from_saved_url(self) -> None:
@@ -166,6 +174,50 @@ class TestGetRowsMain:
 
         assert result.raised is None
         assert result.session_options[0]["allow_redirects"] is False
+
+    def test_custom_attributes_normalizes_timestamps_and_keeps_missing_updates(self) -> None:
+        attributes = [
+            {"id": "attr-1", "createdAt": "2026-07-01T08:00:00Z[GMT]", "updatedAt": "2026-07-02T08:00:00Z[GMT]"},
+            {"id": "attr-2", "createdAt": "2026-07-03T08:00:00Z[GMT]"},
+        ]
+        result = _driver().run("custom_attributes", [ScriptedResponse(json={"data": attributes})])
+
+        assert result.raised is None
+        assert result.paths == ["/v1/custom-attributes"]
+        assert result.rows == [
+            {"id": "attr-1", "createdAt": "2026-07-01T08:00:00Z", "updatedAt": "2026-07-02T08:00:00Z"},
+            {"id": "attr-2", "createdAt": "2026-07-03T08:00:00Z"},
+        ]
+
+    def test_conversation_flows_include_non_phone_channels(self) -> None:
+        channels = {
+            "WhatsApp",
+            "Voicemail",
+            "WidgetChat",
+            "FacebookMessenger",
+            "Email",
+            "ContactForm",
+            "Callback",
+            "PstnPhone",
+            "Messenger",
+        }
+        email_flow = {
+            "id": "flow-email",
+            "channel": "Email",
+            "name": "Billing",
+            "contactEndpointId": "billing@example.com",
+        }
+        phone_flow = {"id": "flow-phone", "channel": "PstnPhone", "name": "Support", "contactEndpointId": "5550100"}
+        flows = {"Email": [email_flow], "PstnPhone": [phone_flow]}
+        result = _driver().run(
+            "conversation_flows",
+            lambda request: ScriptedResponse(json={"data": flows.get(request.param("channel") or "PstnPhone", [])}),
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/v1/conversations/flows"] * len(channels)
+        assert set(result.params("channel")) == channels
+        assert sorted(result.rows, key=lambda row: row["id"]) == [email_flow, phone_flow]
 
 
 class TestDixaSourceResponse:
@@ -226,6 +278,45 @@ class TestActivityLog:
 
 
 class TestFanOutOverConversations:
+    @mock.patch("products.warehouse_sources.sources.dixa.dixa._now_ms")
+    def test_conversation_notes_joins_rows_to_the_exported_conversation(self, mock_now: mock.MagicMock) -> None:
+        export_end = EXPORT_EPOCH_MS + 1000
+        mock_now.side_effect = count(export_end, 1000)
+        result = _driver().run(
+            "conversation_notes",
+            [
+                ScriptedResponse(json=[{"id": 11, "updated_at": EXPORT_EPOCH_MS + 1}, {"id": 12}]),
+                ScriptedResponse(json={"data": []}),
+                ScriptedResponse(
+                    json={
+                        "data": [
+                            {
+                                "id": "note-1",
+                                "authorId": "author-1",
+                                "csid": 12,
+                                "createdAt": "2026-07-01T08:00:00Z[GMT]",
+                                "message": "Check order status.",
+                            }
+                        ]
+                    }
+                ),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.requests[0].param("updated_before") == str(export_end)
+        assert result.paths == ["/v1/conversation_export", "/v1/conversations/11/notes", "/v1/conversations/12/notes"]
+        assert result.rows == [
+            {
+                "id": "note-1",
+                "authorId": "author-1",
+                "csid": 12,
+                "createdAt": "2026-07-01T08:00:00Z",
+                "message": "Check order status.",
+                "conversation_id": 12,
+            }
+        ]
+
     @mock.patch("products.warehouse_sources.sources.dixa.dixa._now_ms")
     def test_injects_parent_id_and_cursor_onto_child_rows(self, mock_now: mock.MagicMock) -> None:
         mock_now.return_value = EXPORT_EPOCH_MS + 1000

@@ -105,6 +105,9 @@ export function describeChanges(before: Dashboard, after: Dashboard): string[] {
     if (!objectsEqual(before.annotations ?? {}, after.annotations ?? {})) {
         changes.push('Changed how charts show annotations')
     }
+    if (before.hoverTooltips !== after.hoverTooltips) {
+        changes.push('Changed the hover tooltips')
+    }
     return changes
 }
 

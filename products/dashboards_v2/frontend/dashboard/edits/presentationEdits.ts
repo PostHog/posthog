@@ -13,6 +13,7 @@ export type PresentationEdit =
     /** Null goes back to the host's default theme. */
     | { edit: 'setColorTheme'; themeId: ColorThemeId | null }
     | { edit: 'setAnnotations'; annotations: AnnotationSettingsChange }
+    | { edit: 'setHoverTooltips'; tooltips: 'single' | 'all' }
 
 /** A null removes the setting, so the tile goes back to its default. */
 export type AppearanceChange = { [Key in keyof TileAppearance]?: TileAppearance[Key] | null }
@@ -57,5 +58,7 @@ export function applyPresentationEdit(dashboard: Dashboard, edit: PresentationEd
             const annotations = changeAnnotationSettings(dashboard.annotations, edit.annotations)
             return withChanges(dashboard, { annotations: annotations ?? null })
         }
+        case 'setHoverTooltips':
+            return withChanges(dashboard, { hoverTooltips: edit.tooltips === 'single' ? null : edit.tooltips })
     }
 }

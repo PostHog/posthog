@@ -20,7 +20,7 @@
             "type": "string"
         },
         "filters": {
-            "description": "Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags.",
+            "description": "Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. A `decision_model` rule does not take filters.",
             "properties": {
                 "type": {
                     "enum": ["AND", "OR"],
@@ -274,6 +274,11 @@
         "label": {
             "description": "Replacement display name for the tag. Omit to keep the existing label.",
             "maxLength": 128,
+            "type": "string"
+        },
+        "question": {
+            "description": "Replacement yes/no question for a `decision_model` rule. Omit to keep the existing question. A `property` rule does not take a question. A new question applies to new issues. Issues that already have the tag keep it, and the rule keeps its key. Ask what caused the error, for example \"Did this error happen because a network request failed or timed out?\". The decision model is rarely confident about how an error affects a person, so those questions tag few issues. The decision model reads the error type and message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not read custom properties or the person. To tag by those, use a `property` rule. When the decision model is not confident that the answer is yes, the issue gets no tag.",
+            "maxLength": 500,
             "type": "string"
         }
     },

@@ -2811,6 +2811,31 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
             "description": "The number of tool calls made by the LLM in this generation.",
             "examples": ["2"],
         },
+        "$ai_tool_result_count": {
+            "label": "AI Tool Result Count (LLM)",
+            "description": "The number of tool results sent to the LLM in this generation's input, which are the results of the tools it called in the previous generation.",
+            "examples": ["2"],
+        },
+        "$ai_tool_error_count": {
+            "label": "AI Tool Error Count (LLM)",
+            "description": "How many of the tool results sent to the LLM in this generation were errors. A result counts as an error when the SDK flagged it, or when its text starts with Error, Exception or Traceback. Failures that end the run before another generation are not counted.",
+            "examples": ["1"],
+        },
+        "$ai_tool_results": {
+            "label": "AI Tool Results (LLM)",
+            "description": "The names of the tools whose results were sent to the LLM in this generation.",
+            "examples": ["get_weather,search_docs"],
+        },
+        "$ai_tool_errors": {
+            "label": "AI Tool Errors (LLM)",
+            "description": "The names of the tools whose results sent to the LLM in this generation were errors. A result counts as an error when the SDK flagged it, or when its text starts with Error, Exception or Traceback. Failures that end the run before another generation are not counted.",
+            "examples": ["search_docs"],
+        },
+        "$ai_tools_unknown": {
+            "label": "AI Unknown Tools Called (LLM)",
+            "description": "Tools the LLM called in this generation that are not in the tools it was given.",
+            "examples": ["send_email"],
+        },
         "$ai_is_error": {
             "label": "AI Is Error (LLM)",
             "description": "Whether this AI event resulted in an error.",
@@ -3028,6 +3053,21 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
             "label": "MCP input aliases used",
             "description": "Declared parameter aliases the call relied on, as `alias:canonical` (for example `experimentId:id`). Present only when the call did not send the canonical name and used one of its aliases instead. Both names come from the tool's own alias map. Recorded by the @posthog/mcp SDK helper. Measures how much traffic the alias layer rescues, and which spellings agents reach for.",
             "examples": ["experimentId:id", "flagKey:key"],
+        },
+        "$mcp_input_requests": {
+            "label": "MCP input requests",
+            "description": "What a tool asked the client for when it returned an `input_required` round, keyed by request name. Set on $mcp_input_required. Elicitations are kept with their form, minus any `default` values. Sampling, roots, and custom requests keep only their `method`. Recorded by the @posthog/mcp SDK helper.",
+            "examples": ['{"confirm": {"method": "elicitation/create", "params": {"message": "Delete this flag?"}}}'],
+        },
+        "$mcp_input_request_methods": {
+            "label": "MCP input request methods",
+            "description": "The method of each request in an `input_required` round, such as `elicitation/create` or `sampling/createMessage`. Set on $mcp_input_required. Recorded by the @posthog/mcp SDK helper.",
+            "examples": ["elicitation/create", "sampling/createMessage"],
+        },
+        "$mcp_input_responses": {
+            "label": "MCP input responses",
+            "description": "The user's choice for each answer a retry sent back after an `input_required` round: `accept`, `decline`, or `cancel`. Set on the $mcp_tool_call that completes the retry, or on the next $mcp_input_required when the tool asks again. Only the choice is recorded, never what the user typed. Recorded by the @posthog/mcp SDK helper.",
+            "examples": ['{"confirm": {"action": "accept"}}'],
         },
         "$mcp_exec_verb": {
             "label": "MCP exec verb",

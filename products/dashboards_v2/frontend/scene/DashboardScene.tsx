@@ -7,6 +7,7 @@ import { Button, Spinner } from '@posthog/quill'
 import { FlaggedFeature } from 'lib/components/FlaggedFeature'
 import { NotFound } from 'lib/components/NotFound'
 import { FEATURE_FLAGS } from 'lib/constants'
+import { useFileSystemLogView } from 'lib/hooks/useFileSystemLogView'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { sampleDataStateLogic } from 'scenes/insights/EmptyStates/sampleDataStateLogic'
@@ -152,7 +153,10 @@ function useTileLinks(
 }
 
 function DashboardV2(): JSX.Element {
-    const { dashboard, canUndo, canRedo, unavailable, invalidProblems } = useValues(savedDashboardLogic)
+    const { board, dashboard, canUndo, canRedo, unavailable, invalidProblems } = useValues(savedDashboardLogic)
+    // TODO(2026-12-04): Sync boards into the project file system (tree, search, Recents) as canvases do.
+    // Views are logged now, but a board has no file system entry, so it never shows in Recents.
+    useFileSystemLogView({ type: 'dashboard_v2', ref: board?.id })
     const { loadBoard } = useActions(savedDashboardLogic)
     const { activeTabId, activeTab, disabledReasonFor, filterValues } = useValues(dashboardSceneLogic)
     const { applyDashboardEdit, setActiveTab, undo, redo, openDashboard, setFilterValue } =

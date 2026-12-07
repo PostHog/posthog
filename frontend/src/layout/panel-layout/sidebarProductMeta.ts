@@ -3,6 +3,8 @@ import { sceneConfigurations } from 'scenes/scenes'
 import { FileSystemImport } from '~/queries/schema/schema-general'
 
 const descriptions: Record<string, string> = {
+    'AI visibility':
+        'See how AI engines such as ChatGPT and Claude answer the questions your buyers ask. Track whether they name or cite your site, and which competitors they name instead.',
     Home: 'Pick up where you left off with the insights, dashboards, and activity that matter to your project.',
     Activity:
         'Explore the events people send to your project. Inspect their properties to understand exactly what happened.',
@@ -69,6 +71,7 @@ const descriptions: Record<string, string> = {
  * Every other sidebar product must have one — `sidebarProductMeta.test.ts` fails when a new product has neither.
  */
 export const SIDEBAR_PRODUCTS_WITHOUT_DOCS = new Set<string>([
+    'AI visibility',
     'Application observability',
     'Apps',
     'Autoresearch',
@@ -87,6 +90,7 @@ export const SIDEBAR_PRODUCTS_WITHOUT_DOCS = new Set<string>([
 ])
 
 const examples: Record<string, string> = {
+    'AI visibility': 'Check whether AI answers cite your pricing page when buyers compare tools.',
     Home: 'Return to a dashboard you were investigating yesterday.',
     Activity: 'Check which properties arrive with a signup event.',
     'SQL editor': 'Join signup events with billing data to compare activation by plan.',

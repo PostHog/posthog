@@ -1,6 +1,6 @@
 import type { App } from '@modelcontextprotocol/ext-apps'
 import { Check, Copy, ExternalLink, MessageSquare, RefreshCw } from 'lucide-react'
-import { Component, type ReactNode, useCallback, useEffect, useId, useState } from 'react'
+import { Component, type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
 
 import {
     Button,
@@ -20,12 +20,11 @@ import { capture } from '../analytics/posthog'
 import {
     type CardAction,
     cardActions,
+    type CheckAnswer,
     checksFirstEvent,
-    checkStep,
     type CheckStopReason,
-    FIRST_EVENT_CHECK_INTERVAL_MS,
-    FIRST_EVENT_CHECK_LIMIT_MS,
     firstEventCheckCall,
+    FirstEventWatch,
     type GetStartedCardData,
 } from '../apps/get-started-card'
 import { parseToolResultContent } from '../hooks/useToolResult'
@@ -83,10 +82,6 @@ export function GetStartedCard({
     const [track] = useState(() => trackerFor(initial))
     const [initialCheck] = useState(() => initialCheckState(initial, app))
     const [check, setCheck] = useState(initialCheck)
-    const [checkWindow, setCheckWindow] = useState(() => ({
-        deadline: Date.parse(initial.issued_at) + FIRST_EVENT_CHECK_LIMIT_MS,
-        firstDelayMs: FIRST_EVENT_CHECK_INTERVAL_MS,
-    }))
     const [detected, setDetected] = useState(false)
     const [continueState, setContinueState] = useState<'ready' | 'sending' | 'sent'>('ready')
     const [copied, setCopied] = useState<CardAction | null>(null)
@@ -128,20 +123,19 @@ export function GetStartedCard({
         [track]
     )
 
-    useFirstEventCheck({
+    const restartChecks = useFirstEventWatch({
         app,
         projectId: initial.project_id,
         conversationId: initial.conversation_id,
-        active: check.state === 'checking',
-        deadline: checkWindow.deadline,
-        firstDelayMs: checkWindow.firstDelayMs,
+        issuedAt: Date.parse(initial.issued_at),
+        initialCheck,
         onFirstEvent,
         onStop,
     })
 
     const checkAgain = (): void => {
-        setCheckWindow({ deadline: Date.now() + FIRST_EVENT_CHECK_LIMIT_MS, firstDelayMs: 0 })
         setCheck({ state: 'checking' })
+        restartChecks()
         track('mcp_ui_app_get_started_action_clicked', { action: 'check_again' })
     }
 
@@ -306,81 +300,60 @@ function FirstEventStatus({ check, onCheckAgain }: { check: CheckState; onCheckA
     )
 }
 
-// Checks one call at a time, so a slow answer never overlaps the next check.
-function useFirstEventCheck({
+function useFirstEventWatch({
     app,
     projectId,
     conversationId,
-    active,
-    deadline,
-    firstDelayMs,
+    issuedAt,
+    initialCheck,
     onFirstEvent,
     onStop,
 }: {
     app: App | null
     projectId: number
     conversationId: string | null
-    active: boolean
-    deadline: number
-    firstDelayMs: number
+    issuedAt: number
+    initialCheck: CheckState
     onFirstEvent: (afterWaiting: boolean) => void
     onStop: (reason: CheckStopReason) => void
-}): void {
+}): () => void {
+    const watchRef = useRef<FirstEventWatch | null>(null)
+
     useEffect(() => {
-        if (!app || !active) {
+        if (!app) {
             return
         }
-        let timer: ReturnType<typeof setTimeout> | undefined
-        let stopped = false
-        let sawWaiting = false
-        let failures = 0
-
-        const check = async (): Promise<void> => {
-            if (stopped) {
-                return
-            }
-            if (Date.now() >= deadline) {
-                stopped = true
-                onStop('time_limit')
-                return
-            }
-            if (document.visibilityState !== 'hidden') {
-                let answer: Parameters<typeof checkStep>[0]
-                try {
-                    const result = await app.callServerTool(firstEventCheckCall(conversationId), {
-                        timeout: CHECK_TIMEOUT_MS,
-                    })
-                    answer = {
-                        card: parseToolResultContent<GetStartedCardData>(result.structuredContent, result._meta),
-                        isError: result.isError,
-                    }
-                } catch (error) {
-                    answer = { error }
-                }
-                if (stopped) {
-                    return
-                }
-                const step = checkStep(answer, { failures, projectId })
-                if (step.state === 'received') {
-                    stopped = true
-                    onFirstEvent(sawWaiting)
-                    return
-                }
-                if (step.state === 'stopped') {
-                    stopped = true
-                    onStop(step.reason)
-                    return
-                }
-                sawWaiting = sawWaiting || step.failures === 0
-                failures = step.failures
-            }
-            timer = setTimeout(() => void check(), FIRST_EVENT_CHECK_INTERVAL_MS)
+        const watch = new FirstEventWatch(
+            {
+                check: () => checkFirstEvent(app, conversationId),
+                isHidden: () => document.visibilityState === 'hidden',
+                onFirstEvent,
+                onStop,
+            },
+            projectId
+        )
+        watchRef.current = watch
+        if (initialCheck.state === 'checking') {
+            watch.start(issuedAt)
+        } else if (initialCheck.state === 'stopped' && initialCheck.reason === 'time_limit') {
+            watch.startAfterWindow()
         }
-
-        timer = setTimeout(() => void check(), firstDelayMs)
+        const onVisibilityChange = (): void => watch.visibilityChanged()
+        document.addEventListener('visibilitychange', onVisibilityChange)
         return () => {
-            stopped = true
-            clearTimeout(timer)
+            document.removeEventListener('visibilitychange', onVisibilityChange)
+            watch.dispose()
+            watchRef.current = null
         }
-    }, [app, active, projectId, conversationId, deadline, firstDelayMs, onFirstEvent, onStop])
+    }, [app, projectId, conversationId, issuedAt, initialCheck, onFirstEvent, onStop])
+
+    return useCallback(() => watchRef.current?.checkAgain(), [])
+}
+
+async function checkFirstEvent(app: App, conversationId: string | null): Promise<CheckAnswer> {
+    const result = await app.callServerTool(firstEventCheckCall(conversationId), { timeout: CHECK_TIMEOUT_MS })
+    return {
+        card: parseToolResultContent<GetStartedCardData>(result.structuredContent, result._meta),
+        isError: result.isError,
+    }
 }
