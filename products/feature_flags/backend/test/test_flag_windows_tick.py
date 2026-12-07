@@ -92,6 +92,18 @@ class TestTickTeam(BaseTest):
 
         assert self._windows() == ["10% to 25%: open None"]
 
+    @parameterized.expand([("saves_less_than_the_quiet_period_apart_open_one_window", 2, ["10% to 50%: open None"])])
+    def test_two_raises_inside_the_read_overlap(self, _name: str, minutes_apart: int, expected: list[str]) -> None:
+        flag = self._flag(10)
+        tick_team(self.team.pk, STARTED_AT)
+        self._edit(flag, 10, 25, STARTED_AT + HOUR)
+        self._edit(flag, 25, 50, STARTED_AT + HOUR + timedelta(minutes=minutes_apart))
+
+        tick_team(self.team.pk, STARTED_AT + HOUR + timedelta(minutes=8))
+        tick_team(self.team.pk, STARTED_AT + HOUR + timedelta(minutes=20))
+
+        assert self._windows() == expected
+
     def test_a_cursor_older_than_the_longest_window_skips_the_edits_before_it(self) -> None:
         flag = self._flag(10)
         tick_team(self.team.pk, STARTED_AT)

@@ -23,6 +23,7 @@ from products.feature_flags.backend.flag_windows.history import (
     exposure_config,
     flag_histories,
     owned_flag_ids,
+    settle,
 )
 from products.feature_flags.backend.flag_windows.life_cycle import (
     ClosedWindow,
@@ -106,7 +107,8 @@ def tick_team(team_id: int, now: datetime) -> TeamTick:
     # An edit older than the longest window can open no window that stays open. So a cursor that fell behind, such as
     # for a team that left the watch and came back, or a team whose ticks kept failing, reads no further back than that.
     max_duration = WEB_WINDOW_PARAMETERS.max_duration
-    histories = flag_histories(team_id, max(cursor.read_until - READ_OVERLAP, now - max_duration))
+    since = max(cursor.read_until - READ_OVERLAP, now - max_duration)
+    histories = [settle(history) for history in flag_histories(team_id, since)]
     rows = list(FlagObservationWindow.objects.for_team(team_id).exclude(state=FlagWindowState.CLOSED))
     flag_ids = {history.flag_id for history in histories} | {row.feature_flag_id for row in rows}
     plan = plan_tick(
