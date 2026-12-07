@@ -1,5 +1,6 @@
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from functools import partial
 from typing import Any, Protocol
 
@@ -17,6 +18,7 @@ from posthog.models.team import Team
 
 from products.product_analytics.backend.facade.contracts import (
     PrecomputedSeriesValues,
+    SeriesValuesAsServed,
     SeriesValuesBlocker as Blocker,
     SeriesValuesFeature as Feature,
     SeriesValuesMode,
@@ -175,11 +177,14 @@ def compared_series_values(
 ) -> PrecomputedSeriesValues | SeriesValuesUnavailable:
     trust = _trust(runner.team)
     settled_hours = trust.settled_hours if trust is not None else PROPOSED_SETTLED_HOURS
-    return precomputed_series_values(
+    compared = precomputed_series_values(
         runner,
         wait_timeout_seconds=wait_timeout_seconds,
         as_served_settled_hours=settled_hours if _served_bucket_by_bucket(runner.query) else None,
     )
+    if isinstance(compared, PrecomputedSeriesValues) and compared.as_served is not None and not compared.features:
+        return replace(compared, as_served=SeriesValuesAsServed(settled_hours=settled_hours))
+    return compared
 
 
 def _served_bucket_by_bucket(query: TrendsQuery) -> bool:
