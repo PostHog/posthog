@@ -166,16 +166,21 @@ export const transactionalPushLogLogic = kea<transactionalPushLogLogicType>([
                     if (!currentTeamIdStrict) {
                         return { results: [], hasMore: false, dateFrom, dateTo, key }
                     }
-                    const response = await transactionalPushLogList(String(currentTeamIdStrict), {
-                        search: filters.search.trim() || undefined,
-                        status: filters.status ?? undefined,
-                        workflow_id: filters.workflowId ?? undefined,
-                        date_from: dateFrom,
-                        date_to: dateTo,
-                        limit: LOG_PAGE_SIZE,
-                        offset: (filters.page - 1) * LOG_PAGE_SIZE,
-                    })
-                    breakpoint()
+                    let response
+                    try {
+                        response = await transactionalPushLogList(String(currentTeamIdStrict), {
+                            search: filters.search.trim() || undefined,
+                            status: filters.status ?? undefined,
+                            workflow_id: filters.workflowId ?? undefined,
+                            date_from: dateFrom,
+                            date_to: dateTo,
+                            limit: LOG_PAGE_SIZE,
+                            offset: (filters.page - 1) * LOG_PAGE_SIZE,
+                        })
+                    } finally {
+                        // A request superseded by a newer filter must not report its failure over the newer page.
+                        breakpoint()
+                    }
                     return { results: [...response.results], hasMore: response.has_more, dateFrom, dateTo, key }
                 },
             },

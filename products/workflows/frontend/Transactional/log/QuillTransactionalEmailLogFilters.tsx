@@ -41,7 +41,7 @@ export function QuillTransactionalEmailLogFilters({
 
     return (
         <div className="flex flex-wrap items-center gap-2">
-            <InputGroup size="sm" className="flex-1 min-w-60">
+            <InputGroup size="sm" className="flex-1 min-w-60 ph-no-capture">
                 <InputGroupAddon align="inline-start">
                     <InputGroupText>
                         <IconSearch />

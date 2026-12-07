@@ -20,6 +20,7 @@ import type { PushSendStatusEnumApi } from 'products/messaging/frontend/generate
 import { TransactionalLogChannelSubMenu } from './TransactionalLogChannelSubMenu'
 import { TransactionalLogDateFilter } from './TransactionalLogDateFilter'
 import { transactionalPushLogLogic } from './transactionalPushLogLogic'
+import { TransactionalPushLogPushSubMenu } from './TransactionalPushLogPushSubMenu'
 
 const ANY = 'any'
 
@@ -55,15 +56,12 @@ export function QuillTransactionalPushLogFilters({
             </InputGroup>
             <DropdownMenu>
                 <FilterMenuTrigger active={menuFiltersOn} dataAttr="transactional-push-log-filter-menu" />
-                <DropdownMenuContent align="start" className="min-w-64">
+                <DropdownMenuContent align="start" className="min-w-64 ph-replay-block ph-no-capture">
                     <TransactionalLogChannelSubMenu />
-                    <FilterRadioSubMenu
-                        label="Push notification"
-                        options={[{ value: ANY, label: 'All push notifications' }, ...pushOptions]}
-                        value={filters.workflowId ?? ANY}
-                        defaultValue={ANY}
-                        onChange={(value) => setFilters({ workflowId: value === ANY ? null : value })}
-                        dataAttr="transactional-push-log-push-filter"
+                    <TransactionalPushLogPushSubMenu
+                        options={pushOptions}
+                        workflowId={filters.workflowId}
+                        onChange={(workflowId) => setFilters({ workflowId })}
                     />
                     <FilterRadioSubMenu<PushSendStatusEnumApi | typeof ANY>
                         label="Status"

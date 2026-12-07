@@ -7,10 +7,10 @@ import { CHANNEL_OPTIONS, TransactionalChannel, useTransactionalChannel } from '
 
 /** Picks email or push. Renders nothing until the project can send push. */
 export function TransactionalChannelSelect({ dataAttr }: { dataAttr: string }): JSX.Element | null {
-    const { hasPush, channel, setChannel } = useTransactionalChannel()
+    const { showPicker, channel, setChannel } = useTransactionalChannel()
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
-    if (!hasPush) {
+    if (!showPicker) {
         return null
     }
 

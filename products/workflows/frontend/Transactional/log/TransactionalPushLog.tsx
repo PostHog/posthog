@@ -63,6 +63,7 @@ export function TransactionalPushLog(): JSX.Element {
                             value={filters.workflowId}
                             onChange={(workflowId) => setFilters({ workflowId })}
                             options={[{ value: null, label: 'All push notifications' }, ...pushOptions]}
+                            menu={{ className: 'ph-replay-block ph-no-capture' }}
                             data-attr="transactional-push-log-push-filter"
                         />
                         <LemonSelect

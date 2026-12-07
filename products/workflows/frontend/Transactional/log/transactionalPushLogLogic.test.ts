@@ -22,8 +22,16 @@ describe('transactionalPushLogLogic', () => {
                     emailRequests++
                     return [200, { results: [], has_more: false }]
                 },
-                '/api/projects/:team_id/transactional_push_log/': ({ request }) => {
-                    pushRequests.push(Object.fromEntries(new URL(request.url).searchParams))
+                '/api/projects/:team_id/transactional_push_log/': async ({ request }) => {
+                    const params = Object.fromEntries(new URL(request.url).searchParams)
+                    pushRequests.push(params)
+                    if (params.status === 'failed') {
+                        await new Promise((resolve) => setTimeout(resolve, 100))
+                        return [500, { detail: 'error' }]
+                    }
+                    if (params.status === 'sent') {
+                        await new Promise((resolve) => setTimeout(resolve, 200))
+                    }
                     return [200, { results: [], has_more: false }]
                 },
             },
@@ -44,6 +52,18 @@ describe('transactionalPushLogLogic', () => {
         expect(pushRequests).toHaveLength(2)
         expect(emailRequests).toBe(0)
         expect(router.values.searchParams).toEqual({ channel: 'push', status: 'bounced', date_from: '-1d' })
+    })
+
+    it('shows no error for a request that a newer filter replaced', async () => {
+        logic.actions.setFilters({ status: 'failed' })
+        await new Promise((resolve) => setTimeout(resolve, 30))
+        logic.actions.setFilters({ status: 'sent' })
+        await new Promise((resolve) => setTimeout(resolve, 120))
+        expect(logic.values.pageFailed).toBe(false)
+        expect(logic.values.pageLoading).toBe(true)
+
+        await expectLogic(logic).toFinishAllListeners()
+        expect(pushRequests.slice(-2).map((params) => params.status)).toEqual(['failed', 'sent'])
     })
 
     it('leaves the email search in place while pushes show', async () => {

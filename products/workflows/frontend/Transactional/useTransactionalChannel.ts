@@ -17,7 +17,7 @@ export const CHANNEL_OPTIONS: { value: TransactionalChannel; label: string }[] =
 
 /** Push is offered only once the project has a push notification it can send. */
 export function useTransactionalChannel(): {
-    hasPush: boolean
+    showPicker: boolean
     channel: TransactionalChannel
     setChannel: (channel: TransactionalChannel) => void
 } {
@@ -28,13 +28,11 @@ export function useTransactionalChannel(): {
 
     const pushEnabled = useFeatureFlag('WORKFLOWS_TRANSACTIONAL_PUSH_API')
     const hasPush = pushEnabled && sendablePushTemplates.length > 0
+    const pushRequested = pushEnabled && searchParams[CHANNEL_PARAM] === 'push'
     // A reload of a push link stays on push while the templates load, instead of showing the email log first. A failed
     // load stays on push too, because it says nothing about whether the project has push notifications.
     const channel: TransactionalChannel =
-        searchParams[CHANNEL_PARAM] === 'push' &&
-        (hasPush || (pushEnabled && (transactionalTemplatesLoading || transactionalTemplatesFailed)))
-            ? 'push'
-            : 'email'
+        pushRequested && (hasPush || transactionalTemplatesLoading || transactionalTemplatesFailed) ? 'push' : 'email'
 
     const setChannel = (next: TransactionalChannel): void => {
         const params = { ...searchParams }
@@ -46,7 +44,8 @@ export function useTransactionalChannel(): {
         replace(location.pathname, params, hashParams)
     }
 
-    return { hasPush, channel, setChannel }
+    // While push is shown, the picker stays so the person can always switch back to email.
+    return { showPicker: hasPush || channel === 'push', channel, setChannel }
 }
 
 /** Keeps push selected when moving between the Log and Metrics tabs. */

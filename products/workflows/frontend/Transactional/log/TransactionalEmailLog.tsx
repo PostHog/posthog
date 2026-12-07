@@ -92,7 +92,7 @@ function EmailLogList({ emailOptions }: { emailOptions?: { value: string; label:
                 />
             ) : (
                 <div className="flex flex-wrap items-center gap-2 justify-between">
-                    <div className="flex items-center gap-2 flex-1 min-w-60">
+                    <div className="flex items-center gap-2 flex-1 min-w-60 ph-no-capture">
                         <LemonInput
                             type="search"
                             size="small"

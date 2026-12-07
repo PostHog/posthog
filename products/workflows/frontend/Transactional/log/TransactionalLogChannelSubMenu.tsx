@@ -4,8 +4,8 @@ import { CHANNEL_OPTIONS, TransactionalChannel, useTransactionalChannel } from '
 
 /** The Channel row of the log's filter menu. It switches the view, so it never counts as a filter. */
 export function TransactionalLogChannelSubMenu(): JSX.Element | null {
-    const { hasPush, channel, setChannel } = useTransactionalChannel()
-    if (!hasPush) {
+    const { showPicker, channel, setChannel } = useTransactionalChannel()
+    if (!showPicker) {
         return null
     }
     return (
