@@ -96,10 +96,10 @@ Then read the sources. `posthog:notebooks-get` and `posthog:canvas-source-retrie
 more than 50 KB. Do not call `posthog:notebooks-get` to scan a notebook; use the SQL read below.
 
 - **Dashboards.** One read for all of them. For a dashboard the user names, match `d.name` in place of the ids.
-  Pass `truncate: false`:
+  When more than one dashboard has that name, ask the user which one. Pass `truncate: false`:
 
   ```sql
-  SELECT d.name AS dashboard, i.short_id AS short_id, i.name AS name,
+  SELECT d.id AS dashboard_id, d.name AS dashboard, i.short_id AS short_id, i.name AS name,
       coalesce(nullIf(JSONExtractString(i.query, 'source', 'kind'), ''), JSONExtractString(i.query, 'kind')) AS query_kind,
       i.id IN (SELECT insight_id FROM system.alerts WHERE enabled) AS has_alert,
       substringUTF8(coalesce(nullIf(JSONExtractString(i.query, 'source', 'query'), ''),
@@ -122,8 +122,10 @@ more than 50 KB. Do not call `posthog:notebooks-get` to scan a notebook; use the
           arrayFilter(cell -> NOT (cell[1] LIKE '%connectionId=%' OR cell[3] LIKE '%connectionId=%'),
               extractAllGroupsVertical(markdown, '<SQLV2([^>]*?) code="((?:[^"\\\\]|\\\\.)*)"([^>]*)'))) AS sql_cells
   FROM system.notebooks
-  WHERE short_id IN ('<short_id>', '<short_id>') OR title IN ('<title>')
+  WHERE deleted = 0 AND (short_id IN ('<short_id>', '<short_id>') OR (visibility = 'default' AND title IN ('<title>')))
   ```
+
+  When more than one notebook has that title, ask the user which one.
 
   A notebook in the older rich-text format has no `markdown`, so the read returns no cells for it. List it as skipped,
   and tell the user that you could not read its cells.
@@ -152,7 +154,8 @@ When a measure needs more than one query, write one query that holds all of it:
 2. A canvas or a notebook can combine two results in code. Do the same arithmetic in SQL.
 3. A query that reads a period variable defines a series. Rewrite it to group by that period. A SQL insight reads a
    variable as `{variables.quarter}`. A notebook cell reads one as `{quarter}`, declared in a `<Variables>` block.
-4. Run the merged query once with `posthog:execute-sql` to check it. A merged query that fails is not a candidate.
+4. Run the merged query once with `posthog:execute-sql` to check it. First read the full code of each cell that
+   reaches the 1,500-character cut, as step 5 says. A merged query that fails is not a candidate.
 
 A metric runs in PostHog. When a source has a cell that runs on a direct connection, rewrite it against the tables
 synced into PostHog, or skip it and say so.
