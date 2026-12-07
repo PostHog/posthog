@@ -2805,7 +2805,7 @@ class TestActivityLoggingMiddleware(APIBaseTest):
                 "request_finished",
                 "exit",
             ),
-            ("another_user_session", "posthog.urls", "post", "/api/login", _LOGIN_DATA, "request_finished", None),
+            ("another_user_session", "posthog.urls", "post", "/api/login", _LOGIN_DATA, "request_finished", "exit"),
         ]
     )
     def test_request_log_names_the_credential(

@@ -272,6 +272,29 @@ class TestSourceHostGuard:
         assert "internal IP" in str(result.raised)
         assert result.requests == []
 
+    @pytest.mark.parametrize(
+        "resolver_error",
+        [
+            "Couldn't resolve the host 'store.example.com'. Check that it's spelled correctly and reachable from the public internet.",
+            "Couldn't resolve the host because it's a short name that only works inside your own network. Use the full hostname.",
+        ],
+    )
+    def test_unresolvable_store_host_is_not_retried(self, resolver_error: str) -> None:
+        config = WooCommerceSourceConfig(store_url="https://store.example.com", consumer_key="ck", consumer_secret="cs")
+
+        with patch(
+            "products.warehouse_sources.sources.woocommerce.woocommerce.resolve_safe_host",
+            return_value=HostResolution(connect_host=None, error=resolver_error),
+        ):
+            result = SourceDriver(WooCommerceSource(), config).run("products", [])
+
+        assert isinstance(result.raised, ValueError)
+        matches = [
+            pattern for pattern in WooCommerceSource().get_non_retryable_errors() if pattern in str(result.raised)
+        ]
+        assert matches == ["Couldn't resolve the host"]
+        assert result.requests == []
+
 
 def _json_response(status_code: int, payload: Any) -> MagicMock:
     response = MagicMock()
