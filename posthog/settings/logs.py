@@ -160,6 +160,9 @@ LOGGING: dict[str, Any] = {
             "handlers": ["null"],
         },  # blackhole Django autoreload logs (this is only needed in DEV)
         "kafka.conn": {"level": "WARN"},  # kafka-python logs are noisy
+        # python-tds logs the start of every query at INFO, and a query of the MSSQL warehouse source
+        # can hold a customer's row filter values.
+        "pytds": {"level": "WARNING"},
         "posthog.caching.warming": {"level": "INFO", "handlers": ["console"], "propagate": False},
         "posthog.tasks.alerts": {"level": "INFO", "handlers": ["console"], "propagate": False},
         "posthog.tasks.split_person": {"level": "INFO", "handlers": ["console"], "propagate": False},
