@@ -54,8 +54,9 @@ export const retryOnDependencyUnavailableError = async <T>(
 }
 
 const CAUSE_DEPTH = 5
+const CONNECTION_LOSS_SQLSTATES = new Set(['08000', '08001', '08003', '08004', '08006'])
 
-/** A dependency that did not answer, such as a pooler timeout or SQLSTATE class 08, rather than a bug. */
+/** A dependency that did not answer, excluding 08P01 and 08007; PostgresRouter wraps pooler 08P01 outages in DependencyUnavailableError. */
 export function isDependencyError(error: unknown): boolean {
     let current = error
     for (let depth = 0; current && depth < CAUSE_DEPTH; depth++) {
@@ -63,7 +64,7 @@ export function isDependencyError(error: unknown): boolean {
             return true
         }
         const code = (current as { code?: unknown }).code
-        if (typeof code === 'string' && code.startsWith('08')) {
+        if (typeof code === 'string' && CONNECTION_LOSS_SQLSTATES.has(code)) {
             return true
         }
         current = (current as { cause?: unknown }).cause

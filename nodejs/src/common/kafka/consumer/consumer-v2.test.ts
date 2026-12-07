@@ -876,8 +876,8 @@ describe('KafkaConsumerV2', () => {
         it.each([
             ['a dependency error', poolerTimeout()],
             [
-                'a connection-class SQLSTATE',
-                Object.assign(new Error('query_wait_timeout'), { code: '08P01', severity: 'FATAL' }),
+                'a connection-loss SQLSTATE',
+                Object.assign(new Error('connection failure'), { code: '08006', severity: 'FATAL' }),
             ],
             ['a dependency error as the cause', new Error('build failed', { cause: poolerTimeout() })],
         ])('holds a batch that fails on %s and reads it again after the backoff', async (_label, error) => {
@@ -973,6 +973,19 @@ describe('KafkaConsumerV2', () => {
         it.each([
             ['any other error', new Error('boom'), () => {}],
             [
+                'a raw protocol violation (08P01)',
+                Object.assign(new Error('bind message supplies 1 parameters, but prepared statement "" requires 2'), {
+                    code: '08P01',
+                    severity: 'ERROR',
+                }),
+                () => {},
+            ],
+            [
+                'an unknown transaction outcome (08007)',
+                Object.assign(new Error('transaction resolution unknown'), { code: '08007', severity: 'ERROR' }),
+                () => {},
+            ],
+            [
                 'a dependency error when it does not hold batches',
                 poolerTimeout(),
                 () => {
@@ -1001,8 +1014,8 @@ describe('KafkaConsumerV2', () => {
                 consumeCallback!(null, batch)
                 await jest.advanceTimersByTimeAsync(2000)
 
-                await expect(loopFailure).resolves.toBe(error)
                 expect(eachBatch).toHaveBeenCalledTimes(1)
+                await expect(loopFailure).resolves.toBe(error)
                 expect(mockRdKafka.offsetsStore).not.toHaveBeenCalled()
             } finally {
                 jest.useRealTimers()
