@@ -1,6 +1,10 @@
+import json
+import hashlib
 import dataclasses
 from collections.abc import Callable
 from typing import Any, Optional
+
+from requests import Response
 
 from products.warehouse_sources.sources.gitbook.settings import GITBOOK_ENDPOINTS, GitBookEndpointConfig
 from products.warehouse_sources.sources.sdk import (
@@ -11,6 +15,7 @@ from products.warehouse_sources.sources.sdk import (
     JSONResponseCursorPaginator,
     RESTAPIConfig,
     ResumableSourceManager,
+    SinglePagePaginator,
     SourceResponse,
     coerce_datetime_to_utc,
     make_tracked_session,
@@ -38,9 +43,9 @@ _INTERMEDIATE_PARENTS: dict[str, tuple[str, str]] = {
     "team": ("teams", "/orgs/{parent_id}/teams"),
     "change_request": ("change_requests", "/orgs/{parent_id}/change-requests"),
 }
-# The change request list returns only open change requests unless a status is given, and reviews
-# and changes of merged change requests are the review history.
-_ALL_CHANGE_REQUEST_STATUSES = ["draft", "open", "archived", "merged"]
+# The change request list returns only open change requests that did not come from site findings
+# unless told otherwise, and reviews and changes of merged change requests are the review history.
+_ALL_CHANGE_REQUESTS_PARAMS: dict[str, Any] = {"status": ["draft", "open", "archived", "merged"], "finding": "all"}
 
 
 @dataclasses.dataclass(frozen=False)
@@ -130,23 +135,54 @@ def _lift_site_space_space_id(row: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
-def _lift_change_subject_id(row: dict[str, Any]) -> dict[str, Any]:
+class _CompleteChangesPaginator(SinglePagePaginator):
+    # The changes endpoint has no paging and reports the changes past `limit` only as a `more`
+    # count, so a truncated diff fails the sync instead of loading as if it were complete.
+    def update_state(self, response: Response, data: Optional[list[Any]] = None) -> None:
+        super().update_state(response, data)
+        body = response.json()
+        omitted = body.get("more") if isinstance(body, dict) else None
+        if isinstance(omitted, int | float) and omitted > 0:
+            raise ValueError(
+                f"GitBook omitted {int(omitted)} changes from the change request diff at {response.url}; "
+                "the diff is larger than the endpoint returns in one response"
+            )
+
+
+def _drop_download_url(row: dict[str, Any]) -> dict[str, Any]:
+    # A file's download URL can grant access to the file without GitBook permissions, so it is not
+    # copied into the warehouse.
+    row.pop("downloadURL", None)
+    return row
+
+
+def _shape_change(row: dict[str, Any]) -> dict[str, Any]:
     # Each change type names its subject under its own key; tags are keyed by slug, and a variables
-    # change has no subject object, so it gets a fixed id to keep the primary key non-null.
+    # change has no subject object. An unknown change type gets a hash of its payload, so the
+    # primary key stays non-null and stable across syncs.
+    file = row.get("file")
+    if isinstance(file, dict):
+        _drop_download_url(file)
+    attributes = row.get("attributes")
+    if isinstance(attributes, dict):
+        _drop_download_url(attributes)
+
     if row.get("type") == "variables_edited":
         row["subject_id"] = "variables"
         return row
     for key, id_field in (("page", "id"), ("file", "id"), ("reusableContent", "id"), ("tag", "slug")):
         subject = row.get(key)
-        if isinstance(subject, dict):
-            row["subject_id"] = subject.get(id_field)
+        if isinstance(subject, dict) and subject.get(id_field) is not None:
+            row["subject_id"] = subject[id_field]
             return row
-    row["subject_id"] = None
+    payload = json.dumps(row, sort_keys=True, default=str)
+    row["subject_id"] = "sha1:" + hashlib.sha1(payload.encode(), usedforsecurity=False).hexdigest()
     return row
 
 
 _ROW_MAPS: dict[str, Callable[[dict[str, Any]], dict[str, Any] | list[dict[str, Any]]]] = {
-    "change_request_changes": _lift_change_subject_id,
+    "change_request_changes": _shape_change,
+    "files": _drop_download_url,
     "pages": _flatten_pages,
     "site_spaces": _lift_site_space_space_id,
     "team_members": _lift_team_member_user_id,
@@ -164,6 +200,7 @@ def _child_resource(
     data_selector: str = "items",
     row_map: Optional[Callable[[dict[str, Any]], dict[str, Any] | list[dict[str, Any]]]] = None,
     incremental: Optional[IncrementalConfig] = None,
+    single_page_paginator: Optional[SinglePagePaginator] = None,
 ) -> EndpointResource:
     # `bind` maps each path placeholder to the parent row field it is resolved from; `inject` maps
     # parent row fields to the columns they are copied into on every child row.
@@ -178,7 +215,7 @@ def _child_resource(
         "data_selector_required": True,
     }
     if not paginated:
-        endpoint["paginator"] = "single_page"
+        endpoint["paginator"] = single_page_paginator or "single_page"
     if incremental is not None:
         endpoint["incremental"] = incremental
     resource: EndpointResource = {"name": name, "endpoint": endpoint}
@@ -305,7 +342,7 @@ def gitbook_source(
             parent_path,
             parent_name="orgs",
             inject={},
-            extra_params={"status": _ALL_CHANGE_REQUEST_STATUSES},
+            extra_params=_ALL_CHANGE_REQUESTS_PARAMS,
         )
         bind = {"space_id": "space", "parent_id": "id"}
         inject = {"space": "space_id"}
@@ -335,6 +372,7 @@ def gitbook_source(
                 data_selector=config.data_selector,
                 row_map=_ROW_MAPS.get(endpoint),
                 incremental=_incremental_config(config, should_use_incremental_field, incremental_field),
+                single_page_paginator=_CompleteChangesPaginator() if endpoint == "change_request_changes" else None,
             ),
         ],
     }

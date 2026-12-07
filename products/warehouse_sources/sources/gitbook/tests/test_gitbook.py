@@ -256,17 +256,25 @@ class TestFanOut:
                     json={
                         "changes": [
                             {"type": "page_edited", "page": {"id": "p1"}},
-                            {"type": "file_created", "file": {"id": "f1"}},
+                            {
+                                "type": "file_edited",
+                                "file": {"id": "f1", "downloadURL": "https://files.example.com/f1"},
+                                "attributes": {
+                                    "downloadURL": {"before": "https://a.example.com", "after": "https://b.example.com"}
+                                },
+                            },
                             {"type": "reusable_content_deleted", "reusableContent": {"id": "rc1"}},
                             {"type": "tag_created", "tag": {"slug": "beta"}},
                             {"type": "variables_edited", "variables": {}},
+                            {"type": "future_change", "thing": {"key": "a"}},
+                            {"type": "future_change", "thing": {"key": "b"}},
                         ],
                         "more": 0,
                     }
                 ),
                 [
                     {"type": "page_edited", "page": {"id": "p1"}, "subject_id": "p1"},
-                    {"type": "file_created", "file": {"id": "f1"}, "subject_id": "f1"},
+                    {"type": "file_edited", "file": {"id": "f1"}, "attributes": {}, "subject_id": "f1"},
                     {"type": "reusable_content_deleted", "reusableContent": {"id": "rc1"}, "subject_id": "rc1"},
                     {"type": "tag_created", "tag": {"slug": "beta"}, "subject_id": "beta"},
                     {"type": "variables_edited", "variables": {}, "subject_id": "variables"},
@@ -295,13 +303,52 @@ class TestFanOut:
             ),
         )
         assert result.raised is None
-        assert result.rows == [{**row, "space_id": "sp1", "change_request_id": "cr1"} for row in expected_rows]
+        known_rows = [row for row in result.rows if row.get("type") != "future_change"]
+        assert known_rows == [{**row, "space_id": "sp1", "change_request_id": "cr1"} for row in expected_rows]
+        # Unknown change types still get distinct, non-null key values.
+        unknown_ids = [row["subject_id"] for row in result.rows if row.get("type") == "future_change"]
+        assert len(unknown_ids) == (2 if endpoint == "change_request_changes" else 0)
+        assert None not in unknown_ids and len(set(unknown_ids)) == len(unknown_ids)
         list_request = next(r for r in result.requests if r.path == "/v1/orgs/org1/change-requests")
-        # Without an explicit status the API lists only open change requests.
+        # By default the API lists only open change requests that did not come from site findings.
         assert list_request.query["status"] == ("draft", "open", "archived", "merged")
+        assert list_request.param("finding") == "all"
         child_request = result.requests[-1]
         assert child_request.path == f"/v1/spaces/sp1/change-requests/cr1/{segment}"
         assert child_request.param("limit") == expected_limit
+
+    def test_truncated_change_request_diff_fails_the_sync(self) -> None:
+        result = _driver().run(
+            "change_request_changes",
+            route(
+                {
+                    "/orgs": [_page([{"id": "org1"}])],
+                    "/orgs/org1/change-requests": [_page([{"id": "cr1", "space": "sp1"}])],
+                    "/spaces/sp1/change-requests/cr1/changes": [
+                        ScriptedResponse(json={"changes": [{"type": "page_created", "page": {"id": "p1"}}], "more": 3})
+                    ],
+                }
+            ),
+        )
+        assert isinstance(result.raised, ValueError)
+        assert "omitted 3 changes" in str(result.raised)
+        assert result.rows == []
+
+    def test_files_rows_drop_download_url(self) -> None:
+        result = _driver().run(
+            "files",
+            route(
+                {
+                    "/orgs": [_page([{"id": "org1"}])],
+                    "/orgs/org1/spaces": [_page([{"id": "sp1"}])],
+                    "/spaces/sp1/content/files": [
+                        _page([{"id": "f1", "name": "logo.png", "downloadURL": "https://files.example.com/f1"}])
+                    ],
+                }
+            ),
+        )
+        assert result.raised is None
+        assert result.rows == [{"id": "f1", "name": "logo.png", "space_id": "sp1"}]
 
     def test_resume_skips_completed_parents_and_resumes_current_at_token(self) -> None:
         result = _driver().run(

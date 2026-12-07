@@ -22,7 +22,8 @@ class GitBookEndpointConfig:
     primary_keys: list[str] = field(default_factory=lambda: ["id"])
     # False for endpoints that return their whole collection in one response and take no `limit`.
     paginated: bool = True
-    # Extra query params sent on every request to the endpoint.
+    # Extra query params sent on every request to the endpoint. Only space-, site-, team- and
+    # change-request-scoped endpoints apply them.
     params: dict[str, Any] = field(default_factory=dict)
     data_selector: str = "items"
     partition_key: Optional[str] = None
@@ -149,8 +150,8 @@ GITBOOK_ENDPOINTS: dict[str, GitBookEndpointConfig] = {
         primary_keys=["organization_id", "site_id", "id"],
         partition_key="createdAt",
     ),
-    # Files and assets uploaded to each space's current revision. File ids are only documented
-    # within a revision, so they pair with the space id.
+    # Files and assets uploaded to each space's current revision, without their download URLs. File
+    # ids are only documented within a revision, so they pair with the space id.
     "files": GitBookEndpointConfig(
         name="files",
         path="/spaces/{parent_id}/content/files",
@@ -172,7 +173,7 @@ GITBOOK_ENDPOINTS: dict[str, GitBookEndpointConfig] = {
     # The semantic diff of each change request against its base, one row per changed page, file,
     # reusable content, tag or variable set. Changes have no id, so `subject_id` is lifted from the
     # changed object. The endpoint is not paginated and returns 10 changes unless `limit` is raised;
-    # it documents no maximum.
+    # it documents no maximum, and a diff it truncates fails the sync.
     "change_request_changes": GitBookEndpointConfig(
         name="change_request_changes",
         path="/spaces/{space_id}/change-requests/{parent_id}/changes",
