@@ -5,7 +5,7 @@ import { barSpec } from './viz/bar/barSpec'
 import { lineSpec } from './viz/line/lineSpec'
 
 describe('chartOptionFields', () => {
-    it('gives a control for each option a form can set, with the path and section of a nested one', () => {
+    it('gives a control for each option a form can set, with the path, section and level of a nested one', () => {
         const viz = {
             ...lineSpec,
             optionsSchema: z.strictObject({
@@ -22,24 +22,25 @@ describe('chartOptionFields', () => {
                         max: z.number().optional().describe('Maximum'),
                     })
                     .optional()
-                    .meta({ group: 'Y-axis' }),
+                    .meta({ group: 'Y-axis', advanced: true }),
             }),
             optionEditors: { bands: () => null },
         }
         expect(chartOptionFields(viz)).toEqual([
-            { key: 'stack', label: 'Stack', group: 'Display options', control: 'switch' },
+            { key: 'stack', label: 'Stack', group: 'Display options', advanced: false, control: 'switch' },
             {
                 key: 'format',
                 label: 'Format',
                 group: 'Display options',
+                advanced: false,
                 default: 'number',
                 control: 'choice',
                 choices: ['number', 'currency'],
                 labels: { currency: 'Money' },
             },
-            { key: 'bands', label: 'Bands', group: 'Display options', control: 'custom' },
-            { key: 'yAxis.label', label: 'Label', group: 'Y-axis', control: 'text' },
-            { key: 'yAxis.max', label: 'Maximum', group: 'Y-axis', control: 'number' },
+            { key: 'bands', label: 'Bands', group: 'Display options', advanced: false, control: 'custom' },
+            { key: 'yAxis.label', label: 'Label', group: 'Y-axis', advanced: true, control: 'text' },
+            { key: 'yAxis.max', label: 'Maximum', group: 'Y-axis', advanced: true, control: 'number' },
         ])
     })
 

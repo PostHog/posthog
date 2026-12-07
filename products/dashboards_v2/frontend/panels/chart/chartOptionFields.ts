@@ -9,6 +9,7 @@ export type ChartOptionField = {
     key: string
     label: string
     group: string
+    advanced: boolean
     default?: OptionValue
 } & (
     | { control: 'switch' }
@@ -37,6 +38,7 @@ function fieldsOf(
     shape: Shape,
     parentKey: string | null,
     parentGroup: string,
+    parentAdvanced: boolean,
     editors: VizDefinition['optionEditors']
 ): ChartOptionField[] {
     return Object.entries(shape).flatMap(([name, field]): ChartOptionField[] => {
@@ -44,7 +46,8 @@ function fieldsOf(
         const key = parentKey ? `${parentKey}.${name}` : name
         const meta = field.meta()
         const group = typeof meta?.group === 'string' ? meta.group : parentGroup
-        const base = { key, label: optionLabel(name, field), group, default: optionDefault(field) }
+        const advanced = typeof meta?.advanced === 'boolean' ? meta.advanced : parentAdvanced
+        const base = { key, label: optionLabel(name, field), group, advanced, default: optionDefault(field) }
         if (editors?.[key]) {
             return [{ ...base, control: 'custom' }]
         }
@@ -62,7 +65,7 @@ function fieldsOf(
             return [{ ...base, control: 'text' }]
         }
         if (inner instanceof z.ZodObject) {
-            return fieldsOf(inner.shape as Shape, key, group, editors)
+            return fieldsOf(inner.shape as Shape, key, group, advanced, editors)
         }
         return []
     })
@@ -70,7 +73,7 @@ function fieldsOf(
 
 export type ShownOptions = 'all' | readonly string[]
 
-export type HostOptions = { shown: ShownOptions; defaults: VizOptions }
+export type HostOptions = { shown: ShownOptions; hidden: readonly string[]; defaults: VizOptions }
 
 function covers(names: readonly string[], key: string): boolean {
     return names.some((name) => key === name || key.startsWith(`${name}.`))
@@ -87,8 +90,9 @@ export function chartOptionFields(
     // A host default counts as set, so an option the chart ignores because of one is left out too.
     const ignored = viz.ignoredOptions?.(host ? drawnOptions(host.defaults, options) : options) ?? []
     const offered = (field: ChartOptionField): boolean =>
-        !host || host.shown === 'all' || field.group === DEFAULT_OPTION_GROUP || covers(host.shown, field.key)
-    return fieldsOf(viz.optionsSchema.shape as Shape, null, DEFAULT_OPTION_GROUP, viz.optionEditors)
+        !host ||
+        (!covers(host.hidden, field.key) && (!field.advanced || host.shown === 'all' || covers(host.shown, field.key)))
+    return fieldsOf(viz.optionsSchema.shape as Shape, null, DEFAULT_OPTION_GROUP, false, viz.optionEditors)
         .filter((field) => !covers(ignored, field.key) && offered(field))
         .map((field) => {
             const hostDefault = host && optionAt(host.defaults, field.key)
@@ -169,7 +173,6 @@ export function keptOptions(options: VizOptions, viz: VizSpec): VizOptions {
     return viz.optionsSchema instanceof z.ZodObject ? keptBy(viz.optionsSchema.shape as Shape, options, false) : {}
 }
 
-/** Like `keptOptions`, with each value as the kind's schema reads it, which is what a chart component is given. */
 export function parsedOptions(options: VizOptions, viz: VizSpec): VizOptions {
     return viz.optionsSchema instanceof z.ZodObject ? keptBy(viz.optionsSchema.shape as Shape, options, true) : {}
 }
@@ -191,7 +194,6 @@ export function mergedOptions(under: VizOptions, over: VizOptions): VizOptions {
     return result
 }
 
-/** The options a chart draws with: what its dashboard saved, on top of the host's defaults. */
 export function drawnOptions(defaults: VizOptions, saved: VizOptions): VizOptions {
     return Object.keys(defaults).length === 0 ? saved : mergedOptions(defaults, saved)
 }

@@ -1,11 +1,10 @@
 import { type HostOptions, type ShownOptions, mergedOptions, parsedOptions } from '../chartOptionFields'
 import type { VizOptions, VizSpec } from '../vizTypes'
 
-/** The grouped options a page offers when its host names none. A chart's main options always show. */
-export const ESSENTIAL_DISPLAY_OPTIONS: readonly string[] = ['legend', 'yAxis.scale']
-
 type DisplayOptionsOfType = {
+    /** The advanced options to offer as well: all of them, or the named ones. A name such as `stroke` covers what is under it. */
     shown?: ShownOptions
+    hidden?: readonly string[]
     defaults?: VizOptions
 }
 
@@ -16,7 +15,8 @@ export type DisplayOptions = DisplayOptionsOfType & {
 export function displayOptionsFor(display: DisplayOptions | undefined, viz: VizSpec): HostOptions {
     const own = display?.byType?.[viz.type]
     return {
-        shown: own?.shown ?? display?.shown ?? ESSENTIAL_DISPLAY_OPTIONS,
+        shown: own?.shown ?? display?.shown ?? [],
+        hidden: own?.hidden ?? display?.hidden ?? [],
         defaults: parsedOptions(mergedOptions(display?.defaults ?? {}, own?.defaults ?? {}), viz),
     }
 }

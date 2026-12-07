@@ -3,25 +3,28 @@ import { z } from 'zod'
 import { chartOptionFields, drawnOptions } from '../chartOptionFields'
 import { barSpec } from '../viz/bar/barSpec'
 import { lineSpec } from '../viz/line/lineSpec'
-import { ESSENTIAL_DISPLAY_OPTIONS, displayOptionsFor } from './displayOptions'
+import { displayOptionsFor } from './displayOptions'
 
 describe('displayOptions', () => {
     const display = {
-        shown: ['legend'],
+        shown: ['showGrid'],
+        hidden: ['orientation'],
         defaults: { legend: { position: 'right' }, stroke: { width: 1 }, barCornerRadius: 0 },
         byType: { line: { shown: 'all', defaults: { legend: { show: false } } } },
     } as const
 
     it('gives a kind the general settings, with its own on top, and only the defaults for options it has', () => {
         expect(displayOptionsFor(display, barSpec)).toEqual({
-            shown: ['legend'],
+            shown: ['showGrid'],
+            hidden: ['orientation'],
             defaults: { legend: { position: 'right' }, barCornerRadius: 0 },
         })
         expect(displayOptionsFor(display, lineSpec)).toEqual({
             shown: 'all',
+            hidden: ['orientation'],
             defaults: { legend: { position: 'right', show: false }, stroke: { width: 1 } },
         })
-        expect(displayOptionsFor(undefined, barSpec)).toEqual({ shown: ESSENTIAL_DISPLAY_OPTIONS, defaults: {} })
+        expect(displayOptionsFor(undefined, barSpec)).toEqual({ shown: [], hidden: [], defaults: {} })
     })
 
     it("draws a chart with what its dashboard saved, on top of the host's defaults", () => {
@@ -56,14 +59,15 @@ describe('displayOptions', () => {
         expect(displayOptionsFor({ defaults: { buckets: '12' } }, viz).defaults).toEqual({ buckets: 12 })
     })
 
-    it("offers a kind's main options and the grouped ones the host shows, with the host's defaults", () => {
+    it("offers the everyday options, the advanced ones the host shows and none it hides, with the host's defaults", () => {
         const fields = chartOptionFields(barSpec, {}, displayOptionsFor(display, barSpec))
         expect(fields.map((field) => field.key)).toEqual([
             'stack',
-            'orientation',
             'valueLabels',
             'legend.show',
             'legend.position',
+            'yAxis.scale',
+            'showGrid',
         ])
         expect(fields.find((field) => field.key === 'legend.position')?.default).toBe('right')
     })

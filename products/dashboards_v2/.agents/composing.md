@@ -242,6 +242,7 @@ const APM_PANELS = [
 - An option of another type, such as a list of thresholds, needs its own form. Name the form in the kind's `optionEditors`, by option, and it shows in the menu and the Edit panel.
 - An object option holds options of its own, saved as `yAxis: { max: 10 }`. `.meta({ group: 'Y-axis' })` on an option, or on the object around several, puts them in a row of their own under Display options in the Edit panel.
 - The chart options menu lists only the options without a group, so it stays short. Grouped options are set in the Edit panel.
+- `.meta({ advanced: true })` marks fine-tuning that a page offers only when its host asks for it. On an object option it covers the options inside, and one of them can set `advanced: false`.
 - `.meta({ default })` says what the chart draws while the option is unset, so its control shows that and not "off". `.meta({ labels: { log: 'Logarithmic' } })` names an enum's choices.
 - `panels/chart/options/timeSeriesOptions.ts` has the options the built-in time series kinds share, in pieces such as `legendOptions` and `lineAxisOptions`. Spread the pieces your chart draws with into its schema, and `timeSeriesConfig` gives the matching quill-charts config. Their names follow quill-charts' own, so add an option there only when the chart component takes that setting.
 - Set `ignoredOptions(options)` to name the options your chart ignores while the others are as given, such as a legend on horizontal bars. The menu and the Edit panel leave them out.
@@ -289,17 +290,20 @@ createChartPanel({
   editor: true,
   displayOptions: {
     shown: 'all',
+    hidden: ['orientation'],
     defaults: { legend: { position: 'right' }, stroke: { width: 1 } },
     byType: { pie: { defaults: { legend: { position: 'bottom' } } } },
   },
 })
 ```
 
-- `shown` is `'all'` or a list of option names. A name such as `legend` covers everything under it. Left out, it is `ESSENTIAL_DISPLAY_OPTIONS`: the legend and the y-axis scale.
-- A chart's main options, the ones without a group, always show.
+- An option is everyday unless its schema marks it with `.meta({ advanced: true })`. A page offers the everyday ones.
+- `shown` adds advanced options: `'all'`, or a list of names. A name such as `stroke` covers everything under it.
+- `hidden` takes options away, advanced or not.
+- Both lists apply to any option, wherever it sits in the Edit panel.
 - Hiding an option only hides its control. A dashboard that sets it still draws with it.
 - `defaults` apply while a dashboard has not set the option, and the control shows them. A default reaches every kind of chart that has the option.
-- `byType` sets either one for a single kind, by its `type`. Its `shown` replaces the general list, and its `defaults` go on top of the general ones.
+- `byType` sets any of these for a single kind, by its `type`. Its `shown` and `hidden` replace the general lists, and its `defaults` go on top of the general ones.
 - The same dashboard can look different on two hosts, because each brings its own defaults.
 
 ## Charts outside the app theme

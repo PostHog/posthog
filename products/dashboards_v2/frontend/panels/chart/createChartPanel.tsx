@@ -213,7 +213,7 @@ function withExtraVizTypes(extra: VizDefinition[], states: ChartStates | undefin
  * - `editor` gives every chart tile an Edit button. It opens a panel beside the dashboard where a person changes the
  *   kind of chart and its options.
  * - `displayOptions` sets which display options the page offers and what they default to, for every kind of chart or
- *   for one. Left out, a chart offers its main options, its legend and its y-axis scale.
+ *   for one. Left out, a chart offers its everyday options and none of the advanced ones.
  */
 export function createChartPanel({
     extraVizTypes = [],
