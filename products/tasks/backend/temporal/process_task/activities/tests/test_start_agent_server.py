@@ -640,11 +640,24 @@ async def test_await_agent_server_ready_relaunches_on_activity_retries(mocker, a
 @pytest.mark.parametrize("boot_path", ["classic", "combined", "overlap"])
 @pytest.mark.parametrize(
     "retryability",
-    ["requires_action", "transient", "unknown", "other_run", "claude_credential", "codex_credential", None],
+    [
+        "requires_action",
+        "transient",
+        "unknown",
+        "other_run",
+        "claude_credential",
+        "codex_credential",
+        "gateway_credential",
+        None,
+    ],
 )
 async def test_startup_failure_controls_readiness_retries(mocker, task_run_state, boot_path, retryability) -> None:
-    context = _context()
-    credential = retryability in {"claude_credential", "codex_credential"}
+    credential = retryability in {"claude_credential", "codex_credential", "gateway_credential"}
+    context = _context(
+        state={"runtime_adapter": "codex"} if retryability == "codex_credential" else None,
+        claude_model_access="own-subscription" if retryability == "claude_credential" else "posthog-gateway",
+        codex_model_access="own-subscription" if retryability == "codex_credential" else "posthog-gateway",
+    )
     requires_action = retryability == "requires_action" or credential
     task_run_state.return_value = {
         "startup_failure": {
@@ -693,10 +706,10 @@ async def test_startup_failure_controls_readiness_retries(mocker, task_run_state
         )
 
     assert error.value.non_retryable is requires_action
-    assert is_expected_activity_failure(error.value) is requires_action
+    assert is_expected_activity_failure(error.value) is (requires_action and retryability != "gateway_credential")
     if credential:
         assert "Settings > Harness" in str(error.value)
-        assert ("credential_request" in str(error.value)) is (retryability == "claude_credential")
+        assert ("credential_request" in str(error.value)) is (retryability != "codex_credential")
     elif requires_action:
         assert "Check the sandbox proxy URL, then retry." in str(error.value)
     if requires_action:

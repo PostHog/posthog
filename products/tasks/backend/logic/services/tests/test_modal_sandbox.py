@@ -1144,7 +1144,7 @@ class TestModalSandboxAgentServer:
             with pytest.raises(ProcessTaskFatalError) as error:
                 mock_sandbox._wait_for_health_check()
             assert error.value.non_retryable
-            assert is_expected_activity_failure(error.value) is stdout.startswith("claude")
+            assert not is_expected_activity_failure(error.value)
         else:
             assert mock_sandbox._wait_for_health_check() is expected
         assert mock_sandbox.execute.call_count == 1
@@ -1183,46 +1183,29 @@ class TestModalSandboxAgentServer:
         assert preflight.index("/opt/posthog/bin/gh") < probe_start
 
     @pytest.mark.parametrize(
-        ("exit_code", "stdout", "stderr", "expected_error", "message", "reported"),
+        ("exit_code", "stderr", "expected_error"),
         [
             (
                 AGENT_SERVER_PREFLIGHT_CREDENTIAL_EXIT_CODE,
-                '{"failureCode":"claude_credential_unavailable"}',
                 "__posthog_launch_preparation_failed=preflight\n",
                 ProcessTaskFatalError,
-                CLAUDE_CREDENTIAL_UNAVAILABLE_MESSAGE,
-                False,
             ),
-            (
-                AGENT_SERVER_PREFLIGHT_CREDENTIAL_EXIT_CODE,
-                '{"failureCode":"codex_credential_unavailable"}',
-                "__posthog_launch_preparation_failed=preflight\n",
-                ProcessTaskFatalError,
-                CODEX_CREDENTIAL_UNAVAILABLE_MESSAGE,
-                True,
-            ),
-            (1, "", "__posthog_launch_preparation_failed=bundled_skills\n", RuntimeError, "", True),
-            (1, "", "__posthog_launch_preparation_failed=preflight\n", SandboxExecutionError, "", True),
+            (1, "__posthog_launch_preparation_failed=bundled_skills\n", RuntimeError),
+            (1, "__posthog_launch_preparation_failed=preflight\n", SandboxExecutionError),
         ],
     )
     def test_start_agent_server_maps_combined_preparation_failures(
-        self,
-        mock_sandbox: Any,
-        exit_code: int,
-        stdout: str,
-        stderr: str,
-        expected_error: type[Exception],
-        message: str,
-        reported: bool,
+        self, mock_sandbox: Any, exit_code: int, stderr: str, expected_error: type[Exception]
     ) -> None:
         mock_sandbox.execute = MagicMock(
-            return_value=ExecutionResult(stdout=stdout, stderr=stderr, exit_code=exit_code, error=None)
+            return_value=ExecutionResult(stdout="", stderr=stderr, exit_code=exit_code, error=None)
         )
 
-        with pytest.raises(expected_error, match=re.escape(message)) as raised:
+        with pytest.raises(expected_error) as raised:
             mock_sandbox.start_agent_server(repository=None, task_id="task-123", run_id="run-456")
 
-        assert is_expected_activity_failure(raised.value) is not reported
+        assert type(raised.value) is expected_error
+        assert not is_expected_activity_failure(raised.value)
 
     @pytest.mark.parametrize(("domain_count", "uploads_script"), [(1, False), (400, True)])
     def test_start_agent_server_uploads_launch_script_above_modal_command_limit(
@@ -1304,7 +1287,7 @@ class TestModalSandboxAgentServer:
             mock_sandbox.wait_for_agent_server_ready(claude_model_access="own-subscription")
 
         assert error.value.non_retryable
-        assert is_expected_activity_failure(error.value) is marker.startswith("claude")
+        assert not is_expected_activity_failure(error.value)
         capture_exception.assert_not_called()
 
     def test_wait_for_agent_server_ready_rejects_unhealthy_agentsh(self, mock_sandbox: Any):
