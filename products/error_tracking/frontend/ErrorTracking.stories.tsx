@@ -641,6 +641,46 @@ const STORY_INSIGHTS_RELEASES: [string, string, string, [string, number][]][] = 
     ],
 ]
 
+// method, route, route from a framework URL rule, exceptions, previous period's exceptions, affected
+// users, issues, top exception type.
+const STORY_INSIGHTS_ENDPOINTS: [string, string, number, number, number, number, number, string][] = [
+    ['POST', '/api/checkout/', 0, 48, 31, 22, 2, 'TimeoutError'],
+    ['GET', '/api/orders/:id/', 0, 36, 40, 30, 1, 'KeyError'],
+    ['PUT', '/api/carts/:id/items/', 0, 21, 0, 9, 1, 'IntegrityError'],
+    ['GET', '/search/<string:term>', 1, 12, 20, 3, 1, 'ValueError'],
+]
+
+const STORY_INSIGHTS_ENDPOINT_SERIES: [string, string, [string, number][]][] = [
+    [
+        'POST',
+        '/api/checkout/',
+        [4, 5, 6, 7, 6, 8, 7, 5].map((count, index): [string, number] => [STORY_INSIGHTS_BUCKETS[index], count]),
+    ],
+    [
+        'GET',
+        '/api/orders/:id/',
+        [6, 5, 5, 4, 4, 5, 4, 3].map((count, index): [string, number] => [STORY_INSIGHTS_BUCKETS[index], count]),
+    ],
+    [
+        'PUT',
+        '/api/carts/:id/items/',
+        [
+            ['2024-07-07 00:00:00', 6],
+            ['2024-07-08 00:00:00', 8],
+            ['2024-07-09 00:00:00', 7],
+        ],
+    ],
+    [
+        'GET',
+        '/search/<string:term>',
+        [
+            ['2024-07-02 00:00:00', 3],
+            ['2024-07-05 00:00:00', 4],
+            ['2024-07-08 00:00:00', 5],
+        ],
+    ],
+]
+
 export const InsightsPage: Story = {
     parameters: { pageUrl: urls.errorTracking({ activeTab: 'insights' }) },
     decorators: [
@@ -657,8 +697,19 @@ export const InsightsPage: Story = {
                     }
                     if (body.query?.kind === NodeKind.HogQLQuery) {
                         const hogql = body.query.query ?? ''
-                        // The three HogQL queries behind the tab return different shapes, so the mock
-                        // keys off a phrase unique to each rather than answering them all alike.
+                        // The HogQL queries behind the tab return different shapes, so the mock keys off a
+                        // phrase unique to each rather than answering them all alike. The endpoint queries
+                        // reuse phrases of the others, so they are matched first.
+                        if (hogql.includes('$request_path')) {
+                            return [
+                                200,
+                                {
+                                    results: hogql.includes('groupArray')
+                                        ? STORY_INSIGHTS_ENDPOINT_SERIES
+                                        : STORY_INSIGHTS_ENDPOINTS,
+                                },
+                            ]
+                        }
                         if (hogql.includes('previous_exceptions')) {
                             return [200, { results: [[157, 186, 76, 71, 1240, 1190, 42, 51, 3, 2]] }]
                         }
