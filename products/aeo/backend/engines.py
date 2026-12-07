@@ -35,7 +35,7 @@ from posthog.security.llm_prompt_sanitization import (
 )
 
 from products.aeo.backend.brand import names_brand
-from products.aeo.backend.facade.contracts import ANSWER_SNIPPET_CHARS, CheckMode
+from products.aeo.backend.facade.contracts import AEO_DATAFORSEO_ENGINES_FLAG, ANSWER_SNIPPET_CHARS, CheckMode
 
 logger = structlog.get_logger(__name__)
 
@@ -45,6 +45,8 @@ AI_VISIBILITY_AI_PRODUCT = "ai_visibility"
 CLAUDE_WEB_SEARCH = "claude-web-search"
 OPENAI_WEB_SEARCH = "openai-web-search"
 OPENAI_NO_SEARCH = "openai-no-search"
+# Answered by DataForSEO from the assistant's consumer app or page (see dataforseo.py).
+CHATGPT_APP = "chatgpt-app"
 
 # Anthropic's server-side web search tool. The gateway passes server tool
 # blocks through unchanged on the native /messages path.
@@ -658,6 +660,28 @@ def _gateway_configured() -> bool:
     return resolve_ai_gateway_config() is not None
 
 
+def dataforseo_configured() -> bool:
+    return bool(settings.DATAFORSEO_LOGIN and settings.DATAFORSEO_PASSWORD)
+
+
+def _dataforseo_spec(engine: str) -> EngineSpec:
+    """Each provider engine starts off, and only the projects its feature flag lets in can see it."""
+
+    def build() -> CitationEngine:
+        from products.aeo.backend.dataforseo import build_engine  # noqa: PLC0415 -- it builds on this module
+
+        return build_engine(engine)
+
+    return EngineSpec(
+        engine=engine,
+        mode=CheckMode.WEB_SEARCH,
+        default_enabled=False,
+        build=build,
+        is_configured=dataforseo_configured,
+        feature_flag=AEO_DATAFORSEO_ENGINES_FLAG,
+    )
+
+
 # Display order. OpenAI no-search starts off, and settings no longer offers it: a project runs it only while
 # its saved setting turns it on.
 ENGINE_SPECS: tuple[EngineSpec, ...] = (
@@ -682,6 +706,7 @@ ENGINE_SPECS: tuple[EngineSpec, ...] = (
         build=lambda: OpenAIWebSearchEngine(search=False),
         is_configured=_gateway_configured,
     ),
+    _dataforseo_spec(CHATGPT_APP),
 )
 ENGINE_SPECS_BY_ID: dict[str, EngineSpec] = {spec.engine: spec for spec in ENGINE_SPECS}
 
