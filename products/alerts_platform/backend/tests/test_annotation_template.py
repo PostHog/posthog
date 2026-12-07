@@ -169,6 +169,10 @@ def test_a_template_outside_the_subset_does_not_parse(_name: str, template: str)
             "replacement_of_groups_the_pattern_lacks",
             '{{ reReplaceAll "." "' + "$9" * 5000 + '" (printf "%1000s%1000s%1000s%1000s" "" "" "" "") }}',
         ),
+        (
+            "pattern_with_groups_outside_its_program",
+            '{{ reReplaceAll (printf "' + "%[1]s" * 600 + '" "(){0}") "" (printf "%1000s" "") }}',
+        ),
         ("pattern_with_a_large_program", '{{ match "' + "(.*)" * 60 + '" "a" }}'),
         (
             "print_that_repeats_a_long_argument",

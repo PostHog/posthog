@@ -30,6 +30,7 @@ _MAX_RENDER_CHARS: Final = 64 * 1024
 # RE2 falls back from its DFA, so the limit counts characters times instructions.
 _MAX_SCAN_STEPS: Final = 16 * 1024 * 1024
 _MAX_PATTERN_PROGRAM: Final = 256
+_MAX_PATTERN_GROUPS: Final = 64
 _MAX_STEPS: Final = 256 * 1024
 # RE2's memory for one pattern, its lazily built DFA included. Past it RE2 falls back to a slower linear matcher.
 _MAX_PATTERN_MEMORY: Final = 256 * 1024
@@ -1208,6 +1209,9 @@ def compile_pattern(pattern: str) -> re2._Regexp:
     if _BYTE_ESCAPE.search(pattern):
         # RE2's `\C` matches one byte of a character, which splits it. Go refuses it too.
         raise TemplateError(f"{pattern!r} is not a valid regular expression. `\\C` is not supported.")
+    # RE2 leaves a group under `{0}` out of the program, but the binding still builds a span for it on each match.
+    if regex.groups > _MAX_PATTERN_GROUPS:
+        raise TemplateError(f"{pattern!r} has more than {_MAX_PATTERN_GROUPS} groups.")
     if regex.programsize > _MAX_PATTERN_PROGRAM:
         raise TemplateError(f"{pattern!r} is too complex. Use a shorter regular expression.")
     return regex
@@ -1260,6 +1264,7 @@ def _re_replace_all(arguments: list[Value], budget: _Budget) -> Value:
     for match in regex.finditer(text):
         start, end = match.span()
         budget.scan(len(text) - end, regex)
+        budget.step(regex.groups + 1)
         parts.append(budget.spend(text[last_match_end:start]))
         if end > last_match_end or start == 0:
             if pieces is None:
