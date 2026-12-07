@@ -78,7 +78,11 @@ def apply_graph_operations(
             if sent_doc is None:
                 deep_merge(action, op["patch"])
                 continue
-            problem = email_document_size_problem(sent_doc, check_size=False) if isinstance(sent_doc, dict) else None
+            problem = (
+                email_document_size_problem({"doc": sent_doc}, check_size=False)
+                if isinstance(sent_doc, dict | list)
+                else None
+            )
             if problem:
                 _fail(f"update_action: {problem}")
             stored_doc = deepcopy(_email_document(action))
@@ -95,7 +99,9 @@ def apply_graph_operations(
             if new_id in actions_by_id:
                 _fail(f"add_action: action id '{new_id}' already exists")
             new_doc = _email_document(new_action)
-            if isinstance(new_doc, dict) and (problem := email_document_size_problem(new_doc, check_size=False)):
+            if isinstance(new_doc, dict | list) and (
+                problem := email_document_size_problem({"doc": new_doc}, check_size=False)
+            ):
                 _fail(f"add_action: {problem}")
             actions.append(new_action)
             actions_by_id[new_id] = new_action
