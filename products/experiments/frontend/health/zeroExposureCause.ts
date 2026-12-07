@@ -10,6 +10,7 @@ import type { HealthPanelFinding } from './healthPanelFindings'
 // reports it.
 const CAUSE_CODES: readonly ExperimentHealthFindingCode[] = [
     'zero_exposures',
+    'rule_changed_since_launch',
     'exposure_criteria_cannot_match',
     'feature_flags_billing_limit',
     'events_billing_limit',
@@ -36,6 +37,8 @@ export function zeroExposureCauseLabel({ code, subcode, reason }: HealthPanelFin
             return 'Feature flags billing limit reached'
         case 'events_billing_limit':
             return 'Product analytics billing limit reached'
+        case 'rule_changed_since_launch':
+            return subcode === 'flag_renamed' ? 'Flag renamed' : 'Rule removed'
     }
     switch (subcode) {
         case 'flag_not_called':
@@ -48,6 +51,16 @@ export function zeroExposureCauseLabel({ code, subcode, reason }: HealthPanelFin
             return 'Exposure event not received'
         case 'experiment_paused':
             return 'Experiment paused'
+        case 'flag_off':
+            return 'Flag off'
+        case 'sdk_without_rule_support':
+            return 'SDKs without rule support'
+        case 'rule_not_matched':
+            return 'Rule answers no flag calls'
+        case 'rule_paused':
+            return 'Rule paused'
+        case 'rule_assigns_no_variant':
+            return 'Rule assigns no variant'
         default:
             return 'Cause unknown'
     }
