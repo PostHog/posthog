@@ -5,8 +5,8 @@ import { DeleteKeyResult, KeyStore, SessionKey } from '~/ingestion/pipelines/ses
 
 const MEMORY_CACHE_MAX_SIZE = 1_000_000
 const MEMORY_CACHE_TTL_MS = 24 * 60 * 60 * 1000 // 24 hours
-// Longer than a recorder batch, so one batch sees one answer per session, and short enough that a key
-// the cleartext answer missed is picked up within a minute.
+// Bounds a keyless session to one keystore read a minute, and picks up a key that appears later within a minute.
+// A recorder batch that holds the cleartext answer when the key appears drops that session's later messages until it flushes.
 const CLEARTEXT_CACHE_TTL_MS = 60 * 1000
 
 export class MemoryCachedKeyStore implements KeyStore {
