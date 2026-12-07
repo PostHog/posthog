@@ -284,7 +284,7 @@ def get_github_integration_for_repo(repo: Repo, priority: Priority = Priority.CR
     return get_github_integration_for_team(repo.team_id, priority)
 
 
-def resolve_repo_by_id(github, repo_external_id: int) -> str | None:
+def resolve_repo_by_id(github: GitHubIntegration, repo_external_id: int) -> str | None:
     """
     Look up the current full_name of a repo by its numeric GitHub ID.
 
