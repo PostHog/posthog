@@ -533,7 +533,7 @@ describe('emailTemplaterLogic', () => {
             )
             expect(saved.html).toContain('<meta http-equiv="refresh" content="" />')
             expect(saved.html).toContain(
-                `<p style="{extractRegex(f'color:{person.properties.color}', '^([^\\x22\\x3c\\x3e\\x28\\x29\\x5c]*)$')}">Styled</p>`
+                `<p style="{extractRegex(f'color:{person.properties.color}', '^([^\\x22\\x26\\x3c\\x3e\\x28\\x29\\x5c]*)$')}">Styled</p>`
             )
             expect(withCheckedHogUrls(saved.html)).toEqual(saved.html)
             expect(saved.html).not.toContain('{{')

@@ -148,7 +148,7 @@ const CHECKED_VALUE = '{extractRegex('
 // A value that ends the attribute, or starts a tag, could add its own attributes or tags to the email.
 const ATTRIBUTE_SAFE = '[^\\x22\\x3c\\x3e]*'
 // In a style, parentheses and backslashes are how css loads a url or escapes its way to one.
-const STYLE_SAFE = '[^\\x22\\x3c\\x3e\\x28\\x29\\x5c]*'
+const STYLE_SAFE = '[^\\x22\\x26\\x3c\\x3e\\x28\\x29\\x5c]*'
 const VARIABLE = /\{[^{}]*\}/g
 
 function hogString(value: string): string {
