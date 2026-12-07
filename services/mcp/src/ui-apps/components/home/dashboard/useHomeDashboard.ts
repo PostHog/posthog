@@ -43,11 +43,14 @@ export function useHomeDashboard(app: HomeDataCaller | null, projectId: number):
     const dashboardId = picked?.projectId === projectId ? picked.dashboardId : null
 
     useEffect(() => {
+        setDashboards([])
+    }, [projectId])
+
+    useEffect(() => {
         if (!app || unsupported) {
             return
         }
         const controller = new AbortController()
-        setDashboards([])
         void callHomeData(app, { part: 'dashboards', project_id: projectId }, controller.signal).then((answer) => {
             if (controller.signal.aborted) {
                 return
@@ -59,7 +62,7 @@ export function useHomeDashboard(app: HomeDataCaller | null, projectId: number):
             }
         })
         return () => controller.abort()
-    }, [app, projectId, unsupported])
+    }, [app, projectId, attempt, unsupported])
 
     useEffect(() => {
         if (!app || unsupported) {

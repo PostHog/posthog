@@ -40,7 +40,7 @@ export function DashboardSection({
         return <>{fallback ?? null}</>
     }
 
-    const title = shown?.name ?? switchingTo?.name ?? null
+    const current = shown ?? switchingTo
     const expandedIndex =
         shown && expanded?.dashboardId === shown.id ? tiles.findIndex(({ tile }) => tile.id === expanded.tileId) : -1
     const expandedView = expandedIndex === -1 ? null : tiles[expandedIndex]
@@ -61,9 +61,20 @@ export function DashboardSection({
         <section aria-labelledby={headingId} aria-busy={state === 'loading'} className="@container flex flex-col gap-3">
             <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
                 <div className="flex min-w-0 flex-1 items-center gap-1">
-                    {title || state === 'error' ? (
+                    {current ? (
+                        <DashboardPicker
+                            headingId={headingId}
+                            dashboards={dashboard.dashboards}
+                            current={current}
+                            onSwitch={(next) => {
+                                trackAction(track, 'switch_dashboard', { pinned: next.pinned })
+                                setExpanded(null)
+                                dashboard.switchDashboard(next.id)
+                            }}
+                        />
+                    ) : state === 'error' ? (
                         <Heading size="base" render={<h2 id={headingId} />} className="truncate">
-                            {title ?? 'Dashboard'}
+                            Dashboard
                         </Heading>
                     ) : (
                         <>
@@ -73,17 +84,6 @@ export function DashboardSection({
                             <Skeleton className="h-5 w-40 motion-reduce:animate-none" />
                         </>
                     )}
-                    {shown ? (
-                        <DashboardPicker
-                            dashboards={dashboard.dashboards}
-                            current={shown}
-                            onSwitch={(next) => {
-                                trackAction(track, 'switch_dashboard', { pinned: next.pinned })
-                                setExpanded(null)
-                                dashboard.switchDashboard(next.id)
-                            }}
-                        />
-                    ) : null}
                 </div>
                 {shown ? <OpenLinkButton url={shown.url} onOpen={(url) => open('open_dashboard', url)} /> : null}
             </div>
