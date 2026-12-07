@@ -2865,7 +2865,23 @@ describe("CodexAppServerAgent", () => {
       turnCompletes: ["end_turn"],
     },
     {
-      scenario: "keeps an exhausted goal budget exhausted",
+      scenario: "keeps a goal cleared while its restore is in flight",
+      fork: "goal clear races",
+      continuationRejected: false,
+      outcome: "cancelled",
+      turnStarts: 2,
+      turnCompletes: ["cancelled"],
+    },
+    {
+      scenario: "fails the turn when the session closes during the fork",
+      fork: "closed",
+      continuationRejected: false,
+      outcome: "cancelled",
+      turnStarts: 1,
+      turnCompletes: ["cancelled"],
+    },
+    {
+      scenario: "drops an exhausted goal instead of renewing its budget",
       fork: "goal exhausted",
       continuationRejected: false,
       outcome: "end_turn",
@@ -3029,6 +3045,11 @@ describe("CodexAppServerAgent", () => {
       };
       let forkPath = "";
       let forkHasGoal = false;
+      let clearDone = false;
+      let releaseClear = () => {};
+      const clearGate = new Promise<void>((resolve) => {
+        releaseClear = resolve;
+      });
       let agent: CodexAppServerAgent | undefined;
       let releaseRefresh = () => {};
       const refreshGate = new Promise<void>((resolve) => {
@@ -3045,6 +3066,13 @@ describe("CodexAppServerAgent", () => {
           if (fork === "goal lookup cancelled") {
             await agent?.cancel({ sessionId: threadId });
           }
+          if (fork === "goal clear races" && params.threadId === threadId) {
+            void agent?.prompt({
+              sessionId: threadId,
+              prompt: [{ type: "text", text: "/goal clear" }],
+            } as unknown as PromptRequest);
+            setTimeout(releaseClear, 20);
+          }
           if (fork === "goal pause fails" && params.threadId === threadId) {
             await agent
               ?.prompt({
@@ -3054,6 +3082,11 @@ describe("CodexAppServerAgent", () => {
               .catch(() => undefined);
           }
           return { goal: params.threadId === threadId ? parentGoal : null };
+        },
+        "thread/goal/clear": async () => {
+          if (fork === "goal clear races") await clearGate;
+          clearDone = true;
+          return { cleared: false };
         },
         "thread/goal/set": (params: {
           threadId: string;
@@ -3101,6 +3134,7 @@ describe("CodexAppServerAgent", () => {
           if (fork === "cancelled" || fork === "stalls") {
             await agent?.cancel({ sessionId: threadId });
           }
+          if (fork === "closed") await agent?.closeSession();
           if (fork === "stalls") return new Promise(() => {});
           if (fork === "times out") {
             vi.advanceTimersByTime(600_000);
@@ -3239,6 +3273,17 @@ describe("CodexAppServerAgent", () => {
           ]),
         );
       }
+      if (fork === "goal clear races") {
+        await vi.waitFor(() => expect(clearDone).toBe(true));
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(
+          stub.requests.filter(
+            (r) =>
+              r.method === "thread/goal/set" &&
+              (r.params as { threadId?: string }).threadId === forkId,
+          ),
+        ).toEqual([]);
+      }
       if (fork === "goal pause fails") {
         await vi.waitFor(() =>
           expect(
@@ -3255,21 +3300,24 @@ describe("CodexAppServerAgent", () => {
           ]),
         );
       }
+      const goalStates = () =>
+        extNotifications
+          .filter((n) => n.method === "_posthog/codex_goal")
+          .map((n) => (n.params as { goal: unknown }).goal);
       if (fork === "goal exhausted") {
-        expect(forkGoalSets).toEqual([
-          expect.objectContaining({
-            status: "budgetLimited",
-            tokenBudget: 1000,
-          }),
-        ]);
-        await agent.prompt({
-          sessionId: threadId,
-          prompt: [{ type: "text", text: "/goal resume" }],
-        } as unknown as PromptRequest);
-        expect(
-          stub.requests.filter((r) => r.method === "thread/goal/set").at(-1)
-            ?.params,
-        ).toEqual({ threadId: forkId, status: "budgetLimited" });
+        await vi.waitFor(() => expect(goalStates()).toEqual([null]));
+        expect(forkGoalSets).toEqual([]);
+      }
+      if (fork === "succeeds") {
+        await vi.waitFor(() =>
+          expect(goalStates()).toEqual([
+            expect.objectContaining({
+              objective: "Ship the fix",
+              status: "active",
+              tokenBudget: 600,
+            }),
+          ]),
+        );
       }
       if (fork === "succeeds" || fork === "fails") {
         expect(fs.existsSync(forkPath)).toBe(fork === "succeeds");
@@ -3279,7 +3327,7 @@ describe("CodexAppServerAgent", () => {
         stub.requests
           .filter((r) => r.method === "thread/delete")
           .map((r) => r.params);
-      if (fork === "cancelled") {
+      if (fork === "cancelled" || fork === "closed") {
         const copyId = path.basename(forkPath).slice(-42, -6);
         await vi.waitFor(() =>
           expect(deletes()).toEqual([

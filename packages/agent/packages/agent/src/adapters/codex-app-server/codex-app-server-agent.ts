@@ -241,12 +241,10 @@ function forkGoalAllowance(
   goal: ThreadGoal,
 ): Pick<ThreadGoal, "status" | "tokenBudget"> {
   if (typeof goal.tokenBudget !== "number") return { status: goal.status };
-  return isExhausted(goal)
-    ? { status: "budgetLimited", tokenBudget: goal.tokenBudget }
-    : {
-        status: goal.status,
-        tokenBudget: goal.tokenBudget - (goal.tokensUsed ?? 0),
-      };
+  return {
+    status: goal.status,
+    tokenBudget: goal.tokenBudget - (goal.tokensUsed ?? 0),
+  };
 }
 
 function isExhausted(goal: ThreadGoal): boolean {
@@ -435,7 +433,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
   /** Pause/clear can race a goal continuation already queued by app-server. */
   private cancelNextGoalTurn = false;
   private goalRevision = 0;
-  private exhaustedGoalThread?: string;
+  private goalChanges: Promise<unknown> = Promise.resolve();
   private mcpRefreshes = 0;
   private mcpRefreshing = false;
   /** Native goal ticks start outside prompt(), so TurnController does not own them. */
@@ -1238,7 +1236,9 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     }
     const refreshes = this.mcpRefreshes;
     const owns = () =>
-      this.reasoningFork === attempt && this.mcpRefreshes === refreshes;
+      !this.session.abortController.signal.aborted &&
+      this.reasoningFork === attempt &&
+      this.mcpRefreshes === refreshes;
     const copyId = randomUUID();
     const copyPath = join(
       dirname(parentPath),
@@ -1315,12 +1315,13 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     if (!this.threadId) return;
     if (command.kind === "clear") {
       this.cancelNextGoalTurn = true;
-      const result = await this.rpc.request<{ cleared?: boolean }>(
-        APP_SERVER_METHODS.THREAD_GOAL_CLEAR,
-        { threadId: this.threadId },
+      const threadId = this.threadId;
+      const result = await this.changeGoal(() =>
+        this.rpc.request<{ cleared?: boolean }>(
+          APP_SERVER_METHODS.THREAD_GOAL_CLEAR,
+          { threadId },
+        ),
       );
-      this.goalRevision++;
-      this.exhaustedGoalThread = undefined;
       await this.emitGoalState(null);
       await this.cancelRunningGoalTurn();
       this.broadcastAgentText(
@@ -1345,25 +1346,19 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     if (command.kind === "pause") {
       this.cancelNextGoalTurn = true;
     }
-    const exhausted = this.exhaustedGoalThread === this.threadId;
     const params =
       command.kind === "set"
         ? { threadId: this.threadId, objective: command.objective }
         : {
             threadId: this.threadId,
-            status:
-              command.kind === "pause"
-                ? "paused"
-                : exhausted
-                  ? "budgetLimited"
-                  : "active",
+            status: command.kind === "pause" ? "paused" : "active",
           };
-    const result = await this.rpc.request<{ goal: ThreadGoal }>(
-      APP_SERVER_METHODS.THREAD_GOAL_SET,
-      params,
+    const result = await this.changeGoal(() =>
+      this.rpc.request<{ goal: ThreadGoal }>(
+        APP_SERVER_METHODS.THREAD_GOAL_SET,
+        params,
+      ),
     );
-    this.goalRevision++;
-    if (command.kind === "set") this.exhaustedGoalThread = undefined;
     await this.emitGoalState(result.goal);
     if (command.kind === "pause") {
       await this.cancelRunningGoalTurn();
@@ -1377,6 +1372,15 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     this.broadcastAgentText(`${prefix}: ${result.goal.objective}`);
   }
 
+  private changeGoal<T>(change: () => Promise<T>): Promise<T> {
+    const result = this.goalChanges.then(change).then((value) => {
+      this.goalRevision++;
+      return value;
+    });
+    this.goalChanges = result.catch(() => undefined);
+    return result;
+  }
+
   private async restoreForkGoal(
     parentId: string,
     goalRevision: number,
@@ -1387,25 +1391,31 @@ export class CodexAppServerAgent extends BaseAcpAgent {
         APP_SERVER_METHODS.THREAD_GOAL_GET,
         { threadId: parentId },
       );
-      if (
-        !goal ||
-        goalRevision !== this.goalRevision ||
-        this.threadId !== forkId
-      ) {
-        return;
-      }
-      const allowance = forkGoalAllowance(goal);
-      await this.rpc.request(APP_SERVER_METHODS.THREAD_GOAL_SET, {
-        threadId: forkId,
-        objective: goal.objective,
-        ...allowance,
-        ...(this.session.cancelled && allowance.status === "active"
-          ? { status: "paused" }
-          : {}),
+      if (!goal) return;
+      const current = () =>
+        goalRevision === this.goalRevision && this.threadId === forkId;
+      const restore = this.goalChanges.then(async () => {
+        if (!current()) return;
+        if (isExhausted(goal)) {
+          await this.emitGoalState(null);
+          return;
+        }
+        const allowance = forkGoalAllowance(goal);
+        const result = await this.rpc.request<{ goal: ThreadGoal }>(
+          APP_SERVER_METHODS.THREAD_GOAL_SET,
+          {
+            threadId: forkId,
+            objective: goal.objective,
+            ...allowance,
+            ...(this.session.cancelled && allowance.status === "active"
+              ? { status: "paused" }
+              : {}),
+          },
+        );
+        await this.emitGoalState(result.goal);
       });
-      if (isExhausted(goal)) {
-        this.exhaustedGoalThread = forkId;
-      }
+      this.goalChanges = restore.catch(() => undefined);
+      await restore;
     } catch (error) {
       this.logger.warn("Restoring the goal on the fork failed", {
         code: errorCode(error),
