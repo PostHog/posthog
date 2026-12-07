@@ -143,7 +143,6 @@ from products.tasks.backend.feature_flags import (
     get_model_access_error,
     gitlab_tasks_enabled,
     own_subscription_cloud_enabled as own_subscription_cloud_enabled,
-    pi_cloud_runtime_enabled,
     run_stream_presence_gated,
 )
 from products.tasks.backend.github_repository_access import (
@@ -494,7 +493,6 @@ __all__ = [
     "list_task_runs",
     "list_tasks",
     "list_workflow_last_runs",
-    "pi_cloud_runtime_enabled",
     "gitlab_repository_error",
     "gitlab_tasks_enabled",
     "prepare_task_run_artifact_uploads",
@@ -7895,7 +7893,7 @@ def get_conversation_task_dtos(
 
 
 def task_analysis_enabled(team: Team, user: User) -> bool:
-    """Rollout gate for the PostHog-funded analysis endpoint, fail-closed like the Pi gates."""
+    """Rollout gate for the PostHog-funded analysis endpoint; fail-closed when evaluation fails."""
     distinct_id = user.distinct_id or f"user_{user.id}"
     organization_id = str(team.organization_id)
     try:
