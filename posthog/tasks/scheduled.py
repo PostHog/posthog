@@ -177,6 +177,7 @@ from products.tasks.backend.facade.tasks import (
     bake_dev_stack_image_task,
     refresh_dev_stack_image_task,
     refresh_stale_sandbox_custom_images_task,
+    retry_pending_sandbox_teardowns_task,
     settle_overdue_sandbox_compute_task,
     sweep_inactive_tasks_task,
     sweep_queued_gateway_usage,
@@ -1340,6 +1341,13 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         crontab(minute="47"),
         settle_overdue_sandbox_compute_task.s(),
         name="settle overdue sandbox compute",
+    )
+
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="*/15"),
+        retry_pending_sandbox_teardowns_task.s(),
+        name="retry pending sandbox teardowns",
     )
 
     # AWS SES account reputation → gauges for team-facing alerting (charts alerts/specs/ses.yaml)
