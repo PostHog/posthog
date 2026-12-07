@@ -37,7 +37,6 @@ EngineerLocation = Literal[
     "india_southeast_asia",
 ]
 InputSource = Literal["agent", "organization", "default"]
-Verdict = Literal["cannot_win_on_cost", "cannot_win_in_practice", "depends_on_team", "can_win_on_cost"]
 
 PRODUCT_KEYS: tuple[ProductKey, ...] = ("product_analytics", "session_replay", "feature_flags")
 ENGINEER_LOCATIONS: tuple[EngineerLocation, ...] = (
@@ -278,29 +277,38 @@ class PostHogCost:
     lines: Mapping[str, float]
 
 
+HEADCOUNT_DEFINITIONS: dict[str, str] = {
+    "monthly_left_for_engineers_usd": "The current PostHog bill minus the alternative's infrastructure and its "
+    "one-off build cost spread over the horizon. This is what is left each month to pay the engineers who run it. "
+    "Below 0, the bill does not cover those costs even before anyone runs it.",
+    "monthly_left_for_engineers_after_reductions_usd": "The same, against the bill after the reductions priced here.",
+    "max_headcount_to_beat_current_bill": "How many full-time engineers monthly_left_for_engineers_usd pays for at "
+    "the engineer cost. The alternative saves money only if it runs on fewer. Low, mid and high follow the ranges "
+    "of the inputs. Never below 0.",
+    "max_headcount_to_beat_reduced_bill": "The same, against the bill after the reductions priced here.",
+    "max_headcount_if_build_is_free": "max_headcount_to_beat_current_bill with no one-off build cost, for a user "
+    "who expects a very fast build.",
+    "typical_headcount_for_volume": "PostHog's build-vs-buy guide's estimate of the ongoing headcount, including "
+    "on-call, to run the alternative at this volume. A planning judgement, not a benchmark.",
+    "minimum_headcount_to_own_it": "The guide's floor: at least two engineers who know each system, so one can "
+    "be away. 0.2 for analytics or any self-host, 0.5 for a replay or flags build, added up across the products.",
+    "team_headcount_estimate": "The team's own headcount estimate, when the agent passed maintenance_fte. The "
+    "self-build cost uses it in place of typical_headcount_for_volume.",
+}
+
+
 @frozen
-class VerdictRange:
-    """The verdict at each end of the break-even range, which the doc asks for when an input is a range."""
-
-    low: Verdict
-    high: Verdict
-
-
-@frozen
-class BreakEven:
-    fte_vs_current_bill: Span
-    fte_vs_reduced_bill: Span
-    # The doc asks for this when the user expects a fast build: if the alternative still loses, the build
-    # cost does not change the answer.
-    fte_vs_current_bill_without_one_off: Span
-    staffing_compared_with_fte: float
-    staffing_compared_with_source: Literal["agent", "default"]
-    ownership_floor_fte: float
-    monthly_shortfall_vs_current_bill_usd: float
-    monthly_shortfall_vs_reduced_bill_usd: float
-    verdict: Verdict
-    verdict_range: VerdictRange
-    verdict_after_reductions: Verdict
+class Headcount:
+    monthly_left_for_engineers_usd: float
+    monthly_left_for_engineers_after_reductions_usd: float
+    max_headcount_to_beat_current_bill: Span
+    max_headcount_to_beat_reduced_bill: Span
+    max_headcount_if_build_is_free: Span
+    typical_headcount_for_volume: Span
+    minimum_headcount_to_own_it: float
+    team_headcount_estimate: Optional[float]
+    # MCP agents get the response JSON without its schema, so the meanings travel with the numbers.
+    definitions: Mapping[str, str]
 
 
 @frozen
@@ -313,7 +321,7 @@ class Estimate:
     posthog_current: PostHogCost
     posthog_after_reductions: PostHogCost
     reductions: tuple[ReductionOption, ...]
-    break_even: BreakEven
+    headcount: Headcount
     inputs: tuple[ResolvedInput, ...]
     caveats: tuple[str, ...]
     summary: str
@@ -503,19 +511,6 @@ def _round(value: float) -> float:
 
 def _rounded(span: Span) -> Span:
     return Span(low=_round(span.low), mid=_round(span.mid), high=_round(span.high))
-
-
-def _verdict(break_even: float, staffing: float, floor: float, agent_staffing: bool) -> Verdict:
-    """The doc's "How to read the result"."""
-    if break_even <= 0:
-        return "cannot_win_on_cost"
-    if agent_staffing:
-        return "can_win_on_cost" if staffing < break_even else "cannot_win_on_cost"
-    if break_even < floor:
-        return "cannot_win_in_practice"
-    if break_even > staffing:
-        return "can_win_on_cost"
-    return "depends_on_team"
 
 
 class _InputLog:
@@ -891,10 +886,10 @@ def _posthog_cost(amounts: Mapping[str, float], discount: float) -> PostHogCost:
     )
 
 
-def _break_even(
+def _max_headcount(
     monthly_spend: float, staffing: _Staffing, engineer_cost: Span, running_monthly_usd: float, include_one_off: bool
 ) -> Span:
-    """The doc's "Break-even headcount"."""
+    """The doc's "Break-even headcount", stopped at 0."""
     one_off = staffing.one_off_engineer_months
 
     def at(cost_per_year: float, months: float) -> float:
@@ -910,9 +905,11 @@ def _break_even(
     return Span(low=low, mid=mid, high=high)
 
 
-def _shortfall(monthly_spend: float, staffing: _Staffing, engineer_cost: Span, running_monthly_usd: float) -> float:
+def _left_for_engineers(
+    monthly_spend: float, staffing: _Staffing, engineer_cost: Span, running_monthly_usd: float
+) -> float:
     one_off_monthly = staffing.one_off_engineer_months.mid * engineer_cost.mid / 12 / HORIZON_MONTHS
-    return _round(max(running_monthly_usd + one_off_monthly - monthly_spend, 0.0))
+    return _round(monthly_spend - running_monthly_usd - one_off_monthly)
 
 
 def _caveats(
@@ -955,7 +952,8 @@ def estimate(request: EstimateRequest, billing: OrgBilling) -> Estimate:
     )
     engineer_cost = _resolve_engineer_cost(log, request)
     per_product = _product_defaults(log, request, products, volumes, option)
-    staffing = _resolve_staffing(log, request, _combine(per_product, option))
+    typical = _combine(per_product, option)
+    staffing = _resolve_staffing(log, request, typical)
     infra = _resolve_infra(log, request, per_product)
     storage = float(
         log.resolve("storage_monthly_usd", request.storage_monthly_usd, 0, "default", "Counted inside infrastructure.")
@@ -965,27 +963,24 @@ def estimate(request: EstimateRequest, billing: OrgBilling) -> Estimate:
     after = _posthog_cost(reductions.reduced, billing.discount_factor)
 
     running = infra + storage
-    be_current = _break_even(current.monthly_usd, staffing, engineer_cost, running, include_one_off=True)
-    be_after = _break_even(after.monthly_usd, staffing, engineer_cost, running, include_one_off=True)
-    agent_staffing = request.maintenance_fte is not None
-    staffing_fte = staffing.fte.mid
-    break_even = BreakEven(
-        fte_vs_current_bill=be_current,
-        fte_vs_reduced_bill=be_after,
-        fte_vs_current_bill_without_one_off=_break_even(
+    headcount = Headcount(
+        monthly_left_for_engineers_usd=_left_for_engineers(current.monthly_usd, staffing, engineer_cost, running),
+        monthly_left_for_engineers_after_reductions_usd=_left_for_engineers(
+            after.monthly_usd, staffing, engineer_cost, running
+        ),
+        max_headcount_to_beat_current_bill=_max_headcount(
+            current.monthly_usd, staffing, engineer_cost, running, include_one_off=True
+        ),
+        max_headcount_to_beat_reduced_bill=_max_headcount(
+            after.monthly_usd, staffing, engineer_cost, running, include_one_off=True
+        ),
+        max_headcount_if_build_is_free=_max_headcount(
             current.monthly_usd, staffing, engineer_cost, running, include_one_off=False
         ),
-        staffing_compared_with_fte=_round(staffing_fte),
-        staffing_compared_with_source="agent" if agent_staffing else "default",
-        ownership_floor_fte=_round(staffing.floor_fte),
-        monthly_shortfall_vs_current_bill_usd=_shortfall(current.monthly_usd, staffing, engineer_cost, running),
-        monthly_shortfall_vs_reduced_bill_usd=_shortfall(after.monthly_usd, staffing, engineer_cost, running),
-        verdict=_verdict(be_current.mid, staffing_fte, staffing.floor_fte, agent_staffing),
-        verdict_range=VerdictRange(
-            low=_verdict(be_current.low, staffing_fte, staffing.floor_fte, agent_staffing),
-            high=_verdict(be_current.high, staffing_fte, staffing.floor_fte, agent_staffing),
-        ),
-        verdict_after_reductions=_verdict(be_after.mid, staffing_fte, staffing.floor_fte, agent_staffing),
+        typical_headcount_for_volume=_rounded(typical.fte),
+        minimum_headcount_to_own_it=_round(staffing.floor_fte),
+        team_headcount_estimate=request.maintenance_fte,
+        definitions=HEADCOUNT_DEFINITIONS,
     )
     return _with_summary(
         Estimate(
@@ -997,7 +992,7 @@ def estimate(request: EstimateRequest, billing: OrgBilling) -> Estimate:
             posthog_current=current,
             posthog_after_reductions=after,
             reductions=tuple(reductions.options),
-            break_even=break_even,
+            headcount=headcount,
             inputs=tuple(log.inputs),
             caveats=_caveats(products, option, request, per_product),
             summary="",
@@ -1014,46 +1009,37 @@ _COST_DRIVING_INPUTS = (
     "flag_needs",
 )
 
-_VERDICT_TEXT: dict[Verdict, str] = {
-    "cannot_win_on_cost": "cannot win on cost",
-    "cannot_win_in_practice": "cannot win on cost in practice, because the break-even is below the ownership floor",
-    "depends_on_team": "depends on the team: the break-even sits between the ownership floor and the staffing default",
-    "can_win_on_cost": "can win on cost",
-}
-
 
 def _with_summary(result: Estimate) -> Estimate:
     word = "Self-hosting PostHog" if result.option == "self_host" else "Building it"
-    be = result.break_even
-    staffing_label = "the team's estimate" if be.staffing_compared_with_source == "agent" else "the staffing default"
+    hc = result.headcount
+    engineer_cost = next(i.value for i in result.inputs if i.name == "engineer_cost_per_year_usd")
     lines = [
         f"{word} is estimated at ${result.self_build.one_time_usd.mid:,.0f} up front and "
         f"${result.self_build.yearly_usd.mid:,.0f} a year "
         f"(${result.self_build.total_over_horizon_usd.mid:,.0f} over {result.horizon_months} months).",
-        f"PostHog costs ${result.posthog_current.monthly_usd:,.0f} a month for the same scope "
-        f"(${result.posthog_current.total_over_horizon_usd:,.0f} over {result.horizon_months} months), "
+        f"PostHog costs ${result.posthog_current.monthly_usd:,.0f} a month for the same scope, "
         f"or ${result.posthog_after_reductions.monthly_usd:,.0f} a month after the reductions priced here.",
-        f"Break-even is {be.fte_vs_current_bill.mid:.2f} FTE against the current bill and "
-        f"{be.fte_vs_reduced_bill.mid:.2f} FTE after reductions, compared with {staffing_label} of "
-        f"{be.staffing_compared_with_fte:.2f} FTE. On these numbers the alternative {_VERDICT_TEXT[be.verdict]}.",
     ]
-    if be.monthly_shortfall_vs_current_bill_usd > 0:
+    if hc.monthly_left_for_engineers_usd < 0:
         lines.append(
-            f"The bill is ${be.monthly_shortfall_vs_current_bill_usd:,.0f} a month below the alternative's "
-            "infrastructure and spread one-off cost, before any engineer runs it."
+            f"The bill is ${-hc.monthly_left_for_engineers_usd:,.0f} a month short of the alternative's "
+            "infrastructure and spread build cost, before any engineer runs it."
         )
-    if be.verdict_range.high != be.verdict:
+    else:
+        span = hc.max_headcount_to_beat_current_bill
         lines.append(
-            f"At the cheapest end of the ranges the break-even is {be.fte_vs_current_bill.high:.2f} FTE, "
-            f"and the alternative {_VERDICT_TEXT[be.verdict_range.high]}."
+            f"After infrastructure and the spread build cost, the bill leaves "
+            f"${hc.monthly_left_for_engineers_usd:,.0f} a month for engineers: {span.mid:.2f} engineers at "
+            f"${engineer_cost:,.0f} a year ({span.low:.2f}-{span.high:.2f} across the ranges), or "
+            f"{hc.max_headcount_to_beat_reduced_bill.mid:.2f} after reductions."
         )
-    if be.verdict_range.low != be.verdict:
-        lines.append(
-            f"At the most expensive end of the ranges the break-even is {be.fte_vs_current_bill.low:.2f} "
-            f"FTE, and the alternative {_VERDICT_TEXT[be.verdict_range.low]}."
-        )
-    if be.verdict != be.verdict_after_reductions:
-        lines.append(f"After reductions it {_VERDICT_TEXT[be.verdict_after_reductions]}.")
+    lines.append(
+        f"The guide's typical headcount for this volume is {hc.typical_headcount_for_volume.mid:.2f}, and the "
+        f"minimum to own it is {hc.minimum_headcount_to_own_it:.2f}."
+    )
+    if hc.team_headcount_estimate is not None:
+        lines.append(f"The team's own estimate is {hc.team_headcount_estimate:.2f}.")
     defaulted = [name for name in result.defaulted_inputs if name in _COST_DRIVING_INPUTS]
     if defaulted:
         lines.append(f"Defaults used: {', '.join(defaulted)}. Ask the user for their own figures.")

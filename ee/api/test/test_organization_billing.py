@@ -1229,7 +1229,12 @@ class TestOrganizationBillingSelfBuildCost(OrganizationBillingTestMixin, APILice
         self.assertIn("maintenance_fte", properties["defaulted_inputs"])
         self.assertEqual(properties["org_sourced_inputs"], ["products_replaced", "events_per_month"])
         self.assertEqual(properties["posthog_monthly_usd_after_reductions"], 4000)
-        self.assertEqual(properties["verdict"], body["break_even"]["verdict"])
+        self.assertEqual(
+            properties["max_headcount_to_beat_current_bill"],
+            body["headcount"]["max_headcount_to_beat_current_bill"]["mid"],
+        )
+        self.assertEqual(set(body["headcount"]["definitions"]), set(body["headcount"]) - {"definitions"})
+        self.assertNotIn("definitions", properties["outputs"]["headcount"])
         self.assertEqual(kwargs["organization"], self.organization)
 
     @patch("ee.billing.billing_manager.http_session.get")

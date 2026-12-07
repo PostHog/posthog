@@ -125543,71 +125543,32 @@ export namespace Schemas {
     }
 
     /**
-     * * `agent` - The team's own estimate
-     * * `default` - The guide's staffing default
+     * What each headcount field means, keyed by field name.
      */
-    export type SelfBuildCostStaffingSourceEnum = typeof SelfBuildCostStaffingSourceEnum[keyof typeof SelfBuildCostStaffingSourceEnum];
+    export type SelfBuildCostHeadcountDefinitions = {[key: string]: string};
 
-
-    export const SelfBuildCostStaffingSourceEnum = {
-      Agent: 'agent',
-      Default: 'default',
-    } as const;
-
-    /**
-     * * `cannot_win_on_cost` - Cannot win on cost
-     * * `cannot_win_in_practice` - Cannot win on cost in practice
-     * * `depends_on_team` - Depends on the team
-     * * `can_win_on_cost` - Can win on cost
-     */
-    export type SelfBuildCostVerdictEnum = typeof SelfBuildCostVerdictEnum[keyof typeof SelfBuildCostVerdictEnum];
-
-
-    export const SelfBuildCostVerdictEnum = {
-      CannotWinOnCost: 'cannot_win_on_cost',
-      CannotWinInPractice: 'cannot_win_in_practice',
-      DependsOnTeam: 'depends_on_team',
-      CanWinOnCost: 'can_win_on_cost',
-    } as const;
-
-    export interface SelfBuildCostVerdictRange {
-      /** At the lowest break-even: the most expensive build.
-       *
-       * * `cannot_win_on_cost` - Cannot win on cost
-       * * `cannot_win_in_practice` - Cannot win on cost in practice
-       * * `depends_on_team` - Depends on the team
-       * * `can_win_on_cost` - Can win on cost */
-      low: SelfBuildCostVerdictEnum;
-      /** At the highest break-even: the cheapest build.
-       *
-       * * `cannot_win_on_cost` - Cannot win on cost
-       * * `cannot_win_in_practice` - Cannot win on cost in practice
-       * * `depends_on_team` - Depends on the team
-       * * `can_win_on_cost` - Can win on cost */
-      high: SelfBuildCostVerdictEnum;
-    }
-
-    export interface SelfBuildCostBreakEven {
-      /** How few engineers the alternative must need before it saves money against the current bill. */
-      fte_vs_current_bill: SelfBuildCostRange;
-      fte_vs_reduced_bill: SelfBuildCostRange;
-      fte_vs_current_bill_without_one_off: SelfBuildCostRange;
-      staffing_compared_with_fte: number;
-      staffing_compared_with_source: SelfBuildCostStaffingSourceEnum;
-      ownership_floor_fte: number;
-      /** How far the current bill falls short of the alternative's infrastructure and spread one-off cost, a month. Above 0, the break-even is 0 FTE and the alternative cannot win on cost. */
-      monthly_shortfall_vs_current_bill_usd: number;
-      monthly_shortfall_vs_reduced_bill_usd: number;
-      /** The verdict at the middle of the break-even range.
-       *
-       * * `cannot_win_on_cost` - Cannot win on cost
-       * * `cannot_win_in_practice` - Cannot win on cost in practice
-       * * `depends_on_team` - Depends on the team
-       * * `can_win_on_cost` - Can win on cost */
-      verdict: SelfBuildCostVerdictEnum;
-      /** The verdict at each end of the break-even range. When an end differs from verdict, report both. */
-      verdict_range: SelfBuildCostVerdictRange;
-      verdict_after_reductions: SelfBuildCostVerdictEnum;
+    export interface SelfBuildCostHeadcount {
+      /** The current PostHog bill minus the alternative's infrastructure and its one-off build cost spread over the horizon. This is what is left each month to pay the engineers who run it. Below 0, the bill does not cover those costs even before anyone runs it. */
+      monthly_left_for_engineers_usd: number;
+      /** The same, against the bill after the reductions priced here. */
+      monthly_left_for_engineers_after_reductions_usd: number;
+      /** How many full-time engineers monthly_left_for_engineers_usd pays for at the engineer cost. The alternative saves money only if it runs on fewer. Low, mid and high follow the ranges of the inputs. Never below 0. */
+      max_headcount_to_beat_current_bill: SelfBuildCostRange;
+      /** The same, against the bill after the reductions priced here. */
+      max_headcount_to_beat_reduced_bill: SelfBuildCostRange;
+      /** max_headcount_to_beat_current_bill with no one-off build cost, for a user who expects a very fast build. */
+      max_headcount_if_build_is_free: SelfBuildCostRange;
+      /** PostHog's build-vs-buy guide's estimate of the ongoing headcount, including on-call, to run the alternative at this volume. A planning judgement, not a benchmark. */
+      typical_headcount_for_volume: SelfBuildCostRange;
+      /** The guide's floor: at least two engineers who know each system, so one can be away. 0.2 for analytics or any self-host, 0.5 for a replay or flags build, added up across the products. */
+      minimum_headcount_to_own_it: number;
+      /**
+         * The team's own headcount estimate, when the agent passed maintenance_fte. The self-build cost uses it in place of typical_headcount_for_volume.
+         * @nullable
+         */
+      team_headcount_estimate: number | null;
+      /** What each headcount field means, keyed by field name. */
+      definitions: SelfBuildCostHeadcountDefinitions;
     }
 
     /**
@@ -125646,7 +125607,7 @@ export namespace Schemas {
       posthog_current: SelfBuildCostPostHog;
       posthog_after_reductions: SelfBuildCostPostHog;
       reductions: SelfBuildCostReduction[];
-      break_even: SelfBuildCostBreakEven;
+      headcount: SelfBuildCostHeadcount;
       inputs: SelfBuildCostInput[];
       caveats: string[];
       summary: string;

@@ -31,7 +31,13 @@ from rest_framework.response import Response
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.streaming import streaming_response
-from posthog.billing.self_build_cost import Estimate, EstimateRequest, estimate, org_billing_from_payloads
+from posthog.billing.self_build_cost import (
+    HEADCOUNT_DEFINITIONS,
+    Estimate,
+    EstimateRequest,
+    estimate,
+    org_billing_from_payloads,
+)
 from posthog.cloud_utils import get_cached_instance_license
 from posthog.event_usage import report_user_action
 from posthog.models import Organization, OrganizationIntegration, Team, User
@@ -516,18 +522,6 @@ class SelfBuildCostInputSource(models.TextChoices):
     DEFAULT = "default", "Build-vs-buy guide default"
 
 
-class SelfBuildCostStaffingSource(models.TextChoices):
-    AGENT = "agent", "The team's own estimate"
-    DEFAULT = "default", "The guide's staffing default"
-
-
-class SelfBuildCostVerdict(models.TextChoices):
-    CANNOT_WIN_ON_COST = "cannot_win_on_cost", "Cannot win on cost"
-    CANNOT_WIN_IN_PRACTICE = "cannot_win_in_practice", "Cannot win on cost in practice"
-    DEPENDS_ON_TEAM = "depends_on_team", "Depends on the team"
-    CAN_WIN_ON_COST = "can_win_on_cost", "Can win on cost"
-
-
 class SelfBuildCostRequestSerializer(serializers.Serializer):
     """Every field is optional. A missing field comes from the organization's billing, or else from the
     defaults in PostHog's build-vs-buy guide, and the response labels which."""
@@ -682,36 +676,32 @@ class SelfBuildCostReductionSerializer(serializers.Serializer):
     note = serializers.CharField()
 
 
-class SelfBuildCostVerdictRangeSerializer(serializers.Serializer):
-    low = serializers.ChoiceField(
-        choices=SelfBuildCostVerdict.choices, help_text="At the lowest break-even: the most expensive build."
+class SelfBuildCostHeadcountSerializer(serializers.Serializer):
+    monthly_left_for_engineers_usd = serializers.FloatField(
+        help_text=HEADCOUNT_DEFINITIONS["monthly_left_for_engineers_usd"]
     )
-    high = serializers.ChoiceField(
-        choices=SelfBuildCostVerdict.choices, help_text="At the highest break-even: the cheapest build."
+    monthly_left_for_engineers_after_reductions_usd = serializers.FloatField(
+        help_text=HEADCOUNT_DEFINITIONS["monthly_left_for_engineers_after_reductions_usd"]
     )
-
-
-class SelfBuildCostBreakEvenSerializer(serializers.Serializer):
-    fte_vs_current_bill = SelfBuildCostRangeSerializer(
-        help_text="How few engineers the alternative must need before it saves money against the current bill."
+    max_headcount_to_beat_current_bill = SelfBuildCostRangeSerializer(
+        help_text=HEADCOUNT_DEFINITIONS["max_headcount_to_beat_current_bill"]
     )
-    fte_vs_reduced_bill = SelfBuildCostRangeSerializer()
-    fte_vs_current_bill_without_one_off = SelfBuildCostRangeSerializer()
-    staffing_compared_with_fte = serializers.FloatField()
-    staffing_compared_with_source = serializers.ChoiceField(choices=SelfBuildCostStaffingSource.choices)
-    ownership_floor_fte = serializers.FloatField()
-    monthly_shortfall_vs_current_bill_usd = serializers.FloatField(
-        help_text="How far the current bill falls short of the alternative's infrastructure and spread one-off "
-        "cost, a month. Above 0, the break-even is 0 FTE and the alternative cannot win on cost."
+    max_headcount_to_beat_reduced_bill = SelfBuildCostRangeSerializer(
+        help_text=HEADCOUNT_DEFINITIONS["max_headcount_to_beat_reduced_bill"]
     )
-    monthly_shortfall_vs_reduced_bill_usd = serializers.FloatField()
-    verdict = serializers.ChoiceField(
-        choices=SelfBuildCostVerdict.choices, help_text="The verdict at the middle of the break-even range."
+    max_headcount_if_build_is_free = SelfBuildCostRangeSerializer(
+        help_text=HEADCOUNT_DEFINITIONS["max_headcount_if_build_is_free"]
     )
-    verdict_range = SelfBuildCostVerdictRangeSerializer(
-        help_text="The verdict at each end of the break-even range. When an end differs from verdict, report both."
+    typical_headcount_for_volume = SelfBuildCostRangeSerializer(
+        help_text=HEADCOUNT_DEFINITIONS["typical_headcount_for_volume"]
     )
-    verdict_after_reductions = serializers.ChoiceField(choices=SelfBuildCostVerdict.choices)
+    minimum_headcount_to_own_it = serializers.FloatField(help_text=HEADCOUNT_DEFINITIONS["minimum_headcount_to_own_it"])
+    team_headcount_estimate = serializers.FloatField(
+        allow_null=True, help_text=HEADCOUNT_DEFINITIONS["team_headcount_estimate"]
+    )
+    definitions = serializers.DictField(
+        child=serializers.CharField(), help_text="What each headcount field means, keyed by field name."
+    )
 
 
 class SelfBuildCostInputSerializer(serializers.Serializer):
@@ -734,7 +724,7 @@ class SelfBuildCostSerializer(serializers.Serializer):
     posthog_current = SelfBuildCostPostHogSerializer()
     posthog_after_reductions = SelfBuildCostPostHogSerializer()
     reductions = SelfBuildCostReductionSerializer(many=True)
-    break_even = SelfBuildCostBreakEvenSerializer()
+    headcount = SelfBuildCostHeadcountSerializer()
     inputs = SelfBuildCostInputSerializer(many=True)
     caveats = serializers.ListField(child=serializers.CharField())
     summary = serializers.CharField()
@@ -1536,18 +1526,18 @@ class OrganizationBillingViewSet(BillingReadViewSet):
                 "self_build_total_over_horizon_usd": result.self_build.total_over_horizon_usd.mid,
                 "posthog_monthly_usd": result.posthog_current.monthly_usd,
                 "posthog_monthly_usd_after_reductions": result.posthog_after_reductions.monthly_usd,
-                "break_even_fte": result.break_even.fte_vs_current_bill.mid,
-                "break_even_fte_after_reductions": result.break_even.fte_vs_reduced_bill.mid,
-                "staffing_fte": result.break_even.staffing_compared_with_fte,
-                "verdict": result.break_even.verdict,
-                "verdict_after_reductions": result.break_even.verdict_after_reductions,
+                "monthly_left_for_engineers_usd": result.headcount.monthly_left_for_engineers_usd,
+                "max_headcount_to_beat_current_bill": result.headcount.max_headcount_to_beat_current_bill.mid,
+                "max_headcount_to_beat_reduced_bill": result.headcount.max_headcount_to_beat_reduced_bill.mid,
+                "typical_headcount_for_volume": result.headcount.typical_headcount_for_volume.mid,
+                "team_headcount_estimate": result.headcount.team_headcount_estimate,
                 "reductions": {
                     r["key"]: {"status": r["status"], "monthly_saving_usd": r["monthly_saving_usd"]}
                     for r in payload["reductions"]
                 },
                 "outputs": {
-                    key: payload[key]
-                    for key in ("self_build", "posthog_current", "posthog_after_reductions", "break_even")
+                    **{key: payload[key] for key in ("self_build", "posthog_current", "posthog_after_reductions")},
+                    "headcount": {k: v for k, v in payload["headcount"].items() if k != "definitions"},
                 },
             },
             organization=organization,

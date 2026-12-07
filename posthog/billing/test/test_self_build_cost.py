@@ -79,10 +79,12 @@ def test_events_build_at_a_table_row_matches_the_hand_worked_ledger() -> None:
     assert result.posthog_current.monthly_usd == 10_000
     assert result.posthog_current.total_over_horizon_usd == 360_000
 
-    # (10,000 - 1,400 - 187,500 / 36) / (250,000 / 12) = 0.163, below the 0.2 FTE ownership floor.
-    assert result.break_even.fte_vs_current_bill.mid == 0.16
-    assert result.break_even.fte_vs_current_bill_without_one_off.mid == 0.41
-    assert result.break_even.verdict == "cannot_win_in_practice"
+    # 10,000 - 1,400 - 187,500 / 36 is left for engineers, which pays for 3,391.67 / (250,000 / 12) = 0.163.
+    assert result.headcount.monthly_left_for_engineers_usd == pytest.approx(3_391.67)
+    assert result.headcount.max_headcount_to_beat_current_bill.mid == 0.16
+    assert result.headcount.max_headcount_if_build_is_free.mid == 0.41
+    assert result.headcount.typical_headcount_for_volume == Span.exact(1.0)
+    assert result.headcount.minimum_headcount_to_own_it == 0.2
 
 
 @pytest.mark.parametrize(
@@ -113,16 +115,15 @@ def test_self_host_uses_the_self_host_column() -> None:
     assert _input(result, "build_engineer_months").value == 1.5
 
 
-def test_team_staffing_estimate_is_compared_directly() -> None:
-    # The team says 0.1 FTE. Without the one-off cost the break-even is 0.41 FTE, so it can win.
+def test_team_headcount_estimate_sits_beside_the_typical_headcount() -> None:
     result = estimate(
         EstimateRequest(maintenance_fte=0.1, build_engineer_months=0, engineer_cost_per_year_usd=250_000),
         _billing(),
     )
 
-    assert result.break_even.staffing_compared_with_source == "agent"
-    assert result.break_even.fte_vs_current_bill.mid == 0.41
-    assert result.break_even.verdict == "can_win_on_cost"
+    assert result.headcount.team_headcount_estimate == 0.1
+    assert result.headcount.typical_headcount_for_volume == Span.exact(1.0)
+    assert result.headcount.max_headcount_to_beat_current_bill.mid == 0.41
 
 
 def test_reductions_reprice_on_the_org_tiers_and_add_up() -> None:
@@ -177,11 +178,10 @@ def test_no_usage_on_the_bill_falls_back_to_the_floor_and_says_so() -> None:
 
     assert _input(result, "events_per_month").source == "default"
     assert _input(result, "maintenance_fte").value == 0.2
-    assert result.break_even.verdict == "cannot_win_on_cost"
-    assert result.break_even.fte_vs_current_bill == Span.exact(0)
+    assert result.headcount.max_headcount_to_beat_current_bill == Span.exact(0)
     # Default infra at the 10M row plus 7.5 engineer-months at $250k spread over 36 months.
-    assert result.break_even.monthly_shortfall_vs_current_bill_usd == pytest.approx(5_808.33)
-    assert "$5,808 a month below" in result.summary
+    assert result.headcount.monthly_left_for_engineers_usd == pytest.approx(-5_808.33)
+    assert "$5,808 a month short" in result.summary
 
 
 def test_analytics_estimates_always_carry_the_person_processing_caveat() -> None:
@@ -259,14 +259,3 @@ def test_engineer_country_picks_the_doc_row_and_never_guesses_one(
         location_source,
     )
     assert _input(result, "engineer_cost_per_year_usd").value == cost_mid
-
-
-def test_the_verdict_is_given_at_both_ends_of_the_range_when_they_differ() -> None:
-    result = estimate(EstimateRequest(), _billing())
-    be = result.break_even
-
-    assert be.verdict == "cannot_win_in_practice"
-    assert (be.verdict_range.low, be.verdict_range.high) == ("cannot_win_in_practice", "can_win_on_cost")
-    assert "At the cheapest end of the ranges the break-even is 1.55 FTE, and the alternative can win on cost" in (
-        result.summary
-    )
