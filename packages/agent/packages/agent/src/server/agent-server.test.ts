@@ -4475,6 +4475,7 @@ describe("AgentServer HTTP Mode", () => {
         } | null;
         mcpRelayServer: { mcpServers: unknown[] } | null;
         mcpToolPolicies: Map<string, unknown>;
+        contextSelectionApiKey: string;
         posthogAPI: {
           getTaskRun: ReturnType<typeof vi.fn>;
           getMcpRuntimeConfiguration: ReturnType<typeof vi.fn>;
@@ -4912,6 +4913,89 @@ describe("AgentServer HTTP Mode", () => {
       expect(written.at(-1)).toEqual(currentState);
 
       vi.mocked(syncStoreSkills).mockReset();
+      testServer.session = null;
+    });
+
+    it("rejects a waiting refresh as soon as a newer one arrives", async () => {
+      const testServer = exposeRefresh(createServer());
+      let finishRunning: () => void = () => {};
+      const extMethod = vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finishRunning = () => resolve({ refreshed: true });
+            }),
+        )
+        .mockResolvedValue({ refreshed: true });
+      attachSession(testServer, extMethod);
+      testServer.mcpRelayServer = null;
+      const refresh = (name: string) =>
+        testServer.executeCommand("refresh_session", {
+          mcpServers: [{ type: "http", name, url: "https://mcp", headers: [] }],
+        });
+
+      const running = refresh("running");
+      await vi.waitFor(() => expect(extMethod).toHaveBeenCalledOnce());
+      const waiting = refresh("waiting");
+      const newest = refresh("newest");
+      const waitingOutcome = await Promise.race([
+        waiting.then(
+          () => "applied",
+          () => "rejected",
+        ),
+        new Promise((resolve) => setTimeout(() => resolve("still queued"), 50)),
+      ]);
+      finishRunning();
+      await Promise.allSettled([running, waiting, newest]);
+
+      expect(waitingOutcome).toBe("rejected");
+
+      testServer.session = null;
+    });
+
+    it("does not publish a queued refresh's bearer to a replacement session", async () => {
+      const testServer = exposeRefresh(createServer());
+      let finishRunning: () => void = () => {};
+      const extMethod = vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finishRunning = () => resolve({ refreshed: true });
+            }),
+        )
+        .mockResolvedValue({ refreshed: true });
+      attachSession(testServer, extMethod);
+      testServer.mcpRelayServer = null;
+      const posthogServer = (token: string) => ({
+        type: "http",
+        name: "posthog",
+        url: "https://mcp",
+        headers: [{ name: "Authorization", value: `Bearer ${token}` }],
+      });
+
+      const running = testServer.executeCommand("refresh_session", {
+        mcpServers: [posthogServer("closed-session-token")],
+      });
+      await vi.waitFor(() => expect(extMethod).toHaveBeenCalledOnce());
+      const queued = testServer.executeCommand("refresh_session", {
+        mcpServers: [posthogServer("queued-token")],
+      });
+      const closedSession = testServer.session;
+      attachSession(
+        testServer,
+        vi.fn(async () => ({ refreshed: true })),
+      );
+      testServer.contextSelectionApiKey = "replacement-session-token";
+      finishRunning();
+      await Promise.allSettled([running, queued]);
+
+      expect(closedSession).not.toBe(testServer.session);
+      expect(testServer.contextSelectionApiKey).toBe(
+        "replacement-session-token",
+      );
+
       testServer.session = null;
     });
 
