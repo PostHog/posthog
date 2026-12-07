@@ -271,17 +271,17 @@ def start_metrics_recalculation(experiment: Experiment, user: User | None, trigg
     Raises what ``request_recalculation`` raises, and ``RecalculationWorkflowNotStarted`` when the workflow did not
     start.
     """
-    return _start(experiment, request_recalculation(experiment, user, trigger))
+    return _start(experiment, request_recalculation(experiment, user, trigger), trigger)
 
 
 def start_metrics_recalculation_without_age_limit(
     experiment: Experiment, user: User | None, trigger: str
 ) -> MetricsRecalculationStart:
     """``start_metrics_recalculation`` without the experiment age limit, so it never returns a rejected run."""
-    return _start(experiment, request_recalculation_without_age_limit(experiment, user, trigger))
+    return _start(experiment, request_recalculation_without_age_limit(experiment, user, trigger), trigger)
 
 
-def _start(experiment: Experiment, job: dict[str, Any]) -> MetricsRecalculationStart:
+def _start(experiment: Experiment, job: dict[str, Any], trigger: str) -> MetricsRecalculationStart:
     if job["is_existing"]:
         return MetricsRecalculationStart(outcome=MetricsRecalculationStartOutcome.REUSED, job=job)
     if job["status"] != ExperimentMetricsRecalculation.Status.PENDING:
@@ -294,6 +294,14 @@ def _start(experiment: Experiment, job: dict[str, Any]) -> MetricsRecalculationS
             organization_id=str(experiment.team.organization_id),
         )
     except Exception as error:
+        # Temporal can accept the start and then time out on the response. Dispatch then leaves the run to its
+        # workflow, so only a run that dispatch failed proves that no workflow does the work.
+        if (
+            ExperimentMetricsRecalculation.objects.for_team(experiment.team_id)
+            .filter(id=recalculation_id, status=ExperimentMetricsRecalculation.Status.FAILED, query_to__isnull=True)
+            .exists()
+        ):
+            rate_limit.refund_organization_budget(experiment, trigger)
         raise RecalculationWorkflowNotStarted(recalculation_id, error) from error
     return MetricsRecalculationStart(outcome=MetricsRecalculationStartOutcome.STARTED, job=job)
 
@@ -391,7 +399,10 @@ def _request_recalculation(
             total_metrics=len(metrics),
             metric_uuids=[m.uuid for m in metrics],
         )
-        return payloads.build_job_payload(recalc, is_existing=False)
+        payload = payloads.build_job_payload(recalc, is_existing=False)
+        # Last, because Redis keeps the charge when the transaction rolls back. A 429 here rolls back the new row.
+        rate_limit.spend_organization_budget(experiment, trigger)
+        return payload
 
 
 def results_stale_before(experiment: Experiment, now: datetime) -> datetime:

@@ -1,3 +1,4 @@
+import contextlib
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
@@ -15,6 +16,7 @@ from posthog.hogql.errors import ExposedHogQLError
 
 from posthog.constants import AvailableFeature
 from posthog.models import OrganizationMembership
+from posthog.token_bucket import BucketUnavailable, Budget
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.experiments.backend.metric_calculation.config import (
@@ -65,6 +67,8 @@ def _personal_api_key_headers(test: APIBaseTest) -> dict[str, str]:
 def _personal_api_key_mcp_headers(test: APIBaseTest) -> dict[str, str]:
     return {**_personal_api_key_headers(test), "User-Agent": "posthog/mcp-server; version: 1.0.0"}
 
+
+_BUDGET = "products.experiments.backend.recalculation.rate_limit.ORGANIZATION_RECALCULATION_BUDGET"
 
 _JOB_FIELDS = frozenset(
     {
@@ -128,6 +132,9 @@ class TestMetricsRecalculationAPI(APIBaseTest):
         exp.metrics = [_mean_metric("m1")]
         exp.save()
         return exp
+
+    def _post_manual(self, exp: Experiment, headers: dict[str, str]):
+        return self.client.post(self._post_url(exp.id), {"trigger": "manual"}, format="json", headers=headers)
 
     def _post_url(self, exp_id: int) -> str:
         return f"/api/projects/{self.team.id}/experiments/{exp_id}/metrics_recalculation/"
@@ -488,6 +495,95 @@ class TestMetricsRecalculationAPI(APIBaseTest):
         resp = self.client.post(self._post_url(exp.id), {"trigger": "manual"}, format="json")
 
         assert resp.status_code == status.HTTP_201_CREATED, resp.content
+
+    @parameterized.expand(
+        [
+            ("personal_api_key", _personal_api_key_headers, status.HTTP_429_TOO_MANY_REQUESTS),
+            ("mcp_user_agent", _personal_api_key_mcp_headers, status.HTTP_429_TOO_MANY_REQUESTS),
+            ("session", _session_headers, status.HTTP_201_CREATED),
+        ]
+    )
+    @mock.patch(_BUDGET, Budget(burst=1, per_hour=1))
+    @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.sync_connect")
+    @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.asyncio.run")
+    def test_post_over_the_organization_budget(
+        self,
+        _name: str,
+        auth_headers: Callable[[APIBaseTest], dict[str, str]],
+        expected_status: int,
+        mock_run,
+        mock_connect,
+    ):
+        first, second = self._launched_experiment("budget-a"), self._launched_experiment("budget-b")
+        headers = auth_headers(self)
+
+        assert self._post_manual(first, headers).status_code == status.HTTP_201_CREATED
+        resp = self._post_manual(second, headers)
+
+        assert resp.status_code == expected_status, resp.content
+        if expected_status == status.HTTP_429_TOO_MANY_REQUESTS:
+            assert resp.json()["code"] == "recalculation_budget_exhausted"
+            assert 3590 <= int(resp["Retry-After"]) <= 3600
+            assert not ExperimentMetricsRecalculation.objects.filter(experiment=second).exists()
+
+    @parameterized.expand(
+        [
+            ("reused_active_run", "reuse", status.HTTP_201_CREATED),
+            ("workflow_start_failure", "start_failure", status.HTTP_201_CREATED),
+            ("admission_failure", "admission_failure", status.HTTP_201_CREATED),
+            ("start_accepted_then_timed_out", "accepted_then_timed_out", status.HTTP_429_TOO_MANY_REQUESTS),
+        ]
+    )
+    @mock.patch(_BUDGET, Budget(burst=1, per_hour=1))
+    @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.sync_connect")
+    @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.asyncio.run")
+    def test_post_charges_the_organization_budget_only_for_work_a_workflow_does(
+        self, _name: str, case: str, expected_second_status: int, mock_run, mock_connect
+    ):
+        first, second = self._launched_experiment("budget-a"), self._launched_experiment("budget-b")
+        headers = _personal_api_key_headers(self)
+
+        def accept_then_time_out(*args, **kwargs):
+            ExperimentMetricsRecalculation.objects.filter(experiment=first).update(
+                status=ExperimentMetricsRecalculation.Status.IN_PROGRESS, query_to=timezone.now()
+            )
+            raise TimeoutError("response deadline exceeded")
+
+        if case == "reuse":
+            ExperimentMetricsRecalculation.objects.create(team=self.team, experiment=first, status="pending")
+            assert self._post_manual(first, headers).status_code == status.HTTP_200_OK
+        else:
+            if case == "start_failure":
+                mock_connect.side_effect = RuntimeError("temporal down")
+            elif case == "accepted_then_timed_out":
+                mock_run.side_effect = accept_then_time_out
+            payload_failure = (
+                mock.patch(
+                    "products.experiments.backend.recalculation.admission.payloads.build_job_payload",
+                    side_effect=RuntimeError("payload failed"),
+                )
+                if case == "admission_failure"
+                else contextlib.nullcontext()
+            )
+            with payload_failure, mock.patch("posthog.exceptions.capture_exception", return_value=None):
+                assert self._post_manual(first, headers).status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+            mock_connect.side_effect = mock_run.side_effect = None
+
+        assert self._post_manual(second, headers).status_code == expected_second_status
+
+    @mock.patch(
+        "products.experiments.backend.recalculation.rate_limit.consume",
+        return_value=BucketUnavailable(error="redis down"),
+    )
+    @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.sync_connect")
+    @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.asyncio.run")
+    def test_post_starts_the_run_when_the_organization_budget_is_unavailable(self, mock_run, mock_connect, _consume):
+        exp = self._launched_experiment()
+
+        resp = self._post_manual(exp, _personal_api_key_headers(self))
+
+        assert resp.status_code == status.HTTP_201_CREATED, resp.content
+        assert mock_connect.called
 
     @parameterized.expand(
         [
