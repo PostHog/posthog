@@ -328,7 +328,7 @@ def _route(
         if stuck_cursor:
             return 200, {"data": rows[:per_page], "pagination": {"token": "stuck", "next_token": "stuck"}}
         if alternating_cursor:
-            next_token = "b" if query.get("token") == "a" else "a"
+            next_token: str | None = "b" if query.get("token") == "a" else "a"
             return 200, {"data": rows[:per_page], "pagination": {"token": query.get("token"), "next_token": next_token}}
         start = int(query.get("token") or 0)
         page = rows[start : start + per_page]

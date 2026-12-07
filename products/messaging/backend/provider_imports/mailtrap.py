@@ -652,7 +652,7 @@ def _save_domains(domains: list[dict[str, Any]]) -> SavedPage:
             continue
         if domain.get("demo") is True or domain.get("compliance_status") in ("demo", "demo_exhausted"):
             counts["demo"] += 1
-            notes = ("This is a Mailtrap demo domain. It can't send from PostHog.",)
+            notes: tuple[str, ...] = ("This is a Mailtrap demo domain. It can't send from PostHog.",)
         else:
             counts["needs_setup"] += 1
             notes = (
