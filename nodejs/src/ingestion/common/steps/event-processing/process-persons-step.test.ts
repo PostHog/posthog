@@ -86,10 +86,13 @@ describe('createProcessPersonsStep with the personhog store', () => {
         return await pending
     }
 
-    const runStep = async (event: EventFields, { prefetch }: { prefetch: boolean }) => {
+    const runStep = async (
+        event: EventFields,
+        { prefetch, distinctId = DISTINCT_ID }: { prefetch: boolean; distinctId?: string }
+    ) => {
         const normalizedEvent: PluginEvent = {
             uuid: 'event-uuid',
-            distinct_id: DISTINCT_ID,
+            distinct_id: distinctId,
             team_id: TEAM_ID,
             ip: null,
             site_url: '',
@@ -194,6 +197,31 @@ describe('createProcessPersonsStep with the personhog store', () => {
         expect(second).toMatchObject({ type: PipelineResultType.OK, warnings: [] })
         const written = repository.updatePersonProperties.mock.calls.map(([update]) => update.setProperties)
         expect(written).toEqual([{ plan: 'pro', seats: 3 }])
+    })
+
+    it('drops $set and $set_once values nested past the leader limit when the event creates the person', async () => {
+        repository.getOrCreatePersonByDistinctId.mockResolvedValue({ created: true, person })
+        let deep: unknown = 'leaf'
+        for (let i = 0; i < 127; i++) {
+            deep = [deep]
+        }
+
+        const result = await settle(
+            runStep(
+                {
+                    event: '$set',
+                    properties: { $set: { plan: 'pro', deep }, $set_once: { referrer: 'ad', deepOnce: deep } },
+                },
+                { prefetch: false, distinctId: 'new-id' }
+            )
+        )
+
+        expect(result).toMatchObject({
+            type: PipelineResultType.OK,
+            warnings: [{ details: { distinctId: 'new-id', propertyKeys: ['deep', 'deepOnce'] }, key: 'new-id' }],
+        })
+        const created = repository.getOrCreatePersonByDistinctId.mock.calls.map(([request]) => request.setProperties)
+        expect(created).toEqual([{ plan: 'pro', referrer: 'ad', $creator_event_uuid: 'event-uuid' }])
     })
 
     it('caps the dropped keys a depth warning reports', async () => {
