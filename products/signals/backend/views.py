@@ -165,6 +165,7 @@ from products.signals.backend.models import (
     SignalReportCheck,
     SignalReportMonitoringAttempt,
     SignalReportRefund,
+    SignalReportSuggestedReviewer,
     SignalScoutConfig,
     SignalSourceConfig,
     SignalTeamConfig,
@@ -275,6 +276,7 @@ from products.signals.backend.report_read_state import (
 )
 from products.signals.backend.report_repository import update_report_repository
 from products.signals.backend.report_search import (
+    DEFAULT_CREATED_AFTER_DAYS as REPORT_SEARCH_DEFAULT_CREATED_AFTER_DAYS,
     search_enabled as report_search_enabled,
     search_reports,
 )
@@ -2333,9 +2335,10 @@ class SignalReportViewSet(
         summary="Search inbox reports",
         description=(
             "Rank the project's inbox reports by how well they match a query, best match first. A hybrid search "
-            "merges keyword matches on the title and summary with semantic matches on the report's meaning. Reports "
-            "older than 3 months can match on keywords only. Returns at most 25 results, with no total count and no "
-            "pages: rephrase the query for different results."
+            "merges keyword matches on the title and summary with semantic matches on the report's meaning. Covers "
+            "reports created in the last 30 days unless `created_after` sets an earlier start. Reports older than 3 "
+            "months can match on keywords only. Returns at most 25 results, with no total count and no pages: "
+            "rephrase the query for different results."
         ),
         operation_id="signals_reports_search",
     )
@@ -2354,9 +2357,10 @@ class SignalReportViewSet(
         if trial_store_for_request(request, self.team_id) is not None:
             raise exceptions.PermissionDenied("Private scout trials cannot search inbox reports.")
         query = request.validated_query_data
-        reports = self.get_queryset()
-        if query.get("created_after") is not None:
-            reports = reports.filter(created_at__gte=query["created_after"])
+        created_after = query.get("created_after") or timezone.now() - timedelta(
+            days=REPORT_SEARCH_DEFAULT_CREATED_AFTER_DAYS
+        )
+        reports = self.get_queryset().filter(created_at__gte=created_after)
         try:
             result = search_reports(
                 self.team,
@@ -3588,6 +3592,16 @@ class SignalReportViewSet(
             clauses = [*clauses, "id"]
         ranking_annotations = {self._SIGNAL_REPORT_ORDERING_FIELDS[field] for field in self._RANKING_ORDERING_HEADS}
         order_by: list[str | OrderBy] = []
+        if self.action == "list" and self._bool_query_param("for_you_first") is True:
+            for_person = reports_for_person(self.team_id, cast(User, self.request.user))
+            queryset = queryset.annotate(
+                for_you_rank=Case(
+                    When(id__in=for_person.values("id"), then=Value(0)),
+                    default=Value(1),
+                    output_field=IntegerField(),
+                )
+            )
+            order_by.append(F("for_you_rank").asc())
         plan_step_order = self._plan_step_order
         if plan_step_order is not None:
             queryset = queryset.annotate(
@@ -4199,10 +4213,12 @@ class SignalReportViewSet(
                 report_ids, monitoring_enabled=self._report_monitoring_enabled
             )
             live_channel_ids = SignalReportArtefact.live_channel_ids_by_report(report_ids)
+            reviewer_counts = SignalReportSuggestedReviewer.counts_by_report(report_ids, team_id=self.team_id)
             for report in reports:
                 report.__dict__.update(
                     artefact_count=artefact_counts.get(str(report.id), 0),
                     channel_id=live_channel_ids.get(str(report.id)),
+                    suggested_reviewer_count=reviewer_counts.get(str(report.id), 0),
                 )
         claims = get_active_claims(team_id=self.team_id, report_ids=report_ids)
         monitoring_summaries_map: dict[str, ReportMonitoringSummary] = {}
@@ -7211,6 +7227,7 @@ def append_suggested_reviewers(
             if (requested.get(user_uuid=prior.get("user_uuid"), github_login=prior.get("github_login")) is not None)
             == (edit.action == "remove")
         ]
+        removed_positions = [prior_identities.index(label) + 1 for label in chosen_removals]
         default_owner_labels = _default_owner_labels(prior_payloads)
         evidence_removals = [label for label in chosen_removals if label not in default_owner_labels]
         correction: ReviewerCorrection | None = None
@@ -7305,6 +7322,7 @@ def append_suggested_reviewers(
                     entry["user_uuid"] for entry in new_content if entry["user_uuid"] and not entry["github_login"]
                 ],
                 correction=correction,
+                removed_positions=removed_positions,
             )
         )
 
@@ -7513,6 +7531,8 @@ def remove_suggested_reviewer(
         new_content = SuggestedReviewers.model_validate_json(new_artefact.content).model_dump(mode="json")
         default_owner_labels = _default_owner_labels(prior)
         removed_default_owner = any(entry.get("is_default_owner") for entry in prior if entry not in kept)
+        prior_identities = list(dict.fromkeys(_reviewer_identity_label(entry) for entry in prior))
+        removed_identity = _reviewer_identity_label(next(entry for entry in prior if entry not in kept))
 
         log_activity(
             organization_id=None,
@@ -7529,7 +7549,7 @@ def remove_suggested_reviewer(
                         type="SignalReport",
                         action="changed",
                         field="suggested_reviewers",
-                        before=list(dict.fromkeys(_reviewer_identity_label(entry) for entry in prior)),
+                        before=prior_identities,
                         after=list(dict.fromkeys(_reviewer_identity_label(entry) for entry in new_content)),
                     ),
                     *_removal_reason_changes(
@@ -7567,6 +7587,7 @@ def remove_suggested_reviewer(
                 correction=correction,
                 forward_note=forward_note,
                 self_removal=True,
+                removed_positions=[prior_identities.index(removed_identity) + 1],
             )
         )
     return True
@@ -7581,6 +7602,7 @@ def _record_reviewer_edit(
     correction: ReviewerCorrection | None,
     forward_note: bool = True,
     self_removal: bool = False,
+    removed_positions: list[int] | None = None,
 ) -> None:
     """The post-commit tail of a reviewer edit: steer the scouts, then record what the edit did.
 
@@ -7601,6 +7623,7 @@ def _record_reviewer_edit(
         removal_reason=correction.removal_reason if correction else None,
         has_removal_note=bool(correction.removal_note) if correction and correction.removed_reviewers else None,
         self_removal=self_removal,
+        removed_reviewer_positions=removed_positions,
     )
 
 

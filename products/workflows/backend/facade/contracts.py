@@ -21,6 +21,8 @@ from products.workflows.backend.facade.enums import (
     HogFlowScheduleStatus,
     HogFlowTemplateExitCondition,
     HogFlowTemplateScope,
+    MessagingFailureKind,
+    NoticeSkipReason,
     PushTokenImportRowFailureReason,
     PushTokenImportStatus,
     SetupStepKey,
@@ -1621,3 +1623,23 @@ class TeamMemberSlackDmInFlight(Exception):
 
 class TeamMemberSlackDmLookupUnavailable(Exception):
     """Slack could not look up the member right now. Nothing was sent, so the caller can retry."""
+
+
+@frozen
+class MessagingFailure:
+    team_id: int
+    kind: MessagingFailureKind
+    resource_id: str
+    signature: str
+    failed: int | None
+    total: int | None
+    window_hours: int
+    fix_url: str
+
+
+@frozen
+class ReportOutcome:
+    notified: bool
+    reason: NoticeSkipReason | None
+    bell_recipient_ids: tuple[int, ...]
+    email_recipient_ids: tuple[int, ...]

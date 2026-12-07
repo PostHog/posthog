@@ -13,7 +13,10 @@ from posthog.dataclasses import frozen
 from posthog.hogql_queries.ai.ai_table_resolver import query_ai_events
 from posthog.models.team import Team
 from posthog.redis import get_async_client
-from posthog.temporal.ai_observability.trace_summarization.constants import MAX_RAW_TRACE_SIZE
+from posthog.temporal.ai_observability.trace_summarization.constants import (
+    MAX_RAW_TRACE_SIZE,
+    MAX_TRACE_PROPERTIES_SIZE,
+)
 from posthog.temporal.ai_observability.trace_summarization.models import (
     FetchAndFormatInput,
     FetchAndFormatResult,
@@ -348,7 +351,12 @@ async def fetch_and_format_activity(input: FetchAndFormatInput) -> FetchAndForma
             )
         else:
             result = await on_asyncify_pool(_fetch_and_format_trace)(
-                input.trace_id, input.team_id, input.window_start, input.window_end, input.max_length
+                input.trace_id,
+                input.team_id,
+                input.window_start,
+                input.window_end,
+                input.max_length,
+                max_raw_trace_size=MAX_TRACE_PROPERTIES_SIZE,
             )
 
         fetch_duration_s = time.monotonic() - t0

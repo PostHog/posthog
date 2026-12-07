@@ -77,7 +77,7 @@ def get_resource(name: str, should_use_incremental_field: bool, incremental_fiel
         # Dovetail defaults every list endpoint to `created_at:desc`; sort ascending explicitly
         # so the incremental watermark advances monotonically (and, for full-refresh endpoints,
         # so page boundaries stay stable if rows are inserted mid-sync).
-        "sort": "created_at:asc",
+        "sort": config.sort,
     }
     if cursor_field is not None:
         params[f"filter[{cursor_field}][gte]"] = _incremental_filter_param(cursor_field) if use_incremental else None
@@ -158,9 +158,9 @@ def dovetail_source(
             resumable_source_manager.save_state(DovetailResumeConfig(paginator_state=dict(state)))
 
     if endpoint_config.fanout:
-        # Neither fan-out child has a server-side filter of its own, so every sync walks the full
-        # parent list and re-fetches the child per parent; that's inherent to the API (Dovetail
-        # exposes no workspace-wide comments or fields listing) and mirrors other fan-out sources.
+        # No fan-out child is synced incrementally, so every sync walks the full parent list and
+        # re-fetches the child per parent; that's inherent to the API (Dovetail exposes no
+        # workspace-wide listing of these child resources) and mirrors other fan-out sources.
         variants = endpoint_config.fanout_param_variants or ({},)
         # Each pass has its own paginator while the manager holds a single checkpoint, so a
         # multi-pass fan-out syncs without resume rather than resuming into the wrong pass.
@@ -184,7 +184,7 @@ def dovetail_source(
                     "paginator": _paginator_config(),
                     "data_selector": "data",
                 },
-                child_params_extra={"sort": "created_at:asc", **variant},
+                child_params_extra={"sort": endpoint_config.sort, **variant},
                 resume_hook=save_checkpoint if resumable else None,
                 initial_paginator_state=initial_paginator_state if resumable else None,
             )

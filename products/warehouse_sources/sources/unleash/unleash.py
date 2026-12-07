@@ -28,7 +28,6 @@ from products.warehouse_sources.sources.unleash.settings import UNLEASH_ENDPOINT
 FEATURES_ENDPOINT = "features"
 # The largest hoursBack every instance accepts. See feature_metrics in settings.py.
 METRICS_HOURS_BACK = 48
-PATH_FIELDS = ("name", "project")
 PATH_FIELD_SUFFIX = "_path_segment"
 # Cheap list endpoint used to confirm the token is genuine. Every admin-capable token (personal
 # access token, service account token) can read projects.
@@ -166,20 +165,23 @@ def events_params(db_incremental_field_last_value: Any) -> dict[str, Any]:
     return {"from": f"IS:{(last - timedelta(days=1)).date().isoformat()}"}
 
 
-def with_path_segments(feature: dict[str, Any]) -> dict[str, Any] | list[dict[str, Any]]:
-    # Unleash flag names are not URL-safe and the fan-out binds them unescaped. A "." or ".." name
-    # cannot be sent as one segment, because requests decodes "%2E".
-    for field in PATH_FIELDS:
-        if field not in feature:
-            continue
-        if str(feature[field]) in (".", ".."):
-            return []
-        feature[f"{field}{PATH_FIELD_SUFFIX}"] = quote(str(feature[field]), safe="")
-    return feature
+def path_segments_map(fields: tuple[str, ...]) -> Callable[[dict[str, Any]], dict[str, Any] | list[dict[str, Any]]]:
+    def with_path_segments(parent: dict[str, Any]) -> dict[str, Any] | list[dict[str, Any]]:
+        # Unleash flag names are not URL-safe and the fan-out binds them unescaped. A "." or ".."
+        # name cannot be sent as one segment, because requests decodes "%2E".
+        for field in fields:
+            if field not in parent:
+                continue
+            if str(parent[field]) in (".", ".."):
+                return []
+            parent[f"{field}{PATH_FIELD_SUFFIX}"] = quote(str(parent[field]), safe="")
+        return parent
+
+    return with_path_segments
 
 
-def _parent_value(row: dict[str, Any], field: str) -> Any:
-    return row.pop(make_parent_key_name(FEATURES_ENDPOINT, field), None)
+def _parent_value(row: dict[str, Any], field: str, parent: str = FEATURES_ENDPOINT) -> Any:
+    return row.pop(make_parent_key_name(parent, field), None)
 
 
 def flatten_feature_strategies(environment: dict[str, Any]) -> list[dict[str, Any]]:
@@ -205,9 +207,27 @@ def shape_feature_metric(row: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+def shape_feature_lifecycle(stage: dict[str, Any]) -> dict[str, Any]:
+    feature_name = _parent_value(stage, "name")
+    project = _parent_value(stage, "project")
+    return {**stage, "featureName": feature_name, "project": project}
+
+
+def flatten_project_access(access: dict[str, Any]) -> list[dict[str, Any]]:
+    project = _parent_value(access, "id", parent="projects")
+    return [
+        {**principal, "project": project, "principalType": principal_type}
+        for principal_type, key in (("user", "users"), ("group", "groups"))
+        for principal in access.get(key) or []
+        if isinstance(principal, dict)
+    ]
+
+
 ROW_MAPS: dict[str, Callable[[dict[str, Any]], dict[str, Any] | list[dict[str, Any]]]] = {
     "feature_strategies": flatten_feature_strategies,
     "feature_metrics": shape_feature_metric,
+    "feature_lifecycle": shape_feature_lifecycle,
+    "project_access": flatten_project_access,
 }
 
 
@@ -216,23 +236,24 @@ def _fanout_resources(config: UnleashEndpointConfig, child_params: dict[str, Any
         "path": config.path,
         "params": {
             **{
-                field: {"type": "resolve", "resource": FEATURES_ENDPOINT, "field": f"{field}{PATH_FIELD_SUFFIX}"}
+                field: {"type": "resolve", "resource": config.parent, "field": f"{field}{PATH_FIELD_SUFFIX}"}
                 for field in config.parent_fields
             },
             **child_params,
         },
-        "data_selector_malformed_retryable": True,
+        # The malformed-body check expects a list, so an object response turns it off.
+        "data_selector_malformed_retryable": not config.object_response,
         "paginator": SinglePagePaginator(),
-        # A flag archived between the listing and its child request returns 404.
+        # A flag or project removed between the listing and its child request returns 404.
         "response_actions": [{"status_code": 404, "action": "ignore"}],
     }
     if config.data_selector is not None:
         child_endpoint["data_selector"] = config.data_selector
     return [
         {
-            "name": FEATURES_ENDPOINT,
-            "endpoint": _list_endpoint(UNLEASH_ENDPOINTS[FEATURES_ENDPOINT]),
-            "data_map": with_path_segments,
+            "name": config.parent,
+            "endpoint": _list_endpoint(UNLEASH_ENDPOINTS[config.parent]),
+            "data_map": path_segments_map(config.parent_fields),
         },
         {
             "name": config.name,
@@ -412,8 +433,8 @@ def check_endpoint_permissions(
         if config is None:
             results[endpoint] = None
             continue
-        # A fan-out child reads one flag at a time, so probe the flag listing it walks.
-        probe = UNLEASH_ENDPOINTS[FEATURES_ENDPOINT] if config.parent_fields else config
+        # A fan-out child reads one parent at a time, so probe the listing it walks.
+        probe = UNLEASH_ENDPOINTS[config.parent] if config.parent_fields else config
         params = {"limit": 1} if probe.paginated else None
         try:
             response = session.get(f"{base_url}{probe.path}", params=params, timeout=15)

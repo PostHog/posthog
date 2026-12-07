@@ -575,8 +575,6 @@
         'sqlparse',
         // 1.35 stops sending a schedule catch-up window
         'temporalio',
-        // Forces `urllib3` 2
-        'types-requests',
         // 3.4 changes quantile and MAE leaf values, and the autoresearch sandbox image pins the same version
         'xgboost',
       ],
