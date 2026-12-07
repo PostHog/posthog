@@ -96,9 +96,6 @@ export function classifyAgentError(
   if (SANDBOX_TASK_SPEND_LIMIT_PATTERN.test(text)) {
     return "task_spend_limit";
   }
-  if (PROVIDER_SAFETY_REFUSAL_PATTERN.test(text)) {
-    return "upstream_request_rejected";
-  }
   if (
     UPSTREAM_RATE_LIMIT_PATTERN.test(text) ||
     CODEX_SERVER_OVERLOADED_PATTERN.test(text) ||
@@ -111,6 +108,9 @@ export function classifyAgentError(
     CODEX_PROVIDER_ERROR_STATUS_PATTERN.test(text)
   ) {
     return "upstream_provider_failure";
+  }
+  if (PROVIDER_SAFETY_REFUSAL_PATTERN.test(text)) {
+    return "upstream_request_rejected";
   }
   if (/API Error:\s*Content block\b/i.test(text)) {
     return "content_block_rejection";
