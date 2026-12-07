@@ -54,8 +54,8 @@ from products.hogs.backend.tasks import schedule_topic_reconciliation
 from products.hogs.backend.tasks.tasks import check_topic_goals, reconcile_goal_scouts
 from products.hogs.backend.topic_domain import research, tasks
 from products.hogs.backend.topic_domain.common import error_text
-from products.hogs.backend.topic_domain.inbox import conversation_event
 from products.hogs.backend.topic_domain.needs import budget_current, hold_for_budget
+from products.hogs.backend.topic_domain.threads import all_threads, conversation_event
 from products.product_analytics.backend.facade.api import viewable_saved_queries
 from products.signals.backend.facade import api as signals
 from products.tasks.backend.facade.api import get_task_run, read_task_run_log_tail
@@ -239,7 +239,7 @@ def dossier(
         if row["goal_id"] == goal["id"] and row["status"] == "completed"
     ]
     facts = dossier_facts(topic.state)
-    thread_times = {row["id"]: row["created_at"] for row in topic.state["threads"]}
+    thread_times = {row["id"]: row["created_at"] for row in all_threads(topic.state)}
     checks = [
         row
         for row in topic.state.get("goal_findings", {}).values()

@@ -6,6 +6,7 @@ from rest_framework.exceptions import ValidationError
 
 from .common import ALREADY_DONE, lookup, record
 from .rules import REPOSITORY_SCOPE, UNSUPPORTED_RULE, enforced_rule, repository_scope
+from .threads import all_threads, require_thread
 
 JsonObject = dict[str, Any]
 Actor = str | dict[str, str]
@@ -58,7 +59,7 @@ def resolve_facts(state: JsonObject, changed: str, other: str, resolution: str, 
 
 def check_action_evidence(state: JsonObject, action: JsonObject) -> None:
     disputes = set()
-    for thread in state["threads"]:
+    for thread in all_threads(state):
         status = thread["state"]
         active = status.get("NeedsYou", {}).get("suggestions", []) if isinstance(status, dict) else []
         for suggestions in [active, *(q["suggestions"] for q in thread.get("pending_questions", []))]:
@@ -93,7 +94,7 @@ def _validate_fact(state: JsonObject, fact: JsonObject) -> Actor:
     if thread_id is None:
         return "User"
     if thread_id not in state.get("goal_findings", {}):
-        lookup(state["threads"], thread_id, "thread")
+        require_thread(state, thread_id)
     return {"Inbox": thread_id}
 
 

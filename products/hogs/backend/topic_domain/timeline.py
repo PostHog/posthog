@@ -1,5 +1,7 @@
 from datetime import datetime
 
+from .threads import all_threads
+
 _CHANGES = (
     "Added the goal ",
     "Learned ",
@@ -64,7 +66,7 @@ def first_unseen(state: dict, last_visit: str) -> dict[str, str | None] | None:
     visit = datetime.fromisoformat(last_visit)
     tasks = {task["id"]: task for task in state["tasks"]}
     candidates: list[tuple[datetime, dict[str, str | None]]] = []
-    for thread in state["threads"]:
+    for thread in all_threads(state):
         first = thread["messages"][0] if thread["messages"] else None
         position = datetime.fromisoformat(first["at"] if first else thread["created_at"])
         for item, displayed_at, arrived_at, from_owner in _thread_items(thread, tasks):

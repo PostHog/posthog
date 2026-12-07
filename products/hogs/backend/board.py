@@ -58,9 +58,9 @@ from products.hogs.backend.tasks.tasks import check_topic_goals
 from products.hogs.backend.topic_domain.commands import timestamp
 from products.hogs.backend.topic_domain.common import title_line
 from products.hogs.backend.topic_domain.context import build_repository_keys
-from products.hogs.backend.topic_domain.inbox import conversation_event
 from products.hogs.backend.topic_domain.needs import hold_for_budget
 from products.hogs.backend.topic_domain.research import continue_research, followup_finding, record_implementation
+from products.hogs.backend.topic_domain.threads import conversation_event
 from products.tasks.backend.facade import api
 from products.tasks.backend.facade.profiles import TaskRunOptions
 

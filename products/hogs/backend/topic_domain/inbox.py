@@ -1,4 +1,3 @@
-from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -6,6 +5,7 @@ from rest_framework.exceptions import ValidationError
 
 from . import context, tasks
 from .common import ALREADY_DONE, CHANGED, NOT_OFFERED, TASK_MOVED, lookup, record
+from .threads import all_threads, append_thread, conversation_event, find_thread, latest_thread_for_key, require_thread
 
 
 def _choices(thread: dict[str, Any]) -> dict[str, Any] | None:
@@ -42,29 +42,6 @@ def _message(
     }
 
 
-def conversation_event(
-    state: dict, event_id: str, text: str, now: str, *, system: bool = False, needs_you: dict | None = None
-) -> dict:
-    thread = {
-        "id": event_id,
-        "key": f"chat-event:{event_id}",
-        "subject": text.splitlines()[0][:255],
-        "summary": text,
-        "state": {"NeedsYou": needs_you} if needs_you else "Handled",
-        "review_version": 0,
-        "question_source": None,
-        "parent_task": None,
-        "pending_questions": [],
-        "messages": [],
-        "outcomes": [{"Reply": {"to": "User", "text": text, "at": now, "system": system}}],
-        "unseen": not system,
-        "created_at": now,
-        "updated_at": now,
-    }
-    state.setdefault("threads", []).append(thread)
-    return thread
-
-
 def notice_line(text: str) -> str:
     line = " ".join(text.split())
     if len(line) > 200:
@@ -76,7 +53,7 @@ def conversation_notice(
     state: dict, event_id: str, thread_id: str | None, text: str, now: str, *, change: dict | None = None
 ) -> None:
     line = notice_line(text)
-    thread = next((row for row in state.get("threads", []) if row["id"] == thread_id), None)
+    thread = find_thread(state, thread_id, allow_missing=True)
     if thread is None:
         thread = conversation_event(state, event_id, line, now, system=True)
     else:
@@ -87,19 +64,14 @@ def conversation_notice(
 
 
 def _check_message_id(state: dict[str, Any], message_id: str) -> None:
-    if any(message["id"] == message_id for thread in state["threads"] for message in thread["messages"]):
+    if any(message["id"] == message_id for thread in all_threads(state) for message in thread["messages"]):
         raise ValidationError(ALREADY_DONE)
 
 
 def _receive(state: dict[str, Any], message: dict[str, Any], key: str, thread_id: str, now: str) -> bool:
     message_id = message["id"]
     _check_message_id(state, message_id)
-    newest = max(
-        ((index, thread) for index, thread in enumerate(state["threads"]) if thread["key"] == key),
-        key=lambda item: (datetime.fromisoformat(item[1]["created_at"]), item[0]),
-        default=None,
-    )
-    existing = newest[1] if newest is not None else None
+    existing = latest_thread_for_key(state, key)
     if existing is not None and isinstance(existing["state"], dict):
         if existing["state"].get("Skipped", {}).get("rule") is not None:
             existing = None
@@ -111,13 +83,14 @@ def _receive(state: dict[str, Any], message: dict[str, Any], key: str, thread_id
         existing.update(updated_at=now, unseen=True)
         change = {"ThreadUpdated": thread_id}
     else:
-        if any(thread["id"] == thread_id for thread in state["threads"]) or any(
+        if find_thread(state, thread_id) is not None or any(
             isinstance(entry["kind"], dict) and entry["kind"].get("ThreadJoined", {}).get("incoming") == thread_id
             for entry in state["history"]
         ):
             raise ValidationError(ALREADY_DONE)
         subject = next((line for raw in message["text"].split("\n") if (line := raw.strip())), key)
-        state["threads"].append(
+        append_thread(
+            state,
             {
                 "id": thread_id,
                 "subject": subject,
@@ -133,7 +106,7 @@ def _receive(state: dict[str, Any], message: dict[str, Any], key: str, thread_id
                 "unseen": True,
                 "created_at": now,
                 "updated_at": now,
-            }
+            },
         )
         change = {"ThreadOpened": thread_id}
     actor = _reply_target(message)
@@ -183,7 +156,7 @@ def is_agent_report(thread: dict[str, Any]) -> bool:
 
 
 def apply_inbox_decision(state: dict[str, Any], thread_id: str, decision: dict[str, Any], now: str) -> None:
-    thread = lookup(state["threads"], thread_id, "thread")
+    thread = require_thread(state, thread_id)
     if not thread["messages"]:
         raise ValidationError(CHANGED)
     message_id = thread["messages"][-1]["id"]
@@ -233,7 +206,7 @@ def _receive_report(state: dict[str, Any], command: dict[str, Any], now: str) ->
     report_id = command["report_id"]
     if any(
         ((thread.get("report_sources") or {}).get("external") or {}).get("id") == report_id
-        for thread in state["threads"]
+        for thread in all_threads(state)
     ):
         raise ValidationError(ALREADY_DONE)
     thread_id = command["thread"]
@@ -244,7 +217,7 @@ def _receive_report(state: dict[str, Any], command: dict[str, Any], now: str) ->
         thread_id,
         now,
     )
-    thread = next((thread for thread in state["threads"] if thread["id"] == thread_id), None)
+    thread = find_thread(state, thread_id)
     if thread is not None:
         thread.update(
             subject=command["title"],
@@ -287,7 +260,7 @@ def _delete_file(state: dict[str, Any], path: str, now: str) -> None:
     if not path.strip():
         raise ValidationError("Choose a file to delete.")
     state["deleted_files"].setdefault(path, 0)
-    for thread in state["threads"]:
+    for thread in all_threads(state):
         if _file_choices(thread, path):
             thread.update(
                 state="Handled",
@@ -301,7 +274,7 @@ def _delete_file(state: dict[str, Any], path: str, now: str) -> None:
 def file(state: dict[str, Any], envelope: dict[str, Any], now: str) -> None:
     path, current = envelope["path"], envelope["current"]
     state["deleted_files"].pop(path, None)
-    for thread in state["threads"]:
+    for thread in all_threads(state):
         choices = [choice for choice in _file_choices(thread, path) if choice["current"] != current]
         if not choices:
             continue
@@ -333,7 +306,7 @@ def file(state: dict[str, Any], envelope: dict[str, Any], now: str) -> None:
         thread_id,
         now,
     )
-    thread = lookup(state["threads"], thread_id, "thread")
+    thread = require_thread(state, thread_id)
     if thread["state"] != "Sorting":
         raise ValidationError(CHANGED)
     apply_inbox_decision(
@@ -533,7 +506,7 @@ def _stale_fact_choices(state: dict[str, Any], suggestions: list[Any]) -> bool:
 
 
 def close_stale_fact_reviews(state: dict[str, Any], now: str) -> None:
-    for thread in state["threads"]:
+    for thread in all_threads(state):
         pending = thread.get("pending_questions", [])
         remaining = [question for question in pending if not _stale_fact_choices(state, question["suggestions"])]
         active = _stale_fact_choices(state, (_choices(thread) or {}).get("suggestions", []))
@@ -568,7 +541,7 @@ def apply(state: dict[str, Any], command: dict[str, Any], now: str) -> bool:
         _delete_file(state, command["path"], now)
     elif kind in {"Answer", "MarkSeen", "ArchiveThread", "SetReportVerdict"}:
         thread_id = command["thread"]
-        thread = lookup(state["threads"], thread_id, "thread")
+        thread = require_thread(state, thread_id)
         if kind == "Answer":
             _answer(state, thread, command, now)
         elif kind == "SetReportVerdict":

@@ -33,6 +33,7 @@ from products.hogs.backend.topic_domain.common import error_text
 from products.hogs.backend.topic_domain.inbox import conversation_notice
 from products.hogs.backend.topic_domain.needs import hold_for_budget
 from products.hogs.backend.topic_domain.research import MULTIPLE_PROPOSALS, open_proposals
+from products.hogs.backend.topic_domain.threads import expect_thread
 from products.tasks.backend.facade.api import personal_repository_available
 
 
@@ -55,7 +56,7 @@ def snapshot(topic: Topic) -> dict[str, Any]:
 
 
 def _reply_without_run(state: dict, message_id: UUID, text: str) -> None:
-    thread = next(t for t in state["threads"] if t["id"] == str(message_id))
+    thread = expect_thread(state, str(message_id))
     now = commands.timestamp(timezone.now())
     thread.update(state="Handled", updated_at=now, unseen=True)
     thread["outcomes"].append({"Reply": {"to": "User", "text": text, "at": now, "system": True}})
@@ -158,7 +159,7 @@ def apply_command(
         if agent_task_id == topic.conversation_id and thread_id:
             turn = topic.turns.filter(finished_at=None).last()
             if turn:
-                thread = next(row for row in state["threads"] if row["id"] == thread_id)
+                thread = expect_thread(state, thread_id)
                 if kind == "AddRule":
                     thread.setdefault("setup_rules", []).append(command["rule"]["id"])
                 if kind == "AddGoal":

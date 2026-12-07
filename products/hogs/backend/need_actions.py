@@ -26,7 +26,7 @@ from products.hogs.backend.scout_registry import scout_team_id
 from products.hogs.backend.tasks.tasks import check_topic_goals, schedule_topic_reconciliation
 from products.hogs.backend.topic_domain import context, needs, research
 from products.hogs.backend.topic_domain.commands import timestamp, weekly_budget
-from products.hogs.backend.topic_domain.inbox import conversation_event
+from products.hogs.backend.topic_domain.threads import conversation_event, find_thread
 from products.signals.backend.facade import api as signals
 from products.tasks.backend.facade import (
     api as tasks,
@@ -44,7 +44,7 @@ def _send(topic: Topic, command_id: UUID, body: dict, request: Request | None = 
 
 
 def _thread(state: dict, key: str) -> dict:
-    thread = next((row for row in state["threads"] if row["id"] == key), None)
+    thread = find_thread(state, key)
     if thread is None:
         raise ValidationError("This request is no longer available.")
     return thread
@@ -498,7 +498,7 @@ def resolve(
         )
         answer = _thread(topic.state, command["message_id"])
         answer.update(state="Handled", unseen=False)
-    if line and (resolved := next((row for row in topic.state["threads"] if row["id"] == thread["id"]), None)):
+    if line and (resolved := find_thread(topic.state, thread["id"])):
         resolution = _resolution(topic.state, need, action, line)
         if message_id:
             resolution["answer_message_id"] = message_id

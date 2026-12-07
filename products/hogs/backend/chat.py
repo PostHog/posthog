@@ -43,6 +43,7 @@ from products.hogs.backend.topic_domain.common import title_line
 from products.hogs.backend.topic_domain.needs import open_needs, reply_context
 from products.hogs.backend.topic_domain.rules import MERGE, REPOSITORY_SCOPE, repository_scope
 from products.hogs.backend.topic_domain.tasks import FOLLOW_UP_APPROVAL, decide
+from products.hogs.backend.topic_domain.threads import all_threads, find_thread
 from products.product_analytics.backend.facade.api import viewable_saved_queries
 from products.tasks.backend.facade import access, api, usage
 from products.tasks.backend.facade.contracts import TaskRunDTO
@@ -140,7 +141,7 @@ def recent_chat_history(topic: Topic) -> str:
     }
     task_threads = {}
     approval_turns = set()
-    threads = topic.state.get("threads", [])
+    threads = all_threads(topic.state, allow_missing=True)
     for thread in threads:
         if (pair := history.get(thread["id"])) is None:
             continue
@@ -229,7 +230,7 @@ def start_turn(
 ) -> bool:
     report_messages = [
         row["report_reaction"]["message_id"]
-        for row in topic.state.get("threads", [])
+        for row in all_threads(topic.state, allow_missing=True)
         if row.get("report_reaction", {}).get("message_id")
     ]
     previous = topic.turns.exclude(message_id__in=report_messages).last()
@@ -386,11 +387,8 @@ def start_turn(
         )
         if state is None:
             topic.save(update_fields=["state"])
-    if state is not None and change:
-        for thread in state["threads"]:
-            if thread["id"] == str(message_id):
-                thread["product_change_trigger"] = change.trigger["id"]
-                break
+    if state is not None and change and (thread := find_thread(state, str(message_id))) is not None:
+        thread["product_change_trigger"] = change.trigger["id"]
     ChatTurn.objects.create(
         topic=topic,
         message_id=message_id,
@@ -569,7 +567,7 @@ def notice_thread(topic: Topic, task_id: UUID) -> str | None:
     active = topic.turns.filter(finished_at=None).last()
     if active:
         thread_id = str(active.target_message_id or active.message_id)
-        if any(thread["id"] == thread_id for thread in topic.state.get("threads", [])):
+        if find_thread(topic.state, thread_id, allow_missing=True) is not None:
             return thread_id
     return None
 
@@ -801,9 +799,7 @@ def _close_turns(
                 topic, turn, report_thread, status=status, output=report_output or {}, at=timestamp(now), work=work
             )
             return
-        target = next(
-            (row for row in topic.state["threads"] if row["id"] == str(turn.target_message_id or turn.message_id)), {}
-        )
+        target = find_thread(topic.state, str(turn.target_message_id or turn.message_id)) or {}
         had_access_request = target.get("access_request_run") == str(turn.run_id)
         requested = status == "completed" and had_access_request
         failure_reply = reply
@@ -878,7 +874,7 @@ def _close_turns(
                 finished_at=now
             )
             answered_elsewhere = {str(earlier.message_id) for earlier in steered}
-            for thread in topic.state.get("threads", []):
+            for thread in all_threads(topic.state, allow_missing=True):
                 if thread["id"] in answered_elsewhere and not isinstance(thread.get("state"), dict):
                     thread["state"] = "Handled"
             if status == "cancelled":
@@ -886,40 +882,39 @@ def _close_turns(
                 topic.board_runs.filter(parent_turn__in=related).update(notified=True)
                 topic.child_waits.filter(turn__in=related, status="waiting").update(status="cancelled")
             topic.revision += 1
-            for thread in topic.state.get("threads", []):
-                if thread["id"] == str(turn.target_message_id or turn.message_id):
-                    retried_failure = thread.pop("retried_start_failure", None)
-                    if status not in {"completed", "cancelled"} or (status == "completed" and not has_reply):
-                        thread["run_failed"] = {
-                            "run": str(turn.run_id),
-                            "reason": reply if status == "completed" else failure_reply,
-                            "model": model_error,
-                        }
-                        if startup_error:
-                            thread["run_failed"].update(
-                                start_failure=startup_error, retry_allowed=startup_error != retried_failure
-                            )
-                    else:
-                        thread.pop("run_failed", None)
-                    thread.pop("access_request_run", None)
-                    thread.pop("held_followup_run", None)
-                    thread.pop("watch_created_run", None)
-                    thread.pop("watch_confirmation", None)
-                    thread.pop("watch_subject", None)
-                    thread.pop("setup_rules", None)
-                    thread.pop("setup_goals", None)
-                    thread.pop("fact_ack_run", None)
-                    thread.pop("product_change_trigger", None)
-                    if not requested:
-                        thread.pop("connector_request", None)
-                    if not requested and (
-                        had_access_request or not turn.target_message_id or not thread.get("review_version")
-                    ):
-                        thread["state"] = "Handled"
-                    thread.setdefault("outcomes", []).append(
-                        {"Reply": {"to": "User", "text": reply, "at": timestamp(now), "run": str(turn.run_id), **work}}
-                    )
-                    break
+            thread = find_thread(topic.state, str(turn.target_message_id or turn.message_id), allow_missing=True)
+            if thread is not None:
+                retried_failure = thread.pop("retried_start_failure", None)
+                if status not in {"completed", "cancelled"} or (status == "completed" and not has_reply):
+                    thread["run_failed"] = {
+                        "run": str(turn.run_id),
+                        "reason": reply if status == "completed" else failure_reply,
+                        "model": model_error,
+                    }
+                    if startup_error:
+                        thread["run_failed"].update(
+                            start_failure=startup_error, retry_allowed=startup_error != retried_failure
+                        )
+                else:
+                    thread.pop("run_failed", None)
+                thread.pop("access_request_run", None)
+                thread.pop("held_followup_run", None)
+                thread.pop("watch_created_run", None)
+                thread.pop("watch_confirmation", None)
+                thread.pop("watch_subject", None)
+                thread.pop("setup_rules", None)
+                thread.pop("setup_goals", None)
+                thread.pop("fact_ack_run", None)
+                thread.pop("product_change_trigger", None)
+                if not requested:
+                    thread.pop("connector_request", None)
+                if not requested and (
+                    had_access_request or not turn.target_message_id or not thread.get("review_version")
+                ):
+                    thread["state"] = "Handled"
+                thread.setdefault("outcomes", []).append(
+                    {"Reply": {"to": "User", "text": reply, "at": timestamp(now), "run": str(turn.run_id), **work}}
+                )
             topic.save(update_fields=["revision", "state"])
             CommandReceipt.objects.create(command_id=uuid4(), topic=topic, revision=topic.revision)
             if topic.board_runs.filter(parent_turn__isnull=False, notified=False).exists():

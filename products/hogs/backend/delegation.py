@@ -24,6 +24,7 @@ from products.hogs.backend.topic_domain.research import (
     open_proposals,
     proposal_posted_at,
 )
+from products.hogs.backend.topic_domain.threads import find_thread
 from products.tasks.backend.facade import api
 from products.tasks.backend.facade.contracts import TaskRunDTO
 
@@ -248,12 +249,10 @@ def start_child(
     if turn:
         target = str(turn.target_message_id or turn.message_id)
         item["from_thread"] = target
-        for thread in topic.state.get("threads", []):
-            if thread["id"] == target:
-                thread.setdefault("outcomes", []).append({"Task": item_id})
-                if held:
-                    thread["held_followup_run"] = str(turn.run_id)
-                break
+        if (thread := find_thread(topic.state, target, allow_missing=True)) is not None:
+            thread.setdefault("outcomes", []).append({"Task": item_id})
+            if held:
+                thread["held_followup_run"] = str(turn.run_id)
     topic.save(update_fields=["state"])
     if item.get("budget_blocked"):
         return _budget_used(item_id)

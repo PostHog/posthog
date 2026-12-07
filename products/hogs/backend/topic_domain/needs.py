@@ -7,8 +7,8 @@ from uuid import UUID, uuid5
 from .commands import timestamp
 from .common import split_question
 from .context import build_repository_keys, github_repository_keys
-from .inbox import conversation_event
 from .research import PROPOSAL_QUESTION, first_person_message_after, has_report_basis
+from .threads import all_threads, conversation_event, has_threads, threads_by_id
 
 CLOSED = "This no longer needs a reply."
 BUTTONS = "Use the options on the card in chat."
@@ -245,7 +245,7 @@ def _repository(review: dict) -> str | None:
 
 def _satisfied_repositories(state: dict) -> set[str]:
     repositories = {name.casefold() for name in github_repository_keys(state)}
-    for thread in state["threads"]:
+    for thread in all_threads(state):
         need = thread.get("need", {})
         if need.get("status") == "resolved" and need.get("resolution", {}).get("option") in {"choice_0", "link"}:
             if repository := need.get("repository"):
@@ -259,7 +259,7 @@ def repository_request_exists(state: dict, repository: str) -> bool:
         return True
     if any(
         _repository(_review(thread)) == key
-        for thread in state["threads"]
+        for thread in all_threads(state)
         if thread["id"] not in state["archived_threads"]
     ):
         return True
@@ -326,7 +326,7 @@ def _need_specs(state: dict, now: datetime) -> Iterator[dict]:
     for task in state["tasks"]:
         if need := _task_need(task):
             yield need
-    for thread in state["threads"]:
+    for thread in all_threads(state):
         if thread["id"] in state["archived_threads"]:
             continue
         reaction = thread.get("report_reaction", {})
@@ -492,7 +492,7 @@ def open_needs(state: dict) -> list[dict]:
     proposals = state.get("goal_proposals", {})
     items = [
         need
-        for thread in state.get("threads", [])
+        for thread in all_threads(state, allow_missing=True)
         if (need := thread.get("need", {})).get("status") == "open"
         and (need["kind"] != "proposal" or _proposal_for_event(proposals, need["source"], thread["id"]))
     ]
@@ -512,7 +512,7 @@ def reply_context(state: dict) -> str:
     )
     tasks = {task["id"]: task for task in state.get("tasks", [])}
     closed = []
-    for thread in sorted(state.get("threads", []), key=lambda row: row["updated_at"], reverse=True):
+    for thread in sorted(all_threads(state, allow_missing=True), key=lambda row: row["updated_at"], reverse=True):
         need = thread.get("need")
         if need is None or need["status"] == "open":
             continue
@@ -635,17 +635,17 @@ def project_needs(state: dict, threads: list[dict], now: datetime) -> None:
 
 
 def sync_needs(state: dict[str, Any], now: datetime) -> None:
-    if not {"topic", "threads", "tasks", "archived_threads"} <= state.keys():
+    if not has_threads(state) or not {"topic", "tasks", "archived_threads"} <= state.keys():
         return
     at = timestamp(now)
-    _close_orphaned_proposals(state, state["threads"], at)
+    _close_orphaned_proposals(state, all_threads(state), at)
     candidates = (
         {}
         if state["deleted"] or state["archived"]
         else {_identity(state, spec): spec for spec in _candidates(state, now)}
     )
-    _close_obsolete_repository_reviews(state["threads"], candidates)
-    threads = {thread["id"]: thread for thread in state["threads"]}
+    _close_obsolete_repository_reviews(all_threads(state), candidates)
+    threads = threads_by_id(state)
     for thread in threads.values():
         if thread.get("need", {}).get("status") == "open" and thread["id"] not in candidates:
             close(thread, at)

@@ -16,6 +16,7 @@ from products.hogs.backend.goal_queries import (
     source_for,
 )
 from products.hogs.backend.models import Topic
+from products.hogs.backend.topic_domain.threads import threads_by_id
 from products.product_analytics.backend.facade.api import viewable_saved_queries
 from products.tasks.backend.facade.api import get_task_run, read_task_run_log_tail
 
@@ -98,7 +99,7 @@ def _at(value: str | None) -> float:
 def goal_status(topic: Topic) -> list[dict[str, Any]]:
     state = topic.state
     findings = state.get("goal_findings", {})
-    threads = {row["id"]: row for row in state.get("threads", [])}
+    threads = threads_by_id(state, allow_missing=True)
     facts = {row["id"]: row["text"] for row in state.get("topic", {}).get("facts", [])}
     result = []
     for goal in state.get("topic", {}).get("goals", []):

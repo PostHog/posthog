@@ -33,6 +33,7 @@ from products.hogs.backend.topic_domain.rules import (
     valid_repository,
 )
 from products.hogs.backend.topic_domain.tasks import decide
+from products.hogs.backend.topic_domain.threads import expect_thread
 from products.workflows.backend.facade import api as workflows
 
 
@@ -303,7 +304,7 @@ def _request_access(
             raise ValidationError("Ask for access from an active chat turn.")
         if kind == "connector" and use == "tasks":
             raise ValidationError("Use chat, watches or routines from this conversation.")
-        anchor = next(row for row in topic.state["threads"] if row["id"] == thread_id)
+        anchor = expect_thread(topic.state, thread_id)
         run_id = turn.run_id
     else:
         job = topic.board_runs.filter(task_id=task_id, finished=False, cancel_requested_at__isnull=True).last()

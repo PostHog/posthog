@@ -7,7 +7,7 @@ from rest_framework.exceptions import ValidationError
 
 from . import context, tasks
 from .common import lookup, record
-from .inbox import conversation_event
+from .threads import all_threads, conversation_event, find_thread, require_thread
 
 BLOCKED = "The follow-up rule blocks goal research."
 PROPOSAL_BUTTONS = "Use the Approve or Decline button on the proposal in chat."
@@ -35,17 +35,17 @@ def has_report_basis(state: dict, proposal: dict) -> bool:
         row["id"] == proposal["trigger_id"]
         and row.get("report_reaction", {}).get("status") == "finished"
         and (row.get("report_sources") or {}).get("external", {}).get("id") == proposal.get("basis_id")
-        for row in state["threads"]
+        for row in all_threads(state)
     )
 
 
 def proposal_posted_at(state: dict, proposal: dict) -> datetime | None:
-    thread = next((row for row in state["threads"] if row["id"] == proposal["trigger_id"]), None)
+    thread = find_thread(state, proposal["trigger_id"])
     return datetime.fromisoformat(thread["created_at"]) if thread else None
 
 
 def first_person_message_after(state: dict, posted_at: datetime) -> str | None:
-    for thread in state["threads"]:
+    for thread in all_threads(state):
         if thread["key"] == thread["id"] and thread["messages"]:
             message = thread["messages"][0]
             if (
@@ -213,7 +213,7 @@ def apply(state: dict, command: dict[str, Any], now: str) -> bool:
     proposal = state.get("goal_proposals", {}).get(command["proposal"])
     if proposal is None or proposal["status"] != "open":
         raise ValidationError("This proposal is closed.")
-    thread = lookup(state["threads"], proposal["trigger_id"], "thread")
+    thread = require_thread(state, proposal["trigger_id"])
     if kind == "ApproveProposal":
         if rule_blocked(state):
             raise ValidationError(BLOCKED)
@@ -264,7 +264,7 @@ def record_implementation(state: dict, proposal_id: str, result: dict, run_id: U
         line = f"The change could not be finished. {result['reason']}"
     else:
         line = f"The change is incomplete. {result['reason']}"
-    thread = next((row for row in state["threads"] if row["id"] == event), None)
+    thread = find_thread(state, event)
     if thread is None:
         conversation_event(state, event, line, now)
     else:

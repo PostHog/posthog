@@ -26,6 +26,7 @@ from products.hogs.backend.topic_domain import research, tasks
 from products.hogs.backend.topic_domain.commands import timestamp
 from products.hogs.backend.topic_domain.common import split_question
 from products.hogs.backend.topic_domain.context import build_repository_keys
+from products.hogs.backend.topic_domain.threads import all_threads, expect_thread, find_thread, threads_by_id
 from products.signals.backend.facade.reports import may_read_reports
 from products.tasks.backend.facade import api
 from products.tasks.backend.facade.contracts import SandboxRunStarter
@@ -88,7 +89,7 @@ def admit(topic: Topic, rows: list[tuple[str, dict, str]]) -> None:
     if not rows or not can_read(topic):
         return
     changed = False
-    threads = {t["id"]: t for t in topic.state["threads"]}
+    threads = threads_by_id(topic.state)
     for thread_id, report, url in rows:
         thread = threads.get(thread_id)
         if (
@@ -106,7 +107,7 @@ def admit(topic: Topic, rows: list[tuple[str, dict, str]]) -> None:
 def reaction_thread(topic: Topic, turn: ChatTurn) -> dict | None:
     if not turn.target_message_id:
         return None
-    target = next((row for row in topic.state["threads"] if row["id"] == str(turn.target_message_id)), None)
+    target = find_thread(topic.state, str(turn.target_message_id))
     reaction = target.get("report_reaction") if target else None
     if reaction and reaction.get("message_id") == str(turn.message_id):
         return target
@@ -135,7 +136,7 @@ def _daily_reactions(topic: Topic, now: datetime) -> dict:
 
 def drain(topic: Topic) -> None:
     pending = [
-        thread for thread in topic.state["threads"] if thread.get("report_reaction", {}).get("status") == "pending"
+        thread for thread in all_threads(topic.state) if thread.get("report_reaction", {}).get("status") == "pending"
     ]
     if not pending or topic.turns.filter(finished_at=None).exists():
         return
@@ -413,6 +414,6 @@ def start_check(topic: Topic, thread: dict, at: str) -> None:
     if next(row for row in state["tasks"] if row["id"] == task_id).get("budget_blocked"):
         raise BudgetUsed("The weekly budget is used.")
     topic.state = state
-    thread = next(row for row in topic.state["threads"] if row["id"] == thread["id"])
+    thread = expect_thread(topic.state, thread["id"])
     thread["report_reaction"].pop("need")
     thread["report_reaction"].pop("report")

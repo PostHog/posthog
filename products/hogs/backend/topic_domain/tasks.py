@@ -5,6 +5,7 @@ from rest_framework.exceptions import ValidationError
 from . import context, inbox
 from .common import ALREADY_DONE, TASK_MOVED, lookup, record, split_question
 from .rules import enforced_action
+from .threads import all_threads, require_thread
 
 _COLUMNS = {"Todo": "To do", "InProgress": "In progress", "NeedsYou": "Needs you", "Done": "Done"}
 _STALE_REVIEW = "This task review has changed. Open the current proposal to review it."
@@ -54,14 +55,14 @@ def insert_task(state: dict[str, Any], task: dict[str, Any], now: str) -> None:
     if any(item["id"] == task_id for item in state["tasks"]):
         raise ValidationError(ALREADY_DONE)
     if task["from_thread"] is not None:
-        source = lookup(state["threads"], task["from_thread"], "thread")
+        source = require_thread(state, task["from_thread"])
         if task.get("parent") is None and source.get("parent_task") is not None:
             task["parent"] = source["parent_task"]
         if task.get("source_message") is None and (message := inbox.question_message(source)) is not None:
             task["source_message"] = message["id"]
     actor = task["added_by"]
     if isinstance(actor, dict) and "Inbox" in actor:
-        lookup(state["threads"], actor["Inbox"], "thread")
+        require_thread(state, actor["Inbox"])
     state["tasks"].append(task)
     record(
         state,
@@ -158,7 +159,7 @@ def _log(task: dict[str, Any], text: str, now: str) -> None:
 
 
 def add_task_evidence(state: dict[str, Any], task_id: str, thread: str, text: str, now: str) -> None:
-    lookup(state["threads"], thread, "thread")
+    require_thread(state, thread)
     task = lookup(state["tasks"], task_id, "task")
     _log(task, text, now)
     record(state, now, {"Inbox": thread}, {"Task": task_id}, text, [{"TaskUpdated": task_id}])
@@ -349,7 +350,7 @@ def _add_configured(state: dict[str, Any], command: dict[str, Any], now: str) ->
 def _delete_task(state: dict[str, Any], task: dict[str, Any], now: str) -> None:
     task_id = task["id"]
     state["tasks"].remove(task)
-    for thread in state["threads"]:
+    for thread in all_threads(state):
         thread["outcomes"] = [outcome for outcome in thread["outcomes"] if outcome != {"Task": task_id}]
     record(state, now, "User", {"Task": task_id}, "Deleted task.", [{"TaskUpdated": task_id}])
 
@@ -377,7 +378,7 @@ def _complete(state: dict[str, Any], task: dict[str, Any], result: str, now: str
     _task_in(task, "InProgress")
     chat = task["from_thread"] if task.get("assignment") == "ChatAnswer" else None
     if chat is not None:
-        lookup(state["threads"], chat, "thread")
+        require_thread(state, chat)
     task["result"] = result
     _move_with_log(state, task, "Done", "Agent", _with_note("Completed the task.", result), now)
     if chat is not None:

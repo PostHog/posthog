@@ -29,6 +29,7 @@ from products.hogs.backend.models import CommandReceipt, Topic
 from products.hogs.backend.scout_registry import SOURCE, is_goal_scout, owned_scouts, scout_team_id, sync_registry
 from products.hogs.backend.topic_domain.commands import timestamp
 from products.hogs.backend.topic_domain.inbox import conversation_notice
+from products.hogs.backend.topic_domain.threads import expect_thread
 from products.signals.backend.facade import api as signals
 from products.tasks.backend.facade.api import task_control_runtime_and_origin
 
@@ -263,7 +264,7 @@ def create_topic_scout(
     scout, created, interval = _create_scout(topic, name, instructions, cron, request, servers)
     turn = topic.turns.filter(finished_at=None).last() if task_id == topic.conversation_id else None
     if scout["enabled"] and turn and (thread_id := notice_thread(topic, task_id)):
-        thread = next(row for row in topic.state["threads"] if row["id"] == thread_id)
+        thread = expect_thread(topic.state, thread_id)
         cadence = _watch_cadence(cron, interval)
         subject = " ".join(name.split()).rstrip(".")
         thread["watch_created_run"] = str(turn.run_id)

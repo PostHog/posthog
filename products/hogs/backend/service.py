@@ -38,6 +38,7 @@ from products.hogs.backend.topic_domain import research
 from products.hogs.backend.topic_domain.common import error_text
 from products.hogs.backend.topic_domain.inbox import notice_line
 from products.hogs.backend.topic_domain.needs import project_needs
+from products.hogs.backend.topic_domain.threads import all_threads
 from products.hogs.backend.topic_domain.timeline import first_unseen
 from products.signals.backend.facade import api as signals
 from products.tasks.backend.facade.api import get_task_run_completed_at, task_owned_by_user
@@ -188,12 +189,15 @@ def _run_reconciliation_page(rows: QuerySet, cache_key: str) -> list[UUID]:
 
 
 def _live_runs(topic_ids: list[UUID]) -> dict[UUID, dict[str, list[str]]]:
-    live: dict[UUID, dict[str, list[str]]] = {topic_id: {"threads": [], "tasks": []} for topic_id in topic_ids}
+    thread_ids: dict[UUID, list[str]] = {topic_id: [] for topic_id in topic_ids}
+    live: dict[UUID, dict[str, list[str]]] = {
+        topic_id: {"threads": ids, "tasks": []} for topic_id, ids in thread_ids.items()
+    }
     turns = ChatTurn.objects.filter(topic_id__in=topic_ids, finished_at=None).order_by("id")
     for topic_id, message_id, target_message_id in turns.values_list("topic_id", "message_id", "target_message_id"):
         thread = str(target_message_id or message_id)
-        if thread not in live[topic_id]["threads"]:
-            live[topic_id]["threads"].append(thread)
+        if thread not in thread_ids[topic_id]:
+            thread_ids[topic_id].append(thread)
     runs = BoardRun.objects.filter(topic_id__in=topic_ids, finished=False, cancel_requested_at__isnull=True).order_by(
         "id"
     )
@@ -330,7 +334,8 @@ def _research_copy(state: dict, threads: list[dict]) -> dict:
 
 def _plain_state(state: dict) -> dict:
     threads = [
-        {**thread, "outcomes": _plain_outcomes(thread.get("outcomes", []))} for thread in state.get("threads", [])
+        {**thread, "outcomes": _plain_outcomes(thread.get("outcomes", []))}
+        for thread in all_threads(state, allow_missing=True)
     ]
     project_needs(state, threads, timezone.now())
     tasks = []
@@ -431,14 +436,14 @@ def _snapshot(topic: Topic, include_scouts: bool) -> dict[str, JsonValue]:
 def _without_scout_reports(state: dict) -> dict:
     report_ids = {
         thread["id"]
-        for thread in state.get("threads", [])
+        for thread in all_threads(state, allow_missing=True)
         if ((thread.get("report_sources") or {}).get("external") or {}).get("provider") == "posthog-scout"
     }
     if not report_ids:
         return state
     return {
         **state,
-        "threads": [thread for thread in state["threads"] if thread["id"] not in report_ids],
+        "threads": [thread for thread in all_threads(state) if thread["id"] not in report_ids],
         "archived_threads": [thread_id for thread_id in state["archived_threads"] if thread_id not in report_ids],
         "activity": [
             entry
