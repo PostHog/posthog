@@ -3,7 +3,7 @@ import { router } from 'kea-router'
 import { subscriptions } from 'kea-subscriptions'
 import posthog from 'posthog-js'
 
-import { getCurrentTeamIdOrNone } from 'lib/utils/getAppContext'
+import { getCurrentTeamIdOrNone, getCurrentUserIdOrNone } from 'lib/utils/getAppContext'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
@@ -13,70 +13,57 @@ import type { NotificationPermission } from './types'
 // pinned: localStorage keys and analytics event names. A rename resets saved preferences and breaks dashboards.
 const STORAGE_KEY_PREFIX = 'posthog-support-notifications'
 const SOUND_STORAGE_KEY_PREFIX = 'posthog-support-notification-sound'
-const SOUND_LAST_PLAYED_STORAGE_KEY_PREFIX = 'posthog-support-notification-sound-last-played'
 // A hidden tab is throttled by the browser and can see the same message up to a minute after another tab
 const SOUND_DEDUPE_WINDOW_MS = 60 * 1000
+const SOUND_CHANNEL_PREFIX = 'posthog-support-notification-sound-played'
 const BROWSER_NOTIFICATIONS_TOGGLED_EVENT = 'support browser notifications toggled'
 const NOTIFICATION_SOUND_TOGGLED_EVENT = 'support notification sound toggled'
 const NOTIFICATION_TAG = 'posthog-support-ticket'
 const NOTIFICATION_ICON = '/static/posthog-icon.svg'
 const NOTIFICATION_AUTO_CLOSE_MS = 5000
 
-const getStorageKey = (prefix: string): string => {
-    const teamId = getCurrentTeamIdOrNone() ?? teamLogic.findMounted()?.values.currentTeamId ?? 'null'
-    return `${prefix}-${teamId}`
-}
+type PlayedSound = { unreadCount: number; playedAt: number }
+
+const getTeamId = (): number | string =>
+    getCurrentTeamIdOrNone() ?? teamLogic.findMounted()?.values.currentTeamId ?? 'null'
+
+const getStorageKey = (prefix: string): string => `${prefix}-${getTeamId()}`
+
+// Scoped to the account as well as the project, so that the next account in the same browser profile
+// does not inherit the setting or the unread state.
+const getAccountKey = (prefix: string): string => `${prefix}-${getCurrentUserIdOrNone() ?? 'null'}-${getTeamId()}`
 
 const isNotificationSupported = (): boolean => {
     return typeof window !== 'undefined' && 'Notification' in window
 }
 
-const getStoredPreference = (prefix: string): boolean => {
+const getStoredPreference = (key: string): boolean => {
     if (typeof localStorage === 'undefined') {
         return false
     }
-    const stored = localStorage.getItem(getStorageKey(prefix))
+    const stored = localStorage.getItem(key)
     return stored === 'true'
 }
 
-const setStoredPreference = (prefix: string, enabled: boolean): void => {
+const setStoredPreference = (key: string, enabled: boolean): void => {
     if (typeof localStorage === 'undefined') {
         return
     }
     if (enabled) {
-        localStorage.setItem(getStorageKey(prefix), 'true')
+        localStorage.setItem(key, 'true')
     } else {
-        localStorage.removeItem(getStorageKey(prefix))
+        localStorage.removeItem(key)
     }
 }
 
-// Every open tab polls on its own. The tab that plays the sound records the unread count it played for,
-// so that the other tabs stay silent for the same messages. A storage failure only costs this deduplication.
-const anotherTabPlayedSoundFor = (unreadCount: number): boolean => {
-    try {
-        const stored = JSON.parse(localStorage.getItem(getStorageKey(SOUND_LAST_PLAYED_STORAGE_KEY_PREFIX)) ?? 'null')
-        return (
-            typeof stored?.unreadCount === 'number' &&
-            stored.unreadCount >= unreadCount &&
-            Date.now() - stored.playedAt < SOUND_DEDUPE_WINDOW_MS
-        )
-    } catch {
-        return false
-    }
-}
+const isPlayedSound = (data: unknown): data is PlayedSound =>
+    typeof (data as PlayedSound | null)?.unreadCount === 'number' &&
+    typeof (data as PlayedSound | null)?.playedAt === 'number'
 
-const recordSoundPlayedFor = (unreadCount: number | null): void => {
-    try {
-        const key = getStorageKey(SOUND_LAST_PLAYED_STORAGE_KEY_PREFIX)
-        if (unreadCount === null) {
-            localStorage.removeItem(key)
-        } else {
-            localStorage.setItem(key, JSON.stringify({ unreadCount, playedAt: Date.now() }))
-        }
-    } catch {
-        return
-    }
-}
+const playedSoundCovers = (playedSound: PlayedSound | null, unreadCount: number): boolean =>
+    !!playedSound &&
+    playedSound.unreadCount >= unreadCount &&
+    Date.now() - playedSound.playedAt < SOUND_DEDUPE_WINDOW_MS
 
 const playNotificationSound = async (): Promise<boolean> => {
     const module = await import('./playNotificationSound')
@@ -103,6 +90,9 @@ export interface browserNotificationLogicActions {
     loadStoredPreferences: () => {
         enabled: boolean
         soundEnabled: boolean
+    }
+    openSoundChannel: () => {
+        value: true
     }
     playNewMessageSound: (unreadCount: number) => {
         unreadCount: number
@@ -156,9 +146,10 @@ export const browserNotificationLogic = kea<browserNotificationLogicType>([
         setEnabled: (enabled: boolean) => ({ enabled }),
         setSoundEnabled: (soundEnabled: boolean) => ({ soundEnabled }),
         loadStoredPreferences: () => ({
-            enabled: getStoredPreference(STORAGE_KEY_PREFIX),
-            soundEnabled: getStoredPreference(SOUND_STORAGE_KEY_PREFIX),
+            enabled: getStoredPreference(getStorageKey(STORAGE_KEY_PREFIX)),
+            soundEnabled: getStoredPreference(getAccountKey(SOUND_STORAGE_KEY_PREFIX)),
         }),
+        openSoundChannel: true,
         showNotification: (count: number) => ({ count }),
         playNewMessageSound: (unreadCount: number) => ({ unreadCount }),
         forgetPlayedSound: true,
@@ -185,7 +176,7 @@ export const browserNotificationLogic = kea<browserNotificationLogicType>([
             },
         ],
     }),
-    listeners(({ actions, values }) => ({
+    listeners(({ actions, values, cache }) => ({
         requestPermission: async () => {
             if (!isNotificationSupported()) {
                 return
@@ -205,26 +196,55 @@ export const browserNotificationLogic = kea<browserNotificationLogicType>([
             }
         },
         setEnabled: ({ enabled }) => {
-            setStoredPreference(STORAGE_KEY_PREFIX, enabled)
+            setStoredPreference(getStorageKey(STORAGE_KEY_PREFIX), enabled)
             posthog.capture(BROWSER_NOTIFICATIONS_TOGGLED_EVENT, { enabled })
         },
         setSoundEnabled: ({ soundEnabled }) => {
-            setStoredPreference(SOUND_STORAGE_KEY_PREFIX, soundEnabled)
+            setStoredPreference(getAccountKey(SOUND_STORAGE_KEY_PREFIX), soundEnabled)
             posthog.capture(NOTIFICATION_SOUND_TOGGLED_EVENT, { enabled: soundEnabled })
             if (soundEnabled) {
                 void playNotificationSound()
             }
         },
+        // Every open tab polls on its own. The tab that plays the sound tells the other tabs of the same account
+        // and project which unread count it played for, so that they stay silent for the same messages.
+        // The marker lives only in memory, so the unread count never reaches persistent storage.
+        openSoundChannel: () => {
+            cache.playedSound = null
+            if (typeof BroadcastChannel === 'undefined') {
+                return
+            }
+            cache.disposables.add(
+                () => {
+                    const channel = new BroadcastChannel(getAccountKey(SOUND_CHANNEL_PREFIX))
+                    channel.onmessage = (event: MessageEvent) => {
+                        cache.playedSound = isPlayedSound(event.data) ? event.data : null
+                    }
+                    cache.soundChannel = channel
+                    return () => {
+                        channel.close()
+                        cache.soundChannel = null
+                    }
+                },
+                'soundChannel',
+                // A hidden tab still polls and must still hear what the other tabs played
+                { pauseOnPageHidden: false }
+            )
+        },
         playNewMessageSound: async ({ unreadCount }) => {
-            if (!values.canPlaySound || anotherTabPlayedSoundFor(unreadCount)) {
+            if (!values.canPlaySound || playedSoundCovers(cache.playedSound, unreadCount)) {
                 return
             }
             // A tab that the browser does not let play must not silence a tab that can
             if (await playNotificationSound()) {
-                recordSoundPlayedFor(unreadCount)
+                cache.playedSound = { unreadCount, playedAt: Date.now() }
+                cache.soundChannel?.postMessage(cache.playedSound)
             }
         },
-        forgetPlayedSound: () => recordSoundPlayedFor(null),
+        forgetPlayedSound: () => {
+            cache.playedSound = null
+            cache.soundChannel?.postMessage(null)
+        },
         showNotification: ({ count }) => {
             // Defense in depth - caller should check canShowNotifications but verify here too
             if (!isNotificationSupported() || Notification.permission !== 'granted') {
@@ -290,6 +310,7 @@ export const browserNotificationLogic = kea<browserNotificationLogicType>([
             // Team changed - load preference for new team
             if (currentTeam?.id !== oldTeam?.id) {
                 actions.loadStoredPreferences()
+                actions.openSoundChannel()
             }
         },
     })),
@@ -299,5 +320,6 @@ export const browserNotificationLogic = kea<browserNotificationLogicType>([
             actions.setPermission(Notification.permission as NotificationPermission)
         }
         actions.loadStoredPreferences()
+        actions.openSoundChannel()
     }),
 ])

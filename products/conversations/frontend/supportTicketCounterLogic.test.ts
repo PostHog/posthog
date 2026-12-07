@@ -22,6 +22,28 @@ const setTabHidden = (hidden: boolean): void => {
     document.dispatchEvent(new Event('visibilitychange'))
 }
 
+// jsdom has no BroadcastChannel. This one delivers each message at once to the other open channels of the same name.
+class FakeBroadcastChannel {
+    static openChannels: FakeBroadcastChannel[] = []
+    onmessage: ((event: MessageEvent) => void) | null = null
+
+    constructor(readonly name: string) {
+        FakeBroadcastChannel.openChannels.push(this)
+    }
+
+    postMessage(data: unknown): void {
+        for (const channel of FakeBroadcastChannel.openChannels) {
+            if (channel !== this && channel.name === this.name) {
+                channel.onmessage?.({ data } as MessageEvent)
+            }
+        }
+    }
+
+    close(): void {
+        FakeBroadcastChannel.openChannels = FakeBroadcastChannel.openChannels.filter((channel) => channel !== this)
+    }
+}
+
 describe('supportTicketCounterLogic', () => {
     let logic: ReturnType<typeof supportTicketCounterLogic.build>
     let unreadCount: jest.SpyInstance
@@ -30,6 +52,7 @@ describe('supportTicketCounterLogic', () => {
 
     beforeEach(() => {
         jest.useFakeTimers()
+        Object.defineProperty(window, 'BroadcastChannel', { configurable: true, value: FakeBroadcastChannel })
         jest.mocked(onFirstSceneRendered).mockImplementation((listener) => {
             renderScene = listener
             return () => {}
@@ -43,6 +66,7 @@ describe('supportTicketCounterLogic', () => {
         logic.unmount()
         setTabHidden(false)
         localStorage.clear()
+        FakeBroadcastChannel.openChannels = []
         jest.useRealTimers()
         jest.restoreAllMocks()
     })
@@ -103,10 +127,11 @@ describe('supportTicketCounterLogic', () => {
             await jest.advanceTimersByTimeAsync(1)
             jest.mocked(playNotificationSound).mockClear()
             if (otherTabPlayedFor !== undefined) {
-                localStorage.setItem(
-                    `posthog-support-notification-sound-last-played-${team.id}`,
-                    JSON.stringify({ unreadCount: otherTabPlayedFor, playedAt: Date.now() })
-                )
+                const [soundChannel] = FakeBroadcastChannel.openChannels
+                new FakeBroadcastChannel(soundChannel.name).postMessage({
+                    unreadCount: otherTabPlayedFor,
+                    playedAt: Date.now(),
+                })
             }
             unreadCount.mockResolvedValue({ count: polls[polls.length - 1] })
             for (const poll of polls) {
