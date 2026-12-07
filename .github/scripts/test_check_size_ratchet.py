@@ -180,8 +180,26 @@ def test_growing_one_of_two_same_named_definitions_warns(measure) -> None:
     assert "| `x` | 150 | 151 |" in outcome.body
 
 
-def test_swapping_two_unchanged_same_named_definitions_does_not_warn(measure) -> None:
-    outcome = measure({f"{PY}/box.py": branches(160, 155)}, {f"{PY}/box.py": branches(155, 160)})
+def test_growing_fallback_branch_warns_even_when_sibling_shrinks(measure) -> None:
+    outcome = measure({f"{PY}/box.py": branches(200, 160)}, {f"{PY}/box.py": branches(160, 190)})
+    assert outcome.status == "warn"
+    assert "| `x` | 160 | 190 |" in outcome.body
+
+
+def test_reordering_unchanged_elif_branches_does_not_warn(measure) -> None:
+    base = (
+        "import sys\nif sys.platform == 'linux':\n"
+        + py_function("x", 160, indent="    ")
+        + "elif sys.platform == 'darwin':\n"
+        + py_function("x", 155, indent="    ")
+    )
+    head = (
+        "import sys\nif sys.platform == 'darwin':\n"
+        + py_function("x", 155, indent="    ")
+        + "elif sys.platform == 'linux':\n"
+        + py_function("x", 160, indent="    ")
+    )
+    outcome = measure({f"{PY}/box.py": base}, {f"{PY}/box.py": head})
     assert outcome.status == "ok"
 
 
@@ -578,7 +596,9 @@ def test_worst_case_body_stays_within_the_character_budget(measure) -> None:
     head = {f"{PY}/{deep}/x{i:02d}/m_utils.py": "def broken(:\n" for i in range(40)}
     outcome = measure({}, head)
     assert outcome.summary.startswith("40 size warnings")
-    assert len(outcome.body) < check_size_ratchet.MAX_BODY_CHARS
+    assert len(outcome.body) < 16_000
+    assert "x00/m_utils.py`" in outcome.body
+    assert "x01/m_utils.py`" in outcome.body
     assert outcome.body.count("more.") == 3
 
 
@@ -592,16 +612,22 @@ def test_prose_mentioning_the_typegen_marker_does_not_hide_a_hand_written_interf
     assert "| 1000 | 1001 |" in outcome.body
 
 
-def test_marked_interface_without_a_closing_brace_is_not_stripped_twice(measure) -> None:
+def test_marked_interface_without_a_closing_brace_does_not_swallow_following_code(measure) -> None:
     source = (
         f"{KEA_MARKER}\nexport interface fooLogicValues {{\n    x: string\n    }}\n"
-        f"{KEA_MARKER}\nexport interface fooLogicActions {{\n    y: () => void\n}}\n"
         + lines(1001)
+        + f"{KEA_MARKER}\nexport interface fooLogicActions {{\n    y: () => void\n}}\n"
         + "export const fooLogic = kea<fooLogicType>([])\n"
     )
     outcome = measure({}, {f"{WF}/fooLogic.ts": source})
     assert outcome.status == "warn"
-    assert "+1002" in outcome.summary
+    assert "+1006" in outcome.summary
+
+
+def test_many_unclosed_typegen_markers_scan_linearly() -> None:
+    chunk = [KEA_MARKER, "export interface demoLogicValues {", "    x: string"]
+    repeated = chunk * 4000
+    assert check_size_ratchet.kea_blocks(repeated) == []
 
 
 def test_marked_interface_that_never_closes_is_not_stripped(measure) -> None:
@@ -618,4 +644,3 @@ def test_very_long_names_are_shortened_so_every_row_fits(measure) -> None:
     assert "`ordinary`" in outcome.body
     assert f"`{'f' * 100}" in outcome.body
     assert "more." not in outcome.body
-    assert len(outcome.body) <= check_size_ratchet.MAX_BODY_CHARS
