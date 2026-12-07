@@ -132,8 +132,10 @@ class PatientCaller:
 
     ``sleep`` has no default, so every wait is one the caller chose. A caller with a deadline
     passes a ``sleep`` that raises when the wait would pass it. ``before_send`` runs before each
-    send, for pacing that the caller owns. ``clock`` gives the UNIX time that a reset header is
-    measured against, and ``random_fraction`` a number in [0, 1) that scales each backoff.
+    send, for pacing that the caller owns.
+
+    ``wall_clock`` gives the UNIX time that an HTTP-date is measured against, so it must not be a
+    monotonic clock. ``random_fraction`` gives a number in [0, 1) that scales each backoff.
     """
 
     def __init__(
@@ -142,13 +144,13 @@ class PatientCaller:
         *,
         sleep: Callable[[float], None],
         before_send: Callable[[], None] | None = None,
-        clock: Callable[[], float] = time.time,
+        wall_clock: Callable[[], float] = time.time,
         random_fraction: Callable[[], float] = random.random,
     ) -> None:
         self._policy = policy
         self._sleep = sleep
         self._before_send = before_send
-        self._clock = clock
+        self._wall_clock = wall_clock
         self._random_fraction = random_fraction
 
     def _wait(self, seconds: float) -> None:
@@ -190,7 +192,7 @@ class PatientCaller:
 
     def _vendor_wait_seconds(self, response: requests.Response, *, fallback: float) -> float:
         rate_limit = self._policy.rate_limit
-        asked = rate_limit.read_wait_seconds(response, self._clock())
+        asked = rate_limit.read_wait_seconds(response, self._wall_clock())
         if asked is None:
             return fallback
         if asked > rate_limit.max_wait_seconds:

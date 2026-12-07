@@ -42,7 +42,7 @@ class TestPatientCaller(SimpleTestCase):
         self.sleeps: list[float] = []
 
     def _caller(self, policy: PatiencePolicy) -> PatientCaller:
-        return PatientCaller(policy, sleep=self.sleeps.append, clock=lambda: _NOW, random_fraction=lambda: _JITTER)
+        return PatientCaller(policy, sleep=self.sleeps.append, wall_clock=lambda: _NOW, random_fraction=lambda: _JITTER)
 
     @parameterized.expand(
         [
