@@ -72,8 +72,24 @@ describe('AnnotationsOverlay', () => {
         fireEvent.click(screen.getByText('Close'))
         expect(popover()).toBeNull()
 
+        // A keyboard press activates a badge without hovering it first.
+        fireEvent.click(second)
+        expect(popover()).toContain('3 locked')
+        fireEvent.click(screen.getByText('Close'))
+
         fireEvent.mouseEnter(first)
         expect(popover()).toContain('1,2 open')
+    })
+
+    it('shows a badge on a chart with one data point', () => {
+        const { container } = renderOverlayInChart(
+            <AnnotationsOverlay annotations={[{ id: 1, date: '2026-03-01T09:00:00Z' }]} />,
+            makeOverlayContext(
+                { x: () => 100, y: (value: number) => value, yTicks: () => [] },
+                { labels: ['2026-03-01'] }
+            )
+        )
+        expect(badges(container).map((badge) => badge.style.left)).toEqual(['100px'])
     })
 
     it('adds a target on each tick that no badge covers, and only when asked to', () => {

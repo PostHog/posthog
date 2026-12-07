@@ -157,24 +157,14 @@ export function annotationAddTargets(
     clusters: Pick<AnnotationCluster<ChartAnnotation>, 'x' | 'endX'>[],
     { dates, pointsX, timezone }: AnnotationsLayoutInput
 ): AnnotationAddTarget[] {
-    if (visibleTickIndices.length < 2) {
-        return []
-    }
-    // The last tick is not guaranteed to sit at the right edge of the plot, so the tick spacing comes
-    // from the data points' own pixel positions.
-    // Fall back to zero for resiliency against temporary chart inconsistencies during loading
-    const firstTickX = pointsX[visibleTickIndices[0]] ?? 0
-    const lastTickX = pointsX[visibleTickIndices[visibleTickIndices.length - 1]] ?? 0
-    const tickIntervalPx = (lastTickX - firstTickX) / (visibleTickIndices.length - 1)
-
     const targets: AnnotationAddTarget[] = []
-    visibleTickIndices.forEach((dateIndex, tickIndex) => {
+    for (const dateIndex of visibleTickIndices) {
         const date = dates[dateIndex]
+        const x = pointsX[dateIndex]
         const time = date === undefined ? NaN : parseDateInTimezone(date, timezone).valueOf()
-        if (Number.isNaN(time)) {
-            return
+        if (x === undefined || Number.isNaN(time)) {
+            continue
         }
-        const x = tickIndex * tickIntervalPx + firstTickX
         // Strict `<` on both sides mirrors the cluster merge criterion so the
         // suppression zone matches the merge zone exactly (no boundary gap).
         const overlapsCluster = clusters.some(
@@ -183,7 +173,7 @@ export function annotationAddTargets(
         if (!overlapsCluster) {
             targets.push({ time, x })
         }
-    })
+    }
     return targets
 }
 

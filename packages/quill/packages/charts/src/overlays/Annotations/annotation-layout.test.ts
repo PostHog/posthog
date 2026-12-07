@@ -166,11 +166,12 @@ describe('annotation layout', () => {
         expect(cluster.x).toBeCloseTo(90, 5)
     })
 
-    it('leaves out the add targets that a cluster badge covers', () => {
+    it('puts an add target on each visible tick, and leaves out the ones a cluster badge covers', () => {
+        // The ticks are unevenly spaced, so each target has to sit on its own data point.
         const targets = annotationAddTargets(
-            [0, 2, 4],
+            [0, 1, 4],
             [
-                { x: 110, endX: 110 },
+                { x: 60, endX: 60 },
                 { x: 224, endX: 224 },
             ],
             {

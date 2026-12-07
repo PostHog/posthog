@@ -79,7 +79,7 @@ export function AnnotationsOverlay<T extends ChartAnnotation = ChartAnnotation>(
     variant = 'markers',
     addTargets = false,
     popover,
-}: AnnotationsOverlayProps<T>): React.ReactElement | null {
+}: AnnotationsOverlayProps<T>): React.ReactElement {
     const { scales, dimensions, labels, axis, theme } = useChartLayout()
     const xTickFormatter = axis.xTickFormatter
     const dates = datesProp ?? labels
@@ -121,10 +121,6 @@ export function AnnotationsOverlay<T extends ChartAnnotation = ChartAnnotation>(
         [activeTime, activeEndTime]
     )
 
-    if (xTicks.length < 2) {
-        return null
-    }
-
     const color = theme.colors[0]
     const backgroundColor = theme.backgroundColor ?? 'white'
     const plotBottom = dimensions.plotTop + dimensions.plotHeight
@@ -151,6 +147,8 @@ export function AnnotationsOverlay<T extends ChartAnnotation = ChartAnnotation>(
         },
         onClick: () => {
             if (!locked) {
+                // A keyboard press reaches a badge that the pointer never hovered, so select it here too.
+                setActiveTime(time)
                 setLocked(true)
             } else if (activeTime === time) {
                 setLocked(false)
