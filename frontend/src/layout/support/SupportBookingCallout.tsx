@@ -44,18 +44,18 @@ export function SupportBookingCallout({ onClose }: { onClose: () => void }): JSX
                             <TooltipContent>{content}</TooltipContent>
                         </Tooltip>
                     )}
-                    renderAction={(href, onClick) => (
+                    renderAction={(href, onClick, label) => (
                         <Button
                             variant="outline"
                             size="sm"
                             className="self-start"
                             // eslint-disable-next-line react/forbid-elements -- Quill supplies the button styling, and an anchor preserves native link behavior.
                             render={<a href={href} target="_blank" rel="noopener noreferrer" />}
-                            aria-label="Book a call (opens in a new tab)"
+                            aria-label={`${label} (opens in a new tab)`}
                             data-attr="onboarding-booking-link"
                             onClick={onClick}
                         >
-                            Book a call
+                            {label}
                             <IconExternal />
                         </Button>
                     )}

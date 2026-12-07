@@ -91,7 +91,7 @@ from products.signals.backend.scout_harness.tools.profile import (
     get_project_profile,
     refresh_project_profile_surfaces,
 )
-from products.signals.backend.tasks import build_signal_project_profile
+from products.signals.backend.tasks import build_signal_project_profile, warm_signal_project_profiles
 from products.skills.backend.models.skills import LLMSkill
 from products.surveys.backend.models import Survey
 from products.warehouse_sources.backend.facade.models import ExternalDataJob, ExternalDataSchema, ExternalDataSource
@@ -1374,3 +1374,48 @@ class TestGetProjectProfile(BaseTest):
         assert result.stale is stale
         # No new row — the read-only path served the cache.
         assert SignalProjectProfile.objects.filter(team=self.team).count() == 1
+
+
+class TestWarmProjectProfiles(BaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        cache.clear()
+
+    def _team_with_profiles(self, name: str, *rows: tuple[str, timedelta]) -> Team:
+        team = self.organization.teams.create(name=name)
+        for version, age in rows:
+            row = SignalProjectProfile.objects.unscoped().create(
+                team=team, expires_at=timezone.now() - age + PROFILE_TTL, source_version=version, payload={}
+            )
+            SignalProjectProfile.objects.unscoped().filter(id=row.id).update(computed_at=timezone.now() - age)
+        return team
+
+    def test_builds_a_current_profile_only_for_active_teams_without_one(self) -> None:
+        bumped = self._team_with_profiles("bumped", ("v0_legacy", timedelta(hours=2)))
+        current = self._team_with_profiles(
+            "current", ("v0_legacy", timedelta(hours=3)), (INVENTORY_SOURCE_VERSION, timedelta(hours=2))
+        )
+        inactive = self._team_with_profiles("inactive", ("v0_legacy", timedelta(days=8)))
+        with patch(
+            "products.signals.backend.tasks.build_signal_project_profile.delay",
+            side_effect=build_signal_project_profile,
+        ):
+            warm_signal_project_profiles()
+        warmed = get_project_profile(team_id=bumped.id, lazy_build=False)
+        assert warmed is not None and warmed.source_version == INVENTORY_SOURCE_VERSION
+        assert SignalProjectProfile.objects.unscoped().filter(team=inactive).count() == 1
+        assert SignalProjectProfile.objects.unscoped().filter(team=current).count() == 2
+
+    def test_queues_at_most_one_batch_most_recently_active_first(self) -> None:
+        older = self._team_with_profiles("older", ("v0_legacy", timedelta(days=2)))
+        newer = self._team_with_profiles("newer", ("v0_legacy", timedelta(hours=1)))
+        with (
+            patch("products.signals.backend.tasks._PROFILE_WARM_BATCH_SIZE", 1),
+            patch(
+                "products.signals.backend.tasks.build_signal_project_profile.delay",
+                side_effect=build_signal_project_profile,
+            ),
+        ):
+            warm_signal_project_profiles()
+        assert get_project_profile(team_id=newer.id, lazy_build=False) is not None
+        assert get_project_profile(team_id=older.id, lazy_build=False) is None

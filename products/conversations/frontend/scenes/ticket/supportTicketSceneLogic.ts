@@ -98,9 +98,12 @@ import type {
 import { conversationsDraftModeLogic } from '../settings/conversationsDraftModeLogic'
 import { supportTicketsSceneLogic } from '../tickets/supportTicketsSceneLogic'
 import { aiRerunRefresh } from './aiRerunRefresh'
+import { DELETE_TICKET_DESCRIPTION, deleteTicketTitle } from './deleteTicketCopy'
 import { changedTicketFields } from './ticketFieldChanges'
 
 const MESSAGE_POLL_INTERVAL = 5000 // 5 seconds
+// A request that never settles must not stop the polling for good.
+const MESSAGE_LOAD_STALE_MS = 30000
 const AI_RERUN_POLL_INTERVAL = 10000
 // Thirty minutes of polling, which is how long the server treats a run as live.
 const AI_RERUN_MAX_POLLS = 180
@@ -137,6 +140,11 @@ function classifySendFailure(error: any): UnconfirmedSendReason {
     return null
 }
 
+/** Whether a poll tick starts a request. It waits while an earlier request is still running. */
+export function shouldPollMessages(loadInFlightSince: number | null | undefined, now: number): boolean {
+    return !loadInFlightSince || now - loadInFlightSince > MESSAGE_LOAD_STALE_MS
+}
+
 function startMessagePolling(
     cache: Record<string, any>,
     actions: { loadMessages: () => void; pollDiscussionThread: () => void }
@@ -152,7 +160,9 @@ function startMessagePolling(
         }
         refreshOnSetup = true
         const intervalId = setInterval(() => {
-            actions.loadMessages()
+            if (shouldPollMessages(cache.messageLoadInFlightSince, Date.now())) {
+                actions.loadMessages()
+            }
             // A discussion is a slower conversation than the ticket itself, and a Slack
             // reply landing a few seconds late costs nothing — so it rides the same timer
             // at a fraction of the rate rather than starting a second one.
@@ -406,6 +416,9 @@ export interface supportTicketSceneLogicActions {
         value: true
     }
     closeFullEmail: () => {
+        value: true
+    }
+    confirmDeleteTicket: () => {
         value: true
     }
     deleteMessage: (messageId: string) => {
@@ -790,6 +803,7 @@ export const supportTicketSceneLogic = kea<supportTicketSceneLogicType>([
         stashDraftForEdit: (content: string | JSONContent | null, isPrivate: boolean) => ({ content, isPrivate }),
         deleteMessage: (messageId: string) => ({ messageId }),
         deleteTicket: true,
+        confirmDeleteTicket: true,
         setTicketDeleting: (deleting: boolean) => ({ deleting }),
 
         submitAiReplyFeedback: (
@@ -1569,24 +1583,35 @@ export const supportTicketSceneLogic = kea<supportTicketSceneLogicType>([
                 actions.setMessages([])
                 return
             }
-            const revision = ++cache.messageRevision
+            const revision = cache.messageRevision
+            const loadSeq = (cache.messageLoadSeq = (cache.messageLoadSeq ?? 0) + 1)
+            cache.messageLoadInFlightSince = Date.now()
             const ticketId = values.ticket.id
             try {
                 const response = await api.comments.list({
                     scope: 'conversations_ticket',
                     item_id: ticketId,
                 })
-                if (cache.messageRevision !== revision || values.ticket?.id !== ticketId) {
-                    // setMessages replaces the list wholesale, so a poll that started before a
-                    // newer load or a local write must not apply its older snapshot.
+                // setMessages replaces the list wholesale, so a response must not apply an older
+                // snapshot over a local write or over the response of a later request. A later
+                // request that is still running does not count: when every response takes longer
+                // than the poll interval, that rule would discard all of them.
+                const isOutdated =
+                    cache.messageRevision !== revision || (cache.lastAppliedMessageLoadSeq ?? 0) > loadSeq
+                if (isOutdated || values.ticket?.id !== ticketId) {
                     actions.setMessagesLoading(false)
                     return
                 }
+                cache.lastAppliedMessageLoadSeq = loadSeq
                 // Reverse to show oldest first (bottom = newest)
                 actions.setMessages((response.results || []).reverse())
             } catch {
                 lemonToast.error('Failed to load messages')
                 actions.setMessagesLoading(false)
+            } finally {
+                if (cache.messageLoadSeq === loadSeq) {
+                    cache.messageLoadInFlightSince = null
+                }
             }
         },
         loadOlderMessages: async () => {
@@ -1900,38 +1925,37 @@ export const supportTicketSceneLogic = kea<supportTicketSceneLogicType>([
                 return
             }
             LemonDialog.open({
-                title: `Delete ticket #${ticket.ticket_number}?`,
-                description:
-                    'The ticket and its messages disappear for your team and the customer right away, and are permanently deleted after 14 days. Messages already sent to Slack, Teams, email, or GitHub stay there.',
+                title: deleteTicketTitle(ticket.ticket_number),
+                description: DELETE_TICKET_DESCRIPTION,
                 primaryButton: {
                     children: 'Delete',
                     status: 'danger',
-                    onClick: async () => {
-                        if (values.ticketDeleting) {
-                            return
-                        }
-                        actions.setTicketDeleting(true)
-                        try {
-                            await conversationsTicketsDestroy(String(getCurrentTeamId()), ticket.id)
-                            const listLogic = supportTicketsSceneLogic.findMounted()
-                            if (listLogic) {
-                                listLogic.actions.setTickets(
-                                    listLogic.values.tickets.filter((item) => item.id !== ticket.id)
-                                )
-                            }
-                            lemonToast.success('Ticket deleted')
-                            // The ticket is gone, so unsaved edits on it can no longer be saved.
-                            cache.skipUnsavedChangesPrompt = true
-                            router.actions.push(urls.supportTickets())
-                        } catch {
-                            lemonToast.error('Failed to delete ticket. Try again.')
-                        } finally {
-                            actions.setTicketDeleting(false)
-                        }
-                    },
+                    onClick: () => actions.confirmDeleteTicket(),
                 },
                 secondaryButton: { children: 'Cancel' },
             })
+        },
+        confirmDeleteTicket: async () => {
+            const ticket = values.ticket
+            if (!ticket || values.ticketDeleting) {
+                return
+            }
+            actions.setTicketDeleting(true)
+            try {
+                await conversationsTicketsDestroy(String(getCurrentTeamId()), ticket.id)
+                const listLogic = supportTicketsSceneLogic.findMounted()
+                if (listLogic) {
+                    listLogic.actions.setTickets(listLogic.values.tickets.filter((item) => item.id !== ticket.id))
+                }
+                lemonToast.success('Ticket deleted')
+                // The ticket is gone, so unsaved edits on it can no longer be saved.
+                cache.skipUnsavedChangesPrompt = true
+                router.actions.push(urls.supportTickets())
+            } catch {
+                lemonToast.error('Failed to delete ticket. Try again.')
+            } finally {
+                actions.setTicketDeleting(false)
+            }
         },
         deleteMessage: async ({ messageId }) => {
             if (!values.ticket?.id) {

@@ -90,23 +90,32 @@ describe('support ticket fetching', () => {
             .spyOn(featureFlags, 'getFeatureFlagPayload')
             .mockImplementation((key) =>
                 key === flag
-                    ? { url: 'https://example.com/book', title: 'Custom title', subtitle: 'Custom subtitle' }
+                    ? {
+                          url: 'https://example.com/book',
+                          title: 'Custom title',
+                          subtitle: 'Custom subtitle',
+                          button_label: 'Schedule time',
+                      }
                     : undefined
             )
         const { getByLabelText, getByText, rerender } = render(<Surface />)
-        const href = (): string | null => getByLabelText('Book a call (opens in a new tab)').getAttribute('href')
-        expect(href()).toBe('https://example.com/book')
+        expect(getByLabelText('Schedule time (opens in a new tab)').getAttribute('href')).toBe(
+            'https://example.com/book'
+        )
+        expect(getByText('Schedule time')).toBeTruthy()
         expect(getByText('Custom title')).toBeTruthy()
         expect(getByText('Custom subtitle')).toBeTruthy()
 
         for (const invalid of [
             undefined,
-            { url: '', title: '', subtitle: ' ' },
-            { url: 'javascript:alert(1)', title: 1, subtitle: null },
+            { url: '', title: '', subtitle: ' ', button_label: ' ' },
+            { url: 'javascript:alert(1)', title: 1, subtitle: null, button_label: 123 },
         ]) {
             payload.mockReturnValue(invalid)
             rerender(<Surface />)
-            expect(href()).toBe('https://calendly.com/posthog-onboarding-team')
+            expect(getByLabelText('Book a call (opens in a new tab)').getAttribute('href')).toBe(
+                'https://calendly.com/posthog-onboarding-team'
+            )
             expect(getByText('Talk to the PostHog team')).toBeTruthy()
             expect(
                 getByText('Get advice on what to track and how to get more out of the data you already collect.')

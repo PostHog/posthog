@@ -358,9 +358,6 @@
         "modeling-warehouse-foundations": {
             "audience": "customer"
         },
-        "prioritizing-my-inbox": {
-            "audience": "customer"
-        },
         "querying-canvas-data": {
             "audience": "customer",
             "feature_flag": "today-rail-nav"

@@ -1,0 +1,56 @@
+from django.db import models
+
+from posthog.models.scoping.root_mixin import TeamScopedRootMixin
+from posthog.models.utils import UUIDModel
+
+
+class MessagingNoticeEpisode(TeamScopedRootMixin, UUIDModel):
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["team", "kind", "resource_id"],
+                condition=models.Q(closed_at__isnull=True),
+                name="unique_open_messaging_notice_episode",
+            ),
+        ]
+
+    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
+    kind = models.CharField(max_length=64)
+    resource_id = models.CharField(max_length=200)
+    signature = models.TextField(default="")
+    notices_sent = models.PositiveIntegerField(default=0)
+    opened_at = models.DateTimeField(auto_now_add=True)
+    last_notified_at = models.DateTimeField(null=True, blank=True)
+    closed_at = models.DateTimeField(null=True, blank=True)
+
+
+class MessagingFailureDigestEntry(TeamScopedRootMixin, UUIDModel):
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "episode", "notice_number"],
+                name="unique_messaging_digest_entry_per_notice",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["digest_date", "user"],
+                condition=models.Q(sent_at__isnull=True),
+                name="messaging_digest_entry_unsent",
+            ),
+        ]
+
+    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
+    source_team_id = models.IntegerField()
+    user = models.ForeignKey("posthog.User", on_delete=models.CASCADE, db_constraint=False, related_name="+")
+    episode = models.ForeignKey(MessagingNoticeEpisode, on_delete=models.CASCADE, related_name="+")
+    notice_number = models.PositiveIntegerField()
+    kind = models.CharField(max_length=64)
+    resource_name = models.CharField(max_length=400)
+    failed = models.PositiveIntegerField(null=True, blank=True)
+    total = models.PositiveIntegerField(null=True, blank=True)
+    window_hours = models.PositiveIntegerField()
+    fix_url = models.TextField()
+    digest_date = models.DateField()
+    sent_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)

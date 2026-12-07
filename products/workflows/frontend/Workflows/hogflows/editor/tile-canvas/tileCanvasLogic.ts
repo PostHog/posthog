@@ -25,7 +25,7 @@ import { teamLogic } from 'scenes/teamLogic'
 import { sceneLayoutLogic } from '~/layout/scenes/sceneLayoutLogic'
 import { HogFunctionTemplateType, TeamPublicType, TeamType } from '~/types'
 
-import { WorkflowLogicProps, workflowLogic } from '../../../workflowLogic'
+import { TriggerAction, WorkflowLogicProps, workflowLogic } from '../../../workflowLogic'
 import { getEdgeId } from '../../edgeId'
 import {
     actionMetricsFromTotals,
@@ -201,6 +201,7 @@ export interface tileCanvasLogicValues {
     isRowScopedTrigger: boolean // workflowLogic
     isViewOnly: boolean // workflowLogic
     originalWorkflow: HogFlow | null // workflowLogic
+    triggerAction: TriggerAction | null // workflowLogic
     workflow: HogFlow // workflowLogic
     allPathsCollapsed: boolean
     commandPaletteQuery: string | null
@@ -494,6 +495,141 @@ export interface tileCanvasLogicMeta {
             featureFlags: FeatureFlagsSet,
             currentTeam: TeamPublicType | TeamType | null,
             isRowScopedTrigger: boolean,
+            triggerAction:
+                | ({
+                      config:
+                          | {
+                                type: 'api'
+                            }
+                          | {
+                                type: 'schedule'
+                            }
+                          | {
+                                filters: {
+                                    all_roles_unassigned?: boolean | undefined
+                                    assigned_to_user_ids?: number[] | undefined
+                                    assignment_status?: 'all' | 'assigned' | 'unassigned' | undefined
+                                    audience_type?: 'accounts' | 'persons' | undefined
+                                    properties: any[]
+                                    tag_names?: string[] | undefined
+                                }
+                                type: 'batch'
+                            }
+                          | {
+                                filters: {
+                                    actions?: any[] | undefined
+                                    events?: any[] | undefined
+                                    filter_test_accounts?: boolean | undefined
+                                    properties?: any[] | undefined
+                                }
+                                type: 'event'
+                            }
+                          | {
+                                filters: {
+                                    events: any[]
+                                    properties?: any[] | undefined
+                                    source: 'internal-events'
+                                }
+                                type: 'internal-event'
+                            }
+                          | {
+                                cohort_id: number | null
+                                transition: 'entered' | 'left'
+                                type: 'cohort'
+                            }
+                          | {
+                                filters: {
+                                    properties?: any[] | undefined
+                                }
+                                key_property?: string | undefined
+                                table_name: string
+                                type: 'data-warehouse-table'
+                            }
+                          | {
+                                filters: {
+                                    properties?: any[] | undefined
+                                }
+                                key_property?: string | undefined
+                                table_name: string
+                                type: 'data-warehouse-view'
+                            }
+                          | {
+                                inputs: Record<
+                                    string,
+                                    {
+                                        bytecode?: any
+                                        order?: number | undefined
+                                        secret?: boolean | undefined
+                                        templating?: 'hog' | 'liquid' | undefined
+                                        value: any
+                                    }
+                                >
+                                template_id: string
+                                template_uuid?: string | undefined
+                                type: 'manual'
+                            }
+                          | {
+                                inputs: Record<
+                                    string,
+                                    {
+                                        bytecode?: any
+                                        order?: number | undefined
+                                        secret?: boolean | undefined
+                                        templating?: 'hog' | 'liquid' | undefined
+                                        value: any
+                                    }
+                                >
+                                template_id: string
+                                template_uuid?: string | undefined
+                                type: 'tracking_pixel'
+                            }
+                          | {
+                                inputs: Record<
+                                    string,
+                                    {
+                                        bytecode?: any
+                                        order?: number | undefined
+                                        secret?: boolean | undefined
+                                        templating?: 'hog' | 'liquid' | undefined
+                                        value: any
+                                    }
+                                >
+                                template_id: string
+                                template_uuid?: string | undefined
+                                type: 'webhook'
+                            }
+                      created_at?: number | undefined
+                      description: string
+                      filters?:
+                          | {
+                                actions?: any[] | undefined
+                                events?: any[] | undefined
+                                properties?: any[] | undefined
+                            }
+                          | null
+                          | undefined
+                      id: string
+                      name: string
+                      on_error?: 'abort' | 'continue' | null | undefined
+                      output_variable?:
+                          | {
+                                key: string
+                                label?: string | null | undefined
+                                result_path?: string | null | undefined
+                                spread?: boolean | null | undefined
+                            }
+                          | {
+                                key: string
+                                label?: string | null | undefined
+                                result_path?: string | null | undefined
+                                spread?: boolean | null | undefined
+                            }[]
+                          | null
+                          | undefined
+                      type: 'trigger'
+                      updated_at?: number | undefined
+                  } & Record<string, unknown>)
+                | null,
             hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>,
             isViewOnly: boolean
         ) => PaletteSection[]
@@ -519,6 +655,7 @@ export const tileCanvasLogic = kea<tileCanvasLogicType>([
                 'originalWorkflow',
                 'hasUnsavedChanges',
                 'isRowScopedTrigger',
+                'triggerAction',
                 'hogFunctionTemplatesById',
                 'isViewOnly',
             ],
@@ -816,11 +953,19 @@ export const tileCanvasLogic = kea<tileCanvasLogicType>([
             },
         ],
         paletteSections: [
-            (s) => [s.featureFlags, s.currentTeam, s.isRowScopedTrigger, s.hogFunctionTemplatesById, s.isViewOnly],
+            (s) => [
+                s.featureFlags,
+                s.currentTeam,
+                s.isRowScopedTrigger,
+                s.triggerAction,
+                s.hogFunctionTemplatesById,
+                s.isViewOnly,
+            ],
             (
                 featureFlags: FeatureFlagsSet,
                 currentTeam: TeamPublicType | TeamType | null,
                 isRowScopedTrigger: boolean,
+                triggerAction: TriggerAction | null,
                 hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>,
                 isViewOnly: boolean
             ): PaletteSection[] => {
@@ -829,7 +974,12 @@ export const tileCanvasLogic = kea<tileCanvasLogicType>([
                 }
                 const destinations = destinationSteps(Object.values(hogFunctionTemplatesById))
                 return [
-                    ...workflowStepSections({ featureFlags, currentTeam, isRowScopedTrigger }),
+                    ...workflowStepSections({
+                        featureFlags,
+                        currentTeam,
+                        isRowScopedTrigger,
+                        trigger: triggerAction?.config,
+                    }),
                     ...(destinations.length ? [{ title: 'More destinations', steps: destinations }] : []),
                 ]
             },

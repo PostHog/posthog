@@ -66,16 +66,16 @@ export function QuillSupportBookingCard({ className }: { className?: string }): 
                         <TooltipContent>{content}</TooltipContent>
                     </Tooltip>
                 )}
-                renderAction={(href, onClick) => (
+                renderAction={(href, onClick, label) => (
                     <Button
                         variant="outline"
                         nativeButton={false}
                         render={<LinkPrimitive to={href} target="_blank" />}
-                        aria-label="Book a call (opens in a new tab)"
+                        aria-label={`${label} (opens in a new tab)`}
                         data-attr="onboarding-booking-link"
                         onClick={onClick}
                     >
-                        Book a call
+                        {label}
                         <IconExternal />
                     </Button>
                 )}
@@ -92,7 +92,7 @@ export function SupportBookingCard({
 }: {
     className?: string
     placement?: BookingPlacement
-    renderAction: (href: string, onClick: () => void) => ReactNode
+    renderAction: (href: string, onClick: () => void, label: string) => ReactNode
     renderProfile: (trigger: ReactElement, content: ReactNode) => ReactNode
 }): JSX.Element | null {
     const { featureFlags } = useValues(featureFlagLogic)
@@ -104,6 +104,13 @@ export function SupportBookingCard({
             : FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_SUPPORT_SIDEBAR_ENABLED
     )
     const url = typeof payload === 'object' && payload !== null && 'url' in payload ? payload.url : undefined
+    const buttonLabel =
+        typeof payload === 'object' &&
+        payload !== null &&
+        'button_label' in payload &&
+        typeof payload.button_label === 'string'
+            ? payload.button_label.trim() || 'Book a call'
+            : 'Book a call'
     const subtitle =
         typeof payload === 'object' && payload !== null && 'subtitle' in payload && typeof payload.subtitle === 'string'
             ? payload.subtitle.trim() || bookingDescription
@@ -181,10 +188,13 @@ export function SupportBookingCard({
                     <p className="m-0 mt-1 text-xs text-secondary">{subtitle}</p>
                 </div>
             )}
-            {renderAction(bookingUrl, () =>
-                posthog.capture('onboarding-book-call-clicked', {
-                    location: isPopup ? 'popup' : 'support_sidebar',
-                })
+            {renderAction(
+                bookingUrl,
+                () =>
+                    posthog.capture('onboarding-book-call-clicked', {
+                        location: isPopup ? 'popup' : 'support_sidebar',
+                    }),
+                buttonLabel
             )}
         </section>
     )

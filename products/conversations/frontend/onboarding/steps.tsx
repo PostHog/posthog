@@ -1,4 +1,4 @@
-import { type ProductOnboardingProvider } from 'scenes/onboarding/types'
+import { type ProductOnboardingProvider } from 'scenes/onboarding/flows/control/types'
 
 // Support has no product-specific onboarding screen worth showing: enabling the product and
 // configuring channels both live in Support settings. `conversations_enabled` is flipped on

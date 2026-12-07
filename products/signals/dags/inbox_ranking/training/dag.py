@@ -15,7 +15,8 @@ which models a pass scores, and which of them the inbox would order on. Two path
 auto-promotion interval serves the newest version of the served recipe that passed the promotion
 gate (the `inbox-ranking-auto-promotion` flag payload sets the interval, and
 `INBOX_RANKING_AUTO_PROMOTE_INTERVAL_DAYS` is the fallback), and `inbox_ranking_promote_job` (`training/promote.py`), which a person
-runs to switch recipe or roll back. The automatic step never changes `model_name`. The
+runs to switch recipe or roll back. The automatic step changes `model_name` only to a recipe the
+same flag payload lists as `promotable`, after the online gate recorded a stable pass for it. The
 `<name>/champion.json` objects that the retired per-family promotion wrote stay in place, and the
 manifest still reads them for the cross-family role.
 
@@ -51,8 +52,9 @@ from products.signals.backend.ranking.features import FEATURE_SETS
 from products.signals.backend.ranking.model_contract import model_mismatch, trained_head_files
 from products.signals.backend.ranking.overrides import (
     MODEL_KEY_PATTERN,
+    AutoPromotionSettings,
     RankingOverrides,
-    read_auto_promotion_interval,
+    read_auto_promotion_settings,
     read_ranking_overrides,
 )
 from products.signals.backend.ranking.serving_manifest import (
@@ -103,6 +105,7 @@ from products.signals.dags.inbox_ranking.training.families import (
     experiment_names,
     serving_families,
 )
+from products.signals.dags.inbox_ranking.training.gate_record import online_gate_object_key
 from products.signals.dags.inbox_ranking.training.heads import (
     ACTION_LABEL_COLUMNS,
     HEADS,
@@ -110,9 +113,15 @@ from products.signals.dags.inbox_ranking.training.heads import (
     HEADS_BY_NAME,
 )
 from products.signals.dags.inbox_ranking.training.promotion import (
+    SKIP_RATE_WINDOW_DAYS,
     PromotionDecision,
     auto_promotion_candidate,
     decide_promotion,
+    gate_passes,
+    recipe_start,
+    recipe_switch_order,
+    recipe_switch_refusal,
+    skip_rates,
 )
 from products.signals.dags.inbox_ranking.training.recipe import RECIPE_HASH_KEY, recipe_mismatch
 from products.signals.dags.inbox_ranking.training.serving import FamilyModels, ManifestDecision, compose_manifest
@@ -130,6 +139,7 @@ from products.signals.dags.inbox_ranking.training.telemetry import (
 )
 from products.signals.dags.inbox_ranking.training.train import HoldoutGrade
 from products.signals.dags.inbox_ranking.training.unseen import (
+    POOL_NAME,
     SERVED_SCORES_TABLE,
     HeadGrade,
     calibration_rows,
@@ -267,11 +277,19 @@ def served_pointer(
     promoted_at: datetime.datetime,
     auto: bool,
 ) -> dict[str, Any]:
+    """The `served.json` record. `recipe_since` is when the pointer last changed `model_name`, which
+    the automatic recipe switch's cooldown reads. It is null while the recipe has served since before
+    the pointer recorded that moment (`recipe_start`)."""
+    if previous is not None and previous.get("model_name") == metadata["model_name"]:
+        recipe_since = recipe_start(previous)
+    else:
+        recipe_since = promoted_at.isoformat()
     return {
         "model_key": model_key(metadata["model_name"], metadata["model_version"]),
         "model_name": metadata["model_name"],
         "model_version": metadata["model_version"],
         "promoted_at": promoted_at.isoformat(),
+        "recipe_since": recipe_since,
         "reason": reason,
         "previous_key": (previous or {}).get("model_key"),
         "run_id": run_id,
@@ -779,16 +797,20 @@ def _auto_promote(
     run_id: str,
     overrides: RankingOverrides,
 ) -> dict[str, Any]:
-    """Move `served.json` to the newest version of the served recipe that passed the promotion
-    gate, when the interval has passed. Returns what the step did, the interval and its source.
+    """Move `served.json` to a listed recipe that passed the online gate, or else to the newest
+    version of the served recipe that passed the promotion gate, when the interval has passed.
+    Returns what the step did, the recipe switch it considered, the interval and its source.
 
     The step never fails the publish: an S3 error skips it for the day and the manifest still
-    publishes with the current pointer. A first promotion and a recipe switch stay with a person.
+    publishes with the current pointer. A first promotion and a rollback stay with a person.
     """
-    interval = read_auto_promotion_interval(settings.INBOX_RANKING_AUTO_PROMOTE_INTERVAL_DAYS)
-    interval_note = f"interval {interval.days}d from {interval.source}"
+    auto = read_auto_promotion_settings(settings.INBOX_RANKING_AUTO_PROMOTE_INTERVAL_DAYS)
+    interval_note = f"interval {auto.days}d from {auto.source}"
+    recipe_switch = "not considered"
     try:
-        result, promotion = _auto_promotion_choice(client, bucket, prefix, partition_key, overrides, interval.days)
+        outcome = _auto_promotion_choice(client, bucket, prefix, partition_key, overrides, auto)
+        result, recipe_switch = outcome.result, outcome.recipe_switch
+        promotion = outcome.write
         if promotion is not None:
             write_served_pointer(
                 context,
@@ -807,8 +829,16 @@ def _auto_promote(
         context.log.warning(f"auto promotion skipped for dt={partition_key} ({interval_note}): {error!r}")
         result = f"not promoted: {error!r}"
     else:
-        context.log.info(f"auto promotion for dt={partition_key} ({interval_note}): {result}")
-    return {"result": result, "interval_days": interval.days, "source": interval.source}
+        context.log.info(
+            f"auto promotion for dt={partition_key} ({interval_note}): {result}; recipe switch: {recipe_switch}"
+        )
+    return {
+        "result": result,
+        "recipe_switch": recipe_switch,
+        "promotable": list(auto.promotable),
+        "interval_days": auto.days,
+        "source": auto.source,
+    }
 
 
 @frozen
@@ -820,17 +850,67 @@ class _AutoPromotionWrite:
     promoted_at: datetime.datetime
 
 
+@frozen
+class _AutoPromotionOutcome:
+    # What the step does.
+    result: str
+    # What the recipe switch found, whether or not it switched.
+    recipe_switch: str
+    # The pointer write, or None when the step does not promote.
+    write: _AutoPromotionWrite | None
+
+
 def _auto_promotion_choice(
-    client, bucket: str, prefix: str, partition_key: str, overrides: RankingOverrides, interval_days: int
-) -> tuple[str, _AutoPromotionWrite | None]:
-    """What the step does, and the pointer write when it promotes."""
+    client, bucket: str, prefix: str, partition_key: str, overrides: RankingOverrides, auto: AutoPromotionSettings
+) -> _AutoPromotionOutcome:
     pointer = read_served_pointer(client, bucket, prefix)
     if pointer is None:
-        return f"no {SERVED_FILE}; the first promotion is inbox_ranking_promote_job", None
+        return _AutoPromotionOutcome(
+            result=f"no {SERVED_FILE}; the first promotion is inbox_ranking_promote_job",
+            recipe_switch="not considered",
+            write=None,
+        )
+    now = datetime.datetime.now(datetime.UTC)
+    # A failed read for the switch must not also cost the day's promotion within the served recipe.
+    # A malformed gate record raises AttributeError or TypeError, and a corrupt scores object an
+    # OSError from pyarrow, so those are caught here too.
+    try:
+        recipe_switch, promotion = _recipe_switch_choice(
+            client, bucket, prefix, partition_key, pointer, overrides, auto, now
+        )
+    except (BotoCoreError, ClientError, ValueError, KeyError, AttributeError, TypeError, OSError) as error:
+        recipe_switch, promotion = f"not switched: {error!r}", None
+    if promotion is None:
+        result, promotion = _within_recipe_choice(
+            client, bucket, prefix, partition_key, pointer, overrides, auto.days, now
+        )
+    else:
+        result = f"promoted {model_key(promotion.metadata['model_name'], promotion.metadata['model_version'])}"
+    if promotion is None:
+        return _AutoPromotionOutcome(result=result, recipe_switch=recipe_switch, write=None)
+    # The manual promote job does not share this asset's pool, so it can write served.json while
+    # this step reads. Writing from the stale pointer would undo that person's choice, so the step
+    # reads the pointer again and skips when it changed.
+    if read_served_pointer(client, bucket, prefix) != pointer:
+        return _AutoPromotionOutcome(
+            result=f"not promoted: {SERVED_FILE} changed while the step ran", recipe_switch=recipe_switch, write=None
+        )
+    return _AutoPromotionOutcome(result=result, recipe_switch=recipe_switch, write=promotion)
+
+
+def _within_recipe_choice(
+    client,
+    bucket: str,
+    prefix: str,
+    partition_key: str,
+    pointer: dict[str, Any],
+    overrides: RankingOverrides,
+    interval_days: int,
+    now: datetime.datetime,
+) -> tuple[str, _AutoPromotionWrite | None]:
     decisions = _promotion_decisions(
         client, bucket, prefix, pointer["model_name"], pointer["model_version"], partition_key
     )
-    now = datetime.datetime.now(datetime.UTC)
     choice = auto_promotion_candidate(
         pointer,
         decisions,
@@ -847,14 +927,115 @@ def _auto_promotion_choice(
         metadata = promotable_model(client, bucket, prefix, key)
     except PromotionRefused as error:
         return f"not promoted: {error}", None
-    # The manual promote job does not share this asset's pool, so it can write served.json while
-    # this step reads. Writing from the stale pointer would undo that person's choice, so the step
-    # reads the pointer again and skips when it changed.
-    if read_served_pointer(client, bucket, prefix) != pointer:
-        return f"not promoted: {SERVED_FILE} changed while the step ran", None
     return f"promoted {key}", _AutoPromotionWrite(
         previous=pointer, metadata=metadata, reason=choice.reason, promoted_at=now
     )
+
+
+def _recipe_switch_choice(
+    client,
+    bucket: str,
+    prefix: str,
+    partition_key: str,
+    pointer: dict[str, Any],
+    overrides: RankingOverrides,
+    auto: AutoPromotionSettings,
+    now: datetime.datetime,
+) -> tuple[str, _AutoPromotionWrite | None]:
+    """What the recipe switch found, and the pointer write when it switches.
+
+    It reads the dt=D-1 gate record, because the gate for the run's own partition runs after the
+    publish. A recipe that qualifies serves its newest version before the partition, and is refused
+    when that version fails `promotable_model`.
+    """
+    served_name = pointer["model_name"]
+    serving = {family.name for family in serving_families(MODEL_FAMILIES)}
+    unknown = sorted(set(auto.promotable) - serving)
+    if unknown:
+        return f"not switched: promotable names {', '.join(unknown)}, which are not serving families", None
+    listed = [name for name in auto.promotable if name != served_name]
+    if not listed:
+        return "not switched: no other recipe is promotable", None
+    refusal = recipe_switch_refusal(
+        pointer,
+        today=now.date(),
+        interval_days=auto.days,
+        held=overrides.hold_auto_promotion,
+        served_override=overrides.served,
+    )
+    if refusal is not None:
+        return f"not switched: {refusal}", None
+
+    day = datetime.date.fromisoformat(partition_key)
+    gate_day = (day - datetime.timedelta(days=1)).isoformat()
+    gate = _read_json_if_exists(client, bucket, online_gate_object_key(prefix, gate_day))
+    passes, refused = gate_passes(listed, gate, served_model_name=served_name)
+    if passes:
+        window = [day - datetime.timedelta(days=offset) for offset in range(SKIP_RATE_WINDOW_DAYS, 0, -1)]
+        rates = skip_rates(
+            _served_scores(client, bucket, prefix, window),
+            [gate_pass.model_name for gate_pass in passes],
+            served_model_name=served_name,
+        )
+        passes, over_limit = recipe_switch_order(passes, rates)
+        refused.update(over_limit)
+    for gate_pass in passes:
+        version = _newest_version(client, bucket, prefix, gate_pass.model_name, partition_key)
+        if version is None:
+            refused[gate_pass.model_name] = "no version before the partition"
+            continue
+        key = model_key(gate_pass.model_name, version)
+        try:
+            metadata = promotable_model(client, bucket, prefix, key)
+        except PromotionRefused as error:
+            refused[gate_pass.model_name] = str(error)
+            continue
+        reason = (
+            f"auto: {gate_pass.model_name} passed the online gate against {served_name} in dt={gate_day}"
+            f" ({gate_pass.consecutive_days_met} consecutive days, winning delta {gate_pass.winning_delta:.3f})"
+        )
+        return f"switched to {key}", _AutoPromotionWrite(
+            previous=pointer, metadata=metadata, reason=reason, promoted_at=now
+        )
+    return "not switched: " + "; ".join(f"{name}: {reason}" for name, reason in refused.items()), None
+
+
+def _served_scores(client, bucket: str, prefix: str, days: Sequence[datetime.date]) -> list[pd.DataFrame]:
+    """The newborn scores of each day that has them under the current pool definition. Rows of a
+    retired family stay, because a rollback can serve one."""
+    frames: list[pd.DataFrame] = []
+    for day in days:
+        table = read_parquet_if_exists(
+            client, bucket, partition_object_key(prefix, SERVED_SCORES_TABLE, day.isoformat())
+        )
+        if table is None or "model_name" not in table.column_names:
+            continue
+        scores = table.to_pandas()
+        if not scores.empty and scored_pool(scores) == POOL_NAME:
+            frames.append(scores)
+    return frames
+
+
+# The serving families train every day, so a recipe with no version in these days before the
+# partition has stopped training and is not switched to.
+RECIPE_SWITCH_VERSION_DAYS = 2
+
+
+def _newest_version(client, bucket: str, prefix: str, model_name: str, partition_key: str) -> str | None:
+    """The newest `model_name` version with a `metadata.json` in the days before `partition_key`."""
+    day = datetime.date.fromisoformat(partition_key)
+    for offset in range(1, RECIPE_SWITCH_VERSION_DAYS + 1):
+        version = (day - datetime.timedelta(days=offset)).isoformat()
+        try:
+            exists = _object_exists(client, bucket, model_object_key(prefix, model_name, version, METADATA_FILE))
+        except ClientError as error:
+            # S3 answers 403, not 404, for a missing key when the role cannot list the prefix.
+            if error.response.get("Error", {}).get("Code") not in _ACCESS_DENIED_CODES:
+                raise
+            exists = False
+        if exists:
+            return version
+    return None
 
 
 def _promotion_decisions(
