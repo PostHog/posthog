@@ -10932,6 +10932,28 @@ class TestRlsActiveFromConnErrorHandling:
         assert result == {}
         capture_mock.assert_not_called()
 
+    @pytest.mark.parametrize(
+        "error,transaction_status",
+        [
+            (
+                psycopg.OperationalError("sending query failed: another command is already in progress"),
+                psycopg.pq.TransactionStatus.INTRANS,
+            ),
+            (psycopg.OperationalError("sending query failed"), psycopg.pq.TransactionStatus.ACTIVE),
+        ],
+    )
+    def test_busy_connection_is_not_captured(self, error, transaction_status):
+        # An earlier probe on the shared connection, interrupted mid-query, can leave libpq busy, so
+        # our first statement can't be sent. That's a downstream symptom, not a bug in this lookup.
+        conn = self._conn_raising(error)
+        conn.pgconn.transaction_status = transaction_status
+        with patch(
+            "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.capture_exception"
+        ) as capture_mock:
+            result = _rls_active_from_conn(cast(Any, conn), "public", ["t"])
+        assert result == {}
+        capture_mock.assert_not_called()
+
     def test_wire_compatible_failed_transaction_error_is_not_captured(self):
         # Same downstream-aborted-transaction symptom as test_failed_sql_transaction_is_not_captured,
         # but surfaced by a Postgres-wire-compatible engine through a generic error class instead of

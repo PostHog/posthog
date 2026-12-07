@@ -1661,6 +1661,8 @@ export interface ChartSettings {
     colorBarsByCategory?: boolean
     showMovingAverage?: boolean
     movingAverageIntervals?: number
+    /** Dashes each line and area series into its last point, for a last row whose period is still in progress. */
+    showLastPointAsIncomplete?: boolean
     seriesBreakdownColumn?: string | null
     showXAxisTicks?: boolean
     showXAxisBorder?: boolean
@@ -5785,6 +5787,8 @@ export interface MetricsYAxisSettings {
     max?: number
 }
 
+export type MetricsStatGoodDirection = 'up' | 'down'
+
 /** Presentation only. The query engine never reads this, and it's stripped from the result cache
  * key, so changing any of it re-renders without re-running the query. */
 export interface MetricsDisplaySettings {
@@ -5799,6 +5803,9 @@ export interface MetricsDisplaySettings {
     /** `stat` display only: whether a graph of the series shows under the value.
      * @default true */
     statSparkline?: boolean
+    /** `stat` display only: which direction of change counts as good, which sets the change pill's color.
+     * @default up */
+    statGoodDirection?: MetricsStatGoodDirection
     /** How scalar panels and legend calcs collapse a series to one number.
      * @default last */
     reduce?: MetricsReducer
