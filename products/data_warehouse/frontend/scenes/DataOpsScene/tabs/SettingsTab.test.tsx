@@ -5,6 +5,7 @@ import { Provider } from 'kea'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { teamLogic } from 'scenes/teamLogic'
 
 import { initKeaTests } from '~/test/init'
 
@@ -52,6 +53,7 @@ describe('SettingsTab', () => {
                     state: 'ready',
                     ready_at: '2026-09-01T12:00:00Z',
                     hoglake: false,
+                    shared_hoglake_access: false,
                     connection: {
                         host: 'my-warehouse.dw.example.com',
                         port: 443,
@@ -107,6 +109,38 @@ describe('SettingsTab', () => {
             expect(screen.queryByText('Hoglake credentials')).not.toBeInTheDocument()
             expect(screen.queryByText('Your hoglake credentials')).not.toBeInTheDocument()
             lists.forEach((list) => expect(list).not.toHaveBeenCalled())
+        })
+    })
+
+    describe('shared hoglake catalog', () => {
+        it.each([
+            { shared: true, shown: true },
+            { shared: false, shown: false },
+        ])('shared_hoglake_access $shared shows the note: $shown', async ({ shared, shown }) => {
+            renderWithStatus(
+                warehouseStatusFixture({
+                    state: 'ready',
+                    connection: null,
+                    trino: trinoStatusFixture({
+                        shared_hoglake_access: shared,
+                        connection: {
+                            host: 'my-warehouse.dw.example.com',
+                            port: 443,
+                            catalog: 'org_x',
+                            username: 'root',
+                        },
+                    }),
+                }),
+                [FEATURE_FLAGS.MANAGED_TRINO_QUERY]
+            )
+
+            expect(await screen.findByText('Catalog')).toBeInTheDocument()
+            const pageText = document.body.textContent ?? ''
+            if (shown) {
+                expect(pageText).toContain(`This project's data is in schema team_${teamLogic.values.currentTeamId}.`)
+            } else {
+                expect(pageText).not.toContain('can also read the hoglake catalog')
+            }
         })
     })
 

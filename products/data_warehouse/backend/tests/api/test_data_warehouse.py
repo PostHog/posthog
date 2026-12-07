@@ -113,6 +113,8 @@ class TestDataWarehouseAPI(APIBaseTest):
                 "catalog": "org_my_warehouse",
                 "username": "root",
             },
+            "hoglake": False,
+            "shared_hoglake_access": True,
         }
         with (
             patch(f"{views}.status_for", return_value=Response({"state": "ready", "connection": pgwire}, status=200)),
