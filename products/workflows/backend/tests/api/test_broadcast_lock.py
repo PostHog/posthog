@@ -8,6 +8,8 @@ from django.db import connections
 
 import requests
 from parameterized import parameterized
+from urllib3.connection import HTTPConnection
+from urllib3.exceptions import MaxRetryError, NewConnectionError, ProtocolError
 
 from posthog.models import Team
 from posthog.models.scoping import team_scope
@@ -267,6 +269,14 @@ class TestSentBroadcastLock(_BroadcastFixtures, APIBaseTest):
     @parameterized.expand(
         [
             ("never_connected", requests.ConnectTimeout("connect timed out"), 200),
+            (
+                "connection_refused",
+                requests.ConnectionError(
+                    MaxRetryError(None, "/", NewConnectionError(HTTPConnection("localhost"), "Connection refused"))
+                ),
+                200,
+            ),
+            ("connection_dropped_after_sending", requests.ConnectionError(ProtocolError("Connection aborted.")), 400),
             ("no_response", requests.ReadTimeout("read timed out"), 400),
             (
                 "gateway_error_after_cdp_may_have_queued",

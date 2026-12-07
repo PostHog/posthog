@@ -7,6 +7,7 @@ from django.dispatch import receiver
 
 import requests
 import structlog
+from urllib3.exceptions import MaxRetryError, NewConnectionError
 
 from posthog.models.utils import RootTeamMixin, UUIDTModel
 from posthog.plugins.plugin_server_api import create_batch_hog_flow_job_invocation
@@ -145,9 +146,19 @@ def dispatch_batch_job(
     return response
 
 
+def dispatch_never_connected(error: BaseException) -> bool:
+    """A connect timeout or a refused connection, so the CDP API never saw the request."""
+    if isinstance(error, requests.ConnectTimeout):
+        return True
+    if not isinstance(error, requests.ConnectionError):
+        return False
+    cause = error.args[0] if error.args else None
+    return isinstance(cause, MaxRetryError) and isinstance(cause.reason, NewConnectionError)
+
+
 def dispatch_queued_no_resolver(error: BaseException) -> bool:
     """A rejected dispatch, or one that never connected, queued no resolver. Any other failure may have queued one."""
-    return isinstance(error, requests.HTTPError | requests.ConnectTimeout)
+    return isinstance(error, requests.HTTPError) or dispatch_never_connected(error)
 
 
 @receiver(post_save, sender=HogFlowBatchJob)

@@ -7,7 +7,6 @@ from django.db import transaction
 from django.db.models import Exists, OuterRef, Q, QuerySet, Subquery
 from django.utils import timezone
 
-import requests
 import structlog
 from prometheus_client import Counter
 
@@ -21,6 +20,7 @@ from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
 from products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job import (
     batch_job_audience_filters,
+    dispatch_never_connected,
     dispatch_new_batch_job,
     dispatch_queued_no_resolver,
 )
@@ -78,7 +78,7 @@ def create_batch_job(
         # A dispatch that never connected sent no request, so no resolver can run. Its row would lock the
         # broadcast as sent, and the sender could not retry it. An error response is not proof: the CDP API can
         # queue the resolver and still answer with a gateway error. Other workflows keep the failed run.
-        if hog_flow.origin_product == HogFlow.OriginProduct.BROADCASTS and isinstance(error, requests.ConnectTimeout):
+        if hog_flow.origin_product == HogFlow.OriginProduct.BROADCASTS and dispatch_never_connected(error):
             HogFlowBatchJob.objects.filter(pk=job.pk).delete()
         raise
     return to_batch_job(job)

@@ -13,6 +13,8 @@ from django.utils import timezone
 import requests
 from celery.exceptions import Retry
 from parameterized import parameterized
+from urllib3.connection import HTTPConnection
+from urllib3.exceptions import MaxRetryError, NewConnectionError
 
 from posthog.models.team import Team
 from posthog.models.team.util import delete_team_records
@@ -381,6 +383,13 @@ class TestHogFlowBatchJob(TestCase):
         [
             ("rejected", requests.HTTPError("400 Client Error", response=MagicMock(status_code=400)), "failed"),
             ("never_connected", requests.ConnectTimeout("connect timed out"), "failed"),
+            (
+                "connection_refused",
+                requests.ConnectionError(
+                    MaxRetryError(None, "/", NewConnectionError(HTTPConnection("localhost"), "Connection refused"))
+                ),
+                "failed",
+            ),
             # The request may have reached the CDP API, so a stop must still reach the resolver.
             ("no_response", requests.ReadTimeout("read timed out"), "queued"),
         ]
