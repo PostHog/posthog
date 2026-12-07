@@ -10508,8 +10508,8 @@ Re-audited 2026-11-19 against: <https://developers.notion.com/llms.txt>
 - [x] `Credit usage per user (GET /v1/spaces/{space_id}/users/credit_usage)` — Notion credit usage and limits per member in the current billing period, joins to users (medium). Added as `user_credit_usage`.
 - [ ] `Query meeting notes (POST /v1/blocks/meeting_notes/query)` — Meeting note blocks with status, calendar and recording metadata (medium). Skipped: no pagination (at most 50 notes per call), only meetings the integration's user attended, and the `blocks` table already holds `meeting_notes` blocks.
 - [x] `Credit usage per agent (GET /v1/spaces/{space_id}/agents/credit_usage)` — Credit spend by agent, split by credit type (low). Added as `agent_credit_usage`.
-- [ ] `List views (GET /v1/views)` — View definitions per database we already sync (low)
-- [ ] `Credit access policies (GET /v1/spaces/{space_id}/policies/credit_access; GET .../{policy_id}/assignments)` — Credit limit policies and who they cover (low)
+- [x] `List views (GET /v1/views)` — View definitions per database we already sync (low). Added as `views`. It lists the views of each parent database of the synced data sources, then reads each view with `GET /v1/views/{view_id}`, because the list returns only ids.
+- [x] `Credit access policies (GET /v1/spaces/{space_id}/policies/credit_access; GET .../{policy_id}/assignments)` — Credit limit policies and who they cover (low). Added as `credit_access_policies` and `credit_access_policy_assignments`. They need the `credit-limit-policy:read` scope on the organization bot token.
 
 Note (2026-11-19): Read llms.txt and the .md page for each candidate, which embed the route. The admin routes use the same organization bot token and space id as permission_groups, so they share its Enterprise gate. Group members and policy assignments fan out under groups and policies. Views list needs a database_id filter, and meeting notes use a limit with no cursor. Excluded legal holds, MCP connections, token and session routes, exports and all write routes.
 
