@@ -1400,6 +1400,7 @@ async def _spawn_and_run(
     )
     prompt = build_run_prompt(
         skill,
+        scout_experiments=scout_experiments,
         run_id=str(run_id),
         team_id=team.id,
         started_at=started_at,
