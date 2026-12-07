@@ -3,6 +3,7 @@ import * as React from 'react'
 
 import {
     cn,
+    DropdownMenuEmpty,
     DropdownMenuFilterProvider,
     DropdownMenuInput,
     DropdownMenuList,
@@ -185,13 +186,6 @@ function SearchResults({ query, currentMenu }: { query: string; currentMenu: str
     }
     const shown = [...groups.entries()].filter(([, hits]) => hits.length > 0)
 
-    if (shown.length === 0) {
-        return (
-            <div data-slot="searchable-menubar-empty" className="px-2 py-1.5 text-xs text-muted-foreground">
-                No menu item matches “{query}”.
-            </div>
-        )
-    }
     return (
         <>
             {shown.map(([menu, hits]) => (
@@ -258,6 +252,7 @@ function SearchableContent({
     return (
         <MenubarContent flush align={align} className={cn(CONTENT_CLASSES, className)}>
             <DropdownMenuInput placeholder={SEARCH_PLACEHOLDER} aria-label={SEARCH_PLACEHOLDER} />
+            {trimmed && <DropdownMenuEmpty>No menu item matches “{trimmed}”.</DropdownMenuEmpty>}
             <DropdownMenuList>
                 {trimmed ? <SearchResults query={trimmed} currentMenu={currentMenu} /> : children}
             </DropdownMenuList>
