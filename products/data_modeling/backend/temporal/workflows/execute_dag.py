@@ -809,17 +809,7 @@ class ExecuteDAGWorkflow(PostHogWorkflow):
                 retry_policy=temporalio.common.RetryPolicy(maximum_attempts=3),
             )
 
-        if (
-            not inputs.shadow
-            and temporalio.workflow.patched(SCHEDULE_OVERRUN_PATCH)
-            and overran_tier(tier, duration_seconds)
-        ):
-            await temporalio.workflow.execute_activity(
-                record_schedule_overrun_activity,
-                _schedule_overrun_inputs(inputs, tier, duration_seconds, start_time, node_results),
-                start_to_close_timeout=dt.timedelta(minutes=5),
-                retry_policy=temporalio.common.RetryPolicy(maximum_attempts=3),
-            )
+        await self._record_schedule_overrun(inputs, tier, duration_seconds, start_time, node_results)
 
         return ExecuteDAGResult(
             dag_id=inputs.dag_id,
@@ -829,6 +819,25 @@ class ExecuteDAGWorkflow(PostHogWorkflow):
             skipped_nodes=skipped_nodes,
             duration_seconds=duration_seconds,
             node_results=node_results,
+        )
+
+    async def _record_schedule_overrun(
+        self,
+        inputs: ExecuteDAGInputs,
+        tier: str,
+        duration_seconds: float,
+        start_time: dt.datetime,
+        node_results: list[NodeResult],
+    ) -> None:
+        if inputs.shadow or not temporalio.workflow.patched(SCHEDULE_OVERRUN_PATCH):
+            return
+        if not overran_tier(tier, duration_seconds):
+            return
+        await temporalio.workflow.execute_activity(
+            record_schedule_overrun_activity,
+            _schedule_overrun_inputs(inputs, tier, duration_seconds, start_time, node_results),
+            start_to_close_timeout=dt.timedelta(minutes=5),
+            retry_policy=temporalio.common.RetryPolicy(maximum_attempts=3),
         )
 
     async def _maybe_start_trino_shadow(self, inputs: ExecuteDAGInputs) -> None:
