@@ -1,6 +1,7 @@
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from functools import cached_property
 from itertools import groupby
 from typing import Literal
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
@@ -1793,7 +1794,7 @@ class _Recommender:
                 targeted_or_excluded.add(row.term)
             if is_excluded:
                 excluded.add(row.term)
-        competitors = self._competitor_names()
+        competitors = self._competitor_names
         known = self.inputs.search_term_conversions
         draining = sorted(
             (
@@ -1875,7 +1876,7 @@ class _Recommender:
         unranked_clicks = sum(term.clicks for term in unranked)
         average_cpc = sum(term.cost for term in unranked) / unranked_clicks if unranked_clicks else None
         converting = self._converting_searches(terms, benchmarks) if self.inputs.search_term_conversions else ()
-        competitors = self._competitor_names()
+        competitors = self._competitor_names
 
         rules: dict[MarketingAnalyticsRecommendationRule, list[MarketingAnalyticsRecommendation]] = defaultdict(list)
         rules[MarketingAnalyticsRecommendationRule.BRAND_OVERLAP] = self._brand_overlap(terms)
@@ -2002,7 +2003,7 @@ class _Recommender:
             )
         return ". None of the main words in this search appear in the ads that showed on it."
 
-    def _no_conversion_advice(self, term: _Term, competitors: set[str]) -> _Advice:
+    def _no_conversion_advice(self, term: _Term, competitors: frozenset[str]) -> _Advice:
         keyword = self._campaign_keyword(term)
         match_type = MATCH_TYPES.get(keyword.match_type, keyword.match_type).lower() if keyword else ""
         open_campaign = self._open_campaign(self._campaign_name(term))
@@ -2127,7 +2128,7 @@ class _Recommender:
         self,
         average_cpc: float,
         converting: Sequence[_ConvertingSearch],
-        competitors: set[str],
+        competitors: frozenset[str],
     ) -> list[MarketingAnalyticsRecommendation]:
         has_search = any(
             _serves_search(campaign.channel_type, campaign.primary_status) for campaign in self.campaigns.values()
@@ -2475,7 +2476,8 @@ class _Recommender:
             and (stems := _word_stems(term.term))
         )
 
-    def _competitor_names(self) -> set[str]:
+    @cached_property
+    def _competitor_names(self) -> frozenset[str]:
         queries = set(self.organic) | set(self.terms)
         comparisons: dict[str, int] = defaultdict(int)
         appearances: dict[str, int] = defaultdict(int)
@@ -2491,7 +2493,7 @@ class _Recommender:
         # A competitor shows up in two comparison searches, is searched on its own, and a fair share of the
         # searches that mention it are comparisons. Category words like "analytics" appear in thousands of
         # searches and almost never as the subject of a comparison.
-        return {
+        return frozenset(
             name
             for name, count in comparisons.items()
             if count >= 2
@@ -2500,10 +2502,10 @@ class _Recommender:
             and name not in self.brands.compact_names
             and name not in GENERIC_WORDS
             and count / appearances[name] >= COMPETITOR_COMPARISON_SHARE
-        }
+        )
 
     @staticmethod
-    def _mentions(query: str, competitors: set[str]) -> bool:
+    def _mentions(query: str, competitors: frozenset[str]) -> bool:
         return any(DOMAIN_SUFFIX.sub("", word) in competitors for word in query.split())
 
     def _serving(self, term: _Term) -> bool:
@@ -2536,7 +2538,7 @@ class _Recommender:
             linkText="Campaigns",
         )
 
-    def _in_striking_distance(self, term: _Term, competitors: set[str]) -> bool:
+    def _in_striking_distance(self, term: _Term, competitors: frozenset[str]) -> bool:
         return bool(
             term.organic
             and term.term not in self.brand_terms
