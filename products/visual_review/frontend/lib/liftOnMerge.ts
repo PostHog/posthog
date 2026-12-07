@@ -50,6 +50,7 @@ export function groupCleanQuarantinedStories(
     const groups: CleanQuarantinedGroups = { liftRequested: [], notRequested: [] }
     for (const snapshot of snapshots) {
         // The snapshot list loads once per run, so a story unquarantined since then drops out here.
+        // oxlint-disable-next-line react-doctor/js-index-maps
         const quarantine = quarantinedIdentifiers.find((q) => q.identifier === snapshot.identifier)
         if (!quarantine) {
             continue

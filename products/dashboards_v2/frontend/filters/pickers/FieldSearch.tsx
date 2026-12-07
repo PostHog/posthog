@@ -38,6 +38,7 @@ export function FieldSearch<Option extends FieldOption>({
 }: FieldSearchProps<Option>): JSX.Element {
     const [search, setSearch] = useState('')
     const { options, loading, failed, retry } = useSearchedOptions(load, search)
+    // oxlint-disable-next-line react-doctor/rerender-state-only-in-handlers
     const [highlighted, setHighlighted] = useState<Option | undefined>()
 
     return (

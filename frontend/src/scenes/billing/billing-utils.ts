@@ -434,6 +434,7 @@ export const formatPlanStatus = (billing: BillingType | null): string => {
  * Formats a number as a currency string
  */
 export const currencyFormatter = (value: number): string => {
+    // oxlint-disable-next-line react-doctor/js-hoist-intl
     return new Intl.NumberFormat('en-US', {
         style: 'currency',
         currency: 'USD',
