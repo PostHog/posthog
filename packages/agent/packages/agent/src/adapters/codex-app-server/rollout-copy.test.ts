@@ -9,8 +9,14 @@ const ANCESTOR_ID = "0190a000-0000-7000-8000-00000000000a";
 const PARENT_ID = "0190a000-0000-7000-8000-00000000000b";
 const COPY_ID = "0190a000-0000-7000-8000-00000000000c";
 
+let ordinal = 0;
 const line = (type: string, payload: Record<string, unknown>) =>
-  `${JSON.stringify({ timestamp: "2026-01-01T00:00:00.000Z", type, payload })}\n`;
+  `${JSON.stringify({
+    timestamp: "2026-01-01T00:00:00.000Z",
+    ordinal: ordinal++,
+    type,
+    payload,
+  })}\n`;
 
 const message = (role: string, text: string) =>
   line("response_item", {
@@ -28,6 +34,7 @@ const reasoning = (id: string) =>
   });
 
 function writeChain(ancestor: "file" | "fifo" | "missing" | "symlink") {
+  ordinal = 0;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-home-"));
   const day = path.join(dir, "sessions", "2026", "01", "01");
   fs.mkdirSync(day, { recursive: true });
@@ -56,6 +63,7 @@ function writeChain(ancestor: "file" | "fifo" | "missing" | "symlink") {
     day,
     `rollout-2026-01-01T00-00-01-${PARENT_ID}.jsonl`,
   );
+  ordinal = 4;
   fs.writeFileSync(
     parent,
     line("session_meta", {
@@ -101,6 +109,7 @@ describe("writeRolloutWithoutReasoning", () => {
     expect(
       entries.slice(1).map((entry) => entry.payload.content[0].text),
     ).toEqual(["ancestor question", "ancestor answer", "parent question"]);
+    expect(entries.map((entry) => entry.ordinal)).toEqual([0, 1, 2, 3]);
   });
 
   it.each([
