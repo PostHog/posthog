@@ -5,6 +5,11 @@ ClickHouse migrations import the exact modules they were written against, becaus
 define names that differ only in an ON CLUSTER clause.
 """
 
+from products.session_replay.backend.sql.replay_metadata_purge import (
+    DROP_REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL as DROP_REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL,
+    REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL as REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL,
+    TRUNCATE_REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL as TRUNCATE_REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL,
+)
 from products.session_replay.backend.sql.session_replay_event_sql import (
     DISTRIBUTED_SESSION_REPLAY_EVENTS_TABLE_SQL as DISTRIBUTED_SESSION_REPLAY_EVENTS_TABLE_SQL,
     DROP_KAFKA_SESSION_REPLAY_EVENTS_TABLE_SQL as DROP_KAFKA_SESSION_REPLAY_EVENTS_TABLE_SQL,
