@@ -2,19 +2,23 @@ from django.utils import timezone
 
 from rest_framework import exceptions, serializers
 
-from posthog.api.shared import UserBasicSerializer
 from posthog.api.tagged_item import TaggedItemSerializerMixin
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models.activity_logging.activity_log import Detail, dict_changes_between, log_activity
+from posthog.taxonomy.definition_metadata_view import with_metadata
 from posthog.taxonomy.property_definition_api import PropertyDefinitionTypeSerializerMixin
 from posthog.taxonomy.property_examples import ExampleValuesFieldMixin
 from posthog.taxonomy.query_usage import QueryUsageFieldMixin
 
 from products.event_definitions.backend.facade.api import update_definition_metadata
+from products.event_definitions.backend.facade.enums import PropertyType
 from products.event_definitions.backend.models import PropertyDefinition
 
-from ee.api.ee_event_definition import split_definition_update
-from ee.models.property_definition import EnterprisePropertyDefinition
+from ee.api.ee_event_definition import (
+    DefinitionListSerializer,
+    DefinitionMetadataFieldsSerializer,
+    split_definition_update,
+)
 
 
 class EnterprisePropertyDefinitionSerializer(
@@ -22,10 +26,14 @@ class EnterprisePropertyDefinitionSerializer(
     QueryUsageFieldMixin,
     ExampleValuesFieldMixin,
     TaggedItemSerializerMixin,
-    serializers.ModelSerializer,
+    DefinitionMetadataFieldsSerializer,
 ):
-    updated_by = UserBasicSerializer(read_only=True)
-    verified_by = UserBasicSerializer(read_only=True)
+    id = serializers.UUIDField(read_only=True)
+    name = serializers.CharField(read_only=True)
+    is_numerical = serializers.BooleanField(read_only=True)
+    property_type = serializers.ChoiceField(
+        choices=PropertyType.choices, allow_blank=True, allow_null=True, required=False
+    )
     is_seen_on_filtered_events = serializers.BooleanField(allow_null=True, read_only=True)
     warehouse_origin = serializers.JSONField(
         read_only=True,
@@ -36,7 +44,7 @@ class EnterprisePropertyDefinitionSerializer(
     )
 
     class Meta:
-        model = EnterprisePropertyDefinition
+        list_serializer_class = DefinitionListSerializer
         fields = (
             "id",
             "name",
@@ -57,16 +65,6 @@ class EnterprisePropertyDefinitionSerializer(
             "query_usage",
             "example_values",
         )
-        extra_kwargs = {"updated_at": {"allow_null": True}}
-        read_only_fields = [
-            "id",
-            "name",
-            "is_numerical",
-            "is_seen_on_filtered_events",
-            "verified_at",
-            "verified_by",
-            "warehouse_origin",
-        ]
 
     def validate(self, data):
         validated_data = super().validate(data)
@@ -84,9 +82,7 @@ class EnterprisePropertyDefinitionSerializer(
 
         return validated_data
 
-    def update(
-        self, property_definition: EnterprisePropertyDefinition, validated_data: dict
-    ) -> EnterprisePropertyDefinition:
+    def update(self, property_definition: PropertyDefinition, validated_data: dict) -> PropertyDefinition:
         # If setting hidden=True, ensure verified becomes false
         if validated_data.get("hidden", False):
             validated_data["verified"] = False
@@ -104,7 +100,7 @@ class EnterprisePropertyDefinitionSerializer(
                 validated_data["is_numerical"] = False
 
         if "verified" in validated_data:
-            if validated_data["verified"] and not property_definition.verified:
+            if validated_data["verified"] and not getattr(property_definition, "verified", False):
                 # Verify property only if previously unverified
                 validated_data["verified_by"] = self.context["request"].user
                 validated_data["verified_at"] = timezone.now()
@@ -155,11 +151,8 @@ class EnterprisePropertyDefinitionSerializer(
         )
         if not written:
             raise exceptions.NotFound("Property definition not found.")
-        for name, value in validated_data.items():
+        for name, value in change.definition.items():
             setattr(property_definition, name, value)
-        property_definition.updated_by = updated_by
-        updated_at = written[0].after.updated_at
-        assert updated_at is not None  # every write sets it
-        property_definition.updated_at = updated_at
+        with_metadata("property", property_definition, written[0].after)
         self._attempt_set_tags(self.initial_data.get("tags"), property_definition)
         return property_definition

@@ -49,6 +49,8 @@ export function newScanner(teamName?: string | null): ScannerFormValues {
         dashboard_suggested: false,
         filter_error: null,
         disabled_reason: null,
+        status: 'starting',
+        status_reason: null,
     } as const
 
     return {

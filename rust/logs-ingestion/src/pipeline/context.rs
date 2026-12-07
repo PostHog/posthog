@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
-use ingestion_framework::{Headers, KafkaMessage, OutputMessage};
+use ingestion_framework_node_port::{Headers, KafkaMessage, OutputMessage};
 use metrics::counter;
 
 use crate::internal_logs::InternalLogsVerifier;

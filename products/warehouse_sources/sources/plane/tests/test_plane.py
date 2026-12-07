@@ -87,12 +87,22 @@ def test_resume_continues_from_the_saved_cursor() -> None:
     assert [row["id"] for row in result.rows] == ["w9"]
 
 
-@pytest.mark.parametrize(("table", "order_by"), [("projects", "created_at"), ("members", "id")])
-def test_lists_walk_cursor_pages_on_a_cursor_eligible_ordering(table: str, order_by: str) -> None:
+@pytest.mark.parametrize(
+    ("table", "segment", "order_by"),
+    [
+        ("projects", "projects", "created_at"),
+        ("members", "members", "id"),
+        ("worklogs", "worklogs", "created_at"),
+        ("initiatives", "initiatives", "created_at"),
+        ("releases", "releases", "created_at"),
+    ],
+)
+def test_lists_walk_cursor_pages_on_a_cursor_eligible_ordering(table: str, segment: str, order_by: str) -> None:
     result = _driver().run(table, [cursor_page([{"id": "a"}], "c2"), cursor_page([{"id": "b"}], None)])
 
     assert result.raised is None
     assert [row["id"] for row in result.rows] == ["a", "b"]
+    assert result.paths == [f"/api/v2/workspaces/my-team/{segment}/"] * 2
     assert result.params("cursor") == [None, "c2"]
     assert result.params("paginate") == ["cursor", "cursor"]
     assert result.params("order_by") == [order_by, order_by]
@@ -113,6 +123,7 @@ def test_first_incremental_sync_sends_no_filter_but_orders_by_the_field() -> Non
         ("states", "states", None),
         ("estimates", "estimates", "points"),
         ("work_item_types", "work-item-types", None),
+        ("milestones", "milestones", None),
     ],
 )
 def test_per_project_lists_fan_out_and_carry_the_project_id(table: str, segment: str, expand: str | None) -> None:

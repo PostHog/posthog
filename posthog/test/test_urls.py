@@ -93,7 +93,7 @@ class TestUrls(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_302_FOUND)
         self.assertEqual(response["Location"], "https://us.posthog.com/organization/billing")
 
-    @parameterized.expand([("slack",), ("mcp",)])
+    @parameterized.expand([("slack",), ("mcp",), ("oauth_setup_step",)])
     def test_integration_connect_redirect_authenticated(self, connect_from: str):
         response = self.client.get(
             f"/integrations/connect/github/?project_id={self.team.id}&connect_from={connect_from}", follow=False
@@ -118,6 +118,12 @@ class TestUrls(APIBaseTest):
     def test_integration_connect_redirect_rejects_bad_connect_from(self):
         response = self.client.get(f"/integrations/connect/github/?project_id={self.team.id}&connect_from=evil")
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_product_tours_sdk_endpoint_returns_no_tours(self):
+        self.client.logout()
+        response = self.client.get(f"/api/product_tours/?token={self.team.api_token}")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json(), {"product_tours": []})
 
     def test_unauthenticated_routes_get_loaded_on_the_frontend(self):
         self.client.logout()

@@ -63,7 +63,8 @@ class TraceListQuerySerializer(ListFilterQuerySerializer):
     view = serializers.ChoiceField(
         choices=api.QUICK_FILTERS,
         required=False,
-        help_text="Lists only traces with an error, or only traces with user feedback. The counts ignore it.",
+        help_text="`errors` lists only traces with an error, `feedback` only traces with user feedback, and "
+        "`needs_review` only traces that errored and have no saved human review. The counts ignore it.",
     )
     limit = page_limit_field("traces", default=api.TRACE_LIST_DEFAULT_LIMIT, maximum=api.TRACE_LIST_MAX_LIMIT)
 

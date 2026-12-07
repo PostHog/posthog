@@ -12,7 +12,8 @@ from django.http import HttpRequest, HttpResponse
 import structlog
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
-from posthog.admin.authorization import DELETION_AUTHORIZED_GROUP
+from posthog.admin.authorization import DELETION_AUTHORIZED_GROUPS
+from posthog.admin.console.organization_sign_in_panels import PLATFORM_FEATURES
 from posthog.admin.console.panels import Fact, Gate, Operation, Panel, ReasonForm
 from posthog.admin.console.records import RECORD_TYPES
 from posthog.admin.console.registry import console
@@ -169,7 +170,7 @@ class OrganizationDeletionPanel(Panel):
     record = "organization"
     key = "deletion"
     title = "Deletion"
-    owner = None
+    owner = PLATFORM_FEATURES
     order = 10
     danger = True
 
@@ -196,7 +197,7 @@ class OrganizationDeletionPanel(Panel):
                 form_class=ReasonForm,
                 undo_hint="This cannot be undone. Deleted data cannot be restored.",
                 # Staff access alone must not delete an organization, because the deletion cannot be undone.
-                gate=Gate.group(DELETION_AUTHORIZED_GROUP),
+                gate=Gate.group(*DELETION_AUTHORIZED_GROUPS),
             )
         ]
 
@@ -205,7 +206,7 @@ class OrganizationDeletionPanel(Panel):
 class OrganizationDataTool(ConsoleTool):
     key = DATA_TOOL_KEY
     title = "Organization data"
-    owner = None
+    owner = PLATFORM_FEATURES
     group = "Organizations"
     description = "Counts the data that deleting one organization removes."
     subject = "organization"

@@ -1,3 +1,5 @@
+import { resolve } from 'node:path'
+
 import type { OptionSpec } from '@/core/command'
 import { ARTIFACT_KINDS, type ArtifactKind } from '@/core/config'
 import type { Context } from '@/core/context'
@@ -98,6 +100,12 @@ export const UPLOAD_OPTIONS = {
         placeholder: 'count',
         description: 'Parallel file uploads (default HOG_UPLOAD_CONCURRENCY, then 10)',
     },
+    metaOut: {
+        type: 'string',
+        placeholder: 'folder',
+        description:
+            'JVM only: after the upload, write posthog-meta.properties into this folder, with the ID of the source bundle and of the release. Package it on the classpath so the PostHog SDK sends both with each exception',
+    },
 } as const satisfies Record<string, OptionSpec>
 
 export const DRY_RUN_OPTION = {
@@ -122,6 +130,7 @@ interface RawOptions {
     includeSource?: boolean
     batchSize?: string
     concurrency?: string
+    metaOut?: string
     dryRun?: boolean
 }
 
@@ -178,6 +187,7 @@ export async function readOptions(options: RawOptions, ctx: Context): Promise<Er
         concurrency: count('--concurrency', options.concurrency ?? env.HOG_UPLOAD_CONCURRENCY, 10),
         deleteAfter: options.deleteAfter === true,
         includeSource: options.includeSource === true,
+        metaOut: options.metaOut === undefined ? undefined : resolve(ctx.runtime.cwd(), options.metaOut),
         dryRun: options.dryRun === true,
     }
 }
@@ -222,6 +232,7 @@ export function renderUpload(out: Output, report: UploadReport, effects: readonl
         effects: [
             ...releaseLines(out, report.release),
             ...effects,
+            ...(report.meta === null ? [] : [`Wrote ${report.meta}`]),
             ...report.deletedMaps.map((path) => `Deleted ${path}`),
         ],
     })

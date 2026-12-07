@@ -1,5 +1,5 @@
 from ...models.clustering_job import ClusteringJob
-from .eligibility import eligible_clustering_team_ids
+from .eligibility_queries import eligible_clustering_team_ids
 from .scope import scope_key
 
 

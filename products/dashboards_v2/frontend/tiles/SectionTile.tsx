@@ -31,15 +31,17 @@ import {
 import { everyTile } from '../dashboard/document/tileTree'
 import type { OnSectionRows } from '../grid/TileGrid'
 import { ActionContextMenu, hasMenuActions } from '../menu/ActionContextMenu'
+import { AppearanceScope } from '../panels/core/appearance'
 import { ErrorBoundary } from '../panels/core/ErrorBoundary'
 import { shownDescription } from '../panels/core/panelSchema'
 import { PanelMessage } from '../panels/core/PanelView'
-import { DESCRIPTION_IMAGE_ONLY_CLASS, DescriptionIcon } from './core/DescriptionIcon'
+import { DescriptionIcon } from './core/DescriptionIcon'
 import { TapTooltip } from './core/TapTooltip'
 import { TileActions } from './core/TileActions'
 import { showsBorder, tileBackgroundStyle } from './core/tileAppearance'
+import { DESCRIPTION_IMAGE_ONLY_CLASS } from './core/tileParts'
 import { AddTileMenu } from './menu/AddTileMenu'
-import { useSectionActions, useSectionPlacementActions } from './menu/tileMenuActions'
+import { useSectionActions, useSectionPlacementActions } from './menu/useTileMenuActions'
 
 export type SectionGridProps = {
     gridId: string
@@ -67,7 +69,7 @@ export function SectionTile({
     /** Draws the section's own grid. Passed in because that grid draws sections too. */
     renderGrid: (grid: SectionGridProps) => ReactNode
 }): JSX.Element {
-    const { onEdit, onSectionFoldedChange, can } = useDashboard()
+    const { onEdit, onSectionFoldedChange, isAbleTo } = useDashboard()
     const collapsed = !!panel.collapsed
     const { mode: descriptionMode, text: description } = shownDescription(panel)
     const [draft, setDraft] = useState<string | null>(null)
@@ -76,7 +78,7 @@ export function SectionTile({
     const placementActions = useSectionPlacementActions(id, panel, () => setConfirmingRemove(true))
     const actions = useMemo(() => [...ownActions, ...placementActions], [ownActions, placementActions])
     const hasMenu = hasMenuActions(actions)
-    const showAdd = can('addTile')
+    const showAdd = isAbleTo('addTile')
 
     const descriptionRows = sectionDescriptionRows(panel)
     const onLiveRows = useCallback(
@@ -136,7 +138,7 @@ export function SectionTile({
                         <SectionTitle
                             title={panel.title}
                             collapsed={collapsed}
-                            canEdit={can('updateSection')}
+                            canEdit={isAbleTo('updateSection')}
                             onToggle={() => onSectionFoldedChange(id, !collapsed)}
                             onRename={(title) => onEdit({ edit: 'updateSection', id, patch: { title } })}
                             draft={draft}
@@ -173,14 +175,16 @@ export function SectionTile({
                             }
                         >
                             <SectionBody emptyLabel={panel.tiles.length === 0 ? emptyLabel : null}>
-                                {renderGrid({
-                                    gridId: id,
-                                    tiles: panel.tiles,
-                                    cols: layout.columns,
-                                    width: spanPx(layout.columns, layout.columnPx) - 2 * GRID.sectionInsetPx,
-                                    editable,
-                                    onLiveRows,
-                                })}
+                                <AppearanceScope themeId={panel.appearance?.colorTheme}>
+                                    {renderGrid({
+                                        gridId: id,
+                                        tiles: panel.tiles,
+                                        cols: layout.columns,
+                                        width: spanPx(layout.columns, layout.columnPx) - 2 * GRID.sectionInsetPx,
+                                        editable,
+                                        onLiveRows,
+                                    })}
+                                </AppearanceScope>
                             </SectionBody>
                         </ErrorBoundary>
                     )}
@@ -197,7 +201,7 @@ function removeWarning(panel: SectionPanel): string {
 }
 
 /** A section is a quill card, so it reads like a tile that holds tiles. */
-export function Section({
+function Section({
     border = true,
     backgroundColor,
     children,
@@ -220,7 +224,7 @@ export function Section({
 }
 
 /** The section's title bar, which is also what the section is dragged by. */
-export function SectionHeader({
+function SectionHeader({
     actions,
     description,
     children,
@@ -241,7 +245,7 @@ export function SectionHeader({
     )
 }
 
-export function SectionTitle({
+function SectionTitle({
     title,
     collapsed,
     canEdit,
@@ -326,7 +330,7 @@ export function SectionTitle({
     )
 }
 
-export function SectionBody({ emptyLabel, children }: { emptyLabel: string | null; children: ReactNode }): JSX.Element {
+function SectionBody({ emptyLabel, children }: { emptyLabel: string | null; children: ReactNode }): JSX.Element {
     return (
         <CardContent className="SectionTile__body">
             {emptyLabel && <span className="SectionTile__empty">{emptyLabel}</span>}
