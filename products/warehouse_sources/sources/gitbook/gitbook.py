@@ -176,7 +176,7 @@ def _shape_change(row: dict[str, Any]) -> dict[str, Any]:
             row["subject_id"] = subject[id_field]
             return row
     payload = json.dumps(row, sort_keys=True, default=str)
-    row["subject_id"] = "sha1:" + hashlib.sha1(payload.encode(), usedforsecurity=False).hexdigest()
+    row["subject_id"] = "sha256:" + hashlib.sha256(payload.encode()).hexdigest()
     return row
 
 
