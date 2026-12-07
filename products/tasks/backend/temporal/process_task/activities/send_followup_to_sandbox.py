@@ -622,9 +622,9 @@ def _refresh_failure(result: CommandResult) -> SandboxRebindFailure:
     return SandboxRebindFailure.REFRESH_SESSION_FAILED
 
 
-def _distrust_binding_unless_untouched(scope: str, result: CommandResult, failure: SandboxRebindFailure) -> None:
-    never_sent = result.status_code == 0
-    if failure != SandboxRebindFailure.REFRESH_SESSION_REJECTED and not never_sent:
+def _distrust_binding_unless_untouched(scope: str, result: CommandResult) -> None:
+    refused_before_the_handler = result.status_code == 0 or 400 <= result.status_code < 500
+    if not refused_before_the_handler:
         mark_sandbox_mcp_session(scope, UNCONFIRMED_MCP_SESSION_USER_ID)
 
 
@@ -760,7 +760,7 @@ def _refresh_sandbox_mcp(
         return None
 
     failure = _refresh_failure(result)
-    _distrust_binding_unless_untouched(scope, result, failure)
+    _distrust_binding_unless_untouched(scope, result)
     logger.warning(
         "refresh_mcp_failed",
         run_id=run_id,
