@@ -25,13 +25,8 @@ export interface SceneHeaderProps {
 }
 
 /**
- * The header every scene gets under the Today layout. The first row holds the trail, the name, the scene's menus and
- * its actions. An optional second line holds the page description, and an optional second row holds tabs and their
- * actions. The sidebar pane header beside it reads `data-lines` to match its height, so both bottom borders stay in
- * one line.
- *
- * As the scene narrows, the parts fold at fixed widths: crumbs drop to their icons below 896px, the menus fold into one
- * Menu button below 768px, and below 576px only the primary action stays.
+ * The header every scene gets under the Today layout. The sidebar pane header reads `data-lines` to match its height,
+ * so both bottom borders stay in one line.
  */
 export function SceneHeader({
     trail,

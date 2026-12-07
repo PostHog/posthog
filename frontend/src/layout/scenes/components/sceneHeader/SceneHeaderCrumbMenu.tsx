@@ -1,10 +1,16 @@
 import { router } from 'kea-router'
-import { ReactNode, useMemo, useState } from 'react'
+import { ReactNode, Suspense, useMemo, useState } from 'react'
 
 import { IconChevronDown } from '@posthog/icons'
 import { Button } from '@posthog/quill'
 
-import { TodaySwitcherMenu } from '~/layout/today/TodaySwitcherMenu'
+import { lazyWithRetry } from 'lib/utils/retryImport'
+
+// Every scene renders this caret, so a static import would put the switcher's popup code on each scene's eager path.
+// The same caret is the Suspense fallback, so nothing moves when the chunk arrives.
+const TodaySwitcherMenu = lazyWithRetry(() =>
+    import('~/layout/today/TodaySwitcherMenu').then((m) => ({ default: m.TodaySwitcherMenu }))
+)
 
 export interface SceneHeaderCrumbMenuItem {
     key: string
@@ -70,50 +76,54 @@ export function SceneHeaderCrumbMenu({
         }))
     }, [groups, items, label, search])
 
+    const trigger = (
+        <Button
+            variant="default"
+            size="icon-xs"
+            aria-label={`Switch ${label.toLowerCase()}`}
+            className="-ms-1.5 h-7 w-5 shrink-0 text-subtle-foreground hover:text-foreground aria-expanded:text-foreground [&_svg]:size-3.5"
+            data-attr="scene-crumb-menu"
+        >
+            <IconChevronDown />
+        </Button>
+    )
+
     return (
-        <TodaySwitcherMenu
-            trigger={
-                <Button
-                    variant="default"
-                    size="icon-xs"
-                    aria-label={`Switch ${label.toLowerCase()}`}
-                    className="-ms-1.5 h-7 w-5 shrink-0 text-subtle-foreground hover:text-foreground aria-expanded:text-foreground [&_svg]:size-3.5"
-                    data-attr="scene-crumb-menu"
-                >
-                    <IconChevronDown />
-                </Button>
-            }
-            open={open}
-            onOpenChange={(next) => {
-                setOpen(next)
-                if (next) {
-                    setSearch('')
-                    onOpen?.()
-                }
-            }}
-            searchValue={search}
-            onSearchChange={setSearch}
-            searchPlaceholder={`Search ${label.toLowerCase()}`}
-            noMatchLabel={loading ? 'Loading…' : `No ${label.toLowerCase()} match your search`}
-            groups={shownGroups}
-            actions={
-                allLink
-                    ? [
-                          {
-                              value: ALL_KEY,
-                              label: allLink.name,
-                              dataAttr: 'scene-crumb-menu-all',
-                              onSelect: () => {
-                                  setOpen(false)
-                                  router.actions.push(allLink.path)
+        <Suspense fallback={trigger}>
+            <TodaySwitcherMenu
+                trigger={trigger}
+                open={open}
+                onOpenChange={(next) => {
+                    setOpen(next)
+                    if (next) {
+                        setSearch('')
+                        onOpen?.()
+                    }
+                }}
+                searchValue={search}
+                onSearchChange={setSearch}
+                searchPlaceholder={`Search ${label.toLowerCase()}`}
+                noMatchLabel={loading ? 'Loading…' : `No ${label.toLowerCase()} match your search`}
+                groups={shownGroups}
+                actions={
+                    allLink
+                        ? [
+                              {
+                                  value: ALL_KEY,
+                                  label: allLink.name,
+                                  dataAttr: 'scene-crumb-menu-all',
+                                  onSelect: () => {
+                                      setOpen(false)
+                                      router.actions.push(allLink.path)
+                                  },
                               },
-                          },
-                      ]
-                    : []
-            }
-            selectedValue={currentKey ?? null}
-            defaultWidth={280}
-            resizeKey={`scene-crumb-menu-${label.toLowerCase()}`}
-        />
+                          ]
+                        : []
+                }
+                selectedValue={currentKey ?? null}
+                defaultWidth={280}
+                resizeKey={`scene-crumb-menu-${label.toLowerCase()}`}
+            />
+        </Suspense>
     )
 }

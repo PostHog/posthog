@@ -25,9 +25,7 @@ export interface SceneHeaderTrailProps {
     iconLeadsName?: boolean
     /** The scene itself as the last crumb, for a name nobody can rename. Without it, an editable name follows the trail. */
     current?: SceneHeaderTrailCurrent
-    /** The caret after the parent crumb. */
     parentMenu?: ReactNode
-    /** The caret after a static scene name. */
     currentMenu?: ReactNode
 }
 

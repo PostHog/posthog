@@ -63,12 +63,6 @@ function useIsTruncated(element: HTMLElement | null, text: string): boolean {
     return truncated
 }
 
-/**
- * The page description on the second line of `SceneHeader`. A one-line plain description that fits edits in place,
- * like the name. A longer, formatted or cut-off one shows its first line with a chevron, as quill's Collapsible and
- * Select do for "there is more", and a click opens the whole text in a popover, where people who can edit it also edit
- * it.
- */
 export function SceneHeaderDescription({
     description,
     markdown = false,
