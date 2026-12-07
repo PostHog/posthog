@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from posthog.dataclasses import frozen
-from posthog.llm.gateway_client import build_anthropic_client, team_distinct_id
+from posthog.llm.gateway_client import build_anthropic_client, resolve_https_ai_gateway_config, team_distinct_id
 
 from .audiences import REPO_AUDIENCE_PREFIX
 from .change_summary import ReviewedSummary, split_clauses
@@ -825,6 +825,9 @@ def summarize_merged_prs(prs: list[PullRequest], audiences: list[PullRequestAudi
         return _build_summary(considered, [])
 
     team_id = told.prs[0].team_id
+    # The client sends the gateway key in a header, so a plain http URL to a remote host gets the plain list.
+    if resolve_https_ai_gateway_config() is None:
+        return _fallback_summary(told.prs, considered)
     try:
         # Raises when the gateway pair is unset, which posts the plain list below.
         client = build_anthropic_client(

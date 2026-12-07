@@ -64,6 +64,13 @@ REPO = "acme/widgets"
 AUDIENCE = "team-devex"
 
 
+@pytest.fixture(autouse=True)
+def _https_ai_gateway():
+    # The digest asks the model only behind an https gateway URL; tests that fake the client need one.
+    with override_settings(AI_GATEWAY_URL="https://ai-gateway.test/v1", AI_GATEWAY_API_KEY="phs_test"):
+        yield
+
+
 def _summary(prs: list[PullRequest], audiences: list | None = None) -> DigestSummary:
     """Stand in for the LLM so the task never reaches a gateway. Keeps every PR: a summary that
     keeps nothing is its own path (the digest posts nothing and consumes the claim).
@@ -1055,11 +1062,14 @@ def test_a_model_outage_posts_a_short_plain_list_and_says_it_judged_nothing() ->
     assert summary.headline == ""
 
 
-@override_settings(AI_GATEWAY_URL="", AI_GATEWAY_API_KEY="")
-def test_without_the_ai_gateway_the_digest_posts_the_plain_list() -> None:
+@pytest.mark.parametrize("gateway_url", ["", "http://ai-gateway.example/v1"], ids=["unset", "plain_http"])
+def test_without_a_usable_ai_gateway_the_digest_posts_the_plain_list(gateway_url: str) -> None:
     prs = [_pr_stub("o/r", 1, "Kept", "https://github.com/o/r/pull/1")]
 
-    with patch("posthog.llm.gateway_client.Anthropic") as anthropic_sdk:
+    with (
+        override_settings(AI_GATEWAY_URL=gateway_url, AI_GATEWAY_API_KEY="phs_test" if gateway_url else ""),
+        patch("posthog.llm.gateway_client.Anthropic") as anthropic_sdk,
+    ):
         summary = summarize_merged_prs(prs)
 
     assert summary.judged is False

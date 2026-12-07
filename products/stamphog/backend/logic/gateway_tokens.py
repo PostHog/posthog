@@ -85,6 +85,8 @@ def revoke_scoped_token(gateway: AIGatewayConfig, token: str) -> str:
             json={"token": token},
             headers={"Authorization": f"Bearer {gateway.api_key}"},
             timeout=_MINT_TIMEOUT_SECONDS,
+            # A followed redirect resends the body, here a live token, past the checked gateway URL.
+            allow_redirects=False,
         )
         if not 200 <= response.status_code < 300:
             return f"HTTP {response.status_code}"
@@ -128,6 +130,7 @@ def mint_scoped_token(
                 json=body,
                 headers={"Authorization": f"Bearer {gateway.api_key}"},
                 timeout=_MINT_TIMEOUT_SECONDS,
+                allow_redirects=False,
             )
         except requests.RequestException as e:
             last_error = type(e).__name__

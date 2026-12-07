@@ -71,6 +71,8 @@ class TestResolveAIGatewayConfig:
             ("http://127.0.0.1:8080/v1", True),
             ("http://[::1]:8080/v1", True),
             ("http://localhost.example.com/v1", False),
+            ("http://ai-gateway.example\\@localhost/v1", False),
+            ("http://ai-gateway.example@localhost/v1", False),
         ],
     )
     def test_https_config_keeps_a_remote_key_off_plain_http(self, url, usable):

@@ -142,6 +142,11 @@ def resolve_https_ai_gateway_config() -> AIGatewayConfig | None:
     if gateway is None:
         return None
     parsed = urlparse(gateway.url)
+    # urlparse and the HTTP client disagree on where an authority with a backslash or userinfo
+    # ends, so the host checked here might not be the host the key goes to.
+    if "\\" in gateway.url or "@" in parsed.netloc:
+        logger.warning("ai_gateway_url_ambiguous_host")
+        return None
     if parsed.scheme != "https" and parsed.hostname not in _LOOPBACK_HOSTS:
         logger.warning("ai_gateway_url_not_https")
         return None
