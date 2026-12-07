@@ -17,8 +17,8 @@ export function DefinitionEventsStat({ eventName }: { eventName: string }): JSX.
 
     return (
         <DefinitionHeaderStat
-            title="Events · 30 days"
-            tooltip="Events captured in the last 30 days in the project's timezone, including today, compared with the 30 days before."
+            title="Events (last 30 days)"
+            tooltip="Events captured in the last 30 days, compared with the 30 days before."
             dataAttr="definition-events-stat"
             loading={eventVolumeLoading}
             failedMessage="Couldn't load the event count. Refresh the page to try again."

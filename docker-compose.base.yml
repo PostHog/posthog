@@ -59,6 +59,7 @@ services:
             CADDY_TLS_BLOCK: ''
             CADDY_HOST: 'http://localhost:8000'
             CADDY_EXTRA_CONFIG: ''
+            OBJECT_STORAGE_PUBLIC_BUCKET: posthog
             CADDYFILE: |
                 {
                 ${CADDY_TLS_BLOCK:-}
@@ -181,14 +182,58 @@ services:
                         reverse_proxy plugins:6738
                     }
 
+                    # Browsers use this route only through the presigned URLs Django hands out:
+                    # GET, HEAD and PUT on one object outside session_recordings, and a POST policy
+                    # upload to the bucket root. OBJECT_STORAGE_PUBLIC_BUCKET names the one bucket
+                    # browsers reach. Hobby keeps recordings in `posthog` and sets it to another
+                    # bucket, so `posthog` gets the 403 below. Everything else is refused, so a leaked key cannot
+                    # list, delete, copy, rename or reconfigure anything through this route.
+                    # SeaweedFS picks the S3 operation from the query string and from headers, so
+                    # object requests may only carry the presign parameters. A path with a dot
+                    # segment, a double slash, a backslash, or an encoded dot or slash is refused
+                    # before Caddy cleans it, so it cannot reach a recording.
+                    @objectstorage-object {
+                        method GET HEAD PUT
+                        path /{$$OBJECT_STORAGE_PUBLIC_BUCKET}/*
+                        not path /{$$OBJECT_STORAGE_PUBLIC_BUCKET}/ /{$$OBJECT_STORAGE_PUBLIC_BUCKET}/session_recordings*
+                        not header Authorization *
+                        not header X-Amz-Copy-Source *
+                        not header X-Amz-Rename-Source *
+                        expression <<CEL
+                            {query}.matches('^((?i:x-amz-[a-z0-9-]+|response-[a-z-]+|x-id)=[^&;]*(&|$$))*$$')
+                            && {query}.matches('(^|&)X-Amz-Algorithm=AWS4-HMAC-SHA256(&|$$)')
+                            && {query}.matches('(^|&)X-Amz-Credential=[^&]+')
+                            && {query}.matches('(^|&)X-Amz-Signature=[0-9a-f]{64}(&|$$)')
+                            && !{http.request.uri}.matches('^[^?]*((?i:%2e|%2f|%5c)|//|/[.][.]?(/|[?]|$$))')
+                            && !{http.request.uri.path}.contains('\\')
+                            CEL
+                    }
+                    @objectstorage-post-policy {
+                        method POST
+                        path /{$$OBJECT_STORAGE_PUBLIC_BUCKET} /{$$OBJECT_STORAGE_PUBLIC_BUCKET}/
+                        expression `{query} == ''`
+                        not header Authorization *
+                        header Content-Type multipart/form-data*
+                    }
                     @objectstorage {
                         path /posthog
                         path /posthog/
                         path /posthog/*
+                        path /{$$OBJECT_STORAGE_PUBLIC_BUCKET}
+                        path /{$$OBJECT_STORAGE_PUBLIC_BUCKET}/
+                        path /{$$OBJECT_STORAGE_PUBLIC_BUCKET}/*
+                    }
+
+                    handle @objectstorage-object {
+                        reverse_proxy objectstorage:19000
+                    }
+
+                    handle @objectstorage-post-policy {
+                        reverse_proxy objectstorage:19000
                     }
 
                     handle @objectstorage {
-                        reverse_proxy objectstorage:19000
+                        respond 403
                     }
 
                     handle {
@@ -310,14 +355,27 @@ services:
         # master), so presigned POST uploads — error tracking symbol sets via posthog-cli —
         # fail with InvalidAccessKeyId when no identities exist. The bootstrap loop below
         # therefore registers the canonical dev credentials at runtime via `s3.configure`
-        # (which doesn't hit the static-config regressions), plus an `anonymous` identity
-        # so unsigned clients keep working. Signed requests with any other access key are
-        # rejected — everything in this repo uses object_storage_root_user against :19000.
+        # (which doesn't hit the static-config regressions). Every client in this repo signs
+        # with object_storage_root_user, so SeaweedFS refuses unsigned requests and any
+        # other key. The store holds session recordings, and a web page the developer opens
+        # can send requests to localhost. That key is public, so a page could also sign its
+        # own. CORS only answers the dev app's origins, so other pages cannot read responses,
+        # and objectstorage-guard refuses their cross-site writes. Set
+        # OBJECT_STORAGE_ALLOWED_ORIGINS when the app runs on another SITE_URL.
         # Pin >= 4.05: that's the first release that persists Content-Encoding metadata
         # (4.03/4.04 silently drop it, breaking gzipped objects that rely on the header
-        # round-tripping). 4.29 is the newest release that's been out at least two weeks.
-        image: chrislusf/seaweedfs:4.29
+        # round-tripping). Pin >= 4.49: earlier releases accept identity changes over the S3
+        # gRPC port from any client on the network.
+        # The master, volume server and filer bind to loopback, because their HTTP and gRPC
+        # ports have no authentication: the filer's IAM gRPC service lets any client that
+        # reaches it register an Admin identity. Only the S3 gateway listens on the network.
+        # The Iceberg and Lance catalogs are off, because nothing in PostHog uses them.
+        # SeaweedFS creates a missing bucket when an Admin key writes to it, which S3 never
+        # does, so that is off too.
+        image: chrislusf/seaweedfs:4.54
         restart: on-failure
+        environment:
+            OBJECT_STORAGE_ALLOWED_ORIGINS: &objectstorage-origins '${OBJECT_STORAGE_ALLOWED_ORIGINS:-http://localhost:8010,http://127.0.0.1:8010,http://localhost:8000}'
         entrypoint:
             - /bin/sh
             - -c
@@ -328,11 +386,37 @@ services:
             # the identity is also named `posthog`, so its configure echo would shadow
             # the `posthog` bucket check. The sentinel is therefore only touched once
             # read-only `s3.bucket.list` / `s3.configure` sessions report every required
-            # bucket and identity from actual persisted state.
+            # bucket and identity from actual persisted state, and S3 refuses an unsigned
+            # request.
+            # Earlier versions of this file registered an `anonymous` Admin identity, and
+            # SeaweedFS keeps identities, bucket policies and bucket CORS on the data volume.
+            # A policy or a public ACL can grant unsigned reads, and a bucket CORS rule overrides
+            # -s3.allowedOrigins, so each start deletes the identity, the policy and the CORS
+            # rule on the fixed buckets, and blocks public ACLs. 404 means the bucket had none.
             - |
+                READY_FILE=$${OBJECT_STORAGE_READY_FILE:-/tmp/objectstorage-ready}
+                rm -f "$$READY_FILE" || exit 1
+
+                cleared() {
+                    for SETTING in policy cors; do
+                        STATUS=$$(curl -s -o /dev/null -w '%{http_code}' --aws-sigv4 aws:amz:us-east-1:s3 \
+                            --user object_storage_root_user:object_storage_root_password \
+                            -X DELETE "http://127.0.0.1:19000/$$1?$$SETTING")
+                        { [ "$$STATUS" = 204 ] || [ "$$STATUS" = 404 ]; } || return 1
+                    done
+                    [ "$$(curl -s -o /dev/null -w '%{http_code}' --aws-sigv4 aws:amz:us-east-1:s3 \
+                        --user object_storage_root_user:object_storage_root_password -X PUT \
+                        --data '<PublicAccessBlockConfiguration><BlockPublicAcls>true</BlockPublicAcls><IgnorePublicAcls>true</IgnorePublicAcls><BlockPublicPolicy>true</BlockPublicPolicy><RestrictPublicBuckets>true</RestrictPublicBuckets></PublicAccessBlockConfiguration>' \
+                        "http://127.0.0.1:19000/$$1?publicAccessBlock")" = 200 ]
+                }
+                foreign_origin_refused() {
+                    ! curl -s -o /dev/null -D - -X OPTIONS -H 'Origin: http://example.com' \
+                        -H 'Access-Control-Request-Method: GET' http://127.0.0.1:19000/posthog/x \
+                        | grep -qi '^access-control-allow-origin'
+                }
                 (
                     while true; do
-                        printf 's3.configure -access_key=object_storage_root_user -secret_key=object_storage_root_password -user=posthog -actions=Admin -apply\ns3.configure -user=anonymous -actions=Admin -apply\ns3.bucket.create -name posthog\ns3.bucket.create -name ducklake-dev\ns3.bucket.create -name ai-blobs\ns3.bucket.create -name email-attachments\n' \
+                        printf 's3.configure -access_key=object_storage_root_user -secret_key=object_storage_root_password -user=posthog -actions=Admin -apply\ns3.configure -user=anonymous -delete -apply\ns3.bucket.create -name posthog\ns3.bucket.create -name ducklake-dev\ns3.bucket.create -name ai-blobs\ns3.bucket.create -name email-attachments\n' \
                                 | /usr/bin/weed shell -master=localhost:19001 >/dev/null 2>&1 || true
                         BUCKETS=$$(echo 's3.bucket.list' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null || true)
                         IDENTITIES=$$(echo 's3.configure' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null || true)
@@ -341,15 +425,19 @@ services:
                                 && echo "$$BUCKETS" | grep -q ai-blobs \
                                 && echo "$$BUCKETS" | grep -q email-attachments \
                                 && echo "$$IDENTITIES" | grep -q object_storage_root_user \
-                                && echo "$$IDENTITIES" | grep -q anonymous; then
-                            touch /tmp/objectstorage-ready
-                            echo "Objectstorage SeaweedFS ready with required buckets and identities"
+                                && ! echo "$$IDENTITIES" | grep -q anonymous \
+                                && cleared posthog && cleared ducklake-dev \
+                                && cleared ai-blobs && cleared email-attachments \
+                                && [ "$$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:19000/posthog/)" = 403 ] \
+                                && foreign_origin_refused; then
+                            touch "$$READY_FILE" || exit 1
+                            echo "Objectstorage SeaweedFS ready, and it refuses unsigned requests and cross-origin reads"
                             break
                         fi
                         sleep 1
                     done
                 ) &
-                exec /usr/bin/weed "$$@"
+                exec /usr/bin/weed "$$@" "-s3.allowedOrigins=$$OBJECT_STORAGE_ALLOWED_ORIGINS"
             - --
         # Every S3 bucket is its own SeaweedFS collection that grows volumes in batches.
         # By default SeaweedFS preallocates 1 GiB per volume, so a workload that creates
@@ -367,17 +455,64 @@ services:
                 '-dir=/data',
                 '-volume.max=1000',
                 '-master.volumePreallocate=false',
+                '-ip=127.0.0.1',
+                '-ip.bind=127.0.0.1',
+                '-s3.ip.bind=0.0.0.0',
+                '-s3.port.iceberg=0',
+                '-s3.port.lance=0',
+                '-s3.autoCreateBucket=false',
             ]
         # SeaweedFS creates buckets after startup via the background loop above, so without
         # this sentinel bin/wait-for-docker would treat the container as ready the instant
         # weed execs and race the bucket bootstrap. The loop touches the sentinel once every
         # required bucket exists.
         healthcheck:
-            test: ['CMD', 'test', '-f', '/tmp/objectstorage-ready']
+            test: ['CMD-SHELL', 'test -f "$${OBJECT_STORAGE_READY_FILE:-/tmp/objectstorage-ready}"']
             interval: 5s
             timeout: 5s
             retries: 30
             start_period: 10s
+
+    objectstorage-guard:
+        # The dev key is public, so the browser-facing port checks the target host and
+        # requires a trusted Origin for cross-site requests and for writes that supply one.
+        # The sandbox CSP keeps uploaded HTML from running on the storage origin.
+        # The read-only marker tracks bootstrap completion after each storage restart.
+        image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
+        restart: on-failure
+        entrypoint: sh
+        command: -c 'printf "%s\n" "$$CADDYFILE" > /etc/caddy/Caddyfile && exec caddy run -c /etc/caddy/Caddyfile'
+        environment:
+            OBJECT_STORAGE_ALLOWED_ORIGINS: *objectstorage-origins
+            CADDYFILE: |
+                {
+                    admin off
+                    auto_https off
+                }
+                :19000 {
+                    @unexpected-host not host localhost 127.0.0.1 objectstorage
+                    @untrusted-origin <<CEL
+                        (header({'Sec-Fetch-Site': 'cross-site'}) ||
+                            (!method('GET', 'HEAD', 'OPTIONS') && header({'Origin': '*'})))
+                        && !({http.request.header.Origin}.matches('^https?://[^*]+$') &&
+                            {http.request.header.Origin} in {env.OBJECT_STORAGE_ALLOWED_ORIGINS}.split(','))
+                        CEL
+                    @ready file {
+                        root /objectstorage-status
+                        try_files /ready
+                    }
+                    route {
+                        respond @unexpected-host 403
+                        respond @untrusted-origin 403
+                        reverse_proxy @ready objectstorage:19000 {
+                            header_down Content-Security-Policy sandbox
+                            header_down X-Content-Type-Options nosniff
+                        }
+                        respond 503
+                    }
+                }
+        volumes:
+            - objectstorage-status:/objectstorage-status:ro
 
     objectstorage-azure:
         image: mcr.microsoft.com/azure-storage/azurite:3.35.0
@@ -764,7 +899,6 @@ services:
             <<: *ingestion-node-env
             PLUGIN_SERVER_MODE: 'ingestion-api'
             INGESTION_PIPELINE: 'analytics'
-            PERSONS_STORE_MODE: 'personhog'
             PERSONHOG_ADDR: 'personhog-router-leader:50054'
             PERSONHOG_IDENTITY_ADDR: 'personhog-router-leader:50054'
 
@@ -1096,37 +1230,6 @@ services:
             timeout: 3s
             retries: 12
 
-    seaweedfs:
-        # Default open-access mode; see the `objectstorage` service above for rationale
-        # (including the >= 4.05 Content-Encoding pin).
-        image: chrislusf/seaweedfs:4.29
-        entrypoint:
-            - /bin/sh
-            - -c
-            - |
-                /usr/bin/weed "$$@" &
-                WEED_PID=$$!
-                echo "Waiting for SeaweedFS to initialize..."
-                while true; do
-                    sleep 5
-                    echo "Checking if posthog bucket exists..."
-                    if echo "s3.bucket.list" | /usr/bin/weed shell -master=localhost:9333 2>&1 | grep -q "posthog"; then
-                        echo "Bucket posthog exists!"
-                        break
-                    fi
-                    echo "Bucket not found, attempting to create..."
-                    echo "s3.bucket.create -name posthog" | /usr/bin/weed shell -master=localhost:9333 2>&1 || true
-                    echo "Retrying in 5s..."
-                done
-                echo "SeaweedFS ready with posthog bucket"
-                wait $$WEED_PID
-            - --
-        # volume.max mirrors the objectstorage service above: SeaweedFS defaults to 8
-        # volume slots, which sustained recording ingestion exhausts long before the disk
-        # is full — writes then fail ("no writable volumes") and the sessionreplay blob
-        # flusher crash-loops on flush timeouts.
-        command: ['server', '-s3', '-s3.port=8333', '-dir=/data', '-volume.max=1000']
-
     duckgres:
         # DuckLake 0.4 + DuckDB 1.5.1, multi-arch (posthog/duckgres@5cfca88)
         image: ghcr.io/posthog/duckgres:5cfca88a52f366765fcdb122056e7ad3f038ec4f
@@ -1150,5 +1253,6 @@ networks:
         driver: bridge
 
 volumes:
+    objectstorage-status:
     duckgres-data:
     redpanda-data:

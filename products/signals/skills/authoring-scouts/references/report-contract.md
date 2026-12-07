@@ -508,7 +508,7 @@ Otherwise resolve a `github_login`, cheapest source first:
 **Resolving a team slug to reviewers.** Call `scout-members-list` with `team=<slug>` (bare slug, no `@your-org/` prefix, case-insensitive). It returns the members of that team with its maintainers first, so:
 
 - Check the rows against the affected behavior. Roster order and maintainer status alone do not establish ownership.
-- Route up to **three** supported reviewers when the work spans several responsibilities. If no exact owner is known, route only the team member with the strongest relevant activity as a best match; use maintainer status only as a tie-breaker.
+- Route up to **three** supported reviewers. Put the person most responsible first; an additional reviewer needs a concrete, current reason to want to know, such as recent substantive work in the affected area. If no exact owner is known, route the team member with the strongest relevant activity as a best match, plus any member with comparable evidence; use maintainer status only as a tie-breaker.
 - Route each with `user_uuid`, the same as any other reviewer.
 
 Two things the roster can't tell you, which change what you should do rather than what you should report:
@@ -516,7 +516,7 @@ Two things the roster can't tell you, which change what you should do rather tha
 - **A slug with no rows means "not synced here", not "no such team".** The GitHub `teams` and `team_members` schemas are off by default and need the organization Members permission, so coverage is partial on most projects. The tool returns an error saying which case it hit. Fall back to matching the owner by name or email, and don't write a report claiming the team doesn't exist.
 - **The roster is a snapshot, so it can lag the live team.** Someone who joined or left since the last sync is wrong here. Treat a surprising result as stale data, and cross-check against a recent author or an inbox precedent before routing on it alone.
 
-**For a code report, use one best match when exact ownership is unknown.** Prefer a project member who authored a substantive change to the affected file. If none qualifies, use one member of the team that owns the path or product. Start the reason with `Best match:` and name the signal. Leave `suggested_reviewers` empty only when no relevant signal exists or human corrections exclude every candidate.
+**For a code report, use a best match when exact ownership is unknown.** Prefer a project member who authored a substantive change to the affected file. If none qualifies, use the member of the team that owns the path or product with the strongest relevant activity. When two or three members have comparable evidence, name each of them, strongest first. Start each reason with `Best match:` and name the signal. Leave `suggested_reviewers` empty only when no relevant signal exists or human corrections exclude every candidate.
 For a report without code evidence, route to the most plausible owner from the affected entity, the skill body, or a human correction.
 **Never guess a handle**: a wrong login mis-assigns the report (or silently fails to assign), which is worse than leaving it open.
 And remember `edit_report` can set reviewers on a report later — so a report that surfaced routed to no one isn't stuck; once you resolve an owner, edit it in (which also re-runs autostart).

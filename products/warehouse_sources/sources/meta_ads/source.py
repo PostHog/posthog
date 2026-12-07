@@ -11,6 +11,7 @@ from products.warehouse_sources.sources.meta_ads.meta_ads import (
     META_INVALID_CURSOR_ERROR_MESSAGE,
     META_RATE_LIMIT_ERROR_MESSAGE,
     META_TOKEN_REFRESH_ERROR_MESSAGE,
+    META_UNSUPPORTED_METHOD_MESSAGE,
     SHRINK_EXHAUSTED_ERROR_MESSAGE,
     MetaAdsAuthError,
     MetaAdsRateLimitError,
@@ -155,6 +156,15 @@ class MetaAdsSource(ResumableSource[MetaAdsSourceConfig, MetaAdsResumeConfig], O
                 "Meta blocked this request because the connected account is missing a permission "
                 "required to read your ads data. Please reconnect the Meta Ads integration and grant "
                 "all requested permissions."
+            ),
+            # Graph API code 100 (GraphMethodException): Meta refuses to route a GET at all for the
+            # node and edge our request named. The error body carries no further detail, so retrying
+            # reaches the same node+edge again and fails the same way every time — only a change on
+            # the account's own side (e.g. the table isn't available for this ad account) can fix it.
+            META_UNSUPPORTED_METHOD_MESSAGE: (
+                "Meta rejected this request as unsupported for your Meta Ads account. This can happen "
+                "when a table isn't available for your ad account. Contact PostHog support if this "
+                "keeps happening."
             ),
             # Graph API code 200: "Requires business_management permission to manage the object."
             # Distinct from the generic re-authorize message above — re-authorizing can never grant

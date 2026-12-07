@@ -172,7 +172,7 @@ class HighlightFeedReasonSerializer(serializers.Serializer):
             "`unviewed_recent` (new to you), `recent` (nothing special, newest available)."
         ),
     )
-    watch_category = serializers.ChoiceField(
+    highlight_category = serializers.ChoiceField(
         choices=HighlightFeedCategory.choices,
         required=False,
         help_text="What the session reads like, for `embedding_pick`.",

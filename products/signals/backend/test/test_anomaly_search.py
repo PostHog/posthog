@@ -22,6 +22,7 @@ from posthog.models import FileSystemViewLog, Team
 
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
+from products.product_analytics.backend.facade.contracts import ViewableInsight
 from products.product_analytics.backend.facade.models import Insight
 from products.signals.backend.anomaly_scores.emission import SCORER_DISTINCT_ID
 from products.signals.backend.anomaly_scores.read import (
@@ -42,6 +43,7 @@ from products.signals.backend.anomaly_scores.search import (
     SCORING_DISABLED_MESSAGE,
     SCORING_SOURCE_OFF_MESSAGE,
     SCORING_TURNED_OFF_MESSAGE,
+    insight_url,
     interval_ranges,
 )
 from products.signals.backend.contracts import ALERT_SCOPE_SOURCE
@@ -344,6 +346,29 @@ class TestJudgeVerdict(SimpleTestCase):
         assert judge_verdict(details) == JudgeVerdict(kind=kind, reason=reason)
 
 
+class TestAnomalyInsightUrl(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("context_after_a_past_flag", [_day(10), _day(15)], "2026-10-19T00:00:00+00:00"),
+            ("ends_now_after_the_newest_bucket", [_day(22)], "2026-10-23T12:00:00+00:00"),
+        ]
+    )
+    def test_date_range_surrounds_the_flags_and_ends_by_now(
+        self, _name: str, flagged: list[datetime.datetime], expected_to: str
+    ) -> None:
+        query = trends_metric_query(series=[{"kind": "EventsNode", "event": "signup"}])
+
+        url = insight_url(
+            Team(project_id=1), ViewableInsight(id=1, short_id="abc", name=None), flagged, IntervalType.DAY, query, NOW
+        )
+
+        date_range = json.loads(parse_qs(urlparse(url).fragment)["q"][0])["source"]["dateRange"]
+        assert (date_range["date_from"], date_range["date_to"]) == (
+            (min(flagged) - datetime.timedelta(days=24)).isoformat(),
+            expected_to,
+        )
+
+
 @time_machine.travel(NOW, tick=False)
 class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
     def setUp(self) -> None:
@@ -577,7 +602,7 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
         expected = trends_metric_query(series=series)
         expected["source"]["dateRange"] = {
             "date_from": "2026-09-26T00:00:00+00:00",
-            "date_to": "2026-10-26T00:00:00+00:00",
+            "date_to": "2026-10-23T12:00:00+00:00",
         }
         assert query == expected
 
@@ -869,9 +894,7 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
         assert "AnomalyScoresScoredDays" not in [call.kwargs["query_type"] for call in query.call_args_list]
 
     @parameterized.expand([("cache_up", False, 1), ("cache_down", True, 2)])
-    def test_search_reads_watched_insights_from_a_short_lived_cache(
-        self, _name: str, cache_down: bool, expected: int
-    ) -> None:
+    def test_search_stores_the_watched_set_it_computes(self, _name: str, cache_down: bool, expected: int) -> None:
         query = trends_metric_query(series=[{"kind": "EventsNode", "event": "$pageview"}])
         Insight.objects.create(team=self.team, name="Pageviews", saved=True, query=query)
         assert self._get("search").json()["watched_insights"] == 1
@@ -879,7 +902,7 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
 
         with ExitStack() as stack:
             if cache_down:
-                down = stack.enter_context(patch("products.signals.backend.anomaly_scores.search.cache"))
+                down = stack.enter_context(patch("products.signals.backend.anomaly_scores.watched.cache"))
                 down.get.side_effect = down.set.side_effect = ConnectionError
             response = self._get("search")
 

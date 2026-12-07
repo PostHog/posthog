@@ -100,6 +100,7 @@ class TestEndpointRequests:
             ("reviews", ["reviewId"], ["dateCreated"]),
             ("loyalty_earning_rules", ["type"], None),
             ("loyalty_redemption_rules", ["redemptionRuleId"], None),
+            ("loyalty_coupons", ["code"], None),
         ]
     )
     def test_primary_and_partition_keys(
@@ -107,17 +108,42 @@ class TestEndpointRequests:
     ) -> None:
         # Okendo rows carry no `id`, so a key copied from another source would be null for every
         # row and every merge would multi-match.
-        script = (
-            [_reviews_page([]) for _ in REVIEW_STATUSES]
-            if endpoint == "reviews"
-            else [ScriptedResponse(json={"rules": []})]
-        )
+        if endpoint == "reviews":
+            script = [_reviews_page([]) for _ in REVIEW_STATUSES]
+        elif endpoint == "loyalty_coupons":
+            script = [ScriptedResponse(json={"coupons": []})]
+        else:
+            script = [ScriptedResponse(json={"rules": []})]
         result = self._driver().run(endpoint, script)
 
         assert result.raised is None
         assert result.response is not None
         assert result.response.primary_keys == primary_keys
         assert result.response.partition_keys == partition_keys
+
+    def test_coupons_walk_every_cursor_page(self) -> None:
+        result = self._driver().run(
+            "loyalty_coupons",
+            [
+                ScriptedResponse(
+                    json={
+                        "coupons": [{"code": "TEST-AAAA-0001"}],
+                        "nextUrl": "/enterprise/loyalty/coupons?limit=100&lastEvaluated=cursor-1",
+                    }
+                ),
+                ScriptedResponse(json={"coupons": [{"code": "TEST-AAAA-0002"}]}),
+            ],
+        )
+
+        # Unlike the rule catalogs, coupons follow the cursor, and send no customer filter so the
+        # read covers the whole store.
+        assert result.raised is None
+        assert [row["code"] for row in result.rows] == ["TEST-AAAA-0001", "TEST-AAAA-0002"]
+        assert result.paths == ["/enterprise/loyalty/coupons"] * 2
+        assert result.params("limit") == ["100", "100"]
+        assert result.params("lastEvaluated") == [None, "cursor-1"]
+        assert result.params("loyaltyCustomerId") == [None, None]
+        assert result.saved_states == [OkendoResumeConfig(variant="", last_evaluated="cursor-1")]
 
     def test_unexpected_response_shape_fails_loud(self) -> None:
         result = self._driver().run("reviews", [ScriptedResponse(json={"data": [{"reviewId": "a1"}]})])

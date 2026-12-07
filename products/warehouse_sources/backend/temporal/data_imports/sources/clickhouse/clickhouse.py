@@ -20,7 +20,7 @@ from clickhouse_connect.driver.exceptions import ClickHouseError, ProgrammingErr
 from dlt.common.normalizers.naming.snake_case import NamingConvention
 from structlog.types import FilteringBoundLogger
 from urllib3 import PoolManager
-from urllib3.response import HTTPResponse
+from urllib3.response import BaseHTTPResponse
 
 from posthog.exceptions_capture import capture_exception
 
@@ -152,9 +152,10 @@ _TRANSIENT_CONNECT_DROP_SUBSTRINGS = (
     "Connection aborted",
     # The egress proxy answered our CONNECT with a transient gateway status
     # (`http.client` raises `OSError("Tunnel connection failed: <code> ...")`).
-    # 502/503/504 are the proxy or its upstream being briefly unreachable or
+    # 500/502/503/504 are the proxy or its upstream being briefly unreachable or
     # overloaded, so a fresh attempt recovers. We match only these gateway
     # codes, not deterministic proxy responses like 407 (auth required).
+    "Tunnel connection failed: 500",
     "Tunnel connection failed: 502",
     "Tunnel connection failed: 503",
     "Tunnel connection failed: 504",
@@ -168,19 +169,12 @@ _TRANSIENT_CONNECT_DROP_SUBSTRINGS = (
     # HTTP statuses keep their existing handling (404 is non-retryable in the
     # source, 5xx stay retryable via Temporal).
     "received HTTP status 429",
-    # urllib3 couldn't open the TCP connection to our own egress proxy at all — it never got far
-    # enough to attempt a CONNECT tunnel — and wraps the raw socket timeout as
-    # `ProxyError('Cannot connect to proxy.', TimeoutError('timed out'))`. This is our proxy
-    # being briefly unreachable, not a customer config problem, so a fresh attempt recovers.
-    # Matching the full inner exception keeps this distinct from `Tunnel connection failed:
-    # 407` above, which wraps the same "Cannot connect to proxy." prefix around a deterministic
-    # proxy-auth response and must stay non-retryable.
-    "Cannot connect to proxy.', TimeoutError('timed out')",
-    # The egress proxy accepted the TCP connection but hung up before answering the CONNECT
-    # request ("ProxyError('Cannot connect to proxy.', RemoteDisconnected('Remote end closed
-    # connection without response'))"). Same proxy-side blip as the TimeoutError case above, just
-    # a different socket-layer shape, so it gets the same in-process re-dial.
-    "Cannot connect to proxy.', RemoteDisconnected",
+    # Our egress proxy timing out or hanging up on the CONNECT. Matching the inner exception keeps
+    # these apart from a non-retryable 407 proxy-auth response, which shares the prefix.
+    "Unable to connect to proxy', NewConnectionError",
+    "Unable to connect to proxy', NameResolutionError",
+    "Unable to connect to proxy', ConnectTimeoutError",
+    "Unable to connect to proxy', EgressProxyTunnelDropped",
 )
 
 
@@ -265,11 +259,10 @@ class _NoRedirectPoolManager(PoolManager):
     over a pool-level default.
     """
 
-    # The urllib3 1.26 stub types `urlopen` with the generic `RequestMethods` parameters and
-    # omits `redirect`, even though it is the real third parameter of `PoolManager.urlopen`.
-    # Declaring the stub's parameters instead would forward `encode_multipart` down to
-    # `HTTPConnectionPool.urlopen`, which rejects it, so match the runtime signature.
-    def urlopen(self, method: str, url: str, redirect: bool = True, **kw: Any) -> HTTPResponse:  # type: ignore[override]
+    # mypy checks this override against `RequestMethods.urlopen`, whose generic parameters omit
+    # `redirect`. Declaring those parameters instead would forward `encode_multipart` down to
+    # `HTTPConnectionPool.urlopen`, which rejects it, so match `PoolManager.urlopen`.
+    def urlopen(self, method: str, url: str, redirect: bool = True, **kw: Any) -> BaseHTTPResponse:  # type: ignore[override]
         return super().urlopen(method, url, redirect=False, **kw)
 
 

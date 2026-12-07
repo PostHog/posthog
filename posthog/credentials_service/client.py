@@ -240,8 +240,11 @@ def _log_resolve(
         status_code = getattr(response, "status_code", None)
         secrets: dict[str, Any] = (body or {}).get("secrets") or {}
         # `sorted` so two reads of the same keys produce the same line and diff cleanly.
-        states = {key: secrets[key].get("state") for key in sorted(secrets)}
-        versions = {key: secrets[key].get("version_id") for key in sorted(secrets)}
+        states: dict[str, list[str]] = {}
+        versions: dict[str, list[str]] = {}
+        for key in sorted(secrets):
+            states.setdefault(str(secrets[key].get("state")), []).append(key)
+            versions.setdefault(str(secrets[key].get("version_id")), []).append(key)
         missing = sorted((body or {}).get("missing") or [])
 
         fields: dict[str, Any] = {
@@ -261,7 +264,7 @@ def _log_resolve(
 
         if error is not None or (status_code is not None and status_code >= 400):
             logger.warning("credentials_service.resolve", **fields)
-        elif missing or any(state != "steady" for state in states.values()):
+        elif missing or any(state != "steady" for state in states):
             # A rotating or recovered key, or one the service doesn't hold, is the case worth
             # seeing without turning debug on — it explains a failure, or a value changing under
             # a caller that did nothing differently.

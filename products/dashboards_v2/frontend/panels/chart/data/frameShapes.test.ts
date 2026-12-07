@@ -5,8 +5,10 @@ import {
     categoriesFromFrames,
     flameFromFrames,
     flowsFromFrames,
+    hasNoScatterAxis,
     scatterFromFrames,
     slopeFromFrames,
+    splitPrevious,
 } from './frameShapes'
 
 const rows = (labels: string[], values: unknown[]): DataFrame => ({
@@ -51,6 +53,19 @@ describe('frameShapes', () => {
             { x: 1000, y: 3 },
             { x: 2000, y: 4 },
         ])
+    })
+
+    it('finds nothing to plot a total against in a scatter chart', () => {
+        const pairs: DataFrame = {
+            fields: [
+                { name: 'x', type: 'number', values: [1] },
+                { name: 'y', type: 'number', values: [2] },
+            ],
+        }
+
+        expect(hasNoScatterAxis([total])).toBe(true)
+        expect(hasNoScatterAxis([series('a', [1])])).toBe(false)
+        expect(hasNoScatterAxis([pairs])).toBe(false)
     })
 
     it('summarizes each frame into interpolated quartiles, and an empty frame into no box', () => {
@@ -130,5 +145,21 @@ describe('frameShapes', () => {
         }
         expect(ids.length).toBeLessThanOrEqual(256)
         expect(Math.max(...ids.map((id) => id.length))).toBeLessThan(20)
+    })
+
+    it.each([
+        { case: 'growth', previous: [2, 2], change: 50 },
+        { case: 'a drop', previous: [4, 4], change: -25 },
+        { case: 'a previous total of 0', previous: [0, 0], change: null },
+    ])('measures the first series against its previous period: $case', ({ previous, change }) => {
+        const result = splitPrevious([
+            series('a', [3, 3]),
+            series('b', [100, 100]),
+            { ...series('b (previous)', [1, 1]), meta: { previous: true } },
+            { ...series('a (previous)', previous), meta: { previous: true } },
+        ])
+
+        expect(result.current.map((frame) => frame.name)).toEqual(['a', 'b'])
+        expect(result.change).toBe(change)
     })
 })
