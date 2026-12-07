@@ -288,6 +288,17 @@ Either way, the connection needs **full access** so the following resources can 
                 "API key can't list sent emails. Grant the API key full access in Resend, or unselect the "
                 "Emails table to keep syncing your other Resend data."
             ),
+            # On accounts where the key lacks full access, Resend answers every endpoint with a 400,
+            # so these two paths fail the same way as the ones above. Scope each match to its path so
+            # a 400 from another endpoint stays retryable and visible.
+            "400 Client Error: Bad Request for url: https://api.resend.com/suppressions": (
+                "Resend rejected the request to sync your suppressions. Give the API key full access in Resend, "
+                "or unselect the Suppressions table to keep syncing your other Resend data."
+            ),
+            "400 Client Error: Bad Request for url: https://api.resend.com/usage": (
+                "Resend rejected the request to sync your usage. Give the API key full access in Resend, "
+                "or unselect the Usage table to keep syncing your other Resend data."
+            ),
         }
 
     def get_resumable_source_manager(self, inputs: SourceInputs) -> ResumableSourceManager[ResendResumeConfig]:
