@@ -99,6 +99,18 @@ export type {
 } from './charts/Heatmap/Heatmap'
 export type { HeatmapColorScale } from './charts/Heatmap/heatmap-layout'
 export type { HeatmapCellLabelFormatter } from './charts/Heatmap/HeatmapCellLabels'
+export type { ShadeScale } from './core/color-utils'
+
+// Choropleth map
+export { ChoroplethMap } from './charts/ChoroplethMap/ChoroplethMap'
+export type {
+    ChoroplethAreaDatum,
+    ChoroplethDatum,
+    ChoroplethGeography,
+    ChoroplethMapConfig,
+    ChoroplethMapProps,
+    ChoroplethTooltipContext,
+} from './charts/ChoroplethMap/types'
 
 // Slope chart
 export { SlopeChart } from './charts/SlopeChart/SlopeChart'
