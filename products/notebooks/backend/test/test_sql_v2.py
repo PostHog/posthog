@@ -1049,6 +1049,18 @@ class TestSQLV2Run(APIBaseTest):
             with patch("products.notebooks.backend.sql_v2_data_plane.interrupt_sql_v2_run") as interrupt:
                 self.client.post("/api/notebooks/sandbox/heartbeat/", HTTP_AUTHORIZATION=f"Bearer {token}")
             self.assertEqual(interrupt.call_count, 1 if key_change == "narrow_cached" else 0)
+            with patch(
+                "products.notebooks.backend.sql_v2_data_plane.enqueue_process_query_task",
+                return_value=SimpleNamespace(id="q2"),
+            ) as enqueue_ungated:
+                ungated = self.client.post(
+                    "/internal/notebooks/data_plane/query/",
+                    data=json.dumps({"query": "select 1"}),
+                    content_type="application/json",
+                    HTTP_AUTHORIZATION=f"Bearer {token}",
+                )
+            self.assertEqual(ungated.status_code, 403 if key_change == "narrow_cached" else 202)
+            self.assertEqual(enqueue_ungated.call_count, 0 if key_change == "narrow_cached" else 1)
 
     @patch("products.notebooks.backend.sql_v2_dispatch.start_sql_v2_run_workflow")
     def test_python_node_referencing_a_never_run_node_is_rejected(self, mock_start):

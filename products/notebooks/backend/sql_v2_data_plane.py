@@ -234,6 +234,8 @@ def notebook_sql_v2_data_plane(request: HttpRequest) -> HttpResponse:
     # Before the progress write, so a refused run doesn't keep its watchdog clock and slots alive.
     try:
         denied_scopes = run_credential_denied_scopes(claims.team_id, claims.run_id)
+        if claims.run_id:
+            _assert_kernel_data_still_readable(claims.team_id, claims.run_id, claims.runtime_id, denied_scopes)
     except PermissionDenied as error:
         return JsonResponse({"error": str(error.detail)}, status=403)
 
