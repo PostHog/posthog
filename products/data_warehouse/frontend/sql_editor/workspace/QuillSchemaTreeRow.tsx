@@ -28,10 +28,10 @@ import { TableCertificationIcon } from 'products/data_warehouse/frontend/shared/
 
 import { SchemaRowLabel } from './SchemaRowLabel'
 
+const ROW_COUNT_FORMAT = new Intl.NumberFormat('en', { notation: 'compact', compactDisplay: 'short' })
+
 const formatRowCount = (count: number | undefined): string | null =>
-    count
-        ? new Intl.NumberFormat('en', { notation: 'compact', compactDisplay: 'short' }).format(count).toLowerCase()
-        : null
+    count ? ROW_COUNT_FORMAT.format(count).toLowerCase() : null
 
 const SKELETON_LABEL_WIDTHS = ['w-24', 'w-32', 'w-20']
 
