@@ -24,7 +24,7 @@ from asgiref.sync import sync_to_async
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import permissions, serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException, NotFound, PermissionDenied
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, Throttled
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
@@ -525,7 +525,8 @@ class SelfBuildCostInputSource(models.TextChoices):
 
 class SelfBuildCostThrottle(SimpleRateThrottle):
     """Each estimate makes three uncached reads from billing, so every caller in one organization shares one
-    budget. Throttles run after the permission checks, so the organization on the view is the caller's own."""
+    budget. The view charges it only after the full billing access check, so a member without access cannot spend
+    it for the billing owners."""
 
     scope = "billing_self_build_cost"
     rate = "20/minute"
@@ -1547,12 +1548,14 @@ class OrganizationBillingViewSet(BillingReadViewSet):
         methods=["POST"],
         detail=False,
         url_path="self_build_cost",
-        throttle_classes=[BillingReadBurstRateThrottle, BillingReadSustainedRateThrottle, SelfBuildCostThrottle],
     )
     def self_build_cost(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
         organization = self.organization
         grants = self._grants(request, organization)
         self._require(grants, BillingEntitlement.FULL_ACCESS, whole_organization=True)
+        throttle = SelfBuildCostThrottle()
+        if not throttle.allow_request(request, self):
+            raise Throttled(wait=throttle.wait())
         manager = self._manager()
         billing = org_billing_from_payloads(
             manager.get_organization_forecast(organization, grants),

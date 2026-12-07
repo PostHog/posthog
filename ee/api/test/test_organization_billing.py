@@ -1275,6 +1275,24 @@ class TestOrganizationBillingSelfBuildCost(OrganizationBillingTestMixin, APILice
         self.assertEqual(second.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
         self.assertEqual(mock_get.call_count, reads)
 
+    @patch.object(SelfBuildCostThrottle, "rate", "1/minute")
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_refused_requests_do_not_spend_the_organization_limit(self, mock_get: MagicMock) -> None:
+        mock_get.side_effect = _billing_reads
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        for _ in range(3):
+            self.assertEqual(
+                self.client.post(self._url("self_build_cost/"), {}, format="json").status_code,
+                status.HTTP_403_FORBIDDEN,
+            )
+
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        response = self.client.post(self._url("self_build_cost/"), {}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+
     @parameterized.expand(
         [
             ("products", SelfBuildCostProduct, PRODUCT_KEYS),
