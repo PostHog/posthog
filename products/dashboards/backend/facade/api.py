@@ -883,11 +883,7 @@ def _place_insight_tile(
     if dashboard_access is not None and not dashboard_access.check_access_level_for_object(dashboard, "editor"):
         raise CannotAddToDashboard(dashboard.id)
 
-    locked, hidden_overrides = insight_membership_logic.lock_dashboard_for_tile_add(
-        dashboard=dashboard, insight_id=insight_id
-    )
-    if not locked:
-        raise DashboardNotFound(str(dashboard.pk))
+    hidden_overrides = insight_membership_logic.hidden_tile_overrides(dashboard=dashboard, insight_id=insight_id)
 
     # The dashboard's public link or subscription must not expose a query the editor can't run.
     from posthog.api.sharing_publish_gate import check_can_add_insight_to_dashboard
