@@ -4,6 +4,7 @@ FIELD_EXCLUSIONS = {
         # transpiled JavaScript also inlines the input values that `field_with_masked_contents`
         # hides, so a diff of it would put those values back into the log.
         "bytecode",
+        "bytecode_sig",
         "transpiled",
         "icon_url",
         # Bookkeeping for the draft/revision cycle: `draft` already records that config was staged,

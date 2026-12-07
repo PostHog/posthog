@@ -1,3 +1,4 @@
+import json
 from copy import deepcopy
 from io import StringIO
 from typing import Any
@@ -5,9 +6,12 @@ from typing import Any
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
+from django.test import override_settings
 
 from parameterized import parameterized
+
+from posthog.hogql.compiler.bytecode_signing import verify_bytecode
 
 from posthog.models import Team
 
@@ -16,6 +20,10 @@ from products.cdp.backend.filters import RUNTIME_CONTRACT
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
 from products.cdp.backend.test.liquid_validate_fake import BROKEN_LIQUID, fake_liquid_validate_api
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
+from products.workflows.backend.models.hog_flow_conversion_goal import HogFlowConversionGoal
+from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
+from products.workflows.backend.presentation.views.hog_flow import _compile_conversion
+from products.workflows.backend.services.conversion_goals import goal_hash, record_conversion_goals
 
 from common.hogvm.python.execute import execute_bytecode
 
@@ -501,3 +509,63 @@ class TestRefreshHogFlows(BaseTest):
             {"event": {"event": "$pageview"}},
         ).result
         assert refreshed_url == "https://example.com/$pageview"
+
+    def _unsigned_conversion(self, event: str) -> dict[str, Any]:
+        # A conversion compiled by a save before signing shipped: server bytecode, no signatures.
+        conversion: dict[str, Any] = {
+            "window_minutes": 60,
+            "filters": [{"key": "plan", "value": "paid", "operator": "exact", "type": "person"}],
+            "events": [{"filters": {"events": [{"id": event, "name": event, "type": "events"}]}}],
+        }
+        _compile_conversion(conversion, {"get_team": lambda: self.team, "team_id": self.team.id}, strict=True)
+        stripped = json.loads(json.dumps(conversion))
+        stripped.pop("bytecode_sig", None)
+        for entry in stripped["events"]:
+            entry["filters"].pop("bytecode_sig", None)
+        return stripped
+
+    @parameterized.expand([("dry_run", True), ("real_run", False)])
+    @patch("products.workflows.backend.models.hog_flow.hog_flow.reload_hog_flows_on_workers")
+    def test_signs_the_stored_goals_of_every_revision_and_names_the_rest(self, _name, dry_run, mock_reload):
+        # Runs keep the goal they started with, so a goal of an older revision of a paused workflow still matches.
+        flow = self.archived_flow
+        current = self._unsigned_conversion("purchase")
+        older = self._unsigned_conversion("signup")
+        HogFlow.objects.filter(pk=flow.pk).update(conversion=current)
+        HogFlowRevision.objects.unscoped().create(
+            team_id=flow.team_id, hog_flow=flow, version=99, content={"conversion": older}
+        )
+        record_conversion_goals(flow.team_id, flow.id, [current, older])
+        # A goal no conversion of the workflow compiles to: its bytecode came from somewhere else.
+        unknown = {"events": [["_H", 1, 32, "unknown", 32, "event", 1, 1, 11]]}
+        unknown_row = HogFlowConversionGoal.objects.unscoped().create(
+            team_id=flow.team_id,
+            hog_flow=flow,
+            goal_hash=goal_hash(unknown),
+            goal=unknown,
+            last_live_at=flow.updated_at,
+        )
+
+        out = StringIO()
+        call_command("refresh_hog_flows", hog_flow_id=str(flow.id), dry_run=dry_run, stdout=out)
+
+        rows = HogFlowConversionGoal.objects.unscoped().filter(hog_flow=flow).exclude(pk=unknown_row.pk)
+        assert rows.count() == 2
+        for row in rows:
+            event_signatures = row.goal.get("events_sigs") or [None] * len(row.goal["events"])
+            signatures = [row.goal.get("properties_sig"), *event_signatures]
+            programs = [row.goal["properties"], *row.goal["events"]]
+            signed = [verify_bytecode(flow.team_id, p, sig) for p, sig in zip(programs, signatures, strict=True)]
+            assert signed == [not dry_run] * len(programs), row.goal
+        assert f"Unsigned conversion goal left: team {flow.team_id}, workflow {flow.id}, goal {unknown_row.id}" in (
+            out.getvalue()
+        )
+        assert f"Conversion goals {'to sign' if dry_run else 'signed'}: 2" in out.getvalue()
+        assert "Conversion goals left unsigned: 1" in out.getvalue()
+
+    @patch("products.workflows.backend.models.hog_flow.hog_flow.reload_hog_flows_on_workers")
+    def test_refuses_to_save_without_a_signing_key(self, mock_reload):
+        with override_settings(HOG_BYTECODE_SIGNING_KEYS=[]):
+            with self.assertRaises(CommandError):
+                call_command("refresh_hog_flows", hog_flow_id=str(self.hog_flow1.id), stdout=StringIO())
+        assert mock_reload.call_count == 0

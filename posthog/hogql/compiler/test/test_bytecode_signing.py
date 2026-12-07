@@ -95,6 +95,17 @@ class TestBytecodeSigning(SimpleTestCase):
 
         assert "bytecode_sig" not in node
 
+    def test_leaves_unsigned_bytecode_nested_too_deep_to_encode(self) -> None:
+        program = to_bytecode("1")
+        value: Any = program
+        for _ in range(5000):
+            value = [value]
+        node = {"bytecode": value}
+
+        sign_compiled_bytecode(1, node)
+
+        assert "bytecode_sig" not in node
+
     def test_a_copy_of_compiled_bytecode_is_still_compiled(self) -> None:
         node = {"bytecode": copy.deepcopy(to_bytecode("1"))}
 

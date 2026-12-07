@@ -45,6 +45,10 @@ def _signing_keys() -> list[str]:
     return [key for key in getattr(settings, "HOG_BYTECODE_SIGNING_KEYS", []) if key]
 
 
+def signing_is_configured() -> bool:
+    return bool(_signing_keys())
+
+
 def _js_number(value: float) -> str:
     # Number::toString from ECMAScript, which JSON.stringify uses: the shortest digits that round-trip,
     # in plain notation for exponents from -7 to 20 and in exponent notation outside that range.
@@ -205,8 +209,9 @@ def _sign_if_compiled(scope: Scope, bytecode: Any, keys: Sequence[str]) -> str |
         return None
     try:
         return sign_bytecode(scope, bytecode, keys)
-    except ValueError:
-        # A number the runtime cannot read back. The value stays unsigned, and the save still succeeds.
+    except (ValueError, RecursionError):
+        # A number the runtime cannot read back, or nesting too deep to encode. The value stays unsigned,
+        # and the save still succeeds.
         return None
 
 

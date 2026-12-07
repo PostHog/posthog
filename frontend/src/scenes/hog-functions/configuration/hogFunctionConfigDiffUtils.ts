@@ -228,7 +228,7 @@ function comparableContent(content: Record<string, unknown>): Record<string, unk
         ...content,
         inputs: comparableInputs(content.inputs, content.inputs_schema),
         filters: withoutKeys(content.filters, DERIVED_FILTER_KEYS),
-        masking: withoutKeys(content.masking, ['bytecode']),
+        masking: withoutKeys(content.masking, ['bytecode', 'bytecode_sig']),
         mappings: Array.isArray(mappings)
             ? mappings.map((mapping) =>
                   mapping && typeof mapping === 'object'
