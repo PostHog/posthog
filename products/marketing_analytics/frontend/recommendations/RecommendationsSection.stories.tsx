@@ -348,7 +348,7 @@ const RESULTS: MarketingAnalyticsRecommendation[] = [
         level: 'campaign',
         subject: 'Search - Generic',
         action: 'Turn off search partners',
-        reason: 'Its ads on search partners cost $180 per conversion ($900 for 5 conversions), against $60 on Google Search.',
+        reason: 'Its ads on search partners cost $180 per Google Ads conversion ($900 for 5 conversions), against $60 on Google Search.',
         impact: 600,
         steps: [
             {
