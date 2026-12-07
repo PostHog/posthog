@@ -260,6 +260,7 @@ rules:
           - '/frontend/src/lib/hooks/*.test.*'
           - '/frontend/src/lib/logic/scenes/*.test.*'
           - '/frontend/src/lib/memory/*.test.*'
+          - '/frontend/src/lib/utils/safeStorageEngine.*'
           - '/frontend/src/taxonomy/*.test.*'
       owners: platform-ux
     - match:

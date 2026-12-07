@@ -4,7 +4,7 @@ import { Accordion } from '@posthog/quill'
 
 import type { PanelEditorProps } from '../../core/panelDefinition'
 import { changeVizOption, changeVizType, vizOptionsOf } from '../chartConfigEdits'
-import { chartOptionFields, chartOptionsSummary, isFormField } from '../chartOptionFields'
+import { DEFAULT_OPTION_GROUP, chartOptionFields, optionSections, withOption } from '../chartOptionFields'
 import type { ChartConfig } from '../chartSpec'
 import type { VizDefinition } from '../vizTypes'
 import { ChartOptions } from './ChartOptions'
@@ -20,7 +20,7 @@ export function ChartEditor({
     const { config } = panel
     const frames = useShownFrames(panel)
     const current = vizTypes.find((viz) => viz.type === config.viz.type)
-    const fields = (current ? chartOptionFields(current) : []).filter(isFormField)
+    const sections = optionSections(current ? chartOptionFields(current) : [])
     const options = vizOptionsOf(config)
     return (
         <Accordion multiple className="ChartEditor w-auto">
@@ -33,21 +33,24 @@ export function ChartEditor({
                     onPick={(viz) => changeVizType(config, viz.type, 'editor', setConfig)}
                 />
             </EditorSection>
-            <EditorSection
-                value="display-options"
-                title="Display options"
-                summary={fields.length > 0 ? chartOptionsSummary(fields, options) : 'None'}
-            >
-                {fields.length > 0 ? (
+            {sections.map(({ group, fields }) => (
+                <EditorSection key={group} value={group.toLowerCase().replace(/\s+/g, '-')} title={group}>
                     <ChartOptions
                         fields={fields}
                         values={options}
+                        editors={current?.optionEditors}
+                        accepts={(key, value) =>
+                            !!current?.optionsSchema.safeParse(withOption(options, key, value)).success
+                        }
                         onChange={(key, value) => changeVizOption(config, key, value, 'editor', setConfig)}
                     />
-                ) : (
+                </EditorSection>
+            ))}
+            {sections.length === 0 && (
+                <EditorSection value="display-options" title={DEFAULT_OPTION_GROUP}>
                     <p className="ChartEditor__note">This chart type has no options to change here.</p>
-                )}
-            </EditorSection>
+                </EditorSection>
+            )}
         </Accordion>
     )
 }
