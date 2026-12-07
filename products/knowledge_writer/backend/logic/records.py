@@ -1,5 +1,7 @@
+import re
 from collections.abc import Sequence
 from dataclasses import replace
+from typing import Any, assert_never
 from uuid import UUID
 
 from pydantic import TypeAdapter
@@ -8,12 +10,15 @@ from pydantic.dataclasses import dataclass
 from products.tasks.backend.facade import api as tasks_facade
 
 from ..facade.contracts import DocsRequest
+from ..facade.enums import DocsChangeKind
+from .routing import DOCS_PAGE_PATTERN
 
 REQUEST_STATE_KEY = "knowledge_writer_request"
 HEAD_BRANCH_STATE_KEY = "knowledge_writer_head_branch"
 BASE_SHA_STATE_KEY = "knowledge_writer_base_sha"
 PULL_REQUEST_STATE_KEY = "knowledge_writer_pull_request"
 EXTRA_REQUESTS_STATE_KEY = "knowledge_writer_extra_requests"
+EXTRA_WITHHELD_FIELDS_STATE_KEY = "knowledge_writer_extra_withheld_fields"
 BATCHED_REQUEST_STATE_KEY_PREFIX = "knowledge_writer_batched_request:"
 STACKED_PULL_REQUEST_STATE_KEY = "knowledge_writer_stacked_pull_request"
 STACKED_ON_STATE_KEY_PREFIX = "knowledge_writer_stacked_on:"
@@ -26,7 +31,11 @@ ROUTED_PAGE_KEYS_STATE_KEY = "knowledge_writer_routed_page_keys"
 DRAFT_CONTENT_STATE_KEY = "knowledge_writer_draft_content"
 # Written only by the held-request intake this release removed; delete once no task state holds it.
 LEGACY_HELD_REQUESTS_STATE_KEY = "knowledge_writer_held_requests"
-SOURCE_CHANGE_FIELDS = frozenset({"source_repository", "source_commit_sha", "source_author_login"})
+REQUEST_FIELDS_OLDER_RELEASES_REJECT = frozenset({"source_title"})
+SOURCE_CHANGE_FIELDS = frozenset(
+    {"source_repository", "source_commit_sha", "source_author_login", *REQUEST_FIELDS_OLDER_RELEASES_REJECT}
+)
+CONVENTIONAL_COMMIT_PREFIX = re.compile(r"^\w+(\([^)]*\))?!?:\s*")
 
 
 @dataclass(frozen=True)
@@ -49,6 +58,7 @@ class SourceChange:
     repository: str | None = None
     commit_sha: str | None = None
     author_login: str | None = None
+    title: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -84,6 +94,7 @@ def source_change_of(request: DocsRequest) -> SourceChange:
         repository=request.source_repository,
         commit_sha=request.source_commit_sha,
         author_login=request.source_author_login,
+        title=request.source_title,
     )
 
 
@@ -95,11 +106,65 @@ def source_authors_of(requests: Sequence[DocsRequest]) -> list[str | None]:
     return list(dict.fromkeys(request.source_author_login for request in requests))
 
 
-def change_title(requests: Sequence[DocsRequest]) -> str:
-    lead_url, *extra_urls = source_urls_of(requests)
-    if not extra_urls:
-        return f"docs: update for {lead_url}"[:255]
-    return f"docs: update for {lead_url} and {len(extra_urls)} more"[:255]
+def change_title(requests: Sequence[DocsRequest], changed_page_keys: Sequence[str]) -> str:
+    extra_source_count = len(source_urls_of(requests)) - 1
+    subject = change_subject(requests[0], changed_page_keys)
+    if extra_source_count == 0:
+        return f"docs: {subject}"[:255]
+    return f"docs: {subject} and {extra_source_count} more"[:255]
+
+
+def change_subject(request: DocsRequest, changed_page_keys: Sequence[str]) -> str:
+    title_subject = CONVENTIONAL_COMMIT_PREFIX.sub("", request.source_title or "").strip()
+    if title_subject:
+        return with_repository_name(title_subject, request)
+    verb = change_verb(request.change_kind)
+    page_keys = list(changed_page_keys) or suggested_page_keys(request)
+    if not page_keys:
+        return with_repository_name(f"{verb} docs", request)
+    if len(page_keys) == 1:
+        return f"{verb} {page_keys[0]}"
+    return f"{verb} {page_keys[0]} and {len(page_keys) - 1} other pages"
+
+
+def suggested_page_keys(request: DocsRequest) -> list[str]:
+    return [match.group(1).strip("/") for url in request.suggested_page_urls if (match := DOCS_PAGE_PATTERN.match(url))]
+
+
+def with_repository_name(subject: str, request: DocsRequest) -> str:
+    if request.source_repository is None:
+        return subject
+    return f"{subject} ({request.source_repository.split('/')[-1]})"
+
+
+def change_verb(change_kind: DocsChangeKind) -> str:
+    match change_kind:
+        case DocsChangeKind.UPDATE:
+            return "update"
+        case DocsChangeKind.CREATE:
+            return "add"
+        case DocsChangeKind.REMOVE:
+            return "remove"
+        case DocsChangeKind.REVIEW_EXISTING:
+            return "review"
+        case _:
+            assert_never(change_kind)
+
+
+def older_release_request_json(request: DocsRequest) -> str:
+    return request_json.dump_json(request, exclude=set(REQUEST_FIELDS_OLDER_RELEASES_REJECT)).decode()
+
+
+def withheld_fields(request: DocsRequest) -> dict[str, Any]:
+    return {name: getattr(request, name) for name in sorted(REQUEST_FIELDS_OLDER_RELEASES_REJECT)}
+
+
+def with_withheld_fields(request: DocsRequest, fields: object) -> DocsRequest:
+    if not isinstance(fields, dict):
+        return request
+    return replace(
+        request, **{name: value for name, value in fields.items() if name in REQUEST_FIELDS_OLDER_RELEASES_REJECT}
+    )
 
 
 def stored_source_change(entry: object) -> SourceChange:
@@ -121,12 +186,19 @@ def task_request(task_id: UUID, team_id: int) -> DocsRequest:
         source_repository=source_change.repository,
         source_commit_sha=source_change.commit_sha,
         source_author_login=source_change.author_login,
+        source_title=source_change.title,
     )
 
 
 def extra_requests(task_id: UUID, team_id: int) -> tuple[DocsRequest, ...]:
     stored = tasks_facade.read_task_state_entry(task_id, team_id, EXTRA_REQUESTS_STATE_KEY)
-    return tuple(stored_request(entry) for entry in stored) if isinstance(stored, list) else ()
+    if not isinstance(stored, list):
+        return ()
+    requests = tuple(stored_request(entry) for entry in stored)
+    stored_fields = tasks_facade.read_task_state_entry(task_id, team_id, EXTRA_WITHHELD_FIELDS_STATE_KEY)
+    if not isinstance(stored_fields, list) or len(stored_fields) != len(requests):
+        return requests
+    return tuple(with_withheld_fields(request, fields) for request, fields in zip(requests, stored_fields))
 
 
 def batched_request_state_key(dedupe_id: str) -> str:

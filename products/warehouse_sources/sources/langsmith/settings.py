@@ -97,6 +97,8 @@ class LangSmithEndpointConfig:
     parent_list_params: dict[str, Any] = field(default_factory=dict)
     # Fields removed from every row before it is yielded.
     dropped_fields: tuple[str, ...] = ()
+    # Extra query params sent on every page of a top-level offset endpoint.
+    params: dict[str, Any] = field(default_factory=dict)
 
 
 _START_TIME_INCREMENTAL_FIELDS: list[IncrementalField] = [
@@ -207,6 +209,33 @@ LANGSMITH_ENDPOINTS: dict[str, LangSmithEndpointConfig] = {
         path="/api/v1/workspaces",
         pagination="none",
         incremental_fields=[],
+    ),
+    # The model prices LangSmith computes run costs with: the workspace's own entries (`tenant_id`
+    # set) and LangSmith's defaults (`tenant_id` null). No time filter, so full refresh only.
+    "model_price_map": LangSmithEndpointConfig(
+        name="model_price_map",
+        path="/api/v1/model-price-map",
+        incremental_fields=[],
+    ),
+    # Each dataset's version history (the `as_of` tag snapshots experiments are run against). Only
+    # listed per dataset, and a version has no id of its own, so it is keyed by dataset and time.
+    "dataset_versions": LangSmithEndpointConfig(
+        name="dataset_versions",
+        path="/api/v1/datasets/{parent_id}/versions",
+        incremental_fields=[],
+        parent="datasets",
+        parent_id_field="dataset_id",
+        primary_keys=["dataset_id", "as_of"],
+    ),
+    # Active members of the API key's workspace. Resolves the `user_id` and `ls_user_id` in a
+    # feedback row's `feedback_source`.
+    # Oldest first, so a member added mid-sync lands on a later page instead of shifting earlier
+    # pages and skipping a row. No time filter, so full refresh only.
+    "workspace_members": LangSmithEndpointConfig(
+        name="workspace_members",
+        path="/api/v1/workspaces/current/members/active",
+        incremental_fields=[],
+        params={"sort_by": "created_at", "sort_by_desc": "false"},
     ),
 }
 

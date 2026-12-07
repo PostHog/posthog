@@ -53,6 +53,14 @@ describe('QuillSceneStaticName', () => {
         expect(screen.queryByText('Copied')).not.toBeInTheDocument()
     })
 
+    test('does not copy a text name that opted out', () => {
+        render(<QuillSceneStaticName name="Session replay" copyable={false} />)
+
+        fireEvent.click(screen.getByText('Session replay'))
+
+        expect(copyToClipboard).not.toHaveBeenCalled()
+    })
+
     test('does not copy a name that is not plain text', () => {
         render(<QuillSceneStaticName name={<span>Custom name</span>} />)
 

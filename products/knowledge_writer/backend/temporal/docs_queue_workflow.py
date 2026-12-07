@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import field
 from datetime import timedelta
+from typing import Any
 from uuid import UUID
 
 from django.conf import settings
@@ -28,7 +29,7 @@ from ..logic.intake import (
     writer_task_of_run,
 )
 from ..logic.pull_requests import is_stack_refused
-from ..logic.records import DocsRequest, request_json, task_requests
+from ..logic.records import DocsRequest, older_release_request_json, task_requests, withheld_fields
 from ..settings import docs_source, writer_settings
 
 logger = structlog.get_logger(__name__)
@@ -55,6 +56,7 @@ class QueuedRequest:
     dedupe_id: str
     request_json: str
     replacing_task_id: str | None = None
+    withheld_fields: dict[str, Any] = field(default_factory=dict)
 
 
 @frozen
@@ -93,6 +95,7 @@ async def launch_queued_requests_activity(inputs: LaunchQueuedInputs) -> Launche
         queued = [
             queued_launch(
                 waiting.request_json,
+                withheld_fields=waiting.withheld_fields,
                 replacing_task_id=UUID(waiting.replacing_task_id) if waiting.replacing_task_id else None,
             )
             for waiting in inputs.queued
@@ -252,7 +255,8 @@ def enqueue_docs_request(request: DocsRequest, *, team_id: int, replacing_task_i
         return
     queued = QueuedRequest(
         dedupe_id=request.dedupe_id,
-        request_json=request_json.dump_json(request).decode(),
+        request_json=older_release_request_json(request),
+        withheld_fields=withheld_fields(request),
         replacing_task_id=str(replacing_task_id) if replacing_task_id is not None else None,
     )
     asyncio.run(

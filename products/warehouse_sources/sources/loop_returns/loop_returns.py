@@ -16,12 +16,14 @@ from products.warehouse_sources.sources.loop_returns.settings import (
     LOOP_RETURNS_ENDPOINTS,
     MAX_BACKFILL_DAYS,
     MAX_WINDOW_DAYS,
+    OFFSET_PAGE_SIZE,
     LoopReturnsEndpointConfig,
 )
 from products.warehouse_sources.sources.sdk import (
     BasePaginator,
     Endpoint,
     EndpointResource,
+    OffsetPaginator,
     Resource,
     RESTAPIConfig,
     ResumableSourceManager,
@@ -124,8 +126,8 @@ def _has_next_link(response: Response, link_key: str) -> bool:
     return isinstance(body, dict) and bool(body.get(link_key))
 
 
-def next_cursor(response: Response, link_key: str = "nextPageUrl") -> Optional[str]:
-    """The `cursor` value of the response's next page link, or `None` on the last page.
+def next_cursor(response: Response, link_key: str = "nextPageUrl", query_key: str = "cursor") -> Optional[str]:
+    """The `query_key` value of the response's next page link, or `None` on the last page.
 
     The cursor is re-applied to our own params rather than following `nextPageUrl` verbatim, so the
     window and state filters stay attached to every page even if Loop's link were to drop them.
@@ -142,11 +144,11 @@ def next_cursor(response: Response, link_key: str = "nextPageUrl") -> Optional[s
     if not next_page_url or not isinstance(next_page_url, str):
         return None
 
-    cursors = parse_qs(urlsplit(next_page_url).query).get("cursor")
+    cursors = parse_qs(urlsplit(next_page_url).query).get(query_key)
     if not cursors or not cursors[0]:
         # Undocumented shape: a next link we can't turn into a cursor. Stop this window rather than
         # refetch page one forever, and log it so a link format change is visible.
-        logger.warning("Loop Returns nextPageUrl carried no cursor; treating the page as the last one")
+        logger.warning(f"Loop Returns {link_key} carried no {query_key}; treating the page as the last one")
         return None
 
     return cursors[0]
@@ -155,7 +157,8 @@ def next_cursor(response: Response, link_key: str = "nextPageUrl") -> Optional[s
 @dataclasses.dataclass(frozen=True)
 class LoopReturnsResumeConfig:
     """Checkpoint for a windowed endpoint (which state pass, which window, which page), or the
-    next page cursor of a cursor-paginated endpoint, which has no `window_start`.
+    next page cursor (or page number) of a catalog endpoint, which has no `window_start`, or the
+    next offset of an offset-paginated endpoint.
 
     Windows are re-derived from `window_start` with a fixed width, so boundaries stay identical
     across attempts. State is saved after a batch is yielded, so a crash re-yields the last batch
@@ -165,6 +168,7 @@ class LoopReturnsResumeConfig:
     window_start: Optional[str] = None
     state_index: int = 0
     cursor: Optional[str] = None
+    offset: Optional[int] = None
 
 
 class LoopReturnsPaginator(BasePaginator):
@@ -222,6 +226,11 @@ class LoopReturnsPaginator(BasePaginator):
                 params["cursor"] = self._cursor
             else:
                 params.pop("cursor", None)
+        elif self._config.page_paginate:
+            if self._cursor is not None:
+                params["page"] = self._cursor
+            else:
+                params.pop("page", None)
 
     def _advance_window(self) -> None:
         _, end = self.current_window
@@ -242,8 +251,12 @@ class LoopReturnsPaginator(BasePaginator):
         self._apply(request)
 
     def update_state(self, response: Response, data: Optional[list[Any]] = None) -> None:
-        if self._config.paginate:
-            cursor = next_cursor(response)
+        if self._config.paginate or self._config.page_paginate:
+            cursor = (
+                next_cursor(response)
+                if self._config.paginate
+                else next_cursor(response, link_key="next_page_url", query_key="page")
+            )
             if cursor is not None and cursor != self._previous_cursor:
                 self._previous_cursor = cursor
                 self._cursor = cursor
@@ -286,14 +299,15 @@ class LoopReturnsPaginator(BasePaginator):
 
 
 class LoopCursorPaginator(BasePaginator):
-    """Follows the `cursor` in the `next_page_url` of Loop's catalog endpoints.
+    """Follows the `cursor` (or the `page` number) in the `next_page_url` of Loop's catalog endpoints.
 
-    Like `LoopReturnsPaginator`, the cursor is re-applied to our own params, so `limit` and
+    Like `LoopReturnsPaginator`, the value is re-applied to our own params, so `limit` and
     `sort_order` stay on every page even if Loop's link were to drop them.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, query_key: str = "cursor") -> None:
         super().__init__()
+        self._query_key = query_key
         self._cursor: Optional[str] = None
         self._previous_cursor: Optional[str] = None
 
@@ -301,15 +315,15 @@ class LoopCursorPaginator(BasePaginator):
         params = request.params if request.params is not None else {}
         request.params = params
         if self._cursor is not None:
-            params["cursor"] = self._cursor
+            params[self._query_key] = self._cursor
         else:
-            params.pop("cursor", None)
+            params.pop(self._query_key, None)
 
     def init_request(self, request: Request) -> None:
         self._apply(request)
 
     def update_state(self, response: Response, data: Optional[list[Any]] = None) -> None:
-        cursor = next_cursor(response, link_key="next_page_url")
+        cursor = next_cursor(response, link_key="next_page_url", query_key=self._query_key)
         if cursor is not None and cursor == self._previous_cursor:
             # These tables are full refresh, so ending early would publish a truncated snapshot.
             raise ValueError(f"Loop Returns pagination is not advancing (repeated cursor {cursor!r})")
@@ -321,7 +335,7 @@ class LoopCursorPaginator(BasePaginator):
             return
 
         if _has_next_link(response, "next_page_url"):
-            raise ValueError("Loop Returns next_page_url carried no usable cursor")
+            raise ValueError(f"Loop Returns next_page_url carried no usable {self._query_key}")
 
         self._has_next_page = False
 
@@ -345,7 +359,7 @@ class LoopCursorPaginator(BasePaginator):
         self._has_next_page = True
 
     def __str__(self) -> str:
-        return "LoopCursorPaginator()"
+        return f"LoopCursorPaginator(query_key={self._query_key})"
 
 
 def nested_ids_map(
@@ -416,7 +430,7 @@ def probe_endpoint(api_key: str, api_version: str, endpoint: str) -> tuple[bool,
     if probe_config.paginate:
         params["paginate"] = "true"
         params["pageSize"] = 1
-    if probe_config.cursor_paginate:
+    if probe_config.cursor_paginate or probe_config.offset_paginate:
         params["limit"] = 1
 
     session = make_tracked_session(redact_values=(api_key,))
@@ -497,6 +511,8 @@ def loop_returns_source(
     paginator: BasePaginator
     if config.cursor_paginate:
         paginator = LoopCursorPaginator()
+    elif config.offset_paginate:
+        paginator = OffsetPaginator(limit=OFFSET_PAGE_SIZE, total_path=None)
     elif config.windowed:
         paginator = LoopReturnsPaginator(
             config=config,
@@ -509,6 +525,8 @@ def loop_returns_source(
             window_end=window_end,
             filter_field=resolve_filter_field(should_use_incremental_field, incremental_field),
         )
+    elif config.page_paginate:
+        paginator = LoopCursorPaginator(query_key="page")
     else:
         paginator = SinglePagePaginator()
 
@@ -530,7 +548,9 @@ def loop_returns_source(
 
     # A fan-out's resume state lists every finished parent, which grows with the catalog, so a
     # child endpoint restarts from its first parent instead.
-    resumable = (config.windowed or config.cursor_paginate) and config.parent is None
+    resumable = (
+        config.windowed or config.cursor_paginate or config.page_paginate or config.offset_paginate
+    ) and config.parent is None
 
     initial_paginator_state: Optional[dict[str, Any]] = None
     if resumable and resumable_source_manager.can_resume():
@@ -542,9 +562,11 @@ def loop_returns_source(
         # Called after each batch is yielded; `None` once the paginator is exhausted.
         if not state:
             return
-        if config.cursor_paginate:
+        if not config.windowed:
             if state.get("cursor"):
                 resumable_source_manager.save_state(LoopReturnsResumeConfig(cursor=str(state["cursor"])))
+            elif state.get("offset") is not None:
+                resumable_source_manager.save_state(LoopReturnsResumeConfig(offset=int(state["offset"])))
             return
         if not state.get("window_start"):
             return

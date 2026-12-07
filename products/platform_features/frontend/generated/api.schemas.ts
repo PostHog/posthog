@@ -1358,6 +1358,11 @@ export interface CommentSlackThreadRefApi {
     url: string
     /** Whether the requesting user can unlink this thread: it was linked from an existing Slack thread, and they linked it or are an organization admin. */
     can_unlink: boolean
+    /**
+     * When an existing Slack thread was linked to this discussion. Null when the discussion was sent to Slack from PostHog. The root comment's created_at is the Slack thread's start, not this.
+     * @nullable
+     */
+    linked_at: string | null
 }
 
 export interface CommentApi {
@@ -1807,6 +1812,7 @@ export type ActivityLogListParams = {
      * * `ReviewProjectSettings` - ReviewProjectSettings
      * * `ReviewInstallationClaim` - ReviewInstallationClaim
      * * `RecommendationResolution` - RecommendationResolution
+     * * `AutoresearchProjectSettings` - AutoresearchProjectSettings
      * @minLength 1
      */
     scope?: ActivityLogListScope
@@ -1935,6 +1941,7 @@ export const ActivityLogListScope = {
     ReviewProjectSettings: 'ReviewProjectSettings',
     ReviewInstallationClaim: 'ReviewInstallationClaim',
     RecommendationResolution: 'RecommendationResolution',
+    AutoresearchProjectSettings: 'AutoresearchProjectSettings',
 } as const
 
 /**
@@ -2050,6 +2057,7 @@ export const ActivityLogListScope = {
  * * `ReviewProjectSettings` - ReviewProjectSettings
  * * `ReviewInstallationClaim` - ReviewInstallationClaim
  * * `RecommendationResolution` - RecommendationResolution
+ * * `AutoresearchProjectSettings` - AutoresearchProjectSettings
  */
 export type ActivityLogListScopesItem = (typeof ActivityLogListScopesItem)[keyof typeof ActivityLogListScopesItem]
 
@@ -2166,6 +2174,7 @@ export const ActivityLogListScopesItem = {
     ReviewProjectSettings: 'ReviewProjectSettings',
     ReviewInstallationClaim: 'ReviewInstallationClaim',
     RecommendationResolution: 'RecommendationResolution',
+    AutoresearchProjectSettings: 'AutoresearchProjectSettings',
 } as const
 
 export type AdvancedActivityLogsListParams = {

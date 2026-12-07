@@ -219,6 +219,7 @@ const ERROR_FILTER_ALLOW_LIST_BY_LOGIC_PATH: Record<string, string> = {
         'products.error_tracking.scenes.ErrorTrackingConfigurationScene.ai_features.aiFeaturesSettingsLogic',
     loadAutoResolveSettings:
         'products.error_tracking.scenes.ErrorTrackingConfigurationScene.auto_resolve.autoResolveSettingsLogic',
+    loadLinkedInAdsAccounts: 'lib.integrations.linkedInAdsIntegrationLogic', // The account picker shows the error under its input
 }
 
 // A keyed logic's path ends with its key, so match the owner path as a prefix.
