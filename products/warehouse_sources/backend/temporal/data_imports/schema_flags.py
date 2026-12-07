@@ -21,12 +21,14 @@ if TYPE_CHECKING:
     from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 
 
-def is_schema_flag_enabled(schema: ExternalDataSchema, flag: str) -> bool:
+def is_schema_flag_enabled(schema: ExternalDataSchema, flag: str, *, raise_on_error: bool = False) -> bool:
     """Evaluate a rollout flag for this schema.
 
     `schema_id`, `team_id`, and `source_type` are passed as person properties so the flag can be
     released to a single table — set a release condition `schema_id = <id>` to dogfood a feature
     on one schema before rolling out by team/org/project.
+
+    ``raise_on_error`` behaves as it does in `is_team_flag_enabled`.
     """
     return _is_flag_enabled_for_team(
         schema.team_id,
@@ -36,6 +38,7 @@ def is_schema_flag_enabled(schema: ExternalDataSchema, flag: str) -> bool:
             "team_id": str(schema.team_id),
             "source_type": schema.source.source_type,
         },
+        raise_on_error=raise_on_error,
     )
 
 

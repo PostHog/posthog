@@ -2,7 +2,8 @@
 
 Factory functions over the temporalio activity metric meter, mirroring
 `pipeline_v3/metrics.py`. Both the extraction and the orphan-slot sweeper run as
-activities, so `activity.metric_meter()` is the right meter for either.
+activities, so `activity.metric_meter()` is the right meter for either. The one
+exception is `record_sweep_completed`, which the sweep workflow sets.
 
 Counters and gauges carry team_id/source_id. Histograms carry neither: every label value
 multiplies their buckets, once per worker pod. Sweeper-wide metrics carry no per-source attributes.
@@ -21,7 +22,7 @@ from __future__ import annotations
 
 import time
 
-from temporalio import activity
+from temporalio import activity, workflow
 from temporalio.common import MetricCounter, MetricHistogramFloat, MetricMeter
 
 
@@ -179,7 +180,8 @@ def get_sweeper_duration_metric() -> MetricHistogramFloat:
 def record_sweep_started(*, sources_total: int, timeout_seconds: int) -> None:
     """Gauges that identify the sweep in progress. Sweeps land on any pod, so a query takes the pod
     with the newest `cdc_sweeper_started_at_seconds`. A sweep that times out never sets
-    `cdc_sweeper_completed_at_seconds`, and its progress gauges stay below the total.
+    `cdc_sweeper_completed_at_seconds` (see `record_sweep_completed`), and its progress gauges
+    stay below the total.
     """
     meter = _meter()
     meter.create_gauge("cdc_sweeper_sources_total", "CDC sources the sweep has to check").set(sources_total)
@@ -194,6 +196,15 @@ def record_sweep_progress(*, processed: int, errored: int) -> None:
 
 
 def record_sweep_completed() -> None:
-    _meter().create_gauge("cdc_sweeper_completed_at_seconds", "Unix time the sweep completed", "s").set(
-        int(time.time())
+    """Set by `CDCSlotCleanupWorkflow` after the sweep activity returns, not by the activity.
+
+    A deploy can drain the pod that runs the activity, and a draining pod is no longer scraped,
+    so a gauge that the activity sets during the drain never reaches the alert. A draining worker
+    also stops polling, so the workflow task that follows runs on a pod that is still scraped.
+    The workflow meter records nothing during replay, so each sweep sets the gauge once.
+    """
+    if not workflow.in_workflow():
+        return
+    workflow.metric_meter().create_gauge("cdc_sweeper_completed_at_seconds", "Unix time the sweep completed", "s").set(
+        int(workflow.now().timestamp())
     )
