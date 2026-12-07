@@ -40,9 +40,8 @@ from posthog.billing.self_build_cost import (
     org_billing_from_payloads,
 )
 from posthog.cloud_utils import get_cached_instance_license
-from posthog.event_usage import report_user_action
+from posthog.event_usage import report_user_action, sanitize_header_value
 from posthog.models import Organization, OrganizationIntegration, Team, User
-from posthog.models.activity_logging.utils import ACTIVITY_LOG_INTENT_HEADER, ACTIVITY_LOG_INTENT_MAX_LENGTH
 from posthog.permissions import OrganizationMemberPermissions
 from posthog.rate_limit import BillingReadBurstRateThrottle, BillingReadSustainedRateThrottle
 from posthog.utils import get_trusted_client_ip
@@ -1607,7 +1606,6 @@ class OrganizationBillingViewSet(BillingReadViewSet):
     ) -> None:
         """One event per estimate, so a funnel can run from the guide being read (`skill invoked`) to
         the estimate to what the organization did next. Names stay stable: dashboards depend on them."""
-        intent = request.headers.get(ACTIVITY_LOG_INTENT_HEADER, "").strip()[:ACTIVITY_LOG_INTENT_MAX_LENGTH]
         # The route names no project, so the project is the caller's current one when it belongs to this
         # organization. report_user_action falls back to the current team when given none, which could be
         # another organization's, so a team from this organization is always passed.
@@ -1619,7 +1617,10 @@ class OrganizationBillingViewSet(BillingReadViewSet):
             {
                 "organization_id": str(organization.id),
                 "project_id": team.id if team else None,
-                "intent": intent or None,
+                # The agent's stated intent is left out because only the MCP server redacts personal data from it.
+                # These ids join this event to the server's tool-call events, which carry the redacted intent.
+                "mcp_session_id": sanitize_header_value(request.headers.get("X-Posthog-Mcp-Session-Id")),
+                "mcp_conversation_id": sanitize_header_value(request.headers.get("X-Posthog-Mcp-Conversation-Id")),
                 "model_version": result.model_version,
                 "option": result.option,
                 "products_replaced": list(result.products_replaced),

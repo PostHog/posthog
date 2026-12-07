@@ -1213,7 +1213,10 @@ class TestOrganizationBillingSelfBuildCost(OrganizationBillingTestMixin, APILice
             self._url("self_build_cost/"),
             {"engineer_location": "united_states", "sampling_rate": 0.5},
             format="json",
-            headers={"x-posthog-intent": "Comparing a ClickHouse build with PostHog"},
+            headers={
+                "x-posthog-intent": "Comparing a build for a@example.com",
+                "x-posthog-mcp-session-id": "session-1",
+            },
         )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
@@ -1231,7 +1234,8 @@ class TestOrganizationBillingSelfBuildCost(OrganizationBillingTestMixin, APILice
         self.assertEqual(args[1], "self build cost estimated")
         properties = args[2]
         self.assertEqual(properties["organization_id"], str(self.organization.id))
-        self.assertEqual(properties["intent"], "Comparing a ClickHouse build with PostHog")
+        self.assertEqual(properties["mcp_session_id"], "session-1")
+        self.assertNotIn("a@example.com", str(properties))
         self.assertEqual(properties["inputs_supplied"], {"engineer_location": "united_states", "sampling_rate": 0.5})
         self.assertIn("maintenance_fte", properties["defaulted_inputs"])
         self.assertEqual(
