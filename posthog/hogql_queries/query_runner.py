@@ -2452,6 +2452,12 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             ExecutionMode.RECENT_CACHE_CALCULATE_ASYNC_IF_STALE_AND_BLOCKING_ON_MISS,
             ExecutionMode.EXTENDED_CACHE_CALCULATE_ASYNC_IF_STALE,
         )
+        if execution_mode == ExecutionMode.CACHE_ONLY_NEVER_CALCULATE and self.requires_fresh_calculation():
+            # These results must never be served from the cache, and this mode may not calculate them.
+            count_query_cache_hit(hit="miss", trigger="")
+            cache_miss = CacheMissResponse(cache_key=cache_manager.cache_key)
+            cache_miss.query_status = self.get_async_query_status(cache_key=cache_manager.cache_key, user=user)
+            return cache_miss
         lookup = cache_manager.lookup(include_failure=include_failure)
         entry = lookup.entry
         if self.serve_raw_cached_results:
@@ -2759,7 +2765,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         # cached row keeps reporting the pre-change value after a catalog write. Such runners force a
         # blocking recompute here so every entry point (SQL editor, insights, PostHog AI, MCP) sees the
         # current state. Async-only and cache-only modes are left as requested — they explicitly opt
-        # out of returning a fresh synchronous result.
+        # out of returning a fresh synchronous result, and cache-only returns a cache miss for them.
         if (
             execution_mode not in (ExecutionMode.CALCULATE_ASYNC_ALWAYS, ExecutionMode.CACHE_ONLY_NEVER_CALCULATE)
             and self.requires_fresh_calculation()

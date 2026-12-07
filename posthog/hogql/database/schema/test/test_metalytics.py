@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from parameterized import parameterized
 
-from posthog.schema import HogQLQuery
+from posthog.schema import CacheMissResponse, HogQLQuery
 
 from posthog.hogql import ast
 from posthog.hogql.database.schema.app_metrics2 import METALYTICS_APP_SOURCE
@@ -13,7 +13,7 @@ from posthog.hogql.query import execute_hogql_query
 from posthog.auth import ProjectSecretAPIKeyUser
 from posthog.constants import AvailableFeature
 from posthog.hogql_queries.access_controlled_resources import queried_access_controlled_resources
-from posthog.hogql_queries.query_runner import get_query_runner
+from posthog.hogql_queries.query_runner import ExecutionMode, get_query_runner
 from posthog.models import OrganizationMembership, User
 from posthog.models.app_metrics2.sql import TRUNCATE_APP_METRICS2_TABLE_SQL
 from posthog.models.project_secret_api_key import ProjectSecretAPIKey
@@ -259,3 +259,15 @@ class TestMetalytics(NonAtomicBaseTest):
 
         assert runner.requires_fresh_calculation() == expected
         assert ("audit_logs_available" in runner.get_cache_payload()) == expected
+
+    def test_metalytics_results_are_not_served_from_the_cache_alone(self) -> None:
+        query = HogQLQuery(query="SELECT count() FROM system.metalytics")
+        get_query_runner(query, team=self.team, user=self.user).run(
+            execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS, user=self.user
+        )
+
+        response = get_query_runner(query, team=self.team, user=self.user).run(
+            execution_mode=ExecutionMode.CACHE_ONLY_NEVER_CALCULATE, user=self.user
+        )
+
+        assert isinstance(response, CacheMissResponse)
