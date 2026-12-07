@@ -236,6 +236,7 @@ class TestTemplateIntercom(BaseHogFunctionTemplateTest):
         [
             (
                 "update_after_conflict_fails",
+                {},
                 "A contact matching those details already exists with id=abc123",
                 {"status": 200, "body": {"id": "abc123", "email": "max@posthog.com"}},
                 {"status": 500, "body": {"error": "update failed"}},
@@ -243,13 +244,31 @@ class TestTemplateIntercom(BaseHogFunctionTemplateTest):
             ),
             (
                 "conflicting_contact_has_another_email",
+                {},
                 "A contact matching those details already exists with id=abc123",
                 {"status": 200, "body": {"id": "abc123", "email": "someone-else@example.com"}},
                 None,
                 "Error from intercom api (status 409): {'type': 'error.list', 'errors': [{'code': 'conflict', 'message': 'A contact matching those details already exists with id=abc123'}]}",
             ),
             (
+                "mapped_email_differs_from_conflicting_contact",
+                {"properties": {"email": "someone-else@example.com"}},
+                "A contact matching those details already exists with id=abc123",
+                {"status": 200, "body": {"id": "abc123", "email": "max@posthog.com"}},
+                None,
+                "Error from intercom api (status 409): {'type': 'error.list', 'errors': [{'code': 'conflict', 'message': 'A contact matching those details already exists with id=abc123'}]}",
+            ),
+            (
+                "conflict_id_with_extra_path",
+                {},
+                "A contact matching those details already exists with id=abc123/tags",
+                None,
+                None,
+                "Error from intercom api (status 409): {'type': 'error.list', 'errors': [{'code': 'conflict', 'message': 'A contact matching those details already exists with id=abc123/tags'}]}",
+            ),
+            (
                 "conflict_without_contact_id",
+                {},
                 "Something else conflicted",
                 None,
                 None,
@@ -258,12 +277,12 @@ class TestTemplateIntercom(BaseHogFunctionTemplateTest):
         ]
     )
     def test_function_errors_when_conflict_cannot_be_resolved(
-        self, _name, conflict_message, contact_response, update_response, message
+        self, _name, input_overrides, conflict_message, contact_response, update_response, message
     ):
         self.mock_conflicting_create(conflict_message, contact_response, update_response)
 
         with pytest.raises(UncaughtHogVMException) as e:
-            self.run_function(inputs=self.create_inputs())
+            self.run_function(inputs=self.create_inputs(**input_overrides))
         assert e.value.message == message
 
 

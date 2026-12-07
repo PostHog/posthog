@@ -99,8 +99,10 @@ if (user.body.total_count == 1) {
         let conflict := res.body?.errors?.1
         if (conflict?.code == 'conflict') {
             let conflictParts := splitByString('id=', conflict.message ?? '')
-            if (length(conflictParts) == 2 and not empty(conflictParts.2)) {
-                let existing := fetch(f'https://{regions[inputs.oauth['app.region']]}/contacts/{conflictParts.2}', {
+            let contactId := length(conflictParts) == 2 ? conflictParts.2 : ''
+            // The id goes into the request path, so accept only a plain id and never a value that adds path segments or a query.
+            if (match(contactId, '^[A-Za-z0-9_-]+$')) {
+                let existing := fetch(f'https://{regions[inputs.oauth['app.region']]}/contacts/{contactId}', {
                     'method': 'GET',
                     'headers': {
                         'Intercom-Version': '2.11',
@@ -109,10 +111,10 @@ if (user.body.total_count == 1) {
                     }
                 })
                 // Intercom also answers 409 for a duplicate external_id, which can belong to a contact with another email.
-                // Update the contact only when its email matches, so that this path never overwrites a different contact.
+                // Update the contact only when it already has the email this update sends, so that this path never changes a contact's email.
                 if (existing.status < 400) {
-                    if (lower(existing.body.email ?? '') == lower(inputs.email)) {
-                        res := fetch(f'https://{regions[inputs.oauth['app.region']]}/contacts/{conflictParts.2}', {
+                    if (lower(existing.body.email ?? '') == lower(payload.email ?? '')) {
+                        res := fetch(f'https://{regions[inputs.oauth['app.region']]}/contacts/{contactId}', {
                             'method': 'PUT',
                             'headers': {
                                 'Content-Type': 'application/json',
