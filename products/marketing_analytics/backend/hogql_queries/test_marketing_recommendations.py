@@ -925,6 +925,15 @@ class TestMarketingRecommendations(SimpleTestCase):
             ("single_word_that_converts", "funnel", None),
             ("single_word_ranking_on_a_landing_page", "funnel", None, "https://example.com/replay"),
             ("ranks_on_a_landing_page_of_the_ads", "funnel spy", "Replay", "https://www.example.com/replay/"),
+            (
+                "ten_words_fit_a_keyword",
+                "funnel spy a b c d e f g h",
+                "Replay",
+                "https://example.com/replay",
+            ),
+            ("more_words_than_a_keyword_takes", "funnel spy a b c d e f g h i", None, "https://example.com/replay"),
+            ("eighty_characters_fit_a_keyword", "funnel spy " + "x" * 69, "Replay", "https://example.com/replay"),
+            ("more_characters_than_a_keyword_takes", "funnel spy " + "x" * 70, None, "https://example.com/replay"),
             ("landing_page_of_a_paused_campaign", "funnel spy", None, "https://example.com/replay", None, "PAUSED"),
             (
                 "landing_page_of_a_campaign_up_for_review",

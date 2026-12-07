@@ -4,7 +4,6 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from difflib import SequenceMatcher
 from itertools import combinations, groupby
-from math import comb
 from typing import Literal
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
@@ -2075,13 +2074,20 @@ class _Recommender:
         # Ad group negatives are skipped: landing campaigns carry no ad group id, and variants let the user pick one.
         negatives_by_campaign: dict[str, list[tuple[tuple[str, ...], str]]] = defaultdict(list)
         for negative in self.inputs.negative_keywords:
-            if negative.ad_group_id is None and (blocking := _match_words(negative.text)):
+            if (
+                negative.ad_group_id is None
+                and _fits_keyword(negative.text)
+                and (blocking := _match_words(negative.text))
+            ):
                 negatives_by_campaign[negative.campaign_id].append((blocking, negative.match_type))
         campaign_negatives = {
             campaign_id: _CampaignNegatives(negatives) for campaign_id, negatives in negatives_by_campaign.items()
         }
         recommendations = []
         for query in self.organic.values():
+            # The suggestion adds the search as a keyword, which Google Ads would refuse.
+            if not _fits_keyword(query.query):
+                continue
             if (
                 query.query in self.terms
                 or _close_variant_key(query.query) in keyword_variants
@@ -2819,8 +2825,9 @@ def _negative_blocks(blocking: tuple[str, ...], match_type: str, words: tuple[st
     return set(blocking) <= set(words)
 
 
-# Subset lookups allowed per search for broad negatives; a search of 12 distinct words needs at most 4,095.
-BROAD_NEGATIVE_LOOKUPS = 4096
+# Google Ads rejects a keyword or negative keyword with more words or characters than these.
+KEYWORD_MAX_WORDS = 10
+KEYWORD_MAX_CHARACTERS = 80
 
 
 class _CampaignNegatives:
@@ -2850,15 +2857,15 @@ class _CampaignNegatives:
             for i in range(len(words) - length + 1)
         ):
             return True
-        if not self.broad:
-            return False
         # A broad negative blocks when its words are a subset of the search, so the search's own word subsets are
-        # looked up. Past the budget the search counts as blocked, which only withholds a suggestion.
+        # looked up. Searches fit a keyword, so there are at most 1,023 of them.
         distinct = set(words)
         sizes = range(1, min(self.broad_size, len(distinct)) + 1)
-        if sum(comb(len(distinct), size) for size in sizes) > BROAD_NEGATIVE_LOOKUPS:
-            return True
         return any(frozenset(subset) in self.broad for size in sizes for subset in combinations(distinct, size))
+
+
+def _fits_keyword(text: str) -> bool:
+    return len(text) <= KEYWORD_MAX_CHARACTERS and len(_match_words(text)) <= KEYWORD_MAX_WORDS
 
 
 def _match_words(text: str) -> tuple[str, ...]:
