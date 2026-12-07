@@ -1142,6 +1142,7 @@ class TestCreateReplayVisionScannerTool(BaseTest):
             ("classifier_without_tags", "classifier", {}),
             ("scorer_without_scale", "scorer", {}),
             ("experiment_without_an_experiment", "experiment", {}),
+            ("approval_edit_with_a_non_string_type", 3, {"experiment_id": 1}),
         ]
     )
     @pytest.mark.django_db

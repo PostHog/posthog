@@ -6,7 +6,7 @@ from django.utils import timezone
 import structlog
 from langchain_core.runnables import RunnableConfig
 from posthoganalytics import capture_exception
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from rest_framework.exceptions import Throttled
 
 from posthog.schema import MaxRecordingUniversalFilters
@@ -1807,21 +1807,27 @@ class CreateReplayVisionScannerTool(ReplayVisionGatesMixin, MaxTool):
         # checking only for enabled ones turned the disabled path into an unhandled exception.
         if not await self._consent_given():
             return no_ai_consent()
-        # Already validated against `args_schema`, which may be the scoped subclass, so not validated again.
-        args = CreateScannerArgs.model_construct(
-            name=name,
-            prompt=prompt,
-            scanner_type=scanner_type,
-            sampling_rate=sampling_rate,
-            enabled=enabled,
-            tags=tags,
-            scale_min=scale_min,
-            scale_max=scale_max,
-            length=length,
-            experiment_id=experiment_id,
-            variants=variants,
-            recordings_filters=recordings_filters,
-        )
+        # Approval edits can reach here unvalidated when they fail the schema, so check them again.
+        try:
+            args = self.args_schema.model_validate(
+                {
+                    "name": name,
+                    "prompt": prompt,
+                    "scanner_type": scanner_type,
+                    "sampling_rate": sampling_rate,
+                    "enabled": enabled,
+                    "tags": tags,
+                    "scale_min": scale_min,
+                    "scale_max": scale_max,
+                    "length": length,
+                    "experiment_id": experiment_id,
+                    "variants": variants,
+                    "recordings_filters": recordings_filters,
+                }
+            )
+        except ValidationError as e:
+            return refusal(ToolError.INVALID_CONFIG, f"The scanner settings aren't valid: {e.errors()[0]['msg']}.")
+        assert isinstance(args, CreateScannerArgs)
         return await self._create(args)
 
     @database_sync_to_async
