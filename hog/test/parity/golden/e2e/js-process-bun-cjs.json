@@ -1,0 +1,50 @@
+{
+  "exitCode": 0,
+  "requests": [
+    {
+      "method": "POST",
+      "path": "/api/projects/1/error_tracking/symbol_sets/bulk_check_upload",
+      "headers": {
+        "authorization": "Bearer phx_<key>",
+        "content-type": "application/json"
+      },
+      "body": "{\"symbol_sets\":[{\"chunk_id\":\"F7440A4A8409B52E64756E2164756E21\",\"release_id\":null,\"content_hash\":\"4a1d8084f5092171cb4d7d1b6acc1072eeefe4586f0cd40cf1099bd32ebe92b30a64e6232699c45180f627b25889a1b6c8f79ed1151d4a0905bbd7d6e85cd579\",\"content_length\":598}],\"force\":true,\"skip_on_conflict\":false}",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/projects/1/error_tracking/symbol_sets/bulk_start_upload",
+      "headers": {
+        "authorization": "Bearer phx_<key>",
+        "content-type": "application/json"
+      },
+      "body": "{\"symbol_sets\":[{\"chunk_id\":\"F7440A4A8409B52E64756E2164756E21\",\"release_id\":null,\"content_hash\":\"4a1d8084f5092171cb4d7d1b6acc1072eeefe4586f0cd40cf1099bd32ebe92b30a64e6232699c45180f627b25889a1b6c8f79ed1151d4a0905bbd7d6e85cd579\",\"content_length\":598}],\"upload_attempt_id\":\"<attempt-1>\",\"upload_run_id\":\"<run>\",\"force\":true,\"skip_on_conflict\":false}",
+      "status": 201
+    },
+    {
+      "method": "PUT",
+      "path": "/s3/put/symbolsets/25f6c0af-8a0a-5c2e-972e-714db441f2e6?length=598",
+      "headers": {
+        "authorization": "<none>"
+      },
+      "upload": {
+        "sha512": "efd79f5f473c0693844bd9e4ab1c9391b12d8d8e8d6793cfb8329eff0187a3059f9f7769578bd0dd7a8e18b3eee1d10570fb519d78b0a9a1ebdb473a5f664712",
+        "length": 598
+      },
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/projects/1/error_tracking/symbol_sets/bulk_finish_upload",
+      "headers": {
+        "authorization": "Bearer phx_<key>",
+        "content-type": "application/json"
+      },
+      "body": "{\"content_hashes\":{\"25f6c0af-8a0a-5c2e-972e-714db441f2e6\":\"4a1d8084f5092171cb4d7d1b6acc1072eeefe4586f0cd40cf1099bd32ebe92b30a64e6232699c45180f627b25889a1b6c8f79ed1151d4a0905bbd7d6e85cd579\"},\"upload_attempt_id\":\"<attempt-1>\",\"upload_run_id\":\"<run>\"}",
+      "status": 201
+    }
+  ],
+  "files": {
+    "cjs/index.js.map": null
+  }
+}

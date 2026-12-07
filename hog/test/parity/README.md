@@ -26,6 +26,7 @@ The end-to-end scenarios cover a first upload, a re-upload of chunks PostHog alr
 
 JavaScript scenarios also compare every file in the folder after the run, because `inject` rewrites bundles and maps, and `--delete-after` removes references and maps.
 They run on real bundler output in `bundles/` (esbuild, rollup, webpack and terser, with and without native debug IDs) and on the edge cases in `js-fixtures.ts`.
+`js-process-bun-cjs` runs hog's `process` against posthog-cli's `upload` on the Bun CommonJS bundle in `bun/`: posthog-cli's inject stops that bundle from running, so hog leaves it as it is and has to upload what posthog-cli's upload sends.
 Symbol-set mode mints random UUIDv7 chunk IDs, so `js-inject-symbol-set` compares where the IDs go, not their values.
 The symbol-set upload scenarios then start from the files posthog-cli wrote in that scenario, so their content hashes are compared exactly.
 

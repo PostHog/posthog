@@ -165,6 +165,7 @@
         "**/chart/*/templates/**",
         "products/metrics/agent/tests/**/golden/**",
         "hog/test/parity/bundles/**",
+        "hog/test/parity/bun/**",
         "hog/test/parity/native/bin/**",
         "hog/test/parity/real/**",
         "hog/test/parity/golden/**",

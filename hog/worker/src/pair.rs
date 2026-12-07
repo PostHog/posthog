@@ -30,6 +30,9 @@ pub const SOURCEMAP_REFERENCE_PREFIXES: [&str; 2] =
     ["//# sourceMappingURL=", "//@ sourceMappingURL="];
 pub const CHUNK_ID_COMMENT: &str = "//# chunkId=";
 pub const DEBUG_ID_COMMENT: &str = "//# debugId=";
+// The first line of every bundle Bun's bundler writes for its own runtime, followed by flags such as
+// `@bun-cjs` for a CommonJS bundle and `@bytecode` for one with compiled bytecode beside it.
+const BUN_PRAGMA: &str = "// @bun";
 const MAP_EXTENSION: &str = "map";
 
 fn build_code_snippet(chunk_id: &str, release_id: Option<&str>) -> Result<String> {
@@ -285,7 +288,14 @@ fn is_map_only(path: &Path, debug_id: Option<&str>, composed: bool) -> bool {
         .is_some_and(|extension| extension == MAP_EXTENSION)
         && debug_id.is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
         && !composed
-        && is_executable(&path.with_extension(""))
+        && beside_executable(path)
+}
+
+// Bun names the map after `--outfile`, so `app.map` sits beside `app`, or beside `app.exe` when it
+// built for Windows from `--outfile app`.
+fn beside_executable(map: &Path) -> bool {
+    let executable = map.with_extension("");
+    is_executable(&executable) || is_executable(&executable.with_extension("exe"))
 }
 
 // A Windows executable starts with `MZ`. `native` does not detect one, because hog uploads no debug
@@ -419,6 +429,12 @@ impl SourcePair {
         self.comment_value(DEBUG_ID_COMMENT)
     }
 
+    pub fn bun_pragma(&self) -> Option<&str> {
+        let first = self.source.lines().next()?;
+        let flags = first.strip_prefix(BUN_PRAGMA)?;
+        (flags.is_empty() || flags.starts_with(' ')).then_some(first)
+    }
+
     // The chunk's own comment wins, because several chunks can share one sourcemap.
     pub fn debug_id(&self) -> Option<String> {
         self.source_debug_id().or_else(|| self.map.debug_id.clone())
@@ -520,11 +536,34 @@ fn js_string(text: &str) -> String {
     serde_json::to_string(text).expect("a string serializes")
 }
 
+// Only hog: posthog-cli puts its snippet above the first line, and Bun stops running a bundle that
+// line marks as CommonJS or bytecode. Bun writes a debug id into every bundle it gives a map, and
+// posthog-node reads it from the file, so such a bundle keeps its bytes and uploads under that id,
+// as `posthog-cli sourcemap upload` sends it.
+fn kept_bun_bundle(pair: &SourcePair, warnings: &mut Vec<String>) -> Option<String> {
+    let pragma = pair.bun_pragma()?;
+    if pair.chunk_id().is_some() || !(pragma.contains(" @bun-cjs") || pragma.contains(" @bytecode"))
+    {
+        return None;
+    }
+    let debug_id = pair
+        .debug_id()
+        .filter(|id| uuid::Uuid::parse_str(id).is_ok())?;
+    warnings.push(format!(
+        "{}: Bun stops running this bundle when code goes above its first line, so hog leaves it as it is. It uploads under its debug id {debug_id}.",
+        pair.source_path.display()
+    ));
+    Some(debug_id)
+}
+
 pub fn inject_event_mode(
     pair: &mut SourcePair,
     release_id: Option<&str>,
     warnings: &mut Vec<String>,
 ) -> Result<(Action, String)> {
+    if let Some(debug_id) = kept_bun_bundle(pair, warnings) {
+        return Ok((Action::Unchanged, debug_id));
+    }
     let Some(existing) = pair.chunk_id() else {
         let chunk_id = adopted_debug_id(pair, warnings).unwrap_or_else(|| {
             uuid::Uuid::new_v5(&CHUNK_ID_NAMESPACE, pair.source.as_bytes()).to_string()
@@ -544,12 +583,20 @@ pub fn inject_event_mode(
 }
 
 // A pair whose release changed gets a new chunk id, because PostHog binds a symbol set to one
-// release.
+// release. A Bun bundle that must keep its bytes still takes the release in its map.
 pub fn inject_symbol_set_mode(
     pair: &mut SourcePair,
     release_id: Option<&str>,
     now: &uuid::Timestamp,
+    warnings: &mut Vec<String>,
 ) -> Result<(Action, String)> {
+    if let Some(debug_id) = kept_bun_bundle(pair, warnings) {
+        if pair.map.release_id.as_deref() == release_id {
+            return Ok((Action::Unchanged, debug_id));
+        }
+        pair.map.release_id = release_id.map(str::to_string);
+        return Ok((Action::ReleaseUpdated, debug_id));
+    }
     let existing = pair.chunk_id();
     if let Some(existing) = &existing {
         if pair.map.release_id.as_deref() == release_id {

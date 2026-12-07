@@ -419,16 +419,17 @@ posthog-cli rewrites `posthog.json` with only `languages` when it pulls, so it d
 - a `.js`, `.mjs` or `.cjs` file is a JavaScript bundle when its sourcemap exists, through its `sourceMappingURL` comment or a `.map` file next to it
 - a `.bundle` or `.jsbundle` file is a React Native bundle when its sourcemap exists
 - a `.map` file is a Hermes map when it has `x_hermes_function_offsets`, which only the Hermes compiler writes
-- a `.map` file with a `debugId` uploads on its own, under that ID, when the file next to it with its name minus `.map` is an ELF, Mach-O or Windows executable and no bundle in the selected paths references the map. `bun build --compile --sourcemap=external` writes such a map, and hog skips the executable
+- a `.map` file with a `debugId` uploads on its own, under that ID, when an ELF, Mach-O or Windows executable sits next to it under the same name without `.map` (`app` or `app.exe` beside `app.map`) and no bundle in the selected paths references the map. `bun build --compile --sourcemap` writes such a map, and hog skips the executable
 - a `.txt` file is a ProGuard or R8 mapping when its content parses as one
 - a `.dSYM` folder is an Apple debug symbol bundle, and hog uploads each architecture in it separately
-- any other file is an ELF or Mach-O binary when its first bytes say so. hog uploads it when it has debug info and a build ID or UUID, and lists why it skipped the others
+- any other file is an ELF or Mach-O binary when its first bytes say so. hog uploads it when it has debug info and a build ID or UUID, and lists why it skipped the others. hog never uploads a program `bun build --compile` wrote: it uploads the map beside it, or says to build with `--sourcemap` when there is none
 - a `.jvmbundle` file is a JVM source bundle that `hog error-tracking bundle` wrote
 
 Without paths, the commands read `errorTracking.sources` from `posthog.json`, where `ignore` globs skip files. Each folder there must be inside the project. Pass a folder outside it on the command line.
 `upload` and `process` take `-` to read the paths from stdin, one per line, so a build tool can pass every file it wrote.
 `--kind` skips detection.
 hog skips a bundle whose sourcemap is outside the selected paths and never opens that map, so it never reads, rewrites, uploads or deletes a file elsewhere.
+`inject` and `process` leave a Bun bundle whose first line is `// @bun @bun-cjs` or carries `@bytecode` as it is, because Bun stops running it when code goes above that line. It uploads under the debug ID Bun wrote, which posthog-node reads from the file, and `upload` warns when a `// @bun` bundle keeps its map beside it without `--delete-after`, because Bun applies that map when the bundle runs.
 
 JavaScript releases work in two modes, as in posthog-cli:
 

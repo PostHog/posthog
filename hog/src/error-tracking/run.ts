@@ -356,6 +356,10 @@ async function uploadFrom(
         }
         if (options.deleteAfter) {
             targets = await worker.fingerprint(pairIds(uploadable))
+        } else if (uploadable.some(({ pair }) => pair.bunPragma)) {
+            warnings.push(
+                'Bun applies a sourcemap it finds next to a `// @bun` bundle when the bundle runs, so PostHog would get frames it cannot match to this upload. Add --delete-after, or leave the maps out of what you deploy.'
+            )
         }
         if (
             options.releaseMode === 'symbol-set' &&

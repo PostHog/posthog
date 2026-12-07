@@ -18,7 +18,7 @@ import type { ReleaseMode } from './session'
 
 // Must equal PROTOCOL in hog/worker/src/main.rs. hog and the worker are two files, so an upgrade
 // that replaced only one of them is caught here instead of in a request the other can't read.
-export const WORKER_PROTOCOL = 3
+export const WORKER_PROTOCOL = 4
 
 // A first run of a signed binary can wait on the system's notarization check.
 const WORKER_CHECK_TIMEOUT_MS = 30_000
@@ -60,6 +60,7 @@ const PairState = z.object({
     mapChunkId: z.string().nullable(),
     mapReleaseId: z.string().nullable(),
     mapDebugId: z.string().nullable(),
+    bunPragma: z.boolean(),
 })
 export type PairState = z.output<typeof PairState>
 
@@ -100,7 +101,14 @@ export type MapState = z.output<typeof MapState>
 
 const Maps = z.object({ maps: z.array(z.union([MapState, z.object({ unreadable: z.string() })])) })
 const ClonedMap = z.object({ map: MapState })
-const NativeProblem = z.enum(['no_debug_info', 'no_build_id', 'missing_uuid', 'compressed_dwarf', 'unparseable_slice'])
+const NativeProblem = z.enum([
+    'bun_executable',
+    'no_debug_info',
+    'no_build_id',
+    'missing_uuid',
+    'compressed_dwarf',
+    'unparseable_slice',
+])
 export type NativeProblem = z.output<typeof NativeProblem>
 
 const NativeBinary = z.object({

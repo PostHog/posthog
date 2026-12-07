@@ -31,6 +31,7 @@
         "services/mcp/schema/tool-inputs.json",
         "products/**/frontend/generated/**",
         "hog/test/parity/bundles/**",
+        "hog/test/parity/bun/**",
         "hog/evals/fixtures/**"
     ],
     "rules": {

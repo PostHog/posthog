@@ -10,7 +10,7 @@ use std::{
     path::Path,
     sync::Arc,
 };
-use symbolic::debuginfo::{Archive, FileFormat, Object, ObjectKind};
+use symbolic::debuginfo::{dwarf::Dwarf, Archive, FileFormat, Object, ObjectKind};
 
 use crate::{
     node,
@@ -96,6 +96,7 @@ impl Binary {
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Problem {
+    BunExecutable,
     NoDebugInfo,
     NoBuildId,
     MissingUuid,
@@ -142,6 +143,10 @@ pub fn candidates(path: &Path) -> Result<Vec<Candidate>, String> {
             continue;
         }
 
+        if is_compiled_bun_app(&object) {
+            candidates.push(Candidate::Problem(Problem::BunExecutable));
+            continue;
+        }
         candidates.push(match problem(&object, format) {
             Some(problem) => Candidate::Problem(problem),
             None => {
@@ -160,6 +165,27 @@ pub fn candidates(path: &Path) -> Result<Vec<Candidate>, String> {
         });
     }
     Ok(candidates)
+}
+
+// Only hog: `bun build --compile` stores the app in a `.bun` section (`__BUN,__bun` on macOS) that
+// ends with Bun's marker, while the Bun runtime ships that section empty. Bun maps the frames of
+// such a program itself, so PostHog needs the map Bun writes beside it, not the program.
+const BUN_MARKER: &[u8] = b"\n---- Bun! ----\n";
+
+fn is_compiled_bun_app(object: &Object<'_>) -> bool {
+    let section = match object {
+        Object::Elf(elf) => elf.raw_section("bun"),
+        Object::MachO(macho) => macho.raw_section("bun"),
+        _ => None,
+    };
+    section.is_some_and(|section| {
+        let end = section
+            .data
+            .iter()
+            .rposition(|&byte| byte != 0)
+            .map_or(0, |last| last + 1);
+        section.data[..end].ends_with(BUN_MARKER)
+    })
 }
 
 fn problem(object: &Object<'_>, format: Format) -> Option<Problem> {
@@ -213,4 +239,86 @@ pub fn pack(
     };
 
     Container::write(&container, folder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{candidates, Candidate, Problem};
+
+    const ET_EXEC: u16 = 2;
+    const EM_X86_64: u16 = 0x3e;
+    const SHT_PROGBITS: u32 = 1;
+    const SHT_STRTAB: u32 = 3;
+    const ELF_HEADER_SIZE: u64 = 64;
+
+    fn section_header(name: u32, kind: u32, offset: u64, size: u64) -> Vec<u8> {
+        let mut header = Vec::with_capacity(64);
+        header.extend_from_slice(&name.to_le_bytes());
+        header.extend_from_slice(&kind.to_le_bytes());
+        header.extend_from_slice(&[0; 16]);
+        header.extend_from_slice(&offset.to_le_bytes());
+        header.extend_from_slice(&size.to_le_bytes());
+        header.extend_from_slice(&[0; 24]);
+        header
+    }
+
+    // The smallest 64-bit ELF executable symbolic reads: a null section, `.bun` and the names.
+    fn elf_with_bun_section(bun: &[u8]) -> Vec<u8> {
+        let names = b"\0.bun\0.shstrtab\0";
+        let names_offset = ELF_HEADER_SIZE + bun.len() as u64;
+        let headers_offset = names_offset + names.len() as u64;
+
+        let mut file = vec![0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        file.extend_from_slice(&ET_EXEC.to_le_bytes());
+        file.extend_from_slice(&EM_X86_64.to_le_bytes());
+        file.extend_from_slice(&1u32.to_le_bytes());
+        file.extend_from_slice(&[0; 16]);
+        file.extend_from_slice(&headers_offset.to_le_bytes());
+        file.extend_from_slice(&0u32.to_le_bytes());
+        file.extend_from_slice(&(ELF_HEADER_SIZE as u16).to_le_bytes());
+        file.extend_from_slice(&[0; 4]);
+        for value in [64u16, 3, 2] {
+            file.extend_from_slice(&value.to_le_bytes());
+        }
+        file.extend_from_slice(bun);
+        file.extend_from_slice(names);
+        file.extend(section_header(0, 0, 0, 0));
+        file.extend(section_header(
+            1,
+            SHT_PROGBITS,
+            ELF_HEADER_SIZE,
+            bun.len() as u64,
+        ));
+        file.extend(section_header(
+            6,
+            SHT_STRTAB,
+            names_offset,
+            names.len() as u64,
+        ));
+        file
+    }
+
+    #[test]
+    fn a_compiled_bun_app_is_reported_and_the_bun_runtime_is_not() {
+        let compiled = [b"module graph".as_slice(), super::BUN_MARKER, &[0; 8]].concat();
+        for (case, bun, reported) in [
+            ("compiled app", compiled, true),
+            ("runtime", vec![0; 64], false),
+        ] {
+            let path =
+                std::env::temp_dir().join(format!("hog-worker-bun-{}", uuid::Uuid::new_v4()));
+            std::fs::write(&path, elf_with_bun_section(&bun)).unwrap();
+
+            let found = candidates(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(
+                matches!(
+                    found.as_slice(),
+                    [Candidate::Problem(Problem::BunExecutable)]
+                ),
+                reported,
+                "{case}"
+            );
+        }
+    }
 }

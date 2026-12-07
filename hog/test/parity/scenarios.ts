@@ -6,7 +6,15 @@ import { LANGUAGES } from '@/commands/schema/shared'
 import type { Scenario, StoredObject } from './fake-server'
 import { GIT_REPO, mappingOfSize, readTree, SMALL_MAPPING, write } from './fixtures'
 import { EXPO_BUILD, HERMES_BUILD, HERMES_BUNDLES } from './hermes-fixtures'
-import { bundles, EDGE_CASES, MALFORMED_MAP_DEBUG_ID, PUBLIC_PATH, STYLESHEET_LOOKUP, STYLESHEETS } from './js-fixtures'
+import {
+    bunBundles,
+    bundles,
+    EDGE_CASES,
+    MALFORMED_MAP_DEBUG_ID,
+    PUBLIC_PATH,
+    STYLESHEET_LOOKUP,
+    STYLESHEETS,
+} from './js-fixtures'
 import { INFO_PLIST_BINARY, INFO_PLIST_SETTINGS, INFO_PLIST_XML, XCODE_SETTINGS } from './plist-fixtures'
 import { decodeFile, readGolden } from './run'
 import { SYMBOL_SETS } from './symbol-set-fixtures'
@@ -182,7 +190,18 @@ SCENARIOS.push(
     js('upload-symbol-set-hash-mismatch', 'upload', filesFrom('js-inject-symbol-set'), {
         args: [...jsRelease, ...symbolSet, '--skip-on-conflict'],
         server: 'hash-mismatch',
-    })
+    }),
+    // posthog-cli's inject puts its snippet above `// @bun @bun-cjs`, and the bundle then never
+    // runs, so hog's process leaves such a bundle as it is and uploads what posthog-cli's upload
+    // sends for it.
+    {
+        name: 'js-process-bun-cjs',
+        server: 'fresh',
+        files: bunBundles,
+        rust: jsArgs('upload', '.', ['--delete-after']).rust,
+        hog: jsArgs('process', '.', ['--delete-after']).hog,
+        snapshot: true,
+    }
 )
 
 // posthog-cli's `hermes inject|clone|upload` and the hog commands that replace them.

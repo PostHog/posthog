@@ -1,0 +1,11 @@
+{
+  "version": 3,
+  "sources": ["../src/checkout.ts", "../src/index.ts"],
+  "sourcesContent": [
+    "export function lineTotal(quantity: number): number {\n    if (quantity <= 0) throw new Error('Quantity must be positive')\n    return quantity * 2\n}\n",
+    "import { lineTotal } from './checkout'\ntry { lineTotal(0) } catch (e) { console.log((e as Error).stack?.split('\\n')[1]) }\n"
+  ],
+  "mappings": ";4DAAO,SAAS,CAAS,CAAC,EAA0B,CAChD,GAAI,GAAY,EAAG,MAAU,MAAM,2BAA2B,EAC9D,OAAO,EAAW,ECDtB,GAAI,CAAE,EAAU,CAAC,EAAI,MAAO,EAAG,CAAE,QAAQ,IAAK,EAAY,OAAO,MAAM;AAAA,CAAI,EAAE,EAAE",
+  "debugId": "F7440A4A8409B52E64756E2164756E21",
+  "names": []
+}

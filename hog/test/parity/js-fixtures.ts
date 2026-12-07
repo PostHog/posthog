@@ -132,3 +132,5 @@ export const STYLESHEET_LOOKUP: Record<string, string> = {
 
 // Real bundler output, built from the small app in bundles/README.md.
 export const bundles = (): Record<string, Uint8Array> => readTree(join(import.meta.dir, 'bundles'))
+
+export const bunBundles = (): Record<string, Uint8Array> => readTree(join(import.meta.dir, 'bun'))

@@ -1,13 +1,14 @@
 // hog-worker does the file work of `hog error-tracking` with the Rust code posthog-cli runs, so
 // both write the same bytes. hog starts one worker per command and talks to it in JSON lines over
-// stdin and stdout. The worker sends {"type":"hello","protocol":3,"version":"1.0.0"}, then answers
+// stdin and stdout. The worker sends {"type":"hello","protocol":4,"version":"1.0.0"}, then answers
 // each request in order with {"ok":true,"result":R} or {"ok":false,"error":{"code","message"}},
 // and keeps running after a failure. R for each `op`:
 //   detect             {"sourcemap":[index],"composed":[],"mapOnly":[],"mapping":[],"elf":[],
 //                      "macho":[]}, mapOnly for a `.map` next to a compiled executable
-//   read_pairs         {"pairs":[{"id":0,"sourcePath":"...",...} | {"skipped":"reason"}
-//                      | {"outside":"map path"} | null]}, outside for a map that resolves outside
-//                      the selected `roots`, which the worker never opens
+//   read_pairs         {"pairs":[{"id":0,"sourcePath":"...","bunPragma":false,...}
+//                      | {"skipped":"reason"} | {"outside":"map path"} | null]}, bunPragma for a
+//                      bundle whose first line is Bun's `// @bun`, outside for a map that resolves
+//                      outside the selected `roots`, which the worker never opens
 //   read_map_only      `read_pairs` for map-only pairs, null for a file that is no longer one
 //   inject             {"outcomes":[{"action","chunkId","warnings","pair"}]}
 //   drop, save         {}
@@ -22,7 +23,8 @@
 //   clone_metadata     {"map":{"id":1,...}}, the `to` map with the chunk id and release of `from`
 //   write_maps         {}, every map or none
 //   prepare_maps       the answer of `prepare`, with no duplicates
-//   native_candidates  {"files":[{"candidates":[{"id",...} | {"problem"}]} | {"unparseable"}]}
+//   native_candidates  {"files":[{"candidates":[{"id",...} | {"problem"}]} | {"unparseable"}]},
+//                      problem bun_executable for a program `bun build --compile` wrote
 //   dsym_slices        {"members":[{"slices":[{"id","uuid"}]} | {"unreadable"}]}
 //   source_paths       {"sources":[{"paths":["..."]} | {"failed"}]}
 //   pack_native        {"unreadable":[[{"path","message"}]],"containers":[{"contentHash",...} | {"failed"}
@@ -76,7 +78,7 @@ use pair::{Action, SourcePair, Unreadable};
 use store::Store;
 use trace::Trace;
 
-const PROTOCOL: u32 = 3;
+const PROTOCOL: u32 = 4;
 
 // A release build carries hog's version, which release/build-worker.ts passes in this variable,
 // so the two binaries of a release name the same version. Any other build is a dev build.
@@ -388,6 +390,7 @@ struct PairState {
     map_chunk_id: Option<String>,
     map_release_id: Option<String>,
     map_debug_id: Option<String>,
+    bun_pragma: bool,
 }
 
 #[derive(Serialize)]
@@ -453,6 +456,7 @@ fn state(id: usize, pair: &SourcePair) -> PairState {
         map_chunk_id: pair.map.chunk_id.clone(),
         map_release_id: pair.map.release_id.clone(),
         map_debug_id: pair.map.debug_id.clone(),
+        bun_pragma: pair.bun_pragma().is_some(),
     }
 }
 
@@ -645,7 +649,9 @@ impl Worker {
                 let mut warnings = Vec::new();
                 let (action, chunk_id) = match mode {
                     ReleaseMode::Event => pair::inject_event_mode(pair, release_id, &mut warnings)?,
-                    ReleaseMode::SymbolSet => pair::inject_symbol_set_mode(pair, release_id, &now)?,
+                    ReleaseMode::SymbolSet => {
+                        pair::inject_symbol_set_mode(pair, release_id, &now, &mut warnings)?
+                    }
                 };
                 Ok((action, chunk_id, warnings))
             })

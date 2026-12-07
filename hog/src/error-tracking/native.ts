@@ -10,6 +10,8 @@ import { MAX_FILE_SIZE, type SymbolSetFile } from './upload'
 import { commandWorker, type NativeBinary, type NativeProblem, type PackItem, type Worker } from './worker'
 
 const NATIVE_PROBLEMS: Record<NativeProblem, string> = {
+    bun_executable:
+        'it is a compiled Bun program with no sourcemap next to it. Build it with `--sourcemap` so Bun writes one beside it, then upload again.',
     no_debug_info: 'it has no debug info. Build with debug info, and upload before stripping it.',
     no_build_id:
         "it has no GNU build ID, so crashes can't be matched to it. Link with `-Wl,--build-id=sha1`. Go needs `-ldflags=-B=gobuildid`.",
