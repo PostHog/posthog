@@ -72,32 +72,32 @@ def flag_histories(team_id: int, since: datetime, *, max_detail_bytes: int | Non
     included. With `max_detail_bytes`, the read keeps only the newest entries whose details fit in that many stored
     bytes, so a history can start after `since`."""
     in_range = ActivityLog.objects.filter(_CONFIG_ENTRIES, team_id=team_id, scope="FeatureFlag", created_at__gte=since)
-    # Bulk writes log several entries with the same time, so the id orders them as the flag's history page does.
-    newest_first = (F("created_at").desc(), F("id").desc())
-    if max_detail_bytes is not None:
-        in_range = _within_bytes(team_id, in_range, newest_first, max_detail_bytes)
     entries: dict[int, list[ActivityLog]] = {}
-    for entry in in_range.order_by(*newest_first):
+    for entry in _newest_first(team_id, in_range, max_detail_bytes):
         if entry.item_id and entry.item_id.isdigit():
             entries.setdefault(int(entry.item_id), []).append(entry)
     flags = FeatureFlag.objects_including_soft_deleted.filter(team_id=team_id, id__in=entries)
     return [rebuild_history(flag.id, exposure_config(flag), entries[flag.id]) for flag in flags]
 
 
-def _within_bytes(
-    team_id: int, entries: QuerySet[ActivityLog], newest_first: tuple[Any, ...], max_bytes: int
-) -> QuerySet[ActivityLog]:
+def _newest_first(team_id: int, entries: QuerySet[ActivityLog], max_bytes: int | None) -> Iterable[ActivityLog]:
+    # Bulk writes log several entries with the same time, so the id orders them as the flag's history page does.
+    order = (F("created_at").desc(), F("id").desc())
+    if max_bytes is None:
+        return entries.order_by(*order)
     # A flag's filters can be large, and a script can save a flag many times in a row. The rebuild starts from the
     # flag row and undoes entries from the newest, so leaving out the oldest entries keeps each history right. It
-    # only starts later. `pg_column_size` reads the stored size without loading the detail.
-    sized = entries.annotate(
-        read_bytes=Window(
-            Sum(Func(F("detail"), function="pg_column_size", output_field=IntegerField())), order_by=newest_first
-        )
+    # only starts later. `pg_column_size` reads the stored size without loading the detail, and the total of the
+    # range comes from the same scan.
+    size = Func(F("detail"), function="pg_column_size", output_field=IntegerField())
+    kept = list(
+        entries.annotate(read_bytes=Window(Sum(size), order_by=order), range_bytes=Window(Sum(size)))
+        .filter(read_bytes__lte=max_bytes)
+        .order_by(*order)
     )
-    if sized.filter(read_bytes__gt=max_bytes).exists():
+    if kept and kept[0].range_bytes > max_bytes:
         logger.warning("flag_windows.history_over_budget", team_id=team_id, max_bytes=max_bytes)
-    return sized.filter(read_bytes__lte=max_bytes)
+    return kept
 
 
 def config_before(previous: FlagExposureConfig | None, after: FlagExposureConfig) -> FlagExposureConfig:
