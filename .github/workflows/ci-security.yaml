@@ -638,6 +638,7 @@ jobs:
               env:
                   # 'true' when the pull request edits a devex rule.
                   RULE_CHANGED: ${{ needs.changes.outputs.devex-rules }}
+                  RATCHET_MENTIONS: '\bIntegration\b|integration__|[''"]integration[''"]'
               run: |
                   if [ ! -f .semgrep/rules/devex/integration-model-through-sdk.yaml ]; then
                       echo "integration-model-through-sdk not present on this branch yet, skipping (rebase to pick it up)"
@@ -732,7 +733,8 @@ jobs:
                           common/ ee/ posthog/ products/
                   fi
 
-                  ratchet_args=(--findings "$findings" --baseline "$baseline")
+                  # A file semgrep cannot parse fails only when it names the model the rule guards.
+                  ratchet_args=(--findings "$findings" --baseline "$baseline" --mentions "$RATCHET_MENTIONS")
                   if [ "$narrowed" = true ]; then
                       ratchet_args+=(--scanned "$scanned")
                   fi

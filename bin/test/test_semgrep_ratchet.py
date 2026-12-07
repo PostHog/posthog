@@ -142,6 +142,14 @@ class TestSemgrepRatchet(unittest.TestCase):
             ("stale_entry", ("a.py",), "a.py 2\n", 1),
             ("stale_entry_with_an_error", ("a.py",), "a.py 2\n", 0, [TIMEOUT]),
             ("new_finding_with_an_error", ("a.py", "a.py", "a.py"), "a.py 2\n", 1, [TIMEOUT]),
+            ("error_in_a_file_without_a_baseline_line", ("b.py",), "b.py 1\n", 1, [TIMEOUT]),
+            (
+                "syntax_error_in_a_file_without_a_baseline_line",
+                (),
+                "",
+                1,
+                [{"type": "Syntax error", "message": "bad token", "spans": [{"file": "c.py"}]}],
+            ),
         ]
     )
     def test_main_exit_code(
@@ -154,6 +162,37 @@ class TestSemgrepRatchet(unittest.TestCase):
             baseline_file.write_text(baseline)
 
             exit_code = main(["--findings", str(findings_file), "--baseline", str(baseline_file)])
+
+        assert exit_code == expected
+
+    @parameterized.expand(
+        [
+            ("names_the_guarded_model", "from app.models import Integration\n", 1),
+            ("cannot_contain_a_finding", "except ValueError, TypeError:\n    pass\n", 0),
+        ]
+    )
+    def test_main_fails_an_unscannable_file_only_when_it_mentions_the_pattern(
+        self, _name: str, source: str, expected: int
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source_file = Path(directory) / "unparsable.py"
+            source_file.write_text(source)
+            findings_file = Path(directory) / "findings.json"
+            baseline_file = Path(directory) / "baseline.txt"
+            error = {"type": "Syntax error", "message": "bad token", "path": str(source_file)}
+            findings_file.write_text(json.dumps(semgrep_output(errors=[error])))
+            baseline_file.write_text("")
+
+            exit_code = main(
+                [
+                    "--findings",
+                    str(findings_file),
+                    "--baseline",
+                    str(baseline_file),
+                    "--mentions",
+                    r"\bIntegration\b",
+                ]
+            )
 
         assert exit_code == expected
 

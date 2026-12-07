@@ -7,7 +7,10 @@ when a file has more findings than its baseline count (new debt), and also when 
 (the baseline is stale). So the baseline only goes down, and each migration lowers it.
 
 A file that semgrep reports an error for (a timeout, a parse error) can have missing findings, so
-the check does not call its line stale, and `--update` does not lower its line.
+the check does not call its line stale, and `--update` does not lower its line. A file with an
+error and no baseline line fails the check, because the scan could not show it has no findings.
+`--mentions` narrows that to the files whose text matches a pattern for what the rule looks for,
+so a file the pinned semgrep cannot parse does not fail when it cannot contain a finding.
 
 The rule is intrafile and the counts are per file, so a file the diff does not touch cannot move
 its own count. A pull request can therefore scan only the files it changes and judge only those:
@@ -21,11 +24,12 @@ still judged at zero findings, so its baseline line has to go with the file.
     bin/semgrep_ratchet.py --findings findings.json --baseline <baseline>.txt --scanned scanned.txt
 """
 
+import re
 import sys
 import json
 import argparse
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 
@@ -35,10 +39,12 @@ class RatchetResult:
     stale: dict[str, tuple[int, int]] = field(default_factory=dict)
     # Fewer findings than the baseline in a file with a semgrep error. Not a failure.
     unchecked: dict[str, tuple[int, int]] = field(default_factory=dict)
+    # Files with a semgrep error and no baseline line.
+    unscanned: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
-        return not self.over and not self.stale
+        return not self.over and not self.stale and not self.unscanned
 
 
 def count_findings(semgrep_output: dict) -> Counter[str]:
@@ -52,6 +58,21 @@ def error_paths(semgrep_output: dict) -> frozenset[str]:
             paths.add(error["path"])
         paths.update(span["file"] for span in error.get("spans") or [] if span.get("file"))
     return frozenset(paths)
+
+
+def error_messages(semgrep_output: dict, path: str) -> list[str]:
+    messages = []
+    for error in semgrep_output.get("errors", []):
+        span_files = {span.get("file") for span in error.get("spans") or []}
+        if error.get("path") == path or path in span_files:
+            messages.append(str(error.get("message") or error.get("type") or "unknown error").strip())
+    return messages
+
+
+def mentioning(paths: tuple[str, ...], pattern: re.Pattern[str]) -> tuple[str, ...]:
+    return tuple(
+        path for path in paths if Path(path).exists() and pattern.search(Path(path).read_text(errors="replace"))
+    )
 
 
 def parse_baseline(text: str) -> dict[str, int]:
@@ -93,7 +114,8 @@ def compare(
             over[path] = (found, allowed)
         elif found < allowed:
             (unchecked if path in incomplete else stale)[path] = (found, allowed)
-    return RatchetResult(over=over, stale=stale, unchecked=unchecked)
+    unscanned = tuple(sorted(incomplete - set(baseline)))
+    return RatchetResult(over=over, stale=stale, unchecked=unchecked, unscanned=unscanned)
 
 
 def updated_findings(findings: Counter[str], baseline: dict[str, int], incomplete: frozenset[str]) -> Counter[str]:
@@ -118,6 +140,11 @@ def main(argv: list[str] | None = None) -> int:
         "--scanned",
         type=Path,
         help="one path per line: judge only these, because the scan covered nothing else",
+    )
+    parser.add_argument(
+        "--mentions",
+        type=re.compile,
+        help="fail a file semgrep could not scan only when its text matches this pattern",
     )
     parser.add_argument("--update", action="store_true", help="rewrite the baseline from the findings")
     args = parser.parse_args(argv)
@@ -144,6 +171,8 @@ def main(argv: list[str] | None = None) -> int:
         skipped = len(set(baseline) - (scanned | set(findings)))
         print(f"Scan covered {len(scanned)} path(s). {skipped} baseline file(s) outside it are not judged.")
     result = compare(findings, baseline, incomplete, scanned)
+    if args.mentions is not None:
+        result = replace(result, unscanned=mentioning(result.unscanned, args.mentions))
     for path, (found, allowed) in result.unchecked.items():
         print(
             f"Warning: semgrep reported an error for {path}, so its {found} findings (baseline: {allowed}) are not checked."
@@ -161,6 +190,12 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  {item['path']}:{item['start']['line']}: {item.get('check_id', '')}")
         for path, (found, allowed) in result.over.items():
             print(f"  {path}: {found} findings, baseline allows {allowed}")
+    if result.unscanned:
+        print("semgrep could not scan these files, so their findings are unknown. Fix the error or the file:")
+        for path in result.unscanned:
+            print(f"  {path}")
+            for message in error_messages(semgrep_output, path):
+                print(f"    {message}")
     if result.stale:
         print(f"Fewer findings than {args.baseline} allows. Lower these lines (remove a line at 0):")
         for path, (found, allowed) in result.stale.items():
