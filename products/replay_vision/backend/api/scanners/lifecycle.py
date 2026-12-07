@@ -17,12 +17,9 @@ from posthog.models.user import User
 
 from products.replay_vision.backend.core.metrics import record_estimate_outcome
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
-from products.replay_vision.backend.queries import (
-    SAVE_ESTIMATE_BUDGET,
-    is_experiment_linkage_unresolved,
-    refresh_scanner_estimate,
-)
+from products.replay_vision.backend.queries import SAVE_ESTIMATE_BUDGET
 from products.replay_vision.backend.queries.filter_errors import filter_error_message
+from products.replay_vision.backend.scanner_estimates import is_experiment_linkage_unresolved, refresh_scanner_estimate
 
 logger = structlog.get_logger(__name__)
 
