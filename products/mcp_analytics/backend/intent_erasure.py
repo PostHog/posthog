@@ -130,6 +130,9 @@ def prepare(
     scope_fingerprint: str,
     operation_kind: Literal["request", "deletes_job"],
 ) -> IntentErasure:
+    # Retries match on the fingerprint, so an empty one would let two different deletions share a token.
+    if not scope_fingerprint:
+        raise ValueError("scope_fingerprint must identify the source deletion scope")
     cluster = get_cluster()
     source = Team.objects.select_related("parent_team").filter(pk=source_team_id).first()
     if source is None:

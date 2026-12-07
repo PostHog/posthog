@@ -200,6 +200,8 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
             self._prepare(token)
         with self.assertRaisesMessage(IntentInvalidationConflict, "scope changed"):
             self._prepare(token, scope="different")
+        with self.assertRaisesMessage(ValueError, "scope_fingerprint"):
+            self._prepare(token, scope="")
         with self.assertRaisesMessage(IntentInvalidationConflict, "Another intent erasure"):
             self._prepare(uuid4())
 

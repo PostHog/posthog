@@ -340,7 +340,7 @@ def prepare_intent_erasure(
     *,
     source_team_id: int,
     invalidation_id: UUID,
-    scope_fingerprint: str = "",
+    scope_fingerprint: str,
     operation_kind: Literal["request", "deletes_job"] = "request",
 ) -> contracts.IntentErasure:
     """Freeze intent writes for the whole project and prove writers drained, before source rows are deleted.
