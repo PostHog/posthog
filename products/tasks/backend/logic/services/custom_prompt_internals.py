@@ -629,12 +629,9 @@ async def poll_for_turn(
                 log_state.total_lines,
                 log_state.refusal_category,
             )
-            message = f"Agent refused the turn (stopReason=refusal) for run={task_run.id}"
-            # A content refusal draws the same refusal on a resend. Other refusals get the
-            # in-session nudge retry, then the caller's activity retry.
-            if log_state.refusal_category == "upstream_request_rejected":
-                raise AgentTurnRefused(message, total_lines=log_state.total_lines, printed_lines=printed_lines)
-            raise EmptyAgentTurnError(message, total_lines=log_state.total_lines, printed_lines=printed_lines)
+            raise _refused_turn_error(
+                f"Agent refused the turn (stopReason=refusal) for run={task_run.id}", log_state, printed_lines
+            )
         if log_state.last_message:
             latest_assistant_text = log_state.last_message
         # If success
@@ -1078,6 +1075,22 @@ class TurnLogState:
     refusal_category: str | None = None
 
 
+def _meta_error_category(result: object) -> str | None:
+    meta = result.get("_meta") if isinstance(result, dict) else None
+    category = meta.get("errorCategory") if isinstance(meta, dict) else None
+    return category if isinstance(category, str) else None
+
+
+def _refused_turn_error(
+    message: str, log_state: TurnLogState, printed_lines: int
+) -> AgentTurnRefused | EmptyAgentTurnError:
+    # A content refusal draws the same refusal on a resend. Other refusals get the
+    # in-session nudge retry, then the caller's activity retry.
+    if log_state.refusal_category == "upstream_request_rejected":
+        return AgentTurnRefused(message, total_lines=log_state.total_lines, printed_lines=printed_lines)
+    return EmptyAgentTurnError(message, total_lines=log_state.total_lines, printed_lines=printed_lines)
+
+
 def _is_subagent_update(update: dict[str, object]) -> bool:
     # Older Codex adapters omit parent metadata on updates but namespace child tool IDs.
     tool_call_id = update.get("toolCallId")
@@ -1210,8 +1223,7 @@ def _check_logs(task_run, skip_lines: int = 0) -> TurnLogState:
             refused = False
         elif stop_reason == "refusal" and not agent_finished:
             refused = True
-            refusal_meta = result.get("_meta") if isinstance(result, dict) else None
-            refusal_category = refusal_meta.get("errorCategory") if isinstance(refusal_meta, dict) else None
+            refusal_category = _meta_error_category(result)
         if notification.get("method") != "session/update":
             continue
         params = notification.get("params")

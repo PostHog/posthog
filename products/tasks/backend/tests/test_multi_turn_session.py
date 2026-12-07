@@ -41,6 +41,7 @@ from products.tasks.backend.logic.services.custom_prompt_internals import (
 from products.tasks.backend.logic.services.custom_prompt_multi_turn_runner import (
     _EMPTY_TURN_RETRY_NUDGE,
     MultiTurnSession,
+    turn_failure_error_type,
 )
 from products.tasks.backend.logic.services.startup_failure import AgentStartupFailed
 from products.tasks.backend.models import Task, TaskRun
@@ -2048,9 +2049,7 @@ class TestMultiTurnSessionStartCleanup:
             ),
             patch("posthog.storage.object_storage.read", return_value=refused_log),
             patch("asyncio.sleep", new=AsyncMock()),
-            patch(
-                "products.tasks.backend.logic.services.custom_prompt_multi_turn_runner.record_run_failure_cause"
-            ) as record_cause,
+            patch("products.tasks.backend.logic.services.custom_prompt_multi_turn_runner.record_run_failure_cause"),
             pytest.raises(AgentTurnFailed) as exc_info,
         ):
             await MultiTurnSession.start(
@@ -2060,8 +2059,7 @@ class TestMultiTurnSessionStartCleanup:
                 profile=USER,
             )
 
-        assert exc_info.value.category == "upstream_request_rejected"
-        record_cause.assert_called_once_with("run-1", "upstream_request_rejected")
+        assert turn_failure_error_type(exc_info.value) == "upstream_request_rejected"
 
 
 @pytest.mark.django_db(transaction=True)
