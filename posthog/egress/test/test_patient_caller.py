@@ -15,6 +15,7 @@ from posthog.egress.transport.patient import (
     RequestedWaitTooLong,
     ResponseTooLarge,
     TransientRetries,
+    WaitPastDeadline,
     read_capped_body,
 )
 from posthog.egress.transport.transport import EgressBudgetExhausted, EgressRedirectRefused
@@ -50,9 +51,20 @@ class _TrackedResponse(requests.Response):
 class TestPatientCaller(SimpleTestCase):
     def setUp(self) -> None:
         self.sleeps: list[float] = []
+        self.monotonic_now = 0.0
+
+    def _sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.monotonic_now += seconds
 
     def _caller(self, policy: PatiencePolicy) -> PatientCaller:
-        return PatientCaller(policy, sleep=self.sleeps.append, wall_clock=lambda: _NOW, random_fraction=lambda: _JITTER)
+        return PatientCaller(
+            policy,
+            sleep=self._sleep,
+            wall_clock=lambda: _NOW,
+            monotonic_clock=lambda: self.monotonic_now,
+            random_fraction=lambda: _JITTER,
+        )
 
     @parameterized.expand(
         [
@@ -153,6 +165,78 @@ class TestPatientCaller(SimpleTestCase):
         assert raised.exception.status_code == status
         assert raised.exception.requested_seconds == requested_seconds
         assert len(responses.calls) == 1
+        assert self.sleeps == []
+
+    @parameterized.expand(
+        [
+            ("backoff", {"status": 503}, 0.4, 0.5, 503, None),
+            ("connection_error_backoff", {"body": requests.ConnectionError(_URL)}, 0.4, 0.5, None, "ConnectionError"),
+            ("vendor_wait", {"status": 429, "headers": {"Retry-After": "30"}}, 20.0, 30.0, 429, None),
+        ]
+    )
+    @responses.activate
+    def test_wait_past_the_deadline_fails_at_once(
+        self,
+        _name: str,
+        failure: dict[str, object],
+        deadline_seconds: float,
+        wait_seconds: float,
+        status_code: int | None,
+        error_name: str | None,
+    ) -> None:
+        responses.add(responses.GET, _URL, **failure)  # type: ignore[arg-type]
+        caller = self._caller(PatiencePolicy(deadline_seconds=deadline_seconds))
+
+        with self.assertRaises(WaitPastDeadline) as raised:
+            caller.send(_get)
+
+        error = raised.exception
+        assert error.wait_seconds == wait_seconds
+        assert error.status_code == status_code
+        assert (error.error_type.__name__ if error.error_type else None) == error_name
+        logged = "".join(traceback.format_exception(error))
+        assert _SECRET not in logged
+        assert "example.com" not in logged
+        assert len(responses.calls) == 1
+        assert self.sleeps == []
+
+    @responses.activate
+    def test_deadline_counts_the_waits_already_taken(self) -> None:
+        responses.add(responses.GET, _URL, status=503)
+        caller = self._caller(PatiencePolicy(deadline_seconds=2.0))
+
+        with self.assertRaises(WaitPastDeadline) as raised:
+            caller.send(_get)
+
+        assert raised.exception.wait_seconds == 2.0
+        assert self.sleeps == [0.5, 1.0]
+        assert len(responses.calls) == 3
+
+    @responses.activate
+    def test_wait_ending_at_the_deadline_is_taken_in_every_call(self) -> None:
+        responses.add(responses.GET, _URL, status=503)
+        responses.add(responses.GET, _URL, json={"ok": True})
+        responses.add(responses.GET, _URL, status=503)
+        responses.add(responses.GET, _URL, json={"ok": True})
+        caller = self._caller(PatiencePolicy(deadline_seconds=0.5))
+
+        assert caller.send(_get).status_code == 200
+        assert caller.send(_get).status_code == 200
+        assert self.sleeps == [0.5, 0.5]
+
+    def test_shed_wait_past_the_deadline_fails_at_once(self) -> None:
+        def shed() -> str:
+            raise EgressBudgetExhausted("budget spent")
+
+        caller = self._caller(
+            PatiencePolicy(budget=BudgetWaits(max_waits=2, wait_seconds=lambda: 3.5), deadline_seconds=3.0)
+        )
+
+        with self.assertRaises(WaitPastDeadline) as raised:
+            caller.admit(shed)
+
+        assert raised.exception.wait_seconds == 3.5
+        assert raised.exception.status_code is None
         assert self.sleeps == []
 
     @parameterized.expand([("rate_limited", 429), ("server_error", 503)])

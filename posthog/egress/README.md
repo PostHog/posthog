@@ -175,7 +175,9 @@ It waits and sends again when the budget sheds the call, retries connection erro
 When a 429 or a 5xx asks for a wait over the policy's cap, the call fails at once with `RequestedWaitTooLong`, which carries the requested seconds, so the caller or its task retries later instead of sending inside the vendor's window.
 `read_retry_after` in `transport/retry_after.py` reads that wait from `Retry-After`, as seconds or an HTTP-date.
 A domain whose vendor sends its own reset header passes its own reader as `RateLimitWaits.read_wait_seconds`.
-A `PatiencePolicy` sets every count and cap, and the caller passes the `sleep` it may use, so a caller with a deadline passes a `sleep` that stops at it.
+A `PatiencePolicy` sets every count and cap, and the caller passes the `sleep` it may use.
+A policy with `deadline_seconds` stops with `WaitPastDeadline` when a wait would end past that many seconds from the start of the call.
+A caller whose deadline spans many calls, or covers waits that the caller owns, passes a `sleep` that stops at it instead.
 A redirect and any other 4xx go back to the caller at once.
 A read timeout is not retried either, because the vendor may have run the call, and a retry could repeat a write or spend a paid call twice. A policy for a caller whose calls are all reads sets `retry_read_timeouts`.
 An error that leaves the loop names only the error type and the HTTP status, never the URL, a header or the body.

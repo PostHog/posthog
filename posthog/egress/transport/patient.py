@@ -14,7 +14,9 @@ client used to hand-roll:
   together;
 - it waits for the vendor's 429, for the time the vendor asks for. When the vendor asks for more
   than the cap, it raises :class:`RequestedWaitTooLong` at once, so the caller or its task retries
-  later instead of sending again inside the vendor's window.
+  later instead of sending again inside the vendor's window;
+- it stops at once when a wait would end past the policy's overall deadline, with
+  :class:`WaitPastDeadline`.
 
 It never retries a refused redirect or any other 4xx, and it hands every other response back for
 the caller to handle. A request error that leaves it is a :class:`PatientCallFailed` that names
@@ -80,24 +82,41 @@ class BudgetWaits:
 
 @frozen
 class PatiencePolicy:
-    """How long one call may take. ``budget=None`` raises the first shed to the caller."""
+    """How long one call may take. ``budget=None`` raises the first shed to the caller.
+
+    ``deadline_seconds`` counts from the start of :meth:`PatientCaller.send` or
+    :meth:`PatientCaller.admit`. A backoff, a rate-limit wait or a shed wait that would end past it
+    is not taken, and the call raises :class:`WaitPastDeadline`. None means no deadline.
+    """
 
     transient: TransientRetries = TransientRetries()
     rate_limit: RateLimitWaits = RateLimitWaits()
     budget: BudgetWaits | None = None
+    deadline_seconds: float | None = None
+
+
+def _describe_failure(error_type: type[Exception] | None, status_code: int | None) -> str:
+    if status_code is not None:
+        return f"HTTP {status_code}"
+    if error_type is not None:
+        return error_type.__name__
+    return "unknown error"
 
 
 class PatientCallFailed(requests.RequestException):
     """The call failed for good. ``error_type`` is the type of the last request error, and
-    ``status_code`` is the last HTTP status. The message names only these two."""
+    ``status_code`` is the last HTTP status. The message names only these two, unless a subclass
+    gives its own ``reason``."""
 
-    def __init__(self, *, error_type: type[Exception] | None = None, status_code: int | None = None) -> None:
-        if status_code is not None:
-            reason = f"HTTP {status_code}"
-        elif error_type is not None:
-            reason = error_type.__name__
-        else:
-            reason = "unknown error"
+    def __init__(
+        self,
+        *,
+        error_type: type[Exception] | None = None,
+        status_code: int | None = None,
+        reason: str | None = None,
+    ) -> None:
+        if reason is None:
+            reason = _describe_failure(error_type, status_code)
         super().__init__(f"Egress call failed: {reason}")
         self.error_type = error_type
         self.status_code = status_code
@@ -111,6 +130,18 @@ class RequestedWaitTooLong(PatientCallFailed):
     def __init__(self, *, status_code: int, requested_seconds: float) -> None:
         super().__init__(status_code=status_code)
         self.requested_seconds = requested_seconds
+
+
+class WaitPastDeadline(PatientCallFailed):
+    """The next wait would end past ``PatiencePolicy.deadline_seconds``, so the call stops without
+    taking it. ``wait_seconds`` is the wait that did not fit. ``error_type`` and ``status_code``
+    describe the failure that the wait was for, and both are None for a budget shed."""
+
+    def __init__(
+        self, *, wait_seconds: float, error_type: type[Exception] | None = None, status_code: int | None = None
+    ) -> None:
+        super().__init__(error_type=error_type, status_code=status_code, reason="the next wait passes the deadline")
+        self.wait_seconds = wait_seconds
 
 
 class ResponseTooLarge(Exception):
@@ -137,7 +168,8 @@ class PatientCaller:
     send, for pacing that the caller owns.
 
     ``wall_clock`` gives the UNIX time that an HTTP-date is measured against, so it must not be a
-    monotonic clock. ``random_fraction`` gives a number in [0, 1) that scales each backoff.
+    monotonic clock. ``monotonic_clock`` measures ``PatiencePolicy.deadline_seconds``, and
+    ``random_fraction`` gives a number in [0, 1) that scales each backoff.
     """
 
     def __init__(
@@ -147,17 +179,36 @@ class PatientCaller:
         sleep: Callable[[float], None],
         before_send: Callable[[], None] | None = None,
         wall_clock: Callable[[], float] = time.time,
+        monotonic_clock: Callable[[], float] = time.monotonic,
         random_fraction: Callable[[], float] = random.random,
     ) -> None:
         self._policy = policy
         self._sleep = sleep
         self._before_send = before_send
         self._wall_clock = wall_clock
+        self._monotonic_clock = monotonic_clock
         self._random_fraction = random_fraction
 
-    def _wait(self, seconds: float) -> None:
-        if seconds > 0:
-            self._sleep(seconds)
+    def _deadline_at(self) -> float | None:
+        deadline_seconds = self._policy.deadline_seconds
+        if deadline_seconds is None:
+            return None
+        return self._monotonic_clock() + deadline_seconds
+
+    def _wait(
+        self,
+        seconds: float,
+        *,
+        deadline_at: float | None,
+        error_type: type[Exception] | None = None,
+        status_code: int | None = None,
+    ) -> None:
+        if seconds <= 0:
+            return
+        if deadline_at is not None and self._monotonic_clock() + seconds > deadline_at:
+            # from None, because this can run while the original request error is being handled.
+            raise WaitPastDeadline(wait_seconds=seconds, error_type=error_type, status_code=status_code) from None
+        self._sleep(seconds)
 
     # object, not a type variable: hoglint's orm-independent rule cannot judge a type variable or Any here.
     def admit(self, call: Callable[[], object]) -> object:
@@ -165,7 +216,11 @@ class PatientCaller:
 
         This is the budget part of :meth:`send` alone, for a caller that wraps a typed client
         rather than one request. The last shed is raised unchanged: it holds no request details.
+        A shed wait that would end past the deadline raises :class:`WaitPastDeadline`.
         """
+        return self._admit(call, deadline_at=self._deadline_at())
+
+    def _admit(self, call: Callable[[], object], *, deadline_at: float | None) -> object:
         sheds = 0
         while True:
             if self._before_send is not None:
@@ -177,7 +232,7 @@ class PatientCaller:
                 if budget is None or sheds >= budget.max_waits:
                     raise
                 sheds += 1
-                self._wait(budget.wait_seconds())
+                self._wait(budget.wait_seconds(), deadline_at=deadline_at)
 
     def _is_transient_error(self, error: requests.RequestException) -> bool:
         # A connect timeout is also a ConnectionError, so test it before the read timeout rule.
@@ -206,22 +261,28 @@ class PatientCaller:
 
         Raises :class:`PatientCallFailed` when a request error is not transient or when the
         retries or rate-limit waits run out, its subclass :class:`RequestedWaitTooLong` when the
-        vendor asks for a wait over the cap, and the domain's ``EgressBudgetExhausted`` when the
-        budget waits run out.
+        vendor asks for a wait over the cap, :class:`WaitPastDeadline` when a wait would pass the
+        deadline, and the domain's ``EgressBudgetExhausted`` when the budget waits run out.
         """
+        deadline_at = self._deadline_at()
         transient = self._policy.transient
         rate_limit = self._policy.rate_limit
         retries = 0
         rate_limit_waits = 0
         while True:
             try:
-                response = cast(requests.Response, self.admit(request))
+                response = cast(requests.Response, self._admit(request, deadline_at=deadline_at))
             except requests.RequestException as error:
                 if not self._is_transient_error(error) or retries >= transient.max_retries:
                     status_code = error.response.status_code if error.response is not None else None
                     raise PatientCallFailed(error_type=type(error), status_code=status_code) from None
                 retries += 1
-                self._wait(self._backoff_seconds(retries))
+                self._wait(
+                    self._backoff_seconds(retries),
+                    deadline_at=deadline_at,
+                    error_type=type(error),
+                    status_code=error.response.status_code if error.response is not None else None,
+                )
                 continue
 
             if response.status_code == 429:
@@ -229,7 +290,11 @@ class PatientCaller:
                 if rate_limit_waits >= rate_limit.max_waits:
                     raise PatientCallFailed(status_code=429)
                 rate_limit_waits += 1
-                self._wait(self._vendor_wait_seconds(response, fallback=self._backoff_seconds(rate_limit_waits)))
+                self._wait(
+                    self._vendor_wait_seconds(response, fallback=self._backoff_seconds(rate_limit_waits)),
+                    deadline_at=deadline_at,
+                    status_code=429,
+                )
                 continue
 
             if response.status_code in transient.statuses:
@@ -237,7 +302,11 @@ class PatientCaller:
                 if retries >= transient.max_retries:
                     raise PatientCallFailed(status_code=response.status_code)
                 retries += 1
-                self._wait(self._vendor_wait_seconds(response, fallback=self._backoff_seconds(retries)))
+                self._wait(
+                    self._vendor_wait_seconds(response, fallback=self._backoff_seconds(retries)),
+                    deadline_at=deadline_at,
+                    status_code=response.status_code,
+                )
                 continue
 
             return response
