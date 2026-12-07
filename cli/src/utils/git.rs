@@ -491,9 +491,10 @@ fn get_branch_name(git_dir: &Path) -> Result<String> {
     // Parse HEAD content
     if head_content.starts_with("ref: refs/heads/") {
         let branch = head_content.trim_start_matches("ref: refs/heads/").trim();
-        if !Path::new(branch)
-            .components()
-            .all(|component| matches!(component, Component::Normal(_)))
+        if branch.is_empty()
+            || !Path::new(branch)
+                .components()
+                .all(|component| matches!(component, Component::Normal(_)))
         {
             anyhow::bail!("HEAD names an invalid branch")
         }
