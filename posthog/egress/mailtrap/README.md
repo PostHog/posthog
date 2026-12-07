@@ -7,17 +7,17 @@ Calls to Mailtrap's account API at `https://mailtrap.io/api/...`, the paths that
 The budget owner is the Mailtrap account behind the token.
 Mailtrap meters the contacts and suppressions APIs per account, and its general limit per token.
 A customer can start imports in two projects with tokens for the same account, and both read it at the same time.
-So the caller reads `GET /api/accounts` once and keys the gate on the account's `id`.
-The caller refuses a token that lists more than one account, such as an organization token, because PostHog can't tell which account the token's reads count against, and keying them on the token would give one account two budgets.
-The same value is the `scope` label on `egress_api_requests_total`. Imports are rare and short, so the series stay few.
-
-The `GET /api/accounts` read itself comes before PostHog knows the account, so its budget is keyed on `mailtrap_token_scope(token)`, a hash of the token.
-Its metrics record under the fixed scope `token`, so made-up tokens add no series.
+So the caller reads `GET /api/accounts` once and keys the contacts and suppressions budgets on the account's `id`.
+The general budget is keyed on a hash of the token, the way Mailtrap meters it, from the account read onward.
+A call passes both as one scope, built by `mailtrap_token_scope(token, account_id)`.
+The caller refuses a token that lists more than one account, such as an organization token, because PostHog can't tell which account the token's reads count against.
+The account `id` is the `scope` label on `egress_api_requests_total`. Imports are rare and short, so the series stay few.
+The account read records under the fixed scope `token`, so made-up tokens add no series.
 Every call is gated: no call passes without a scope.
 
 ## Budget
 
-Each Mailtrap API with a limit of its own gets its own policy in `limiter.py`, all keyed `<policy>:account:<scope>`:
+Each Mailtrap API with a limit of its own gets its own policy in `limiter.py`, keyed `<policy>:account:<id>` for contacts and suppressions and `mailtrap:token:<hash>` for the rest:
 
 | Policy                  | Paths                                                       | Budget               | Setting                                          |
 | ----------------------- | ----------------------------------------------------------- | -------------------- | ------------------------------------------------ |
@@ -26,7 +26,6 @@ Each Mailtrap API with a limit of its own gets its own policy in `limiter.py`, a
 | `mailtrap`              | everything else, such as `/api/accounts` and `/api/domains` | 150 every 10 seconds | `MAILTRAP_EGRESS_PER_10_SECONDS_BUDGET`          |
 
 Each budget is Mailtrap's documented limit.
-Mailtrap meters the general limit per token, so keying it on the account is stricter when one account has several tokens.
 Mailtrap also counts every request against the per-token limit, the contacts and suppressions reads included, so a contacts or suppressions call draws on its own policy and on `mailtrap` too. Pacing waits for the tighter of the two.
 The customer's own scripts and the data warehouse Mailtrap source (`products/warehouse_sources/sources/mailtrap/`) draw on the same account limits without going through this gate, so the caller still honors a 429.
 

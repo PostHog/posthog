@@ -11,7 +11,12 @@ from typing import Any
 import requests
 
 from posthog.egress.limiter.policies import Priority
-from posthog.egress.mailtrap.limiter import consume_mailtrap_sync, mailtrap_api_path
+from posthog.egress.mailtrap.limiter import (
+    consume_mailtrap_sync,
+    mailtrap_api_path,
+    mailtrap_scope,
+    mailtrap_scope_account,
+)
 from posthog.egress.mailtrap.observability import mailtrap_egress
 from posthog.egress.observability.observability import scope_fingerprint
 from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient
@@ -52,19 +57,19 @@ _mailtrap_client = MailtrapClient()
 _API_URL = "https://mailtrap.io"
 
 
-_TOKEN_SCOPE_PREFIX = "token:"
 # Every call made before the token's account is known records under this one scope. A series per submitted token would
 # let anyone add series by sending made-up tokens.
 _TOKEN_METRICS_SCOPE = "token"
 
 
-def mailtrap_token_scope(api_token: str) -> str:
-    """The budget scope for a token whose account isn't known yet, hashed so the token never reaches a key."""
-    return f"{_TOKEN_SCOPE_PREFIX}{scope_fingerprint(api_token)}"
+def mailtrap_token_scope(api_token: str, account_id: str | None = None) -> str:
+    """The scope for a call with ``api_token`` that reads ``account_id``, or None while the account isn't known. The
+    token is hashed, so it never reaches a limiter key."""
+    return mailtrap_scope(account_id, scope_fingerprint(api_token))
 
 
 def _metrics_scope(scope: str | None) -> str | None:
-    return _TOKEN_METRICS_SCOPE if scope and scope.startswith(_TOKEN_SCOPE_PREFIX) else scope
+    return (mailtrap_scope_account(scope) or _TOKEN_METRICS_SCOPE) if scope else scope
 
 
 def mailtrap_request(
@@ -81,7 +86,7 @@ def mailtrap_request(
     stream: bool = False,
 ) -> requests.Response:
     """Send one request with the customer's token to ``path`` on Mailtrap's account API, such as ``/api/contacts``.
-    ``scope`` is the Mailtrap account, or the token's ``mailtrap_token_scope`` while the account isn't known.
+    ``scope`` comes from ``mailtrap_token_scope``.
 
     Raises ``MailtrapEgressBudgetExhausted`` when the account's budget sheds the call. Response handling, including a
     429, stays with the caller. The request never follows a redirect, because the token would go to the redirect target,

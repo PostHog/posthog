@@ -11,6 +11,7 @@ from products.messaging.backend.services.mailtrap_client import (
     MailtrapAPIError,
     MailtrapClient,
     MailtrapRateLimited,
+    MailtrapResponseTooLarge,
     MailtrapSeveralAccounts,
 )
 
@@ -67,22 +68,32 @@ class TestMailtrapClient(SimpleTestCase):
 
             assert len(mailtrap.calls) == 1
 
-    @override_settings(MAILTRAP_EGRESS_PER_10_SECONDS_BUDGET=1)
+    @override_settings(MAILTRAP_EGRESS_SUPPRESSIONS_PER_MINUTE_BUDGET=1)
     def test_a_token_check_draws_on_the_accounts_budget(self) -> None:
         account_id = uuid.uuid4().int % 10**9
         with responses.RequestsMock() as mailtrap:
             _account(mailtrap, account_id)
-            mailtrap.add(responses.GET, f"{_HOST}/api/domains", json={"data": []})
+            mailtrap.add(responses.GET, f"{_HOST}/api/suppressions", json=[])
 
-            MailtrapClient(_token(), token_check=True).get("/api/domains")
+            MailtrapClient(_token(), token_check=True).get("/api/suppressions")
             with self.assertRaises(MailtrapRateLimited):
-                MailtrapClient(_token(), token_check=True).get("/api/domains")
+                MailtrapClient(_token(), token_check=True).get("/api/suppressions")
 
             assert [call.request.path_url for call in mailtrap.calls] == [
                 "/api/accounts",
-                "/api/domains",
+                "/api/suppressions",
                 "/api/accounts",
             ]
+
+    def test_a_response_past_the_size_cap_fails_before_it_is_parsed(self) -> None:
+        # Parsing takes several times a response's size, so the cap stays well under what a worker can hold.
+        templates = b'[{"body_html": "' + b"x" * (11 * 1024 * 1024) + b'"}]'
+        with responses.RequestsMock() as mailtrap:
+            _account(mailtrap, 3814)
+            mailtrap.add(responses.GET, f"{_HOST}/api/email_templates", body=templates)
+
+            with self.assertRaises(MailtrapResponseTooLarge):
+                MailtrapClient(_token()).rows("/api/email_templates")
 
     def test_a_token_for_several_accounts_is_refused(self) -> None:
         with responses.RequestsMock() as mailtrap:
