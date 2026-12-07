@@ -23,7 +23,7 @@ from ..facade.contracts import ProposedMetric, UncoveredGroup
 from ..models import MetricSuggestion
 from .agent_query_log import fetch_agent_runs, scout_client_names
 from .metric_fingerprint import CatalogIndex
-from .proposed_metrics_gate import team_may_compute
+from .proposed_metrics_gate import team_consents, team_may_compute
 from .query_format import readable_sql
 from .usage_proposed_metrics import environment_team_ids, proposal_rank
 from .usage_snapshots import UsageWindow
@@ -183,7 +183,9 @@ async def suggest_metrics_for_team(
         return SuggestionRun(skipped=True)
 
     async def may_continue() -> bool:
-        return await database_sync_to_async(team_may_compute, thread_sensitive=False)(team_id)
+        # The full gate reads the compute list over the network, so each model call checks only the consent. The
+        # checks before the drafts and before the write read the list too.
+        return await database_sync_to_async(team_consents, thread_sensitive=False)(team_id)
 
     async with build_async_anthropic_client(
         ai_product="data_catalog_proposed_metrics_drafts",

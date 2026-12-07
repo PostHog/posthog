@@ -15,6 +15,7 @@ from parameterized import parameterized
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.workload import Workload
+from posthog.errors import InternalCHQueryError
 from posthog.models import Organization, Team
 
 from products.data_catalog.backend.facade.contracts import UncoveredGroup
@@ -809,8 +810,11 @@ class TestFetchHumanShapes(ClickhouseTestMixin, BaseTest):
         with patch(f"{_MODULE}._SHAPE_PAGE", 1), patch(f"{_MODULE}._MAX_SHAPE_PAGES", 2):
             with self.assertRaises(HumanShapesTruncated):
                 list(fetch_human_shape_pages(team=self.team, window_start=start, window_end=end))
+        with patch(f"{_MODULE}._MAX_HUMAN_SQL_BYTES", len("SELECT 1") - 1):
+            short_only = list(fetch_human_shape_pages(team=self.team, window_start=start, window_end=end))
 
         assert sorted(shape.sample_sql for shape in shapes) == [f"SELECT {hash_}" for hash_ in range(1, 9)]
+        assert short_only == [[]]
 
     def test_saved_work_and_web_pages_count_as_views_and_only_written_surfaces_as_writes(self) -> None:
         rows = [
@@ -899,3 +903,22 @@ class TestQueryLogReadsStayInTheProject(BaseTest):
         environment = Team.objects.create(organization=self.organization, name="Staging", parent_team=self.team)
 
         assert query_log_team_ids(self.team, (self.team.id, environment.id)) == (self.team.id, environment.id)
+
+
+class TestHumanShapeReadBudget(BaseTest):
+    @parameterized.expand(
+        [
+            ("too_many_bytes", "too_many_rows_or_bytes", HumanShapesTruncated),
+            ("another_error", "timeout_exceeded", InternalCHQueryError),
+        ]
+    )
+    def test_a_page_over_the_byte_cap_reads_as_truncated(
+        self, _name: str, code_name: str, expected: type[Exception]
+    ) -> None:
+        window = {"window_start": AT - timedelta(days=1), "window_end": AT + timedelta(days=1)}
+
+        with patch(
+            f"{_MODULE}.sync_execute", side_effect=InternalCHQueryError("The read failed.", code_name=code_name)
+        ):
+            with self.assertRaises(expected):
+                list(fetch_human_shape_pages(team=self.team, **window))

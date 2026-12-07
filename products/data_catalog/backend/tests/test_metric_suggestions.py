@@ -8,6 +8,8 @@ from typing import Any
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
+from django.test import override_settings
+
 from asgiref.sync import async_to_sync, sync_to_async
 from parameterized import parameterized
 
@@ -74,11 +76,15 @@ def _on_test_thread(function: Any, thread_sensitive: bool = False) -> Any:
     return sync_to_async(function, thread_sensitive=True)
 
 
+_REMOTE_CONFIG = "products.data_catalog.backend.logic.proposed_metrics_gate.posthoganalytics.get_remote_config_payload"
+
+
 class TestSuggestMetricsForTeam(BaseTest):
     def setUp(self) -> None:
         super().setUp()
         self.colleague = User.objects.create_and_join(self.organization, "colleague@example.com", "password")
         self.reads: list[tuple[str, dict[str, Any]]] = []
+        self.listed = [str(self.organization.id)]
 
     def _shape(self, query_hash: int, sql: str) -> HumanShape:
         return HumanShape(
@@ -115,6 +121,8 @@ class TestSuggestMetricsForTeam(BaseTest):
             patch.object(usage_uncovered, "fetch_shape_sources", read("shape_sources", [])),
             patch.object(metric_suggestions, "fetch_agent_runs", read("agent_runs", agent_runs)),
             patch.object(metric_suggestions, "build_async_anthropic_client", opened),
+            override_settings(CLOUD_DEPLOYMENT="US"),
+            patch(_REMOTE_CONFIG, side_effect=lambda _key: {"organization_ids": list(self.listed)}),
         ):
             yield
 
@@ -226,17 +234,22 @@ class TestSuggestMetricsForTeam(BaseTest):
 
     @parameterized.expand(
         [
-            ("during_the_fold", "agent_runs", frozenset(), 0),
+            ("during_the_fold", "agent_runs", frozenset(), 0, False),
             # No draft call succeeds, and the run still skips instead of raising DraftsUnavailable.
-            ("during_drafts_that_fail", "draft", frozenset({"purchase", "session_ended"}), 1),
-            ("before_the_write", "shape_sources", frozenset(), 2),
+            ("during_drafts_that_fail", "draft", frozenset({"purchase", "session_ended"}), 1, False),
+            ("before_the_write", "shape_sources", frozenset(), 2, False),
+            ("leaves_the_compute_list_during_the_fold", "agent_runs", frozenset(), 0, True),
+            ("leaves_the_compute_list_before_the_write", "shape_sources", frozenset(), 2, True),
         ]
     )
     def test_consent_withdrawn_mid_run_stops_the_model_calls_and_writes_nothing(
-        self, _name: str, moment: str, failing: frozenset[str], expected_prompts: int
+        self, _name: str, moment: str, failing: frozenset[str], expected_prompts: int, unlisted: bool
     ) -> None:
         def withdraw_consent() -> None:
-            Organization.objects.filter(id=self.organization.id).update(is_ai_data_processing_approved=False)
+            if unlisted:
+                self.listed.clear()
+            else:
+                Organization.objects.filter(id=self.organization.id).update(is_ai_data_processing_approved=False)
 
         drafter = _Drafter(failing=failing, on_call=withdraw_consent if moment == "draft" else None)
         # One draft at a time, so the second draft starts only after the first call withdrew consent.
