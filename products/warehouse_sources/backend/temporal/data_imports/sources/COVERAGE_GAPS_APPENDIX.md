@@ -4945,11 +4945,11 @@ Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/dodopayments/d
 
 - [x] `Invoices (GET /billing/invoices)` — invoice-level status, amounts and due dates for billing-invoice subscriptions; filterable by created_at, customer and subscription (high)
 - [x] `Invoice events (GET /billing/invoices/{invoice_id}/events)` — invoice lifecycle history (sent, paid, voided, retried) for collections analysis (medium)
-- [ ] `Customer credit entitlements (GET /customers/{customer_id}/credit-entitlements)` — credit entitlements attached to each customer on the customers table (low)
+- [ ] `Customer credit entitlements (GET /customers/{customer_id}/credit-entitlements)` — credit entitlements attached to each customer on the customers table (low) Skipped: same customer balance and overage as credit_entitlement_balances, plus name and unit from credit_entitlements, at one request per customer.
 - [x] `Subscription credit usage (GET /subscriptions/{subscription_id}/credit-usage)` — credit consumption per subscription (low)
 - [x] `Blocklisted customers (GET /blocklist/customers)` — fraud blocklist entries to flag customers (low)
-- [ ] `Product short links (GET /products/short_links)` — checkout short links per product (low)
-- [ ] `Product localized prices (GET /products/{product_id}/localized-prices)` — per-currency prices for products we sync (low)
+- [x] `Product short links (GET /products/short_links)` — checkout short links per product (low)
+- [x] `Product localized prices (GET /products/{product_id}/localized-prices)` — per-currency prices for products we sync (low)
 
 Note (2026-11-19): Source is the official Python SDK api.md plus the resource modules, which carry the real paths and list params. Invoices list takes page_number and page_size. Customer entitlement-grants is the same data as entitlement_grants, and payment-methods, invoice PDFs and webhooks were excluded. Invoices appear to be a newer billing feature, so check account availability.
 
