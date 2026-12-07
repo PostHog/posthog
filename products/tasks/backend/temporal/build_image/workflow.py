@@ -7,6 +7,7 @@ from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError
 
+from posthog.dataclasses import frozen
 from posthog.temporal.common.base import PostHogWorkflow
 
 from .activities import (
@@ -18,7 +19,7 @@ from .activities import (
 )
 
 
-@dataclass
+@frozen
 class BuildSandboxImageInput:
     image_id: str
     team_id: int

@@ -13,6 +13,7 @@ from temporalio import activity
 if TYPE_CHECKING:
     import modal
 
+from posthog.dataclasses import frozen
 from posthog.event_usage import report_user_action
 from posthog.integrations import IntegrationManager
 from posthog.models import User
@@ -62,7 +63,7 @@ Set passed=false only when there is at least one high-severity finding. Report m
 Hard severity rule: "unknown organization", "unfamiliar vendor", "unrelated to the repository", or "pre-release version" is NEVER sufficient for a high finding when the artifact is fetched from an https://github.com/<org>/<repo>/releases URL with a pinned version and checksum verification — cap such findings at medium. A high finding must cite something harmful the commands themselves do."""
 
 
-@dataclass
+@frozen
 class ImageBuildActivityInput:
     image_id: str
     team_id: int
@@ -413,7 +414,7 @@ def build_and_publish_image(input: ImageBuildActivityInput) -> str:
         return publish_name
 
 
-@dataclass
+@frozen
 class MarkImageBuildFailedInput:
     image_id: str
     team_id: int
