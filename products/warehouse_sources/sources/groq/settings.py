@@ -2,8 +2,9 @@ import dataclasses
 
 from products.warehouse_sources.sources.sdk import IncrementalField
 
-# Groq exposes an OpenAI-compatible REST API under a single global base URL. The queryable
-# (list) endpoints are job/asset bookkeeping: batch jobs, uploaded files, and the model catalog.
+# Groq exposes an OpenAI-compatible REST API under one global host. The queryable
+# (list) endpoints are job/asset bookkeeping: batch jobs, uploaded files, fine-tunings, and the model
+# catalog.
 # None of them offer a server-side timestamp filter (no `created_after` / `since`), so every table
 # is full refresh only. Volumes are tiny (per-org job records), and batch artifacts expire upstream
 # after ~30 days regardless, so a full refresh each run is cheap and correct.
@@ -16,11 +17,13 @@ class GroqEndpointConfig:
     # Unique across the whole table. Every Groq object carries a globally-unique `id`.
     primary_keys: list[str]
     # A stable creation timestamp (unix epoch seconds) used for datetime partitioning. Never a
-    # mutable field. All three endpoints expose one, though the column name differs.
+    # mutable field. Every endpoint exposes one, though the column name differs.
     partition_key: str
-    # Whether this endpoint paginates via a body cursor. Only `batches` does; files and models are
+    # Whether this endpoint paginates via a body cursor. Only `batches` does; the others are
     # returned as a single flat `data` array with no documented pagination.
     paginated: bool = False
+    # Groq-native endpoints (fine-tunings) live under /v1, not the OpenAI-compatible /openai/v1.
+    openai_compatible: bool = True
     description: str | None = None
     should_sync_default: bool = True
 
@@ -47,6 +50,16 @@ GROQ_ENDPOINTS: dict[str, GroqEndpointConfig] = {
         primary_keys=["id"],
         partition_key="created",
         description="Catalog of models available to your organization, including context window and ownership. Full refresh.",
+    ),
+    "fine_tunings": GroqEndpointConfig(
+        name="fine_tunings",
+        path="/fine_tunings",
+        primary_keys=["id"],
+        partition_key="created_at",
+        openai_compatible=False,
+        description="Fine-tuning jobs with their base model, fine-tuned model name, type, and input file ID. Full refresh. The endpoint is in closed beta at Groq.",
+        # Closed beta: orgs without access can't sync it, so it stays opt-in.
+        should_sync_default=False,
     ),
 }
 
