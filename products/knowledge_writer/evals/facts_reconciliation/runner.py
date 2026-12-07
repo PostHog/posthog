@@ -9,7 +9,7 @@ import difflib
 import logging
 import threading
 import subprocess
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -89,13 +89,14 @@ def _apply_mount_env_locked() -> None:
 
 
 @contextmanager
-def mounted_case_repos(ws: MaterializedCaseWorkspace) -> Iterator[None]:
+def mounted_case_repos(ws: MaterializedCaseWorkspace, cloned_repositories: Collection[str]) -> Iterator[None]:
     """Register per-case local git repos in `SANDBOX_REPO_MOUNT_MAP` and restore on exit."""
-    entries = {
+    case_repos = {
         ws.source_repo_slug: str(ws.source_dir),
         ws.docs_repo_slug: str(ws.docs_dir),
         ws.register_repo_slug: str(ws.register_dir),
     }
+    entries = {slug: path for slug, path in case_repos.items() if slug in cloned_repositories}
     with _MOUNT_LOCK:
         if not _ACTIVE_MOUNTS:
             _SAVED_STATE["mount_env"] = os.environ.get(_MOUNT_ENV_KEY)
@@ -143,9 +144,8 @@ CaseLaunchBuilder = Callable[[MaterializedCaseWorkspace], PreparedCaseLaunch]
 
 
 def _create_writer_run(
-    ws: MaterializedCaseWorkspace, context: CustomPromptSandboxContext, build_launch: CaseLaunchBuilder
+    ws: MaterializedCaseWorkspace, context: CustomPromptSandboxContext, launch_data: PreparedCaseLaunch
 ) -> TaskRunDTO:
-    launch_data = build_launch(ws)
     team = Team.objects.get(id=context.team_id)
     install_eval_github_integration(context.team_id, context.user_id, ws.docs_repo_slug.split("/", 1)[0])
     stored_inputs = _store_launch_inputs(ws, launch_data, context.team_id)
@@ -309,9 +309,11 @@ async def run_facts_reconciliation(
         None if timeout_seconds is None else max(30.0, timeout_seconds - CLEANUP_RESERVE_SECONDS),
     )
     try:
-        with mounted_case_repos(ws):
+        launch_data = await asyncio.to_thread(build_launch, ws)
+        cloned_repositories = {spec.repository for spec in launch_data.derived.clone_specs}
+        with mounted_case_repos(ws, cloned_repositories):
             try:
-                task_run = await asyncio.to_thread(_create_writer_run, ws, context, build_launch)
+                task_run = await asyncio.to_thread(_create_writer_run, ws, context, launch_data)
                 provider.register_task(str(task_run.task_id))
                 artifacts.task_id, artifacts.task_run_id = str(task_run.task_id), str(task_run.id)
                 dto = AgentTaskRunDTO(

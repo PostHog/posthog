@@ -572,13 +572,16 @@ def test_acp_log_parser_extracts_facts_subcommands_from_claude_and_codex() -> No
     assert len(trace) == 2 and trace[0]["facts_subcommands"] == ["query", "edit"]
 
 
-def test_mounted_case_repos_restores_env_and_supports_nesting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_mounted_case_repos_mounts_only_cloned_repos_restores_env_and_nests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("SANDBOX_REPO_MOUNT_MAP", "existing/repo:/tmp/existing")
     ws1 = materialize_case_workspace(SCENARIOS_BY_NAME["pure_addition"], root=tmp_path / "w1", run_tag="m1")
     ws2 = materialize_case_workspace(SCENARIOS_BY_NAME["pure_deletion"], root=tmp_path / "w2", run_tag="m2")
-    with runner.mounted_case_repos(ws1):
+    with runner.mounted_case_repos(ws1, {ws1.source_repo_slug, ws1.docs_repo_slug}):
         assert f"{ws1.docs_repo_slug}:{ws1.docs_dir}" in os.environ["SANDBOX_REPO_MOUNT_MAP"]
-        with runner.mounted_case_repos(ws2):
+        assert ws1.register_repo_slug not in os.environ["SANDBOX_REPO_MOUNT_MAP"]
+        with runner.mounted_case_repos(ws2, {ws2.source_repo_slug, ws2.docs_repo_slug, ws2.register_repo_slug}):
             assert f"{ws2.docs_repo_slug}:{ws2.docs_dir}" in os.environ["SANDBOX_REPO_MOUNT_MAP"]
         assert ws2.docs_repo_slug not in os.environ["SANDBOX_REPO_MOUNT_MAP"]
         assert ws1.docs_repo_slug in os.environ["SANDBOX_REPO_MOUNT_MAP"]

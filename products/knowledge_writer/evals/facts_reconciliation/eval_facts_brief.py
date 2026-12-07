@@ -13,8 +13,11 @@ Run with:
 from __future__ import annotations
 
 import time
+import uuid
+import asyncio
 import logging
 import tempfile
+import dataclasses
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +48,11 @@ def _arm_builders(case: FactsBriefCase) -> dict[str, CaseLaunchBuilder]:
     }
 
 
+def _without_overlapping_arms(ctx: EvalContext) -> EvalContext:
+    """The sandbox mount map is process-wide, so a facts_brief run alongside no_facts would mount its register there."""
+    return dataclasses.replace(ctx, sandbox_slots=asyncio.Semaphore(1))
+
+
 async def eval_facts_brief(ctx: EvalContext) -> None:
     brief_case = load_facts_brief_case(FACTS_BRIEF_CASES_DIR / "pure_addition.json")
     builders = _arm_builders(brief_case)
@@ -56,7 +64,7 @@ async def eval_facts_brief(ctx: EvalContext) -> None:
             brief_case.scenario,
             context,
             build_launch=builders[case.name],
-            outputs_dir=outputs_root / case.name,
+            outputs_dir=outputs_root / case.name / uuid.uuid4().hex[:12],
             **kwargs,
         )
 
@@ -69,5 +77,5 @@ async def eval_facts_brief(ctx: EvalContext) -> None:
         ],
         scorers=[],
         case_runner=run_arm,
-        ctx=ctx,
+        ctx=_without_overlapping_arms(ctx),
     )
