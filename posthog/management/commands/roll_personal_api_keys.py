@@ -99,7 +99,8 @@ class Command(BaseCommand):
             try:
                 values = path.read_text().splitlines()
             except OSError as error:
-                raise CommandError(f"Cannot read key id file: {error}") from error
+                # The path is left out of the message because a key value can be pasted in its place.
+                raise CommandError(f"Cannot read key id file: {error.strerror or type(error).__name__}.") from None
         key_ids = list(dict.fromkeys(value.strip() for value in values or [] if value.strip()))
         if not key_ids:
             raise CommandError("At least one key id is required.")
@@ -168,7 +169,8 @@ class Command(BaseCommand):
             outcome = planned_outcome(key, skip_rolled_since, live)
             if key is None:
                 # Masked because an unmatched input can be a legacy key value, which has no prefix to reject it by.
-                self.stdout.write(f"key_id={mask_key_value(key_id)} outcome={outcome}")
+                masked_key_id = mask_key_value(key_id).encode("unicode_escape").decode("ascii")
+                self.stdout.write(f"key_id={masked_key_id} outcome={outcome}")
             else:
                 details = (
                     f"key_id={key.id} label={key.label!r} mask={key.mask_value} user_id={key.user_id} "

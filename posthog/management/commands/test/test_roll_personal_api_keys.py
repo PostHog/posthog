@@ -120,20 +120,22 @@ class TestRollPersonalAPIKeys(BaseTest):
 
     @parameterized.expand(
         [
-            ("prefixed_value", None, "Key id number 2 looks like a key value"),
-            ("legacy_value_starting_with_a_dash", "-K", "unrecognized arguments"),
-            ("legacy_value_starting_like_an_option", "-v", "argument -v/--verbosity"),
+            ("prefixed_value", "--key-ids", None, "Key id number 2 looks like a key value"),
+            ("legacy_value_starting_with_a_dash", "--key-ids", "-K", "unrecognized arguments"),
+            ("legacy_value_starting_like_an_option", "--key-ids", "-v", "argument -v/--verbosity"),
+            ("prefixed_value_as_the_file", "--key-ids-file", None, "Cannot read key id file"),
         ]
     )
     def test_a_key_value_passed_as_an_id_is_refused_without_printing_it(
-        self, _name: str, legacy_start: str | None, reason: str
+        self, _name: str, option: str, legacy_start: str | None, reason: str
     ) -> None:
         key, token = self._key()
         value = token if legacy_start is None else legacy_start + generate_random_token()[len(legacy_start) :]
+        ids = [key.id, value] if option == "--key-ids" else [value]
         out = StringIO()
 
         with self.assertRaises(CommandError) as raised:
-            self._run("--key-ids", key.id, value, "--live", stdout=out)
+            self._run(option, *ids, "--live", stdout=out)
 
         assert reason in str(raised.exception)
         assert value[len(legacy_start or "") :] not in str(raised.exception) + out.getvalue()
