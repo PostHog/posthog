@@ -3169,7 +3169,7 @@ When set, the specified dashboard's filters and date range override will be appl
                 ).select_related("team")
                 for insight in restored_insights:
                     insight.sync_file_system()
-                restore_tiles_for_insights(insight_ids, user_access_control=self.user_access_control)
+                restore_tiles_for_insights(insight_ids, user=current_user, user_access_control=self.user_access_control)
 
                 activity_log_entries: list[LogActivityEntry] = []
                 for insight in insights:

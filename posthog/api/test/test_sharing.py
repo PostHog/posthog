@@ -2950,6 +2950,24 @@ class TestSaveTimeAccessBlock(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.content
 
     @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
+    def test_bulk_restoring_insight_on_shared_dashboard_checks_its_tile_overrides(self, _flag: Mock) -> None:
+        denied_filter = deny_warehouse_table_to_member(self.organization, self.team, self.user)
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
+        tile = DashboardTile.objects.create(
+            dashboard=dashboard, insight=self.insight, deleted=True, filters_overrides={"properties": [denied_filter]}
+        )
+        Insight.objects.filter(pk=self.insight.pk).update(deleted=True)
+        SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/insights/bulk_restore/", {"ids": [self.insight.id]}, format="json"
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert DashboardTile.objects_including_soft_deleted.get(pk=tile.pk).deleted
+        assert Insight.objects_including_soft_deleted.get(pk=self.insight.pk).deleted
+
+    @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
     def test_readding_insight_to_shared_dashboard_checks_the_hidden_tile_overrides(self, _flag: Mock) -> None:
         denied_filter = deny_warehouse_table_to_member(self.organization, self.team, self.user)
         dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
