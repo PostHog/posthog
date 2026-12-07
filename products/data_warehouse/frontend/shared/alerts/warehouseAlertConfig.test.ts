@@ -45,6 +45,7 @@ function makeAlert(overrides: Partial<PlatformAlertConfigurationApi> = {}): Plat
         state_timeline: [],
         destination_types: [],
         managed_via: {},
+        keep_firing_for_minutes: 0,
         ...overrides,
     }
 }

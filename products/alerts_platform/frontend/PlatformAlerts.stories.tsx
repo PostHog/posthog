@@ -32,6 +32,7 @@ const CONFIGURATION: PlatformAlertConfigurationApi = {
     state_timeline: [],
     destination_types: ['slack', 'pagerduty'],
     managed_via: {},
+    keep_firing_for_minutes: 0,
     source_kind: 'logs',
     alert_kind: 'threshold',
     source_config: {

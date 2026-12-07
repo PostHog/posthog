@@ -35,6 +35,7 @@ const BASE: PlatformAlertConfigurationApi = {
     ],
     destination_types: ['slack', 'webhook'],
     managed_via: {},
+    keep_firing_for_minutes: 0,
     source_kind: 'traces',
     source_config: {
         filters: { serviceNames: ['checkout'], filterGroup: null },
