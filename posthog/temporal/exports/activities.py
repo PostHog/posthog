@@ -1,10 +1,16 @@
+import time
 import asyncio
 import threading
 import traceback
+import contextlib
+from collections.abc import AsyncIterator
+from typing import Optional
+
+from django.conf import settings
 
 import structlog
 import temporalio.activity
-from prometheus_client import Counter
+from prometheus_client import Counter, Histogram
 from temporalio.exceptions import ApplicationError
 
 from posthog.event_usage import EventSource
@@ -42,6 +48,29 @@ EXPORT_BATCH_HANDOFF_COUNTER = Counter(
     "Assets a batched render could not finish and handed back for a per-asset export with retries",
 )
 
+SUBSCRIPTION_EXPORT_SLOT_WAIT = Histogram(
+    "subscription_export_slot_wait_seconds",
+    "Time a subscription export waited for a free export slot on its worker",
+    buckets=(0.1, 1, 5, 15, 30, 60, 120, 300, 600, 1200, 1800, float("inf")),
+)
+
+# All due subscriptions start their exports at the same time. Without a limit, the workers send ClickHouse more
+# insight queries than it accepts, and each refusal fails an export. An export waits on the event loop,
+# so a waiting export holds no worker thread.
+_subscription_export_slots = asyncio.Semaphore(settings.SUBSCRIPTION_EXPORT_MAX_CONCURRENCY_PER_WORKER)
+
+
+@contextlib.asynccontextmanager
+async def _export_slot(source: Optional[str]) -> AsyncIterator[None]:
+    if source != EventSource.SUBSCRIPTION:
+        yield
+        return
+    wait_started = time.monotonic()
+    async with _subscription_export_slots:
+        SUBSCRIPTION_EXPORT_SLOT_WAIT.observe(time.monotonic() - wait_started)
+        yield
+
+
 # Render/query timeouts are transient and must stay retryable; an explicit
 # cancellation is terminal even though it lives in TIMEOUT_ERROR_NAMES.
 RETRYABLE_ERROR_NAMES = SYSTEM_ERROR_NAMES | (TIMEOUT_ERROR_NAMES - {ExportCancelled.__name__})
@@ -72,10 +101,11 @@ async def export_asset_activity(inputs: ExportAssetActivityInputs) -> ExportAsse
         )
 
         try:
-            await database_sync_to_async(exporter.export_asset_direct, thread_sensitive=False)(
-                asset,
-                source=EventSource(inputs.source) if inputs.source else None,
-            )
+            async with _export_slot(inputs.source):
+                await database_sync_to_async(exporter.export_asset_direct, thread_sensitive=False)(
+                    asset,
+                    source=EventSource(inputs.source) if inputs.source else None,
+                )
         except Exception as e:
             try:
                 await database_sync_to_async(asset.refresh_from_db, thread_sensitive=False)()
@@ -152,11 +182,12 @@ async def export_assets_batch_activity(inputs: ExportAssetsBatchActivityInputs) 
 
         stop = threading.Event()
         try:
-            failures = await database_sync_to_async(exporter.export_image_assets_batched, thread_sensitive=False)(
-                assets,
-                source=EventSource(inputs.source) if inputs.source else None,
-                should_stop=stop.is_set,
-            )
+            async with _export_slot(inputs.source):
+                failures = await database_sync_to_async(exporter.export_image_assets_batched, thread_sensitive=False)(
+                    assets,
+                    source=EventSource(inputs.source) if inputs.source else None,
+                    should_stop=stop.is_set,
+                )
         except asyncio.CancelledError:
             stop.set()
             raise

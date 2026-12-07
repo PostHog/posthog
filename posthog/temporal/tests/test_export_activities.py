@@ -1,4 +1,6 @@
 import uuid
+import asyncio
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -18,6 +20,7 @@ from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from posthog.hogql.errors import QueryError
 
+from posthog.event_usage import EventSource
 from posthog.models import Team
 from posthog.temporal.common.base import PostHogWorkflow
 from posthog.temporal.common.posthog_client import is_expected_activity_failure
@@ -226,3 +229,56 @@ async def test_export_asset_activity_refresh_failure_preserves_export_error(
             },
         }
     ]
+
+
+@pytest.mark.parametrize(
+    "source,expected_peak",
+    [
+        (EventSource.SUBSCRIPTION, 1),
+        (None, 2),
+    ],
+)
+@patch("posthog.temporal.exports.activities.exporter")
+async def test_export_asset_activity_limits_concurrent_subscription_exports(
+    mock_exporter: MagicMock,
+    activity_environment: ActivityEnvironment,
+    team: Team,
+    source: EventSource | None,
+    expected_peak: int,
+) -> None:
+    assets = [
+        await sync_to_async(ExportedAsset.objects.create)(team=team, export_format=ExportedAsset.ExportFormat.PNG)
+        for _ in range(2)
+    ]
+    lock = threading.Lock()
+    overlapped = threading.Event()
+    running = 0
+    peak = 0
+
+    def fake_export(asset_obj: ExportedAsset, **_kwargs: object) -> None:
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+            if running == 2:
+                overlapped.set()
+        overlapped.wait(timeout=0.5)
+        with lock:
+            running -= 1
+        asset_obj.content_location = "s3://bucket/key"
+        asset_obj.save(update_fields=["content_location"])
+
+    mock_exporter.export_asset_direct = fake_export
+
+    with patch("posthog.temporal.exports.activities._subscription_export_slots", asyncio.Semaphore(1)):
+        results = await asyncio.gather(
+            *[
+                activity_environment.run(
+                    export_asset_activity, ExportAssetActivityInputs(exported_asset_id=asset.id, source=source)
+                )
+                for asset in assets
+            ]
+        )
+
+    assert [result.success for result in results] == [True, True]
+    assert peak == expected_peak
