@@ -552,12 +552,21 @@ def DROP_KAFKA_RAW_SESSIONS_V3_TABLE_SQL():
     return f"DROP TABLE IF EXISTS {KAFKA_RAW_SESSIONS_V3_TABLE}"
 
 
-def RAW_SESSION_TABLE_MV_RECORDINGS_SELECT_SQL_V3(source_table, where="TRUE", include_session_timestamp=False):
+def RAW_SESSION_TABLE_MV_RECORDINGS_SELECT_SQL_V3(
+    source_table: str, where: str = "TRUE", include_session_timestamp: bool = False
+) -> str:
     return """
 WITH
-    min_first_timestamp as timestamp,
     CAST(fromUnixTimestamp64Milli(9223372036854775), 'DateTime64(6)') as max_ts_64, -- max positive Int64 / 1000
     CAST(fromUnixTimestamp64Milli(-9223372036854775), 'DateTime64(6)') as min_ts_64, -- max negative Int64 / 1000
+    -- A replay row holds no event, so it must not move the session's start or end. These two values lose to every
+    -- event under min() and max(). They are the bounds of the DateTime64 range ClickHouse supports, and not
+    -- max_ts_64 and min_ts_64, because the columns are read as values and a client cannot read a year past 9999.
+    -- no_event_min_timestamp is kept equal to SESSIONS_V3_NO_EVENT_MIN_TIMESTAMP in
+    -- posthog/hogql/database/schema/sessions_v3.py, which the sessions table uses to skip a session id with no
+    -- events: update both.
+    toDateTime64('2299-12-31 23:59:59', 6, 'UTC') as no_event_min_timestamp,
+    toDateTime64('1900-01-01 00:00:00', 6, 'UTC') as no_event_max_timestamp,
     CAST(NULL, 'Nullable(String)') as null_s,
     CAST(NULL, 'Nullable(Int64)') as null_i64,
     CAST(NULL, 'Nullable(UUID)') as null_uuid
@@ -568,8 +577,8 @@ SELECT
     initializeAggregation('argMaxState', source_table.distinct_id, min_ts_64) as distinct_id,
     initializeAggregation('groupUniqArrayState', source_table.distinct_id) as distinct_ids,
 
-    timestamp AS min_timestamp,
-    timestamp AS max_timestamp,
+    no_event_min_timestamp AS min_timestamp,
+    no_event_max_timestamp AS max_timestamp,
     fromUnixTimestamp(0) AS max_inserted_at,
 
     -- urls - only update if the event is a pageview or screen
@@ -666,6 +675,21 @@ AS
         select_sql=RAW_SESSION_TABLE_MV_RECORDINGS_SELECT_SQL_V3(
             where=where,
             # use sharded_session_replay_events, this means that the mv MUST be created on every data node
+            source_table=f"{settings.CLICKHOUSE_DATABASE}.sharded_session_replay_events",
+            include_session_timestamp=True,
+        ),
+    )
+
+
+def RAW_SESSION_TABLE_MV_RECORDINGS_UPDATE_SQL_V3(where: str = "TRUE") -> str:
+    return """
+ALTER TABLE {table_name}
+MODIFY QUERY
+{select_sql}
+""".format(
+        table_name=RAW_SESSIONS_MV_RECORDINGS_V3(),
+        select_sql=RAW_SESSION_TABLE_MV_RECORDINGS_SELECT_SQL_V3(
+            where=where,
             source_table=f"{settings.CLICKHOUSE_DATABASE}.sharded_session_replay_events",
             include_session_timestamp=True,
         ),

@@ -754,14 +754,16 @@ class TestRawSessionsModel(ClickhouseTestMixin, BaseTest):
         result_1 = self.select_by_session_id(session_id)
         assert result_1[0]["has_replay_events"] is False
 
-        produce_replay_summary(
-            team_id=self.team.pk,
-            distinct_id=distinct_id,
-            session_id=session_id,
-            first_timestamp="2024-03-08",
-            last_timestamp="2024-03-08",
-            ensure_analytics_event_in_session=False,
-        )
+        # one replay batch that starts before the only event, and one that starts after it
+        for first_timestamp in ("2024-03-07 23:59:58", "2024-03-08 00:04:55"):
+            produce_replay_summary(
+                team_id=self.team.pk,
+                distinct_id=distinct_id,
+                session_id=session_id,
+                first_timestamp=first_timestamp,
+                last_timestamp=first_timestamp,
+                ensure_analytics_event_in_session=False,
+            )
 
         result_2 = self.select_by_session_id(session_id)
         assert result_2[0]["has_replay_events"] is True

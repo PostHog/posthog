@@ -279,7 +279,7 @@ class TestSessionsV3(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual((response.results or [])[0], expected)
 
     @parameterized.expand([("replay_starts_before_first_pageview", True), ("replay_only", False)])
-    def test_replay_rows_shape_the_session(self, _name, with_pageview):
+    def test_replay_rows_do_not_shape_the_session(self, _name, with_pageview):
         session_id = str(uuid7("2024-03-08T00:00:00+00:00"))
         produce_replay_summary(
             team_id=self.team.pk,
@@ -305,13 +305,12 @@ class TestSessionsV3(ClickhouseTestMixin, APIBaseTest):
             ),
         )
 
-        start_timestamp, duration, pageview_count, is_bounce, has_replay_events = (response.results or [])[0]
-        self.assertEqual(start_timestamp.isoformat()[:19], "2024-03-08T00:00:00")
-        self.assertTrue(has_replay_events)
         if with_pageview:
-            self.assertEqual((duration, pageview_count, is_bounce), (5, 1, True))
+            start_timestamp, duration, pageview_count, is_bounce, has_replay_events = (response.results or [])[0]
+            self.assertEqual(start_timestamp.isoformat()[:19], "2024-03-08T00:00:05")
+            self.assertEqual((duration, pageview_count, is_bounce, has_replay_events), (0, 1, True, True))
         else:
-            self.assertEqual((duration, pageview_count, is_bounce), (0, 0, None))
+            self.assertEqual(response.results, [])
 
     def test_session_id_without_events_is_not_a_session(self):
         session_id_without_events = str(uuid7("2024-03-08T00:00:00+00:00"))

@@ -865,7 +865,7 @@
                      use_hive_partitioning=0
   '''
 # ---
-# name: TestSessionsV3.test_replay_rows_shape_the_session_0_replay_starts_before_first_pageview
+# name: TestSessionsV3.test_replay_rows_do_not_shape_the_session_0_replay_starts_before_first_pageview
   '''
   SELECT sessions.`$start_timestamp` AS `$start_timestamp`,
          sessions.`$session_duration` AS `$session_duration`,
@@ -899,7 +899,7 @@
                      use_hive_partitioning=0
   '''
 # ---
-# name: TestSessionsV3.test_replay_rows_shape_the_session_1_replay_only
+# name: TestSessionsV3.test_replay_rows_do_not_shape_the_session_1_replay_only
   '''
   SELECT sessions.`$start_timestamp` AS `$start_timestamp`,
          sessions.`$session_duration` AS `$session_duration`,

@@ -25421,9 +25421,10 @@ SQL
     to_table = "posthog.writable_raw_sessions_v3"
     query    = <<SQL
 WITH
-  min_first_timestamp AS timestamp,
   CAST(fromUnixTimestamp64Milli(9223372036854775), 'DateTime64(6)') AS max_ts_64,
   CAST(fromUnixTimestamp64Milli(-9223372036854775), 'DateTime64(6)') AS min_ts_64,
+  toDateTime64('2299-12-31 23:59:59', 6, 'UTC') AS no_event_min_timestamp,
+  toDateTime64('1900-01-01 00:00:00', 6, 'UTC') AS no_event_max_timestamp,
   CAST(NULL, 'Nullable(String)') AS null_s,
   CAST(NULL, 'Nullable(Int64)') AS null_i64,
   CAST(NULL, 'Nullable(UUID)') AS null_uuid
@@ -25433,8 +25434,8 @@ SELECT
   fromUnixTimestamp64Milli(toUInt64(bitShiftRight(session_id_v7, 80))) AS session_timestamp,
   initializeAggregation('argMaxState', source_table.distinct_id, min_ts_64) AS distinct_id,
   initializeAggregation('groupUniqArrayState', source_table.distinct_id) AS distinct_ids,
-  timestamp AS min_timestamp,
-  timestamp AS max_timestamp,
+  no_event_min_timestamp AS min_timestamp,
+  no_event_max_timestamp AS max_timestamp,
   fromUnixTimestamp(0) AS max_inserted_at,
   CAST([], 'Array(String)') AS urls,
   initializeAggregation('argMinState', null_s, max_ts_64) AS entry_url,
