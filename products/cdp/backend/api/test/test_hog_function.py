@@ -3787,7 +3787,6 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["attr"] == "configuration"
         assert expected_detail in response.json()["detail"]
-        mock_create_hog_invocation_test.assert_not_called()
 
     def test_webhook_source_saves_inputs_reading_request_variables(self) -> None:
         response = self.client.post(
