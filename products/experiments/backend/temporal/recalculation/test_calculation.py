@@ -468,7 +468,6 @@ class TestCalculateActivity(BaseTest):
 
     @parameterized.expand(
         [
-            # (name, exc, cap, expected_error_type, captured, non_reportable)
             ("capacity", ClickHouseAtCapacity(), CAPACITY_MAX_METRIC_ATTEMPTS, "rate_limited", False, False),
             ("timeout", ClickHouseQueryTimeOut(), TIMEOUT_MAX_METRIC_ATTEMPTS, "timeout", True, False),
             (
