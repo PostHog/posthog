@@ -149,6 +149,7 @@ const REJECTED_REASONING_CONTINUATION =
 async function writeRolloutWithoutReasoning(
   source: string,
   target: string,
+  sourceThreadId: string,
   threadId: string,
 ): Promise<void> {
   await pipeline(
@@ -158,16 +159,21 @@ async function writeRolloutWithoutReasoning(
     }),
     async function* (lines: AsyncIterable<string>) {
       for await (const line of lines) {
-        const kept = rolloutLineWithoutReasoning(line, threadId);
+        const kept = rolloutLineWithoutReasoning(
+          line,
+          sourceThreadId,
+          threadId,
+        );
         if (kept !== null) yield `${kept}\n`;
       }
     },
-    createWriteStream(target),
+    createWriteStream(target, { mode: 0o600 }),
   );
 }
 
 function rolloutLineWithoutReasoning(
   line: string,
+  sourceThreadId: string,
   threadId: string,
 ): string | null {
   if (!line.trim()) return null;
@@ -193,6 +199,9 @@ function rolloutLineWithoutReasoning(
     return JSON.stringify(entry);
   }
   if (entry.type !== "session_meta" || !entry.payload) return line;
+  if (entry.payload.id !== sourceThreadId) {
+    throw new Error("Rollout belongs to another thread");
+  }
   entry.payload.id = threadId;
   entry.payload.session_id = threadId;
   return JSON.stringify(entry);
@@ -449,6 +458,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
   private threadPath?: string;
   private threadConfig?: Record<string, unknown>;
   private rejectedReasoningTurn?: "armed" | "rejected" | "cancelled";
+  private reasoningFork?: { cancel: () => void };
   /** The in-flight turn's <proposed_plan>, streamed or completed (drives the implement handoff). */
   private planProposal?: { itemId: string; text: string };
   /** Structured plan tool call already emitted while the proposal streams. */
@@ -1184,8 +1194,16 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     rejection: unknown,
   ): Promise<PromptResponse> {
     const failedUsage = this.usage.perTurnUsage();
+    let cancel = () => {};
+    const cancelled = new Promise<false>((resolve) => {
+      cancel = () => resolve(false);
+    });
+    const attempt = { cancel };
+    this.reasoningFork = attempt;
     const forked =
-      !this.session.cancelled && (await this.forkWithoutReasoning());
+      !this.session.cancelled &&
+      (await Promise.race([this.forkWithoutReasoning(attempt), cancelled]));
+    this.reasoningFork = undefined;
     if (this.session.cancelled || this.rejectedReasoningTurn === "cancelled") {
       await this.emitTurnCompleteSignal("cancelled", failedUsage);
       return {
@@ -1221,7 +1239,9 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     }
   }
 
-  private async forkWithoutReasoning(): Promise<boolean> {
+  private async forkWithoutReasoning(attempt: {
+    cancel: () => void;
+  }): Promise<boolean> {
     const parentId = this.threadId;
     const parentPath = this.threadPath;
     const parentFile = parentPath ? basename(parentPath) : "";
@@ -1234,7 +1254,12 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       parentFile.replace(parentId, copyId),
     );
     try {
-      await writeRolloutWithoutReasoning(parentPath, copyPath, copyId);
+      await writeRolloutWithoutReasoning(
+        parentPath,
+        copyPath,
+        parentId,
+        copyId,
+      );
       const developerInstructions = this.threadSetup?.developerInstructions;
       const result = await this.rpc.request<{ thread?: AppServerThread }>(
         APP_SERVER_METHODS.THREAD_FORK,
@@ -1249,7 +1274,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
         },
       );
       const forkId = result?.thread?.id;
-      if (!forkId) return false;
+      if (!forkId || this.reasoningFork !== attempt) return false;
       this.threadId = forkId;
       this.threadPath = result.thread?.path ?? undefined;
       return true;
@@ -1860,6 +1885,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     this.planHandoffCancel?.();
     if (this.rejectedReasoningTurn === "rejected") {
       this.rejectedReasoningTurn = "cancelled";
+      this.reasoningFork?.cancel();
     }
     // Stop the server, then finalize through the shared path so a cancelled turn still emits
     // the cloud idle signal (finalizeTurn claims idempotently). turn/interrupt requires BOTH
