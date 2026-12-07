@@ -41,10 +41,11 @@ function ProposedMetricName({ row, expanded }: { row: SuggestedMetricRow; expand
     return (
         // Zero width keeps the name, the description and the SQL out of the column's natural width. The column then
         // takes the space that the other columns leave, and long text wraps or truncates inside it.
-        // ph-replay-block keeps the drafted SQL, which the link and the open row hold, out of session replay.
+        // ph-replay-block and ph-no-capture keep the drafted SQL, which the link and the open row hold, out of session
+        // replay and out of autocapture, which can send clicked and selected text.
         <div
             className={cn(
-                'ph-replay-block flex min-w-40 flex-col items-start gap-0.5 py-1',
+                'ph-replay-block ph-no-capture flex min-w-40 flex-col items-start gap-0.5 py-1',
                 row.variantIndex > 0 && 'pl-5'
             )}
         >
