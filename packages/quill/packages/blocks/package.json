@@ -32,10 +32,13 @@
     "dependencies": {
         "@posthog/quill-components": "workspace:^",
         "@posthog/quill-primitives": "workspace:^",
-        "@posthog/quill-tokens": "workspace:^"
+        "@posthog/quill-tokens": "workspace:^",
+        "lucide-react": "^0.577.0"
     },
     "devDependencies": {
+        "@storybook/react": "catalog:",
         "@tailwindcss/vite": "^4.1.17",
+        "@types/react": "catalog:",
         "@vitejs/plugin-react": "catalog:",
         "vite": "catalog:",
         "vite-plugin-dts": "^4.5.4"

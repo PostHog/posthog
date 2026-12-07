@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react'
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './card'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from './tabs'
+import { Tabs, TabsContent, TabsList, TabsScroller, TabsTrigger } from './tabs'
 import { Info } from 'lucide-react'
 
 const meta = {
@@ -166,6 +166,32 @@ export const Line: Story = {
                     </Card>
                 </TabsContent>
             </Tabs>
+        )
+    },
+} satisfies Story
+
+const MANY_TABS = ['Overview', 'Usage', 'Variants', 'Projects', 'Schedule', 'Permissions', 'Feedback', 'History']
+
+/**
+ * More tabs than the space holds. `TabsScroller` scrolls the list sideways, shows an arrow at each edge with more
+ * tabs past it, and keeps the selected tab in view.
+ */
+export const Scrolling = {
+    render: () => {
+        return (
+            <div className="w-80 rounded-md border border-dashed px-2">
+                <Tabs defaultValue="Permissions">
+                    <TabsScroller>
+                        <TabsList variant="line">
+                            {MANY_TABS.map((tab) => (
+                                <TabsTrigger key={tab} value={tab}>
+                                    {tab}
+                                </TabsTrigger>
+                            ))}
+                        </TabsList>
+                    </TabsScroller>
+                </Tabs>
+            </div>
         )
     },
 } satisfies Story

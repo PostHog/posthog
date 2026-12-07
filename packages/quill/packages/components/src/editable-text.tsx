@@ -1,0 +1,148 @@
+import * as React from 'react'
+
+import { cn, Input, Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill-primitives'
+
+export interface EditableTextProps {
+    value: string
+    onSave?: (value: string) => void
+    'aria-label': string
+    placeholder?: string
+    size?: 'default' | 'sm'
+    maxLength?: number
+    disabledReason?: string | null
+    forceEdit?: boolean
+    saveOnBlur?: boolean
+    render?: React.ReactElement<{ className?: string; children?: React.ReactNode }>
+    className?: string
+    'data-attr'?: string
+}
+
+// The text and its field share one box (height, padding and a 1px border), so opening the field moves nothing.
+const BOX = 'rounded-md border px-1.5'
+const SIZE_CLASSES = {
+    default: 'h-7 text-[length:var(--text-ui,0.8125rem)] leading-6.5 font-medium text-foreground',
+    sm: 'h-6 text-xs leading-5.5 text-muted-foreground',
+}
+const MAX_WIDTH = { default: 'max-w-60', sm: 'max-w-160' }
+
+export function EditableText({
+    value,
+    onSave,
+    'aria-label': ariaLabel,
+    placeholder,
+    size = 'default',
+    maxLength,
+    disabledReason,
+    forceEdit = false,
+    saveOnBlur = true,
+    render,
+    className,
+    'data-attr': dataAttr,
+}: EditableTextProps): React.ReactElement {
+    const [editing, setEditing] = React.useState(false)
+    const [draft, setDraft] = React.useState(value)
+    // Enter and Escape settle the field before it loses focus, so the blur that follows must not save a second time.
+    const settledRef = React.useRef(false)
+    const fieldOpen = !!onSave && !disabledReason && (editing || forceEdit)
+
+    const open = (): void => {
+        settledRef.current = false
+        setDraft(value)
+        setEditing(true)
+    }
+    const settle = (next: string | null): void => {
+        settledRef.current = true
+        const trimmed = next?.trim()
+        if (trimmed !== undefined && trimmed !== value.trim()) {
+            onSave?.(trimmed)
+        }
+        if (next === null) {
+            setDraft(value)
+        }
+        setEditing(false)
+    }
+
+    if (fieldOpen) {
+        return (
+            <span data-slot="editable-text" data-editing="" className={cn('flex min-w-0', MAX_WIDTH[size], className)}>
+                <Input
+                    size="sm"
+                    aria-label={ariaLabel}
+                    value={draft}
+                    maxLength={maxLength}
+                    placeholder={placeholder}
+                    onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
+                        settledRef.current = false
+                        setDraft(event.target.value)
+                    }}
+                    onBlur={() => {
+                        if (!settledRef.current) {
+                            settle(saveOnBlur ? draft : null)
+                        }
+                    }}
+                    onKeyDown={(event: React.KeyboardEvent<HTMLInputElement>) => {
+                        if (event.key === 'Enter') {
+                            event.preventDefault()
+                            settle(event.currentTarget.value)
+                            if (!forceEdit) {
+                                event.currentTarget.blur()
+                            }
+                        } else if (event.key === 'Escape') {
+                            event.preventDefault()
+                            settle(null)
+                        }
+                    }}
+                    autoFocus={!forceEdit}
+                    data-attr={dataAttr ? `${dataAttr}-input` : undefined}
+                    className={cn(BOX, SIZE_CLASSES[size], MAX_WIDTH[size], 'w-auto min-w-35 [field-sizing:content]')}
+                />
+            </span>
+        )
+    }
+
+    const text = value || placeholder
+    const boxClasses = cn(BOX, SIZE_CLASSES[size], 'block min-w-0 truncate border-transparent text-start')
+    let content: React.ReactNode = <span className={boxClasses}>{text}</span>
+
+    if (onSave) {
+        const button = (
+            <button
+                type="button"
+                onClick={disabledReason ? undefined : open}
+                aria-disabled={disabledReason ? true : undefined}
+                data-attr={dataAttr}
+                className={cn(
+                    boxClasses,
+                    'cursor-text hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:outline-none',
+                    disabledReason && 'cursor-not-allowed hover:bg-transparent',
+                    !value && 'text-muted-foreground'
+                )}
+            >
+                {text}
+            </button>
+        )
+        content = disabledReason ? (
+            <Tooltip>
+                <TooltipTrigger render={button} />
+                <TooltipContent>{disabledReason}</TooltipContent>
+            </Tooltip>
+        ) : (
+            button
+        )
+    }
+
+    // Clip, so the box's padding does not spill under a neighbor when a crowded row shrinks the text.
+    const wrapperClasses = cn('m-0 flex min-w-0 overflow-hidden', MAX_WIDTH[size], className)
+    if (render) {
+        return React.cloneElement(
+            render,
+            { className: cn(wrapperClasses, render.props.className), 'data-slot': 'editable-text' } as object,
+            content
+        )
+    }
+    return (
+        <span data-slot="editable-text" className={wrapperClasses}>
+            {content}
+        </span>
+    )
+}

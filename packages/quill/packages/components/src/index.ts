@@ -35,6 +35,7 @@ export {
     type ComposerTone,
 } from './composer'
 export { DataTable, type DataTableProps } from './data-table'
+export { EditableText, type EditableTextProps } from './editable-text'
 export {
     FilterCheckboxSubMenu,
     FilterClearItem,
@@ -46,6 +47,32 @@ export {
     FilterSubMenu,
     filterSummary,
 } from './filter-menu'
+export {
+    SearchableMenubar,
+    SearchableMenubarCheckboxItem,
+    SearchableMenubarGroup,
+    SearchableMenubarItem,
+    SearchableMenubarMenu,
+    SearchableMenubarRadioGroup,
+    SearchableMenubarRadioItem,
+    SearchableMenubarSeparator,
+    SearchableMenubarSub,
+    type SearchableMenubarCheckboxItemProps,
+    type SearchableMenubarGroupProps,
+    type SearchableMenubarItemProps,
+    type SearchableMenubarMenuProps,
+    type SearchableMenubarProps,
+    type SearchableMenubarRadioGroupProps,
+    type SearchableMenubarRadioItemProps,
+    type SearchableMenubarSubProps,
+} from './searchable-menubar'
+export {
+    SwitcherMenu,
+    type SwitcherMenuAction,
+    type SwitcherMenuGroup,
+    type SwitcherMenuItem,
+    type SwitcherMenuProps,
+} from './switcher-menu'
 export { DateTimePicker, type DateTimePickerProps, type DateTimeValue, type DateFormatOrder } from './date-time-picker'
 export { DatePicker, type DatePickerProps } from './date-picker'
 export { quickRanges, CUSTOM_RANGE, type DateTimeRange, type DateTimeRangeName } from './date-time-ranges'

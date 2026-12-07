@@ -34,6 +34,15 @@ export {
 } from './autocomplete'
 export { Avatar, AvatarImage, AvatarFallback, AvatarGroup } from './avatar'
 export { Badge, badgeVariants } from './badge'
+export {
+    Breadcrumb,
+    BreadcrumbItem,
+    BreadcrumbLink,
+    BreadcrumbList,
+    BreadcrumbPage,
+    BreadcrumbSeparator,
+    BreadcrumbText,
+} from './breadcrumb'
 export { Button, buttonVariants, type ButtonProps } from './button'
 export { ChatBubbleGroup, ChatBubble, ChatBubbleContent, ChatBubbleReactions, bubbleVariants } from './chat/chat-bubble'
 export { ChatGlobe } from './chat/chat-globe'
@@ -372,7 +381,7 @@ export {
     TableCaption,
 } from './table'
 export { MIN_TABLE_COLUMN_WIDTH, TableColumnResizer } from './table-column-resizer'
-export { Tabs, TabsContent, TabsList, TabsTrigger } from './tabs'
+export { Tabs, TabsContent, TabsList, TabsScroller, TabsTrigger } from './tabs'
 export { Text, textVariants } from './text'
 export { Textarea } from './textarea'
 export { Toggle, toggleVariants } from './toggle'

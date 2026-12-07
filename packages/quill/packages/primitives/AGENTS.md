@@ -84,7 +84,13 @@ Every menu-like list marks its active row the same way: the row that keyboard in
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Accordion   | A coordinated set of sections (`type="single" collapsible` or `type="multiple"`) — FAQs, grouped settings                                                                                                                                      |
 | Collapsible | One standalone disclosure — "show more", advanced options, tree nodes (`variant="folder"`). For rows where only the chevron should toggle (label is a link, trailing count/actions), use `CollapsibleHeader` + `<CollapsibleTrigger iconOnly>` |
-| Tabs        | Exactly one of N views visible at all times; content never fully hidden — `variant="line"` for page-level sections                                                                                                                             |
+| Tabs        | Exactly one of N views visible at all times; content never fully hidden — `variant="line"` for page-level sections. Wrap the list in `TabsScroller` when it can run out of room                                                                |
+
+### Navigation
+
+| Component  | Use when                                                                                               |
+| ---------- | ------------------------------------------------------------------------------------------------------ |
+| Breadcrumb | Where a page sits: its parents as links, then the page itself. A page header builds its title from one |
 
 ### Overlays
 
@@ -162,6 +168,7 @@ Don't hand-roll `<p className="text-xs text-muted-foreground">` when `<Text size
 | ------------ | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Button       | default, primary, secondary, outline, destructive, destructive-outline, link, link-foreground, link-muted | default, xs, sm, lg, icon, icon-xs, icon-sm, icon-lg, row, inline | `loading` overlays a centered spinner and disables the button (width stays stable). `row` is the full-width, regular-weight list row that menu, combobox and autocomplete items render. `inline` is a link inside a sentence: no height or padding, and it inherits the sentence's font size and line height. `tooltip` adds a hover and focus tooltip. `indicator="default"` puts a dot on the top-right corner for something waiting behind the button (`"warning"` or `"destructive"` for a problem); say what it means in the `aria-label`, and set `--quill-button-indicator-ring` when the button sits off the app background. `disabledReason` disables the button and shows the reason in that tooltip. A `render` that carries a link destination (`to`, `href`) or is a non-button element turns off `nativeButton` by itself; a disabled button drops that destination. |
 | Badge        | default, info, destructive, warning, success, completed                                                   | —                                                                 | Semantic status                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Breadcrumb   | —                                                                                                         | —                                                                 | `BreadcrumbLink` is a `Button`: pass the router link through `render`. Words go in `BreadcrumbText`, so they truncate and the icon stays                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Toggle       | default, outline                                                                                          | default, sm, lg, icon                                             | The selected `ToggleGroupItem` sits on a brand-color (`--primary`) shelf, so a column of groups shows which item is on at a glance. `ToggleGroupItem` takes `disabledReason`, which disables the item and shows the reason in a tooltip on hover. Arrow keys in a `ToggleGroup` skip disabled items, so the reason is hover-only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | Chip         | outline                                                                                                   | sm                                                                | Use with ChipClose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Separator    | —                                                                                                         | —                                                                 | orientation: horizontal/vertical                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -659,6 +666,38 @@ Same API as DropdownMenu but with `ContextMenu*` prefix:
 
 Line variant: `<TabsList variant="line">`
 Vertical: `<Tabs orientation="vertical">`
+
+A list that can be wider than its space goes in a `TabsScroller`. It scrolls sideways with no scrollbar, shows an arrow button at each edge with more tabs past it, and scrolls the selected tab into view.
+
+```tsx
+<Tabs value={tab} onValueChange={setTab}>
+  <TabsScroller>
+    <TabsList variant="line">{/* TabsTrigger per tab */}</TabsList>
+  </TabsScroller>
+</Tabs>
+```
+
+### Breadcrumb
+
+```tsx
+<Breadcrumb>
+  <BreadcrumbList>
+    <BreadcrumbItem>
+      <BreadcrumbLink render={<Link to="/flags" />}>
+        <FlagIcon />
+        <BreadcrumbText>Feature flags</BreadcrumbText>
+      </BreadcrumbLink>
+    </BreadcrumbItem>
+    <BreadcrumbSeparator />
+    <BreadcrumbItem>
+      <BreadcrumbPage>new-onboarding-flow</BreadcrumbPage>
+    </BreadcrumbItem>
+  </BreadcrumbList>
+</Breadcrumb>
+```
+
+- Every crumb shrinks when the trail runs out of room, and its `BreadcrumbText` truncates. A parent may drop its words at narrow widths and keep its icon, as `PageHeader` does below 768px.
+- The last item is the page. Use `BreadcrumbPage` for a fixed name, or an `EditableText` from `@posthog/quill-components` for a name the user can change.
 
 ### Accordion
 
