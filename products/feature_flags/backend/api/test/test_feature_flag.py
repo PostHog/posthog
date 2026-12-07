@@ -16,13 +16,15 @@ from posthog.test.base import (
 from unittest.mock import ANY, MagicMock, patch
 
 from django.core.cache import cache
-from django.db import IntegrityError, connection
+from django.db import IntegrityError, connection, transaction
+from django.db.models import JSONField, Value
 from django.test import SimpleTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils.timezone import now
 
 import grpc
 import requests
+import posthoganalytics
 from celery.exceptions import SoftTimeLimitExceeded
 from parameterized import parameterized
 from prometheus_client import REGISTRY
@@ -44,6 +46,7 @@ from posthog.api.utils import ServiceRequest
 from posthog.constants import AvailableFeature
 from posthog.models import TaggedItem, User
 from posthog.models.group.util import create_group, raw_create_group_ch
+from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.models.personal_api_key import PersonalAPIKey
@@ -97,6 +100,7 @@ from products.feature_flags.backend.encrypted_flag_payloads import (
     get_decrypted_flag_payload,
 )
 from products.feature_flags.backend.facade.api import update_flag
+from products.feature_flags.backend.flag_description import describe_flag
 from products.feature_flags.backend.flag_status import FeatureFlagStatus
 from products.feature_flags.backend.models.feature_flag import FeatureFlag, FeatureFlagDashboards
 from products.feature_flags.backend.models.team_feature_flags_config import TeamFeatureFlagsConfig
@@ -10036,12 +10040,14 @@ class TestFeatureFlagPropertyAccessControl(APIBaseTest):
 
         with patch("posthoganalytics.feature_enabled", return_value=True):
             serializer = self._validated_patch_serializer(dependency, body)
-            self._create_flag(
+            dependent = self._create_flag(
                 [
                     {"properties": [self._flag_condition(dependency)], "rollout_percentage": 100},
                     {"properties": [SALARY_CONDITION], "rollout_percentage": 100},
                 ]
             )
+            # Created after validation, so the runtime check runs against a dependent that already evaluates on the server.
+            FeatureFlag.objects.filter(pk=dependent.pk).update(evaluation_runtime="server")
             with self.assertRaises(ValidationError) as caught:
                 serializer.save()
 
@@ -15650,7 +15656,14 @@ class TestFeatureFlagBulkDelete(APIBaseTest):
         assert by_key["mixed_aggregation"]["rollout_state"] == "partial"
         assert by_key["mixed_aggregation"]["active_variant"] is None
 
-    def test_bulk_delete_with_dependent_flags(self):
+    @parameterized.expand(
+        [
+            ("well_formed_dependent", []),
+            ("dependent_with_null_properties_group", [{"rollout_percentage": 100, "properties": None}]),
+            ("version_2_dependent", None),
+        ]
+    )
+    def test_bulk_delete_with_dependent_flags(self, _name: str, extra_groups: list[dict] | None):
         """Test that flags with dependents cannot be deleted."""
         # Create a flag that other flags depend on
         base_flag = FeatureFlag.objects.create(
@@ -15659,19 +15672,41 @@ class TestFeatureFlagBulkDelete(APIBaseTest):
             key="base_flag",
             filters={"groups": [{"rollout_percentage": 100, "properties": []}]},
         )
-        # Create a flag that depends on the base flag
-        FeatureFlag.objects.create(
-            team=self.team,
-            created_by=self.user,
-            key="dependent_flag",
-            filters={
+        if extra_groups is None:
+            # A legacy row marked version 2 that still carries a groups array naming the base flag.
+            # The SQL candidate query matches it on that array, and the model cannot read it as v1.
+            # It also names a flag outside the delete batch, which the fallback must ignore.
+            other_flag = FeatureFlag.objects.create(
+                team=self.team,
+                created_by=self.user,
+                key="other_flag",
+                filters={"groups": [{"rollout_percentage": 100, "properties": []}]},
+            )
+            dependent_filters = {
+                "version": 2,
                 "groups": [
                     {
                         "rollout_percentage": 100,
-                        "properties": [{"key": str(base_flag.id), "type": "flag", "value": "true"}],
+                        "properties": [
+                            {"key": str(base_flag.id), "type": "flag", "value": "true"},
+                            {"key": str(other_flag.id), "type": "flag", "value": "true"},
+                        ],
                     }
+                ],
+            }
+        else:
+            dependent_filters = {
+                "groups": [
+                    *extra_groups,
+                    {
+                        "rollout_percentage": 100,
+                        "properties": [{"key": str(base_flag.id), "type": "flag", "value": "true"}],
+                    },
                 ]
-            },
+            }
+        # Create a flag that depends on the base flag
+        FeatureFlag.objects.create(
+            team=self.team, created_by=self.user, key="dependent_flag", filters=dependent_filters
         )
 
         response = self.client.post(
@@ -18264,3 +18299,209 @@ class TestFeatureFlagServerOwnedTimestamps(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.content
         flag.refresh_from_db()
         assert getattr(flag, field) == original
+
+
+FULL = {"groups": [{"properties": [], "rollout_percentage": 100}]}
+
+
+def _shape(rollout: float) -> dict[str, Any]:
+    return {
+        "active": True,
+        "holdout": False,
+        "enrollment": False,
+        "multivariate": False,
+        "early_exit": False,
+        "evaluation_runtime": "all",
+        "conditions": [{"rollout": rollout, "has_properties": False, "aggregation": None}],
+        "variants": [],
+    }
+
+
+class TestFeatureFlagLaunchCheck(APIBaseTest):
+    def setUp(self):
+        super().setUp()
+        self.sent: list[dict[str, Any]] = []
+        client = posthoganalytics.Client("phc_launch_check_test", send=False, before_send=self._record)
+        recorder = patch("posthog.event_usage.posthoganalytics.capture", side_effect=client.capture)
+        recorder.start()
+        self.addCleanup(recorder.stop)
+
+    def _record(self, message: dict[str, Any]) -> dict[str, Any]:
+        if message["event"] == "feature flag targeting changed":
+            self.sent.append(message)
+        return message
+
+    def _flag(self, filters: dict[str, Any]) -> FeatureFlag:
+        return FeatureFlag.objects.create(
+            team=self.team, key="launch-check", name="Launch check", created_by=self.user, filters=filters
+        )
+
+    def _patch(self, flag: FeatureFlag, body: dict[str, Any], **kwargs: Any) -> Response:
+        with self.captureOnCommitCallbacks(execute=True):
+            return self.client.patch(
+                f"/api/projects/{self.team.id}/feature_flags/{flag.id}/", body, format="json", **kwargs
+            )
+
+    def _own_properties(self) -> list[dict[str, Any]]:
+        return [
+            {key: value for key, value in event["properties"].items() if not key.startswith("$")} for event in self.sent
+        ]
+
+    def test_targeting_change_sends_both_descriptions_to_the_team(self):
+        flag = self._flag({"groups": [{"properties": [], "rollout_percentage": 50}]})
+
+        response = self._patch(flag, {"filters": FULL})
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        assert [event["distinct_id"] for event in self.sent] == [str(self.team.uuid)]
+        assert self.sent[0]["properties"]["$groups"] == {
+            "instance": ANY,
+            "organization": str(self.team.organization_id),
+            "project": str(self.team.uuid),
+        }
+        assert self._own_properties() == [
+            {"before": _shape(50.0), "after": _shape(100.0), "source": "web", "was_impersonated": False}
+        ]
+
+    def test_launch_event_carries_nothing_from_the_request_context(self):
+        flag = self._flag({"groups": [{"properties": [], "rollout_percentage": 50}]})
+
+        with posthoganalytics.new_context(fresh=True, capture_exceptions=False):
+            posthoganalytics.tag("email", "user@example.com")
+            posthoganalytics.tag("$current_url", "https://example.com/feature_flags")
+            posthoganalytics.set_context_session("session-from-the-request")
+            response = self._patch(flag, {"filters": FULL})
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        assert [sorted(properties) for properties in self._own_properties()] == [
+            ["after", "before", "source", "was_impersonated"]
+        ]
+        assert {"$current_url", "$session_id"} & set(self.sent[0]["properties"]) == set()
+
+    def test_save_with_token_minted_during_impersonation_is_marked_impersonated(self):
+        flag = self._flag({"groups": [{"properties": [], "rollout_percentage": 50}]})
+        application = OAuthApplication.objects.create(
+            name="Launch check app",
+            client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+            authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+            redirect_uris="https://example.com/callback",
+            algorithm="RS256",
+            organization=self.organization,
+            user=self.user,
+        )
+        token = OAuthAccessToken.objects.create(
+            user=self.user,
+            application=application,
+            token="pha_launch_check_token",
+            expires=now() + timedelta(hours=1),
+            scope="feature_flag:write",
+            impersonated_by=User.objects.create_and_join(self.organization, "staff@example.com", None),
+        )
+        self.client.logout()
+
+        response = self._patch(flag, {"filters": FULL}, headers={"authorization": f"Bearer {token.token}"})
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        assert [properties["was_impersonated"] for properties in self._own_properties()] == [True]
+
+    @parameterized.expand(
+        [
+            ("name_only", {"name": "Renamed"}),
+            (
+                "property_value_only",
+                {
+                    "filters": {
+                        "groups": [
+                            {
+                                "properties": [{"key": "email", "type": "person", "value": "b@example.com"}],
+                                "rollout_percentage": 50,
+                            }
+                        ]
+                    }
+                },
+            ),
+        ]
+    )
+    def test_save_that_keeps_the_description_sends_nothing(self, _name: str, body: dict[str, Any]):
+        flag = self._flag(
+            {
+                "groups": [
+                    {
+                        "properties": [{"key": "email", "type": "person", "value": "a@example.com"}],
+                        "rollout_percentage": 50,
+                    }
+                ]
+            }
+        )
+
+        response = self._patch(flag, body)
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        assert self.sent == []
+
+    def test_outer_rollback_sends_nothing(self):
+        flag = self._flag({"groups": [{"properties": [], "rollout_percentage": 50}]})
+
+        with self.captureOnCommitCallbacks(execute=True):
+            with self.assertRaises(IntegrityError), transaction.atomic():
+                response = self.client.patch(
+                    f"/api/projects/{self.team.id}/feature_flags/{flag.id}/", {"filters": FULL}, format="json"
+                )
+                assert response.status_code == status.HTTP_200_OK, response.content
+                raise IntegrityError("outer rollback")
+
+        assert self.sent == []
+        flag.refresh_from_db()
+        assert flag.filters["groups"][0]["rollout_percentage"] == 50
+
+    def test_save_succeeds_when_sending_the_event_fails(self):
+        flag = self._flag({"groups": [{"properties": [], "rollout_percentage": 50}]})
+
+        def fail_launch_event(**kwargs: Any) -> None:
+            if kwargs["event"] == "feature flag targeting changed":
+                raise ConnectionError("capture down")
+
+        with (
+            patch("posthog.event_usage.posthoganalytics.capture", side_effect=fail_launch_event) as capture,
+            self.assertLogs("django.test", level="ERROR") as logs,
+        ):
+            response = self._patch(flag, {"filters": FULL})
+
+        assert "feature flag targeting changed" in [call.kwargs["event"] for call in capture.call_args_list]
+        assert self.team.name not in "\n".join(logs.output)
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        flag.refresh_from_db()
+        assert flag.filters["groups"][0]["rollout_percentage"] == 100
+
+    def test_save_succeeds_when_the_stored_flag_cannot_be_described(self):
+        flag = self._flag({"groups": [{"properties": [], "rollout_percentage": 50}]})
+        FeatureFlag.objects.filter(pk=flag.pk).update(filters=Value(None, JSONField()))
+
+        with patch("products.feature_flags.backend.api.feature_flag.capture_exception") as captured:
+            response = self._patch(flag, {"filters": FULL})
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        flag.refresh_from_db()
+        assert flag.filters["groups"][0]["rollout_percentage"] == 100
+        assert self.sent == []
+        assert [type(call.args[0]) for call in captured.call_args_list] == [AttributeError]
+
+    def test_save_succeeds_when_the_event_cannot_be_built(self):
+        flag = self._flag({"groups": [{"properties": [], "rollout_percentage": 50}]})
+        failure = RuntimeError("description down")
+
+        with (
+            patch(
+                "products.feature_flags.backend.api.feature_flag.describe_flag",
+                side_effect=[describe_flag(flag), failure],
+            ),
+            patch("products.feature_flags.backend.api.feature_flag.capture_exception") as captured,
+        ):
+            response = self._patch(flag, {"filters": FULL})
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        flag.refresh_from_db()
+        assert flag.filters["groups"][0]["rollout_percentage"] == 100
+        assert self.sent == []
+        assert [call.args[0] for call in captured.call_args_list] == [failure]

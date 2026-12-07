@@ -52,6 +52,8 @@ export interface InjectedReport {
 
 export interface Selection {
     artifacts: Artifact[]
+    // Paths given on their own that hold nothing to upload, such as a bundle without a sourcemap.
+    skipped: Skip[]
     roots: Root[]
     cwd: string
 }

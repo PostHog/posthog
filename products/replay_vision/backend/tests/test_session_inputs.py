@@ -43,9 +43,8 @@ from products.replay_vision.backend.temporal.types import (
     SessionMetadata,
 )
 from products.replay_vision.backend.tests.helpers import _make_observation, make_scanner
-from products.session_replay.backend.facade.contracts import RecordingBlock
+from products.session_replay.backend.facade.contracts import RecordingBlock, RecordingDeletedError
 from products.session_replay.backend.queries.session_replay_events import SessionEventsPage, SessionReplayEvents
-from products.session_replay.backend.recordings.errors import RecordingDeletedError
 
 
 @pytest.mark.django_db(transaction=True)

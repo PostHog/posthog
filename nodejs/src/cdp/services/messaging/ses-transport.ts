@@ -14,9 +14,13 @@ export type SesEmail = SendEmailCommandInput
 
 export type SesClientOptions = Pick<SESv2ClientConfig, 'region' | 'endpoint' | 'credentials' | 'retryStrategy'>
 
+export type SesClientMode = 'one_attempt' | 'pooled'
+
 export type SesSend =
-    | { email: SesEmail; oneAttempt: boolean }
-    | { email: SesEmail; files: LoadedAttachment[]; deadline: AbortSignal }
+    | { email: SesEmail; mode: SesClientMode }
+    | { email: SesEmail; files: LoadedAttachment[]; deadline: AbortSignal; mode?: 'one_attempt' }
+
+export const sesClientMode = (send: SesSend): SesClientMode => ('files' in send ? 'one_attempt' : send.mode)
 
 const SES_THROTTLE_ERROR_NAMES = ['TooManyRequestsException', 'ThrottlingException'] as const
 export type SesThrottleErrorName = (typeof SES_THROTTLE_ERROR_NAMES)[number]
@@ -131,8 +135,8 @@ const sesSendResultsTotal = new Counter({
 
 const sesSendDurationMs = new Histogram({
     name: 'cdp_ses_send_duration_ms',
-    help: 'Duration of the SES SendEmail call in milliseconds, by whether SES accepted the email (success or error) and whether it carried attachment files (with_files).',
-    labelNames: ['result', 'with_files'],
+    help: 'Duration of the SES SendEmail call in milliseconds, by whether SES accepted the email (success or error), whether it carried attachment files (with_files), and the SES client mode (one_attempt or pooled).',
+    labelNames: ['result', 'with_files', 'mode'],
     buckets: [25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000],
 })
 
@@ -282,13 +286,14 @@ export class SesTransport {
     async send(send: SesSend): Promise<SesSendOutcome> {
         const kind: SendKind = 'files' in send ? 'files' : 'plain'
         const deadline = 'files' in send ? send.deadline : undefined
-        const client = 'files' in send || send.oneAttempt ? this.oneAttempt : this.pooled
+        const mode = sesClientMode(send)
+        const client = mode === 'one_attempt' ? this.oneAttempt : this.pooled
         const command = new SendEmailCommand('files' in send ? withAttachments(send.email, send.files) : send.email)
         const attempts = watchTheAttempts(command)
         const startedAt = performance.now()
         const observeDuration = (result: 'success' | 'error'): void =>
             sesSendDurationMs
-                .labels({ result, with_files: WITH_FILES_LABEL[kind] })
+                .labels({ result, with_files: WITH_FILES_LABEL[kind], mode })
                 .observe(performance.now() - startedAt)
         try {
             const response = deadline

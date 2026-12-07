@@ -165,7 +165,6 @@ class ResourceType(StrEnum):
     PERSON = "person"
     PLUGIN = "plugin"
     PRODUCT_ENABLEMENT = "product_enablement"
-    PRODUCT_TOUR = "product_tour"
     PROPERTY_DEFINITION = "property_definition"
     QUERY = "query"
     QUERY_PERFORMANCE = "query_performance"

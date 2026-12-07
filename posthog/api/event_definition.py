@@ -341,8 +341,7 @@ class EventDefinitionSerializer(QueryUsageFieldMixin, TaggedItemSerializerMixin,
 
         return validated_data
 
-    def create(self, validated_data):
-        request = self.context.get("request")
+    def create(self, validated_data: dict[str, Any]) -> EventDefinition:
         # Get viewset from context to access organization_id and team_id
         view = self.context.get("view")
         if not view:
@@ -360,19 +359,7 @@ class EventDefinitionSerializer(QueryUsageFieldMixin, TaggedItemSerializerMixin,
         # Remove fields that don't exist on the model
         validated_data.pop("post_to_slack", None)
 
-        event_definition = super().create(validated_data)
-
-        # Report user action for analytics
-        if request and request.user:
-            report_user_action(
-                request.user,
-                "event definition created",
-                {"name": event_definition.name},
-                team=view.team,
-                request=request,
-            )
-
-        return event_definition
+        return super().create(validated_data)
 
     def get_is_action(self, obj) -> bool:
         return hasattr(obj, "action_id") and obj.action_id is not None
@@ -1543,6 +1530,15 @@ class EventDefinitionViewSet(
             scope="EventDefinition",
             activity="created",
             detail=Detail(name=event_definition.name, changes=None),
+        )
+        # Report in the viewset, not in a serializer. With EE_AVAILABLE, get_serializer_class returns the
+        # enterprise serializer, and its create does not call EventDefinitionSerializer.create.
+        report_user_action(
+            user,
+            "event definition created",
+            {"name": event_definition.name, "is_custom_event": not event_definition.name.startswith("$")},
+            team=self.team,
+            request=self.request,
         )
 
     def perform_update(self, serializer: serializers.BaseSerializer) -> None:

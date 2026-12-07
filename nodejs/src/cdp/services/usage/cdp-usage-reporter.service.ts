@@ -1,6 +1,7 @@
 import { UsageIngestionClient } from '~/common/usage-ingestion/client'
 import { UsageRecordBatch } from '~/common/usage-ingestion/usage-record-batch'
 import { logger } from '~/common/utils/logger'
+import { PromiseScheduler } from '~/common/utils/promise-scheduler'
 import { ValueMatcher } from '~/types'
 
 const DEFAULT_FLUSH_INTERVAL_MS = 10_000
@@ -26,6 +27,7 @@ export interface CdpBillableInvocation {
 export class CdpUsageReporterService {
     private batch: UsageRecordBatch
     private timer: NodeJS.Timeout | null = null
+    private readonly promiseScheduler = new PromiseScheduler()
 
     constructor(
         client: UsageIngestionClient | null,
@@ -51,19 +53,28 @@ export class CdpUsageReporterService {
 
     /** For a consumer that is stopping: keeps flushing until nothing is left in memory. */
     async shutdown(): Promise<void> {
-        await this.send(() => this.batch.drain())
+        do {
+            await this.send(() => this.batch.drain())
+            if (this.promiseScheduler.promises.size > 0) {
+                await this.promiseScheduler.waitForAllSettled()
+            }
+        } while (this.batch.size > 0 || this.promiseScheduler.promises.size > 0)
     }
 
-    private async send(sendBatch: () => Promise<unknown>): Promise<void> {
+    private send(sendBatch: () => Promise<unknown>): Promise<void> {
         if (this.timer) {
             clearTimeout(this.timer)
             this.timer = null
         }
-        try {
-            await sendBatch()
-        } catch (error) {
-            logger.warn('\u26a0\ufe0f', 'failed to flush cdp usage records', { error: String(error) })
-        }
+        return this.promiseScheduler.schedule(
+            (async () => {
+                try {
+                    await sendBatch()
+                } catch (error) {
+                    logger.warn('\u26a0\ufe0f', 'failed to flush cdp usage records', { error: String(error) })
+                }
+            })()
+        )
     }
 
     private scheduleFlush(): void {

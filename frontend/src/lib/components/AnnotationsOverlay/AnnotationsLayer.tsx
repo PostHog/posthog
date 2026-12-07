@@ -1,9 +1,6 @@
-import React, { useMemo } from 'react'
-
-import { computeVisibleXLabels, useChartLayout } from '@posthog/quill-charts'
+import React from 'react'
 
 import { AnnotationsOverlay, type AnnotationsOverlayProps } from './AnnotationsOverlay'
-import type { AnnotationsChartGeometry } from './useAnnotationsPositioning'
 
 interface AnnotationsLayerProps {
     /** Numeric insight id used by the annotations logic. Pass `'new'` for unsaved insights. */
@@ -25,13 +22,7 @@ interface AnnotationsLayerProps {
     annotationsStyle?: AnnotationsOverlayProps['annotationsStyle']
 }
 
-const WRAPPER_STYLE: React.CSSProperties = {
-    // Re-enable pointer-events here because the chart's overlay layer disables them
-    // for non-interactive overlays (axis labels, crosshair, reference lines).
-    pointerEvents: 'auto',
-}
-
-// Annotation badges must not drive the chart's crosshair or onPointClick.
+// The portaled annotation modal's events bubble here, and must not drive the chart's crosshair or onPointClick.
 const stopPointerPropagation = (e: React.MouseEvent<HTMLDivElement>): void => {
     e.stopPropagation()
 }
@@ -51,73 +42,25 @@ export function AnnotationsLayer({
     previousSeriesKey,
     annotationsScope,
     annotationsStyle,
-}: AnnotationsLayerProps): React.ReactElement | null {
-    const { scales, dimensions, labels, axis } = useChartLayout()
-    const xTickFormatter = axis.xTickFormatter
-
-    const currentGeometry = useMemo<AnnotationsChartGeometry>(() => {
-        const visibleXLabels = computeVisibleXLabels(labels, scales.x, xTickFormatter)
-        return {
-            xTicks: visibleXLabels.map((v) => ({ value: v.index })),
-            pointsX: labels.map((label) => scales.x(label, seriesKey) ?? 0),
-            plotLeft: dimensions.plotLeft,
-            plotTop: dimensions.plotTop,
-            plotBottom: dimensions.plotTop + dimensions.plotHeight,
-        }
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- only `scales.x` is read; `scales` itself is unused.
-    }, [labels, scales.x, seriesKey, dimensions.plotLeft, dimensions.plotTop, dimensions.plotHeight, xTickFormatter])
-
-    const previousGeometry = useMemo<AnnotationsChartGeometry | null>(() => {
-        if (!previousDates || !previousSeriesKey) {
-            return null
-        }
-        const visibleXLabels = computeVisibleXLabels(labels, scales.x, xTickFormatter)
-        return {
-            xTicks: visibleXLabels.map((v) => ({ value: v.index })),
-            // Anchor on the previous-period bar (left bar in each band) but reuse the current
-            // labels — only the x positions matter, not the labels themselves.
-            pointsX: labels.map((label) => scales.x(label, previousSeriesKey) ?? 0),
-            plotLeft: dimensions.plotLeft,
-            plotTop: dimensions.plotTop,
-            plotBottom: dimensions.plotTop + dimensions.plotHeight,
-        }
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- only `scales.x` is read; `scales` itself is unused.
-    }, [
-        labels,
-        scales.x,
-        previousSeriesKey,
-        previousDates,
-        dimensions.plotLeft,
-        dimensions.plotTop,
-        dimensions.plotHeight,
-        xTickFormatter,
-    ])
-
-    if (currentGeometry.xTicks.length < 2) {
-        return null
-    }
-
+}: AnnotationsLayerProps): React.ReactElement {
     return (
         <div
-            className="HogChartsAnnotationsLayer"
-            style={WRAPPER_STYLE}
             onClick={stopPointerPropagation}
             onMouseMove={stopMouseMoveOutsideInteractiveOverlay}
             onMouseDown={stopPointerPropagation}
         >
             <AnnotationsOverlay
-                geometry={currentGeometry}
                 dates={dates}
-                chartWidth={dimensions.width}
+                seriesKey={seriesKey}
                 insightNumericId={insightNumericId}
                 annotationsScope={annotationsScope}
                 annotationsStyle={annotationsStyle}
             />
-            {previousGeometry && previousDates && (
+            {previousDates && previousSeriesKey && (
                 <AnnotationsOverlay
-                    geometry={previousGeometry}
+                    // Anchors on the previous-period bar, the left bar in each band.
                     dates={previousDates}
-                    chartWidth={dimensions.width}
+                    seriesKey={previousSeriesKey}
                     insightNumericId={insightNumericId}
                     kind="previous"
                     annotationsScope={annotationsScope}

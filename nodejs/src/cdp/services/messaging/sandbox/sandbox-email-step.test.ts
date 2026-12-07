@@ -18,6 +18,7 @@ import { RedisPool } from '~/types'
 import { CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult } from '../../../types'
 import { HogInputsService } from '../../hog-inputs.service'
 import { HogFlowExecutorService } from '../../hogflows/hogflow-executor.service'
+import { SesBucket } from '../../job-queue/job-queue-rate-limited-postgres-v2'
 import { TeamWorkflowsConfigService } from '../../managers/team-workflows-config.service'
 import { RecipientPreferencesService } from '../recipient-preferences.service'
 import { RecipientTokensService } from '../recipient-tokens.service'
@@ -29,7 +30,7 @@ import { claimSandboxCaps } from './sandbox-caps'
 import { SandboxEmailEvents } from './sandbox-email-events'
 import { MAX_SANDBOX_RETRIES, SandboxEmailSendStep } from './sandbox-email-step'
 import { DeliveredAddressReader, deliveredAddressReader } from './sandbox-render'
-import { SandboxSesBucket, sandboxWorkerSesBucket } from './sandbox-ses-bucket'
+import { sandboxWorkerSesBucket } from './sandbox-ses-bucket'
 import { SandboxSesClient } from './sandbox-ses-client'
 
 describe('SandboxEmailSendStep', () => {
@@ -40,7 +41,7 @@ describe('SandboxEmailSendStep', () => {
     let events: SandboxEmailEvents
     let pubSubPool: RedisPool
     let pubSub: PubSub
-    let sesBucket: SandboxSesBucket
+    let sesBucket: SesBucket
 
     const member = () => `Member-${world.team.id}@Example.com`
     const frequencyCapKeys = () => `@posthog/workflows-frequency-cap/${world.team.id}/`
