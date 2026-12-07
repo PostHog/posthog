@@ -2,20 +2,11 @@ import { useActions, useValues } from 'kea'
 import { useState } from 'react'
 
 import { IconInfo } from '@posthog/icons'
-import {
-    LemonBanner,
-    LemonButton,
-    LemonInput,
-    LemonTable,
-    LemonTag,
-    LemonTagType,
-    Link,
-    Tooltip,
-} from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, LemonInput, LemonTag, LemonTagType, Link, Tooltip } from '@posthog/lemon-ui'
 
 import { dayjs } from 'lib/dayjs'
 import { LemonProgress } from 'lib/lemon-ui/LemonProgress'
-import { humanFriendlyNumber, percentage } from 'lib/utils/numbers'
+import { humanFriendlyNumber } from 'lib/utils/numbers'
 import { pluralize } from 'lib/utils/strings'
 import { urls } from 'scenes/urls'
 
@@ -27,18 +18,16 @@ import type {
     EmailSendingRatesApi,
     EmailSendingRecentRatesApi,
     IspSendingHealthApi,
-    WorkflowEmailSendingRatesApi,
 } from 'products/workflows/frontend/generated/api.schemas'
 
 import { EmailMetricsIncidentBanner } from '../../EmailMetricsIncidentBanner'
 import { EmailInfrastructureCard } from './EmailInfrastructureCard'
-import { RATE_LEVEL_TAG, RATE_THRESHOLDS, classifyRate, minimumVolumeToClassify } from './emailRateLevels'
+import { RATE_THRESHOLDS, classifyRate, minimumVolumeToClassify } from './emailRateLevels'
+import { IspBreakdown } from './IspBreakdown'
 import { MetricLabel } from './MetricLabel'
+import { FINDING_TYPE_LABELS, WINDOW_TOOLTIP, WORKFLOW_LIMIT, formatRate } from './reputationFormat'
+import { WorkflowReputationTable } from './WorkflowReputationTable'
 import { workflowsReputationLogic } from './workflowsReputationLogic'
-
-function formatRate(rate: number): string {
-    return percentage(rate, 2, true)
-}
 
 const HEALTH_TAG: Record<AwsTenantReputationHealthEnumApi, { label: string; type: LemonTagType }> = {
     healthy: { label: 'Healthy', type: 'success' },
@@ -46,84 +35,6 @@ const HEALTH_TAG: Record<AwsTenantReputationHealthEnumApi, { label: string; type
     critical: { label: 'Critical', type: 'danger' },
     suspended: { label: 'Suspended', type: 'danger' },
 }
-
-// AWS returning nothing for a metric is not the same as the metric being zero, and a 0.00% spam
-// complaint rate with a green tag is the most misleading thing this table could show. The API names
-// the rates it could not load, and those say so instead.
-function MissingRate({ reason }: { reason: 'unavailable' | 'no-rate' }): JSX.Element {
-    const tooltip =
-        reason === 'unavailable'
-            ? 'AWS did not return this metric, so there is no number to show. It usually reappears on the next refresh.'
-            : 'No complaints could be measured here: either this provider does not report them back to senders, or none of your email to it was delivered. Watch the delivery rate instead.'
-    return (
-        <Tooltip title={tooltip}>
-            <span className="text-secondary cursor-default">
-                {reason === 'unavailable' ? "Couldn't load" : 'No data'}
-            </span>
-        </Tooltip>
-    )
-}
-
-function RateCell({
-    rate,
-    kind,
-    // What the rate divides by, which differs per kind: sends for bounces, and for complaints the
-    // far smaller set of deliveries the provider reports them for.
-    volume,
-}: {
-    rate: number
-    kind: 'bounce' | 'complaint'
-    volume: number
-}): JSX.Element {
-    const label = kind === 'bounce' ? 'bounce rate' : 'spam complaint rate'
-    const minimumVolume = minimumVolumeToClassify(kind)
-    if (volume < minimumVolume) {
-        const noun = kind === 'bounce' ? 'emails sent' : 'deliveries this provider reports complaints for'
-        return (
-            <Tooltip
-                title={`Too little volume to judge the ${label}. Under ${humanFriendlyNumber(minimumVolume)} ${noun}, one ${kind === 'bounce' ? 'bounce' : 'complaint'} on its own would put this above ${formatRate(RATE_THRESHOLDS[kind].elevated)}.`}
-            >
-                <span className="tabular-nums text-secondary cursor-default">{formatRate(rate)}</span>
-            </Tooltip>
-        )
-    }
-    const level = classifyRate(rate, kind)
-    const tag = RATE_LEVEL_TAG[level]
-    const highPct = formatRate(RATE_THRESHOLDS[kind].high)
-    const elevatedPct = formatRate(RATE_THRESHOLDS[kind].elevated)
-    const tooltip =
-        level === 'high'
-            ? `Above ${highPct} ${label}. This damages deliverability and, if it keeps climbing, sending for this project can be paused.`
-            : level === 'elevated'
-              ? `Above ${elevatedPct} ${label}. Worth investigating before it reaches ${highPct}.`
-              : `Below ${elevatedPct} ${label}.`
-    return (
-        <Tooltip title={tooltip}>
-            <span className="inline-flex items-center gap-2 cursor-default justify-end">
-                <LemonTag type={tag.type} size="small">
-                    {tag.label}
-                </LemonTag>
-                <span className="tabular-nums">{formatRate(rate)}</span>
-            </span>
-        </Tooltip>
-    )
-}
-
-const FINDING_TYPE_LABELS: Record<string, string> = {
-    DKIM: 'DKIM setup',
-    DMARC: 'DMARC setup',
-    SPF: 'SPF setup',
-    BIMI: 'BIMI setup',
-    COMPLAINT: 'Spam complaints',
-    BOUNCE: 'Bounces',
-    FEEDBACK_3P: 'Third-party feedback',
-    IP_LISTING: 'Blocklist listing',
-}
-
-// Must match the endpoint's window (HogFlowViewSet.REPUTATION_WINDOW_DAYS) and cap
-// (HogFlowViewSet.WORKFLOW_REPUTATION_LIMIT).
-const WINDOW_TOOLTIP = 'Calculated over your workflow email from the last 30 days.'
-const WORKFLOW_LIMIT = 50
 
 function AwsFindings({ aws }: { aws: AwsTenantReputationApi }): JSX.Element | null {
     if (aws.findings.length === 0) {
@@ -145,154 +56,6 @@ function AwsFindings({ aws }: { aws: AwsTenantReputationApi }): JSX.Element | nu
                     </div>
                 </div>
             ))}
-        </div>
-    )
-}
-
-// SES names providers as one capitalized word, which is not how people write most of them. Only
-// the names that read wrong are listed; anything absent is shown as SES reports it, so a provider
-// added to SES_ISP_DIMENSIONS still renders without a matching entry here. `__other__` is the
-// backend's name for the volume it could not attribute to any of them.
-const ISP_DISPLAY_NAMES: Record<string, string> = {
-    Aol: 'AOL',
-    Gmx: 'GMX',
-    Icloud: 'Apple iCloud',
-    MailRu: 'Mail.ru',
-    __other__: 'Other providers',
-}
-
-function ispDisplayName(isp: string): string {
-    return ISP_DISPLAY_NAMES[isp] ?? isp
-}
-
-function IspBreakdown({
-    isps,
-    sharedDomains,
-    emailsSent,
-}: {
-    isps: readonly IspSendingHealthApi[]
-    sharedDomains: readonly string[]
-    /** The card's own total, to reconcile against. Null when the project sent no workflow email. */
-    emailsSent: number | null
-}): JSX.Element | null {
-    // The API returns [] unless the flag and access checks pass on its side, so gating on isps alone
-    // keeps one decision. A second client flag check can bucket differently and hide returned rows.
-    if (isps.length === 0) {
-        return null
-    }
-    return (
-        <div className="mt-4 space-y-2" data-attr="workflows-reputation-isp-breakdown">
-            <MetricLabel
-                label="By mailbox provider"
-                description={
-                    sharedDomains.length > 0
-                        ? `Counts every email sent from ${sharedDomains.join(', ')}, including email from other projects using ${sharedDomains.length > 1 ? 'those domains' : 'that domain'}.`
-                        : undefined
-                }
-                tooltip={`The project-wide rates above pool every provider together, so a struggling provider can be hidden by the others. This table splits the rates out per provider. A provider that accepts your mail and then files it as spam still reads as healthy here. ${WINDOW_TOOLTIP}`}
-            />
-            <LemonTable
-                dataSource={[...isps]}
-                rowKey={(row) => row.isp}
-                columns={[
-                    {
-                        title: 'Provider',
-                        key: 'isp',
-                        render: (_, row: IspSendingHealthApi) =>
-                            row.isp === '__other__' ? (
-                                <Tooltip title="Mail to providers this table does not list individually.">
-                                    <span className="font-semibold cursor-default">{ispDisplayName(row.isp)}</span>
-                                </Tooltip>
-                            ) : (
-                                <span className="font-semibold">{ispDisplayName(row.isp)}</span>
-                            ),
-                    },
-                    {
-                        title: 'Delivery rate',
-                        key: 'delivery_rate',
-                        align: 'right',
-                        render: (_, row: IspSendingHealthApi) =>
-                            row.delivery_rate === null ? (
-                                <MissingRate reason="unavailable" />
-                            ) : (
-                                <Tooltip title="Emails this provider accepted, divided by emails sent to it. Accepting a message is not the same as putting it in the inbox: a provider can accept your email and still file it as spam.">
-                                    <span className="tabular-nums cursor-default">{formatRate(row.delivery_rate)}</span>
-                                </Tooltip>
-                            ),
-                    },
-                    {
-                        title: 'Hard bounce rate',
-                        key: 'bounce_rate',
-                        tooltip:
-                            'Permanent rejections: the address does not exist, or the provider refused the mail outright.',
-                        align: 'right',
-                        render: (_, row: IspSendingHealthApi) =>
-                            row.bounce_rate === null ? (
-                                <MissingRate reason="unavailable" />
-                            ) : (
-                                <RateCell rate={row.bounce_rate} kind="bounce" volume={row.emails_sent} />
-                            ),
-                    },
-                    {
-                        title: 'Soft bounce rate',
-                        key: 'transient_bounce_rate',
-                        tooltip:
-                            'Temporary rejections the provider may accept on a retry, such as a full mailbox, rate limiting, or a provider holding mail from a sender it does not recognize yet. These are why a delivery rate can fall short without any hard bounces.',
-                        align: 'right',
-                        render: (_, row: IspSendingHealthApi) =>
-                            row.transient_bounce_rate === null ? (
-                                <MissingRate reason="unavailable" />
-                            ) : (
-                                <span className="tabular-nums">{formatRate(row.transient_bounce_rate)}</span>
-                            ),
-                    },
-                    {
-                        title: 'Complaint rate',
-                        key: 'complaint_rate',
-                        align: 'right',
-                        render: (_, row: IspSendingHealthApi) =>
-                            row.complaint_rate === null ? (
-                                <MissingRate
-                                    reason={row.unavailable?.includes('complaint') ? 'unavailable' : 'no-rate'}
-                                />
-                            ) : (
-                                <RateCell rate={row.complaint_rate} kind="complaint" volume={row.complaint_base} />
-                            ),
-                    },
-                    {
-                        title: 'Emails sent',
-                        key: 'emails_sent',
-                        align: 'right',
-                        render: (_, row: IspSendingHealthApi) => humanFriendlyNumber(row.emails_sent),
-                    },
-                ]}
-            />
-            {sharedDomains.length === 0 && <IspCoverage isps={isps} emailsSent={emailsSent} />}
-        </div>
-    )
-}
-
-// The card counts every workflow email sent; the table counts what AWS attributed to the verified
-// domains. Different populations, and the table is routinely the smaller one.
-//
-// Only sound while no domain is shared. A shared domain puts another project's mail in the table
-// but not in the card, so the two stop being comparable and the caller withholds this.
-function IspCoverage({
-    isps,
-    emailsSent,
-}: {
-    isps: readonly IspSendingHealthApi[]
-    emailsSent: number | null
-}): JSX.Element | null {
-    const attributed = isps.reduce((total, isp) => total + isp.emails_sent, 0)
-    if (emailsSent === null || attributed >= emailsSent) {
-        return null
-    }
-    return (
-        <div className="text-secondary text-xs" data-attr="workflows-reputation-isp-coverage">
-            Covers {humanFriendlyNumber(attributed)} of the {humanFriendlyNumber(emailsSent)} emails this project sent.
-            The rest went out from a domain this breakdown does not cover, or your email provider has not reported on it
-            yet.
         </div>
     )
 }
@@ -694,62 +457,10 @@ export function WorkflowsReputation(): JSX.Element {
                     </span>
                 )}
             </div>
-            <LemonTable
-                dataSource={[...workflowSnapshots]}
+            <WorkflowReputationTable
+                snapshots={workflowSnapshots}
                 loading={reputationResponseLoading}
-                rowKey={(snapshot) => snapshot.hog_flow_id}
-                emptyState={
-                    search.trim()
-                        ? 'No sending workflows match your search.'
-                        : 'No workflows have sent email in the last 30 days.'
-                }
-                columns={[
-                    {
-                        title: 'Workflow',
-                        key: 'workflow',
-                        render: (_, snapshot: WorkflowEmailSendingRatesApi) => (
-                            <span className="inline-flex items-center gap-2">
-                                <Link to={urls.workflow(snapshot.hog_flow_id, 'workflow')} className="font-semibold">
-                                    {snapshot.hog_flow_name || snapshot.hog_flow_id}
-                                </Link>
-                                {/* Without this, a workflow we paused ourselves reads as healthy here,
-                                    because the rest of this tab reports the provider's verdict only. */}
-                                {snapshot.email_sending_paused && (
-                                    <Tooltip
-                                        title={`${snapshot.email_sending_paused_reason} Open the workflow to resume sending.`}
-                                    >
-                                        <LemonTag type="danger" size="small">
-                                            Paused
-                                        </LemonTag>
-                                    </Tooltip>
-                                )}
-                            </span>
-                        ),
-                    },
-                    {
-                        title: 'Bounce rate',
-                        key: 'bounce_rate',
-                        align: 'right',
-                        render: (_, snapshot: WorkflowEmailSendingRatesApi) => (
-                            <RateCell rate={snapshot.bounce_rate} kind="bounce" volume={snapshot.emails_sent} />
-                        ),
-                    },
-                    {
-                        title: 'Complaint rate',
-                        key: 'complaint_rate',
-                        align: 'right',
-                        render: (_, snapshot: WorkflowEmailSendingRatesApi) => (
-                            <RateCell rate={snapshot.complaint_rate} kind="complaint" volume={snapshot.emails_sent} />
-                        ),
-                    },
-                    {
-                        title: 'Emails sent',
-                        key: 'emails_sent',
-                        align: 'right',
-                        render: (_, snapshot: WorkflowEmailSendingRatesApi) =>
-                            humanFriendlyNumber(snapshot.emails_sent),
-                    },
-                ]}
+                searching={!!search.trim()}
             />
         </div>
     )

@@ -97,4 +97,61 @@ describe('destination secret redaction', () => {
         expect(maskedRequest.requestBody).toBe('{"webhook_url":"redacted"}')
         expect(maskedRequest.responseBody).toBe('{"id":"r1","pagerduty_routing_key":"redacted"}')
     })
+    const replayRequests = (requests: Record<string, unknown>[]): Record<string, unknown>[] =>
+        redactDestinationSecretsInReplay({
+            event: '$snapshot',
+            properties: { $snapshot_data: [{ type: 6, data: { plugin: 'rrweb/network@1', payload: { requests } } }] },
+        } as any)!.properties.$snapshot_data[0].data.payload.requests
+
+    it.each([
+        [
+            'a relative send log search',
+            '/api/projects/2/transactional_email_log/?search=person%40example.com&limit=50',
+            '/api/projects/2/transactional_email_log/?search=redacted&limit=50',
+        ],
+        [
+            'an absolute opt-out lookup with repeated identifiers',
+            'https://app.example.com/api/environments/2/messaging_preferences/opt_outs/?identifiers=a%40example.com&identifiers=b%40example.com',
+            'https://app.example.com/api/environments/2/messaging_preferences/opt_outs/?identifiers=redacted',
+        ],
+        [
+            'an overview filter',
+            '/api/projects/2/hog_flows/messaging_overview/?filter=tag%3Aonboarding&date_from=7d',
+            '/api/projects/2/hog_flows/messaging_overview/?filter=redacted&date_from=7d',
+        ],
+        [
+            'a suppression list read with no query',
+            '/api/projects/2/messaging_suppressions/suppressions',
+            '/api/projects/2/messaging_suppressions/suppressions',
+        ],
+        [
+            'a malformed absolute URL',
+            'http://[bad/api/projects/2/workflow_email_log/?search=person%40example.com',
+            'http://[bad/api/projects/2/workflow_email_log/',
+        ],
+    ])('redacts the bodies and searched values of %s', (_name, url, expectedName) => {
+        const [redacted] = replayRequests([
+            {
+                name: url,
+                requestBody: '{"identifiers":["a@example.com"]}',
+                responseBody: '{"recipient":"a@example.com"}',
+            },
+        ])
+
+        expect(redacted).toEqual({
+            name: expectedName,
+            requestBody: '[SessionRecording] body redacted as it holds messaging recipient data',
+            responseBody: '[SessionRecording] body redacted as it holds messaging recipient data',
+        })
+    })
+
+    it('leaves requests to paths that only look like messaging paths unchanged', () => {
+        const lookalike = {
+            name: '/api/projects/2/hog_flows/?search=transactional_email_log',
+            requestBody: null,
+            responseBody: '{"results":[]}',
+        }
+
+        expect(replayRequests([lookalike])[0]).toBe(lookalike)
+    })
 })

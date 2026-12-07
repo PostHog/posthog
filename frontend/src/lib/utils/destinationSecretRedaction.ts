@@ -11,6 +11,11 @@ const SECRET_FIELD = /webhook[_-]?url|routing[_-]?key/i
 const API_KEY_PREFIX = 'phx_'
 // Only the webhook destination templates define a `url` input, so `inputs.url` of a destination is its webhook URL.
 const MAY_HOLD_SECRET = /webhook[_-]?url|routing[_-]?key|"inputs"|"value":\s*"phx_/i
+// Messaging endpoints return recipient addresses, names and message content, and their queries carry what was searched.
+const MESSAGING_PATH =
+    /\/api\/(?:projects|environments)\/\d+\/(?:transactional_email_log|workflow_email_log|messaging_preferences|messaging_suppressions|hog_flows\/messaging_overview)(?:[/?#]|$)/
+const MESSAGING_REDACTED_BODY = '[SessionRecording] body redacted as it holds messaging recipient data'
+const MESSAGING_QUERY_PARAMS = ['search', 'identifiers', 'filter']
 
 function redactArray(value: unknown[]): unknown[] {
     const redacted = value.map(redactSecretFields)
@@ -63,11 +68,42 @@ export function redactDestinationSecrets(body: unknown): unknown {
     }
 }
 
+function redactMessagingName(name: string): string {
+    try {
+        const url = new URL(name, 'http://relative.invalid')
+        const scrubbed = MESSAGING_QUERY_PARAMS.filter((param) => url.searchParams.has(param))
+        if (scrubbed.length === 0) {
+            return name
+        }
+        scrubbed.forEach((param) => url.searchParams.set(param, REDACTED))
+        return url.origin === 'http://relative.invalid' ? `${url.pathname}${url.search}${url.hash}` : url.toString()
+    } catch {
+        return name.split('?')[0]
+    }
+}
+
+function redactMessagingRequest(request: Record<string, unknown>): Record<string, unknown> {
+    const redactBody = (body: unknown): unknown =>
+        body === undefined || body === null || body === '' ? body : MESSAGING_REDACTED_BODY
+    const { name, requestBody, responseBody } = request
+    const redacted = {
+        name: typeof name === 'string' ? redactMessagingName(name) : name,
+        requestBody: redactBody(requestBody),
+        responseBody: redactBody(responseBody),
+    }
+    return redacted.name === name && redacted.requestBody === requestBody && redacted.responseBody === responseBody
+        ? request
+        : { ...request, ...redacted }
+}
+
 function redactRequest(request: unknown): unknown {
     if (!request || typeof request !== 'object') {
         return request
     }
-    const { requestBody, responseBody } = request as Record<string, unknown>
+    const { name, requestBody, responseBody } = request as Record<string, unknown>
+    if (typeof name === 'string' && MESSAGING_PATH.test(name)) {
+        return redactMessagingRequest(request as Record<string, unknown>)
+    }
     const redactedRequestBody = redactDestinationSecrets(requestBody)
     const redactedResponseBody = redactDestinationSecrets(responseBody)
     if (redactedRequestBody === requestBody && redactedResponseBody === responseBody) {

@@ -70,7 +70,12 @@ export const scene: SceneExport<WorkflowSceneLogicProps> = {
     productKey: ProductKey.WORKFLOWS,
 }
 
-export function WorkflowScene(props: WorkflowSceneLogicProps): JSX.Element {
+export interface WorkflowSceneProps extends WorkflowSceneLogicProps {
+    /** Replaces the tab navigation, for a host that shows the workflow inside its own page. */
+    onTabChange?: (tab: WorkflowTab) => void
+}
+
+export function WorkflowScene(props: WorkflowSceneProps): JSX.Element {
     const workflowSceneProps: WorkflowSceneLogicProps = {
         id: props.id || 'new',
         tab: props.tab || 'workflow',
@@ -275,7 +280,11 @@ export function WorkflowScene(props: WorkflowSceneLogicProps): JSX.Element {
                     ) : (
                         <LemonTabs
                             activeKey={activeTab}
-                            onChange={(tab) => router.actions.push(urls.workflow(props.id ?? 'new', tab))}
+                            onChange={(tab) =>
+                                props.onTabChange
+                                    ? props.onTabChange(tab)
+                                    : router.actions.push(urls.workflow(props.id ?? 'new', tab))
+                            }
                             tabs={tabs}
                             sceneInset
                             className={clsx({
