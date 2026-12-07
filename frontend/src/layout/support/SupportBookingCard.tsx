@@ -11,33 +11,32 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { featureFlagLogic, getFeatureFlagPayload } from 'lib/logic/featureFlagLogic'
 
-import daniel from './onboarding-team/daniel.png'
-import jordan from './onboarding-team/jordan.png'
-import magda from './onboarding-team/magda.png'
-import mark from './onboarding-team/mark.png'
-
 const team = [
     {
         name: 'Magda Olszewska',
-        portrait: magda,
+        portrait:
+            'https://res.cloudinary.com/dmukukwp6/image/upload/w_96,q_auto,f_auto/v1742047527/Magda_1690bcdc10.png',
         background: 'bg-emerald-400',
         bio: 'Magda has a background in customer experience and user safety. Based in southern Spain, she loves modern art and finding new coffee spots.',
     },
     {
         name: 'Daniel Danilov',
-        portrait: daniel,
+        portrait:
+            'https://res.cloudinary.com/dmukukwp6/image/upload/w_96,q_auto,f_auto/v1756150325/daniel_d_32ac2b94a9.png',
         background: 'bg-cyan-500',
         bio: 'Daniel has worked across support, web development, and product analytics. Outside work, he writes and plays games like Dota 2.',
     },
     {
         name: 'Mark Goings',
-        portrait: mark,
+        portrait:
+            'https://res.cloudinary.com/dmukukwp6/image/upload/w_96,q_auto,f_auto/v1782151841/people_mark_g_1_60833cbf95.png',
         background: 'bg-violet-400',
         bio: 'Mark helps customers adapt their software to the way they work. In his spare time he tinkers with gadgets, plays video games, and bakes.',
     },
     {
         name: 'Jordan Terry',
-        portrait: jordan,
+        portrait:
+            'https://res.cloudinary.com/dmukukwp6/image/upload/w_96,q_auto,f_auto/v1791320109/jordan_t_1_cab384660c.png',
         background: 'bg-[var(--color-blue-400)]',
         bio: 'Jordan brings a background in software engineering and customer support. He lives in Utah and enjoys snowboarding, fishing, and coaching baseball.',
     },

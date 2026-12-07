@@ -20,10 +20,7 @@ import { EMPTY_PAGINATED_RESPONSE } from '~/mocks/handlers'
 
 import dashboard from 'products/dashboards/frontend/__mocks__/dashboard1.json'
 import { getDashboardsRetrieveUrl } from 'products/dashboards/frontend/generated/api'
-import {
-    getProductPushCampaignActiveRetrieveUrl,
-    getSupportBookingPopupClaimCreateUrl,
-} from 'products/growth/frontend/generated/api'
+import { getProductPushCampaignActiveRetrieveUrl } from 'products/growth/frontend/generated/api'
 import { getSignalsReportsListUrl, getSignalsScoutConfigListUrl } from 'products/signals/frontend/generated/api'
 import { getTaskActivityListUrl, getTaskChannelsListUrl } from 'products/tasks/frontend/generated/api'
 import { getTodayHighlightsRetrieveUrl, getTodayPulsePinsRetrieveUrl } from 'products/today/frontend/generated/api'
@@ -34,12 +31,6 @@ import { QuillSupportBookingCard } from './SupportBookingCard'
 
 const bookingLinkSelector = '[data-attr="onboarding-booking-link"]'
 const popupSelector = '[data-attr="onboarding-booking-popup"]'
-
-const eligibleOrganization = mswDecorator({
-    post: {
-        [getSupportBookingPopupClaimCreateUrl(MOCK_DEFAULT_ORGANIZATION.id)]: [200, { claimed: true, retry_after: 0 }],
-    },
-})
 
 const highlights: HighlightsApi = {
     status: 'ready',
@@ -102,6 +93,11 @@ function StandalonePopup(): JSX.Element {
     )
 }
 
+const resetPopup: Decorator = function ResetPopup(Story) {
+    useState(() => window.localStorage.removeItem(`support-booking-popup-shown:${MOCK_DEFAULT_ORGANIZATION.id}`))
+    return <Story />
+}
+
 const meta = {
     title: 'Components/Support booking',
     decorators: [mswDecorator({ get: { '/_preflight': { ...preflight, cloud: true, realm: 'cloud' } } })],
@@ -145,7 +141,7 @@ export const SidebarCardOnHome: Story = {
 }
 
 export const PopupOnHome: Story = {
-    decorators: [home, withHomeUser, eligibleOrganization],
+    decorators: [home, withHomeUser, resetPopup],
     parameters: {
         layout: 'fullscreen',
         pageUrl: urls.projectHomepage(),

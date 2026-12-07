@@ -1576,7 +1576,6 @@ rules:
                               |RoleMembership
                               |SandboxSenderOrganizationBlock
                               |SlackChannelSettings
-                              |SupportBookingPopupImpression
                           )$
                 - focus-metavariable: $SINK
       pattern-sanitizers:
@@ -1667,7 +1666,6 @@ rules:
                         |RoleMembership
                         |SandboxSenderOrganizationBlock
                         |SlackChannelSettings
-                        |SupportBookingPopupImpression
                     )$
           - pattern-not: $M.objects. ... .$METHOD2(..., organization=$O, ...)
           - pattern-not: $M.objects. ... .$METHOD2(..., organization_id=$O, ...)
