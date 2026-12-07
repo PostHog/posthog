@@ -15,13 +15,17 @@ moved filters are ordered here: first those that read only plain columns, then t
 column, then those that read a whole properties column. Within a group they keep their written order.
 
 A filter stays in WHERE when it is a classification, when it reads anything but a column of the events table that the
-query reads from (a joined table, a SELECT alias, a lambda argument), when it holds a subquery, or when it calls
-``arrayJoin``. A classification is a filter that calls ``multiMatchAnyIndex``: every expansion in
+query reads from (a joined table, a SELECT alias, a lambda argument), when it holds a subquery, when it tests cohort
+membership, which a later pass can turn into a read of a joined table, or when it calls ``arrayJoin``. A
+classification is a filter that calls ``multiMatchAnyIndex``: every expansion in
 ``posthog/hogql/functions/traffic_type.py`` matches the user agent against the built-in patterns with it.
 
 A read keeps its WHERE as written when it has a PREWHERE already, when its first table is not the events table, when
 it reads the table with FINAL or has an ARRAY JOIN, when no filter can move, or when a function such as
-``rowNumberInBlock()`` can run in its WHERE or SELECT, because that function numbers the rows that reach it.
+``rowNumberInBlock()`` can run in its WHERE or SELECT, because that function numbers the rows that reach it. It also
+keeps its WHERE when it has a join other than an inner, left or cross join. Such a join can return a row for an event
+that its filters drop, or pick one event among several, so its result depends on whether the events are filtered
+before the join or after it.
 
 The cost of the change is in a read that keeps only bots. ClickHouse reads the columns the rest of the query needs for
 the rows that pass PREWHERE. With the classification in WHERE, those are all the rows the other filters keep, not only
@@ -31,11 +35,17 @@ the bots among them.
 from posthog.hogql import ast
 from posthog.hogql.base import _T_AST
 from posthog.hogql.context import HogQLContext
+from posthog.hogql.database.models import StringJSONDatabaseField
 from posthog.hogql.database.schema.events import EventsTable
 from posthog.hogql.database.schema.util.where_clause_extractor import is_nondeterministic_function, top_level_conjuncts
 from posthog.hogql.visitor import TraversingVisitor
 
 _PLAIN_COLUMNS, _BACKED_PROPERTY, _WHOLE_PROPERTIES_COLUMN = range(3)
+
+_JOINS_THAT_ALLOW_FILTERING_EVENTS_FIRST = frozenset(
+    {"JOIN", "INNER JOIN", "LEFT JOIN", "LEFT OUTER JOIN", "CROSS JOIN"}
+)
+_COHORT_MEMBERSHIP = frozenset({ast.CompareOperationOp.InCohort, ast.CompareOperationOp.NotInCohort})
 
 
 class _FilterReads(TraversingVisitor):
@@ -47,12 +57,16 @@ class _FilterReads(TraversingVisitor):
         self.fields: list[ast.Field] = []
         self.cost = _PLAIN_COLUMNS
         self.is_classification = False
-        self.has_subquery = False
-        self.calls_array_join = False
+        self.must_stay = False
         self.is_order_sensitive = False
 
     def visit_field(self, node: ast.Field) -> None:
         self.fields.append(node)
+        # A properties column read as a whole, such as `JSONExtractString(properties, 'key')`.
+        if isinstance(node.type, ast.FieldType) and isinstance(
+            node.type.resolve_database_field(self.context), StringJSONDatabaseField
+        ):
+            self.cost = _WHOLE_PROPERTIES_COLUMN
 
     def visit_property_access(self, node: ast.PropertyAccess) -> None:
         # Deferred: clickhouse_property_resolution imports the printer package, which imports this module.
@@ -66,22 +80,31 @@ class _FilterReads(TraversingVisitor):
             and resolve_materialized_property_source(blob_type, str(node.keys[0]), self.context) is not None
         )
         self.cost = max(self.cost, _BACKED_PROPERTY if is_backed else _WHOLE_PROPERTIES_COLUMN)
-        super().visit_property_access(node)
+        # The properties field is not visited, because this read of it is not a read of the whole column.
+        if isinstance(node.expr, ast.Field):
+            self.fields.append(node.expr)
+        else:
+            self.visit(node.expr)
 
     def visit_call(self, node: ast.Call) -> None:
         if node.name == "multiMatchAnyIndex":
             self.is_classification = True
         elif node.name == "arrayJoin":
-            self.calls_array_join = True
+            self.must_stay = True
         elif is_nondeterministic_function(node.name):
             self.is_order_sensitive = True
         super().visit_call(node)
 
+    def visit_compare_operation(self, node: ast.CompareOperation) -> None:
+        if node.op in _COHORT_MEMBERSHIP:
+            self.must_stay = True
+        super().visit_compare_operation(node)
+
     def visit_select_query(self, node: ast.SelectQuery) -> None:
-        self.has_subquery = True
+        self.must_stay = True
 
     def visit_select_set_query(self, node: ast.SelectSetQuery) -> None:
-        self.has_subquery = True
+        self.must_stay = True
 
 
 def _reads(expr: ast.Expr, context: HogQLContext) -> _FilterReads:
@@ -110,6 +133,15 @@ def _is_column_of(field: ast.Field, events_type: ast.Type | None) -> bool:
     return _is_events_table(table_type) and _table_alias(table_type) == _table_alias(events_type)
 
 
+def _joins_allow_filtering_events_first(events_join: ast.JoinExpr) -> bool:
+    join = events_join.next_join
+    while join is not None:
+        if (join.join_type or "JOIN").removeprefix("GLOBAL ") not in _JOINS_THAT_ALLOW_FILTERING_EVENTS_FIRST:
+            return False
+        join = join.next_join
+    return True
+
+
 class _BotClassificationOutOfPrewhere(TraversingVisitor):
     def __init__(self, context: HogQLContext) -> None:
         super().__init__()
@@ -125,7 +157,7 @@ class _BotClassificationOutOfPrewhere(TraversingVisitor):
         if node.select_from.table_final or node.array_join_op is not None:
             return
         events_type = node.select_from.type
-        if not _is_events_table(events_type):
+        if not _is_events_table(events_type) or not _joins_allow_filtering_events_first(node.select_from):
             return
 
         filters = [(term, _reads(term, self.context)) for term in top_level_conjuncts(node.where)]
@@ -141,8 +173,7 @@ class _BotClassificationOutOfPrewhere(TraversingVisitor):
         for term, reads in filters:
             if (
                 reads.is_classification
-                or reads.has_subquery
-                or reads.calls_array_join
+                or reads.must_stay
                 or not reads.fields
                 or not all(_is_column_of(field, events_type) for field in reads.fields)
             ):

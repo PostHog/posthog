@@ -1,16 +1,21 @@
+from typing import cast
+
 from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
-from posthog.schema import HogQLQueryModifiers
+from posthog.schema import HogQLQueryModifiers, InCohortVia
 
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database, _use_person_properties_from_events
 from posthog.hogql.database.schema.traffic_type import create_traffic_category_field
+from posthog.hogql.database.schema.util.where_clause_extractor import top_level_conjuncts
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer.utils import prepare_ast_for_printing
 from posthog.hogql.property_metadata import PropertyMetadata
+from posthog.hogql.resolver import resolve_types
+from posthog.hogql.transforms.bot_classification_out_of_prewhere import keep_bot_classification_out_of_prewhere
 from posthog.hogql.transforms.property_types import PropertySwapper
 from posthog.hogql.visitor import TraversingVisitor
 
@@ -52,6 +57,7 @@ class TestBotClassificationOutOfPrewhere(SimpleTestCase):
         enabled: bool | None = True,
         native: bool = False,
         person_properties_on_events: bool = False,
+        subquery: bool = False,
     ) -> tuple[list[str] | None, list[str] | None]:
         column = MaterializedColumn(
             name="mat_backed",
@@ -75,6 +81,9 @@ class TestBotClassificationOutOfPrewhere(SimpleTestCase):
         context.property_swapper = PropertySwapper("UTC", {}, {}, {}, context, False)
         prepared = prepare_ast_for_printing(parse_select(query.format(where=where)), context, "clickhouse")
         assert isinstance(prepared, ast.SelectQuery)
+        if subquery:
+            assert prepared.select_from is not None
+            prepared = cast(ast.SelectQuery, prepared.select_from.table)
         return _markers(prepared.prewhere), _markers(prepared.where)
 
     @parameterized.expand(
@@ -88,6 +97,13 @@ class TestBotClassificationOutOfPrewhere(SimpleTestCase):
             (
                 "cheaper_reads_go_first",
                 f"properties.whole = 'whole' AND properties.backed = 'backed' AND {BOT} AND event = 'plain'",
+                ["plain", "backed", "whole"],
+                ["bot"],
+            ),
+            (
+                "whole_properties_column_read_by_hand_goes_last",
+                f"JSONExtractString(properties, 'k') = 'whole' AND properties.backed = 'backed' AND {BOT} "
+                "AND event = 'plain'",
                 ["plain", "backed", "whole"],
                 ["bot"],
             ),
@@ -112,6 +128,12 @@ class TestBotClassificationOutOfPrewhere(SimpleTestCase):
             (
                 "filter_that_calls_arrayJoin_stays",
                 f"event = 'plain' AND arrayJoin([event]) = 'other' AND {BOT}",
+                ["plain"],
+                ["other", "bot"],
+            ),
+            (
+                "filter_on_a_lambda_argument_stays",
+                f"event = 'plain' AND arrayExists(x -> x = 'other', [event]) AND {BOT}",
                 ["plain"],
                 ["other", "bot"],
             ),
@@ -193,9 +215,15 @@ class TestBotClassificationOutOfPrewhere(SimpleTestCase):
                 True,
             ),
             (
-                "first_table_is_a_subquery",
-                "event = 'plain' AND NOT isLikelyBot(ua)",
-                "SELECT count() FROM (SELECT event, properties.$raw_user_agent AS ua FROM events) WHERE {where}",
+                "full_join",
+                f"e.event = 'plain' AND {BOT.replace('properties', 'e.properties')}",
+                "SELECT count() FROM events e FULL OUTER JOIN events o ON e.uuid = o.uuid WHERE {where}",
+                True,
+            ),
+            (
+                "right_join",
+                f"e.event = 'plain' AND {BOT.replace('properties', 'e.properties')}",
+                "SELECT count() FROM events e RIGHT JOIN events o ON e.uuid = o.uuid WHERE {where}",
                 True,
             ),
         ]
@@ -203,6 +231,39 @@ class TestBotClassificationOutOfPrewhere(SimpleTestCase):
     def test_where_is_left_as_written(self, _name: str, where: str, query: str, enabled: bool | None) -> None:
         prewhere, _ = self._split(where, query=query, enabled=enabled)
         assert prewhere is None
+
+    def test_filter_on_a_select_alias_stays(self) -> None:
+        split = self._split(
+            f"label = 'other' AND event = 'plain' AND {BOT}",
+            query="SELECT concat(event, '') AS label FROM events WHERE {where}",
+        )
+        assert split == (["plain"], ["other", "bot"])
+
+    def test_events_read_in_a_subquery_is_split(self) -> None:
+        split = self._split(
+            f"event = 'plain' AND {BOT}",
+            query="SELECT count() FROM (SELECT event FROM events WHERE {where})",
+            subquery=True,
+        )
+        assert split == (["plain"], ["bot"])
+
+    def test_cohort_membership_filter_stays(self) -> None:
+        # A later pass replaces the membership test with a read of a joined table when cohorts are joined.
+        context = HogQLContext(
+            database=Database(),
+            modifiers=HogQLQueryModifiers(keepBotClassificationOutOfPrewhere=True, inCohortVia=InCohortVia.LEFTJOIN),
+        )
+        node = resolve_types(
+            parse_select(f"SELECT count() FROM events WHERE distinct_id IN COHORT 5 AND event = 'plain' AND {BOT}"),
+            context,
+            dialect="clickhouse",
+        )
+        assert isinstance(node, ast.SelectQuery)
+
+        keep_bot_classification_out_of_prewhere(node, context)
+
+        assert _markers(node.prewhere) == ["plain"]
+        assert node.where is not None and len(top_level_conjuncts(node.where)) == 2
 
     def test_written_prewhere_is_kept(self) -> None:
         split = self._split(

@@ -373,9 +373,10 @@ class TestTrafficTypeIntegration(BaseTest):
         renderer_ua = (
             "Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
         )
-        events = [
-            (ua, None, category != "regular_browser") for category, uas in BOT_USER_AGENTS.items() for ua in uas
-        ] + [(renderer_ua, "66.249.84.5", True)]
+        events: list[tuple[str, str | None, bool]] = [
+            (ua, None, is_bot) for ua, _category, is_bot, _traffic_category in CLASSIFICATION_CASES
+        ]
+        events.append((renderer_ua, "66.249.84.5", True))
         for i, (ua, ip, _is_bot) in enumerate(events):
             self._create_tagged_event(
                 tag=tag,
