@@ -454,8 +454,13 @@ MAX_VARIABLE_VALUES = 20
 _PLAIN_NUMBER = re.compile(r"-?(0|[1-9][0-9]{0,17})(\.[0-9]{1,18})?(e[+-]?[0-9]{1,2})?", re.ASCII)
 
 
-def _typed_value(name: str, text: str, value_type: Any) -> str | int | float | bool:
+Scalar = str | int | float | bool
+
+
+def _typed_value(name: str, text: str, value_type: Optional[str]) -> Scalar:
     """A filter sends text, so a variable whose `type` says number or boolean is bound as that, not as a string."""
+    if value_type in ("number", "boolean"):
+        text = text.strip()
     if value_type == "number":
         if not _PLAIN_NUMBER.fullmatch(text):
             raise InvalidTarget(f"The SQL variable {name} needs a number, such as 10 or 2.5.")
@@ -467,7 +472,7 @@ def _typed_value(name: str, text: str, value_type: Any) -> str | int | float | b
     return text
 
 
-def _picked_value(name: str, picked: Optional[dict[str, Any]]) -> Any:
+def _picked_value(name: str, picked: Optional[dict[str, Any]]) -> Scalar | list[Scalar] | None:
     """One value is a scalar and several, All over a fixed list, or any pick of a multiselect variable, are a list. All
     with no options can't be sent, because the options come from a query the backend doesn't run."""
     if not picked:

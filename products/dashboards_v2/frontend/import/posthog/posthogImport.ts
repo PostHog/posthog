@@ -340,8 +340,7 @@ function variableSource(
 }
 
 // TODO(2026-12-07): a converted SQL tile still declares its variables by ID, so it needs the project's stored SQL
-// variables when it runs. Give the variable filter a type and rewrite these tiles to name `{variables.x}` alone, so a
-// board runs without the stored variables.
+// variables when it runs. Rewrite these tiles to name `{variables.x}` alone, so a board runs without them.
 function variableFilters(
     root: Json,
     definitions: SqlVariableDefinition[],
@@ -354,7 +353,8 @@ function variableFilters(
     for (const variable of usedVariables(root)) {
         const { id, name, set } = variable
         const definition = byId.get(id) ?? byCodeName.get(name)
-        const values = startingValues(variable, definition)
+        // An empty text can't be a number, so a Number variable saved empty starts with no value.
+        const values = startingValues(variable, definition).filter((value) => value || definition?.type !== 'Number')
         if (set?.isNull) {
             report.note(
                 `The SQL variable ${inline(name)} was set to no value, which a board filter can't hold, so each chart uses its own saved value.`

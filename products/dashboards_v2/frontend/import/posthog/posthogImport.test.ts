@@ -254,6 +254,12 @@ describe('importPostHog', () => {
             { name: 'v', source: 'textbox', default: { values: [''] } },
         ],
         [
+            'an empty number the dashboard sets, with no value',
+            { variables: set(''), tiles: [] },
+            definition({ type: 'Number' }),
+            { name: 'v', source: 'textbox', valueType: 'number' },
+        ],
+        [
             'a variable a tile saved with no value, with no value so the tile keeps it',
             { tiles: [sqlTile('A', undefined, { isNull: true })] },
             definition({ type: 'String', default_value: 'us' }),

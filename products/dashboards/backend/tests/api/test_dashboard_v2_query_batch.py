@@ -1552,12 +1552,13 @@ class TestResolveQuery(SimpleTestCase):
         picked = {
             "service": {"values": ["api"]},
             "region": {"values": ["eu", "us"], "all": True},
-            "count": {"values": ["3"], "type": "number"},
+            "count": {"values": [" 2.5"], "type": "number"},
         }
         promql = QueryBatchTarget(ref_id="a", language=QueryBatchLanguage.PROMQL, query='up{service="$service"}')
         declared = {
             "var-1": {"variableId": "var-1", "code_name": "service"},
             "var-3": {"variableId": "var-3", "code_name": "region"},
+            "var-4": {"variableId": "var-4", "code_name": "count"},
         }
         node = QueryBatchTarget(
             ref_id="b",
@@ -1569,13 +1570,14 @@ class TestResolveQuery(SimpleTestCase):
         resolved_promql = resolve_query(QueryBatchInput(target=promql, variables=picked))
         resolved_node = resolve_query(QueryBatchInput(target=node, variables={**picked, **v1_override}))
 
-        self.assertEqual(resolved_promql.query["variables"], {**picked, "count": {"values": ["3"]}})
+        self.assertEqual(resolved_promql.query["variables"], {**picked, "count": {"values": [" 2.5"]}})
         self.assertEqual(
             resolved_node.variables,
             {
                 **v1_override,
                 "var-1": {"variableId": "var-1", "code_name": "service", "value": "api"},
                 "var-3": {"variableId": "var-3", "code_name": "region", "value": ["eu", "us"]},
+                "var-4": {"variableId": "var-4", "code_name": "count", "value": 2.5},
             },
         )
 

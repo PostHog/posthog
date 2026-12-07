@@ -45,7 +45,7 @@ A variable is a kind of filter (`filters/variable/`) whose value goes into a que
 - Queries refer to it by `name`: `$name` in PromQL, `{variables.name}` in HogQL, which is a SQL variable's `code_name`.
 - `createVariableFilter({ loadOptions })` makes the kind. `loadOptions` runs a `query` variable's options query in the host's language. Left out, the editor doesn't offer `query`.
 - The kind has an `Editor`, so an editor adds a variable from the add menu and changes it from its pill (the `updateFilter` edit). Any kind can offer an `Editor` the same way.
-- `appliedVariables(filters, queryText)` gives a runner the picked variables by name, keeping only the ones the query names so other charts keep their cache key. The shape is `MetricsVariableValue`.
+- `appliedVariables(filters, queryText)` gives a runner the picked variables by name, keeping only the ones the query names so other charts keep their cache key. The shape is `MetricsVariableValue`, plus `multi` and `type`, which the endpoint drops for PromQL.
 - The batch endpoint fills `$name` in PromQL, turns `{variables.name}` in a HogQL target into a bound value (a list for several values or All), and sets each SQL variable a query node declares with the same `code_name`.
 - All over a fixed list sends every option, because SQL can't match everything.
 - `config.default` is the value until a viewer picks one, through the spec's `defaultValue`. Any kind can set a default the same way.
