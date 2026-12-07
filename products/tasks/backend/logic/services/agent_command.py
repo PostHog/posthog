@@ -44,8 +44,7 @@ BLOCKED_IP_RANGES = [
 ]
 
 NO_ACTIVE_SESSION_ERROR = "No active session for this run"
-# The agent-server rejects a refresh with -32002 while a turn or another refresh is running,
-# but /command re-codes every thrown error as -32000, so only this message prefix survives.
+# /command re-codes the agent-server's -32002 busy reply as -32000, so only this message prefix survives.
 REFRESH_SESSION_BUSY_ERROR = "Cannot refresh session while"
 # The provider rejects a turn whose transcript content blocks do not line up
 # ("Content block not found", "Content block is not a thinking block"). The

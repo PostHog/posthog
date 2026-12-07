@@ -84,7 +84,6 @@ class SandboxRebindFailure(StrEnum):
 
 REFRESH_RETRY_DELAY_SECONDS = 0.5
 REFRESH_RETRY_MAX_DELAY_SECONDS = 8.0
-# Each activity attempt starts new refresh tries for this long, then fails closed.
 REFRESH_RETRY_WINDOW_SECONDS = 90
 
 SANDBOX_STOPPED_MESSAGE = (
@@ -584,6 +583,28 @@ def _deliver_followup(input: SendFollowupToSandboxInput) -> str | None:
     return None
 
 
+def _send_refresh_with_retry(
+    task_run: TaskRun, mcp_servers: list[dict[str, Any]], auth_token: str | None
+) -> tuple[CommandResult, int]:
+    deadline = time.monotonic() + REFRESH_RETRY_WINDOW_SECONDS
+    delay = REFRESH_RETRY_DELAY_SECONDS
+    attempts = 0
+    while True:
+        attempts += 1
+        result = send_refresh_session(task_run, mcp_servers, auth_token=auth_token, timeout=REFRESH_TIMEOUT_SECONDS)
+        if result.success or not result.retryable or time.monotonic() + delay > deadline:
+            return result, attempts
+        logger.info(
+            "refresh_mcp_retrying",
+            run_id=str(task_run.id),
+            error=result.error,
+            status_code=result.status_code,
+            attempts=attempts,
+        )
+        time.sleep(delay)
+        delay = min(delay * 2, REFRESH_RETRY_MAX_DELAY_SECONDS)
+
+
 def _refresh_sandbox_mcp(
     task_run: TaskRun,
     scopes: PosthogMcpScopes,
@@ -706,32 +727,11 @@ def _refresh_sandbox_mcp(
 
     mcp_servers = [config.to_dict() for config in mcp_configs]
 
-    deadline = time.monotonic() + REFRESH_RETRY_WINDOW_SECONDS
-    delay = REFRESH_RETRY_DELAY_SECONDS
-    attempts = 0
-    while True:
-        attempts += 1
-        result: CommandResult = send_refresh_session(
-            task_run,
-            mcp_servers,
-            auth_token=auth_token,
-            timeout=REFRESH_TIMEOUT_SECONDS,
-        )
-        if result.success:
-            mark_sandbox_mcp_session(scope, actor_user.id)
-            logger.info("refresh_mcp_delivered", run_id=run_id, attempts=attempts)
-            return None
-        if not result.retryable or time.monotonic() + delay > deadline:
-            break
-        logger.info(
-            "refresh_mcp_retrying",
-            run_id=run_id,
-            error=result.error,
-            status_code=result.status_code,
-            attempts=attempts,
-        )
-        time.sleep(delay)
-        delay = min(delay * 2, REFRESH_RETRY_MAX_DELAY_SECONDS)
+    result, attempts = _send_refresh_with_retry(task_run, mcp_servers, auth_token)
+    if result.success:
+        mark_sandbox_mcp_session(scope, actor_user.id)
+        logger.info("refresh_mcp_delivered", run_id=run_id, attempts=attempts)
+        return None
 
     logger.warning(
         "refresh_mcp_failed",
