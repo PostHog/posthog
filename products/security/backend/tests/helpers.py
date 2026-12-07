@@ -5,7 +5,11 @@ from typing import Any
 
 from unittest.mock import patch
 
-from products.security.backend.logic.snapshot import reset_memo, write_snapshot
+from posthoganalytics.types import FeatureFlagResult
+
+from posthog.redis import get_client
+
+from products.security.backend.logic.snapshot import GENERATED_AT_KEY, reset_memo, write_snapshot
 
 _ids = count(1)
 
@@ -23,15 +27,20 @@ def exempt_rule(**overrides: Any) -> dict[str, Any]:
 
 
 def seed_rules(*rules: dict[str, Any]) -> None:
-    write_snapshot(f"test-{next(_ids)}", list(rules))
+    get_client().delete(GENERATED_AT_KEY)
+    assert write_snapshot(f"test-{next(_ids)}", list(rules)).applied
     reset_memo()
 
 
 @contextmanager
 def enforcing(*surfaces: str) -> Iterator[None]:
     """Turns refusals on for these surfaces, as the enforcement flag's payload would."""
-    with patch(
-        "products.security.backend.logic.enforcement._enforcement_payload",
-        return_value=dict.fromkeys(surfaces, True),
+    payload = dict.fromkeys(surfaces, True)
+    with (
+        patch("products.security.backend.logic.enforcement._enforcement_payload", return_value=payload),
+        patch(
+            "products.security.backend.logic.enforcement.posthoganalytics.get_feature_flag_result",
+            return_value=FeatureFlagResult.from_value_and_payload("security-access-enforcement", True, payload),
+        ),
     ):
         yield

@@ -20,6 +20,7 @@ from posthog.models.github_integration_base import GitHubIntegrationBase
 from posthog.models.integration import ERROR_TOKEN_REFRESH_FAILED, Integration
 
 from products.access_control.backend.models import AccessControl
+from products.security.backend.tests.helpers import seed_rules
 from products.tasks.backend.logic.services.agent_egress import AgentEgressRegistry
 from products.tasks.backend.logic.services.agent_egress_github import (
     AgentEgressGitHubGrants,
@@ -40,6 +41,7 @@ from products.tasks.backend.models import AgentEgressRegistration, Task, TaskRun
 class TestAgentEgressGitHubPublisher(TestCase):
     def setUp(self) -> None:
         cache.clear()
+        seed_rules()
         self.enterContext(
             patch(
                 "products.access_control.backend.facade.user_access_control.UserAccessControl.access_controls_supported",

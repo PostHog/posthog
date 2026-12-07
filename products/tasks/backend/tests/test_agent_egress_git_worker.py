@@ -20,6 +20,7 @@ from posthog.models.user_integration import UserIntegration
 from posthog.temporal.common.logger import configure_logger
 from posthog.temporal.tests.utils.logger import restored_structlog_config
 
+from products.security.backend.tests.helpers import seed_rules
 from products.tasks.backend.logic.services.agent_egress import AgentEgressRegistry
 from products.tasks.backend.logic.services.agent_egress_git import (
     AgentEgressGitGrants,
@@ -84,6 +85,7 @@ class TestAgentEgressGitWorker(TestCase):
         clock = time_machine.travel("2026-11-25T12:00:00Z", tick=False)
         clock.start()
         self.addCleanup(clock.stop)
+        seed_rules()
         cache.clear()
         organization = Organization.objects.create(name="Synthetic egress")
         self.team = Team.objects.create(organization=organization)

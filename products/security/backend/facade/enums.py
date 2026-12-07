@@ -8,6 +8,7 @@ class Surface(StrEnum):
 
     SIGNUP = "signup"
     APP = "app"
+    ACCOUNT = "account"
     AI_GATEWAY = "ai_gateway"
     EMAIL_CODE = "email_code"
     SIGNUP_RISK = "signup_risk"

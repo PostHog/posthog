@@ -32,13 +32,13 @@ from posthog.egress.limiter.policies import Priority, resolve_policy
 from posthog.integrations import IntegrationManager
 from posthog.models import OrganizationMembership, Team
 from posthog.models.organization_domain import OrganizationDomain
-from posthog.redis import TEST_clear_clients
+from posthog.redis import TEST_clear_clients, get_client
 from posthog.test.authentication_checks import covers_authentication
 from posthog.token_bucket import TEST_reset_scripts
 
 from products.access_control.backend.models import AccessControl
-from products.security.backend.facade.contracts import Decision
-from products.security.backend.facade.enums import Outcome, Surface
+from products.security.backend.logic.snapshot import SNAPSHOT_KEY, VERSION_KEY, current_snapshot, write_snapshot
+from products.security.backend.tests.helpers import block_rule, enforcing, seed_rules
 from products.tasks.backend.logic.services.agent_egress import AgentEgressRegistry
 from products.tasks.backend.logic.services.agent_egress_github import (
     AgentEgressGitHubGrants,
@@ -110,6 +110,7 @@ class TestAgentEgressGitHubRead(BaseTest):
         TEST_reset_scripts()
         self.addCleanup(TEST_clear_clients)
         self.addCleanup(TEST_reset_scripts)
+        seed_rules()
         self.client = APIClient()
         self.http = responses.RequestsMock(assert_all_requests_are_fired=False)
         self.http.start()
@@ -423,16 +424,50 @@ class TestAgentEgressGitHubRead(BaseTest):
 
     @parameterized.expand([("before",), ("during",)])
     def test_account_block_prevents_reads(self, stage: str) -> None:
-        self.http.get(f"{ROOT}/pulls", json=[])
-        decisions = [Decision(surface=Surface.APP, outcome=Outcome.BLOCK)]
-        if stage == "during":
-            decisions.insert(0, Decision(surface=Surface.APP, outcome=Outcome.ALLOW))
-        with (
-            patch("products.security.backend.facade.api.decide", side_effect=decisions),
-            patch("products.security.backend.facade.api._is_enforced", return_value=True),
-        ):
+        self.user.email = "reader@example.com"
+        self.user.save(update_fields=["email"])
+        current_snapshot(require_available=True)
+
+        def block() -> None:
+            assert write_snapshot(
+                "new-block", [block_rule(targetType="user_uuid", targetValue=str(self.user.uuid))]
+            ).applied
+
+        def upstream(request: requests.PreparedRequest) -> tuple[int, dict[str, str], str]:
+            if stage == "during":
+                block()
+            return 200, {}, "[]"
+
+        if stage == "before":
+            block()
+        self.http.add_callback(responses.GET, f"{ROOT}/pulls", callback=upstream)
+        with enforcing("app"):
             result = self.send()
         self.assertEqual(result.status_code, 404)
+        self.assertEqual(len(self.http.calls), int(stage == "during"))
+
+    @parameterized.expand([("before", "missing"), ("during", "missing"), ("before", "outage"), ("during", "outage")])
+    def test_account_policy_unavailability_prevents_reads(self, stage: str, failure: str) -> None:
+        current_snapshot(require_available=True)
+        outage = patch("products.security.backend.logic.snapshot.get_client", side_effect=ConnectionError("down"))
+        self.addCleanup(outage.stop)
+
+        def make_unavailable() -> None:
+            if failure == "missing":
+                get_client().delete(SNAPSHOT_KEY, VERSION_KEY)
+            else:
+                outage.start()
+
+        def upstream(request: requests.PreparedRequest) -> tuple[int, dict[str, str], str]:
+            if stage == "during":
+                make_unavailable()
+            return 200, {}, "[]"
+
+        if stage == "before":
+            make_unavailable()
+        self.http.add_callback(responses.GET, f"{ROOT}/pulls", callback=upstream)
+        result = self.send()
+        self.assertEqual(result.status_code, 503)
         self.assertEqual(len(self.http.calls), int(stage == "during"))
 
     @parameterized.expand([("before",), ("during",)])

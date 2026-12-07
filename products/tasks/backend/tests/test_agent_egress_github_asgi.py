@@ -21,6 +21,7 @@ from posthog.integrations import IntegrationManager
 from posthog.models import OrganizationMembership
 
 from products.access_control.backend.models import AccessControl
+from products.security.backend.tests.helpers import seed_rules
 from products.tasks.backend.logic.services.agent_egress import AgentEgressRegistry
 from products.tasks.backend.logic.services.agent_egress_github import (
     AgentEgressGitHubGrants,
@@ -46,6 +47,7 @@ class TestGitHubReadASGIAuthority(NonAtomicBaseTest):
         "products.access_control.backend.facade.user_access_control.UserAccessControl.access_controls_supported", True
     )
     def test_access_withdrawn_during_upstream_read_is_not_cached(self, withdrawn: bool, status: int) -> None:
+        seed_rules()
         OrganizationMembership.objects.filter(organization=self.organization, user=self.user).update(level=1)
         integration = IntegrationManager.github.oauth.create(self.team.id, external_id="12345", config={})
         task = Task.objects.create(team=self.team, created_by=self.user, title="Read pull requests")

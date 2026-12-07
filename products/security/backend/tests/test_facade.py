@@ -1,13 +1,21 @@
+import json
+
+import time_machine
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
 from parameterized import parameterized
+from posthoganalytics.types import FeatureFlagResult
 from prometheus_client import REGISTRY
+from structlog.testing import capture_logs
 
 from posthog.models import User
+from posthog.redis import get_client
 
 from products.security.backend.facade.api import (
+    AccessPolicyUnavailable,
     access_refused,
+    access_refused_strict,
     decide,
     gateway_credentials_revoked,
     is_email_code_exempt,
@@ -16,6 +24,7 @@ from products.security.backend.facade.api import (
 )
 from products.security.backend.facade.contracts import SubjectInput
 from products.security.backend.facade.enums import Outcome, Surface
+from products.security.backend.logic import snapshot
 from products.security.backend.tests.helpers import block_rule, enforcing, exempt_rule, seed_rules
 
 
@@ -50,6 +59,259 @@ def _refusals(call_site: str) -> float:
 
 
 class TestFacade(BaseTest):
+    @parameterized.expand(
+        [
+            ("enforced", True, {"app": True}, True),
+            ("shadow", True, {"app": False}, None),
+            ("disabled", False, None, None),
+            ("unavailable", None, {"app": True}, None),
+            ("missing_payload", True, None, None),
+            ("missing_surface", True, {}, None),
+            ("invalid_surface", True, {"app": "true"}, None),
+        ]
+    )
+    def test_strict_access_requires_explicit_enforcement(
+        self, _name: str, enabled: bool | None, payload: object, expected: bool | None
+    ) -> None:
+        rule = block_rule(targetValue="blocked@example.com")
+        seed_rules(rule)
+        with patch(
+            "products.security.backend.logic.enforcement.posthoganalytics.get_feature_flag_result",
+            return_value=FeatureFlagResult.from_value_and_payload("security-access-enforcement", enabled, payload),
+        ):
+            subject = SubjectInput(email="blocked@example.com", user_uuid=str(self.user.uuid))
+            if expected is None:
+                with capture_logs() as logs, self.assertRaises(AccessPolicyUnavailable):
+                    access_refused_strict(subject, Surface.APP, call_site="strict_test")
+                event = next(log for log in logs if log["event"] == "security_access_check_unavailable")
+                assert (event["user_uuid"], event["rule_id"], event["surface"]) == (
+                    str(self.user.uuid),
+                    rule["id"],
+                    "app",
+                )
+            else:
+                assert access_refused_strict(subject, Surface.APP, call_site="strict_test") is expected
+
+    @parameterized.expand([("email",), ("email_root",)])
+    def test_strict_matching_accepts_normalized_dotted_i_and_allows_unrelated_email(self, target_type: str) -> None:
+        seed_rules(block_rule(targetType=target_type, targetValue="i\u0307brahim@example.com"))
+        with enforcing("app"):
+            assert access_refused_strict(
+                SubjectInput(email="İbrahim@example.com"), Surface.ACCOUNT, call_site="strict_test"
+            )
+            assert not access_refused_strict(
+                SubjectInput(email="reader@example.com"), Surface.ACCOUNT, call_site="strict_test"
+            )
+
+    @parameterized.expand([("email",), ("email_root",)])
+    def test_strict_matching_keeps_localhost_email_rules(self, target_type: str) -> None:
+        seed_rules(block_rule(targetType=target_type, targetValue="reader@localhost"))
+        with enforcing("app"):
+            assert access_refused_strict(
+                SubjectInput(email="reader@localhost"), Surface.ACCOUNT, call_site="strict_test"
+            )
+            assert not access_refused_strict(
+                SubjectInput(email="other@localhost"), Surface.ACCOUNT, call_site="strict_test"
+            )
+
+    @parameterized.expand(
+        [
+            ("unicode_rule", "bücher.example", "xn--bcher-kva.example", "reader", False),
+            ("ascii_rule", "xn--bcher-kva.example", "bücher.example", "reader", False),
+            ("legacy_unicode_rule", "☃.example", "xn--n3h.example", "reader", False),
+            ("legacy_ascii_rule", "xn--n3h.example", "☃.example", "reader", False),
+            ("legacy_symbol_rule", "i❤.example", "xn--i-7iq.example", "reader", False),
+            ("legacy_symbol_subject", "xn--i-7iq.example", "i❤.example", "reader", False),
+            ("legacy_hyphens", "ab--cd.example", "AB--CD.EXAMPLE", "reader", True),
+            ("mixed_unicode_rule", "☃.faß.example", "xn--n3h.xn--fa-hia.example", "reader", False),
+            ("mixed_ascii_rule", "xn--n3h.xn--fa-hia.example", "☃.faß.example", "reader", False),
+            ("mixed_distinct_domain", "☃.faß.example", "☃.fass.example", "reader", False, False),
+            ("hidden_unicode_rule", "क्ष.example", "xn--11b2ezcw70k.example", "reader", False),
+            ("hidden_ascii_rule", "xn--11b2ezc.example", "xn--11b2ezcw70k.example", "reader", False),
+            ("uppercase_rule", "ΟΣ-1.example", "xn---1-ibcq.example", "reader", False),
+            ("uppercase_subject", "xn---1-ibcq.example", "ΟΣ-1.example", "reader", False),
+            ("uppercase_both", "ΟΣ-1.example", "ΟΣ-1.example", "reader", True),
+            ("legacy_case_rule", "ος-1.example", "ΟΣ-1.example", "reader", True),
+            ("legacy_case_subject", "ΟΣ-1.example", "ος-1.example", "reader", True),
+            ("distinct_final_sigma", "xn---1-ibcq.example", "ος-1.example", "reader", False, False),
+            ("root_dot_rule", "example.com.", "example.com", "reader", False, True, ("email_domain",)),
+            ("root_dot_subject", "example.com", "example.com.", "reader", False),
+            ("mapped_gmail_rule", "ｇｍａｉｌ.com", "gmail.com", "first.last", False),
+            ("mapped_googlemail_rule", "ｇｏｏｇｌｅｍａｉｌ.com", "googlemail.com", "first.last", False),
+            ("mapped_gmail_subject", "ｇｍａｉｌ.com", "ｇｍａｉｌ.com", "first.last", True),
+            ("unicode_tld", "example.éa", "example.xn--a-9fa", "reader", False),
+        ]
+    )
+    def test_strict_blocks_match_both_idna_spellings(
+        self,
+        _name: str,
+        rule_domain: str,
+        subject_domain: str,
+        local: str,
+        legacy_match: bool,
+        strict_match: bool = True,
+        targets: tuple[str, ...] = ("email_domain", "email", "email_root"),
+    ) -> None:
+        subject = SubjectInput(email=f"{local}@{subject_domain}")
+        seed_rules()
+        with enforcing("app"):
+            assert not access_refused_strict(subject, Surface.ACCOUNT, call_site="strict_test")
+        for target in targets:
+            with self.subTest(target=target), enforcing("app"):
+                value = rule_domain if target == "email_domain" else f"{local}@{rule_domain}"
+                seed_rules(block_rule(targetType=target, targetValue=value))
+                assert access_refused_strict(subject, Surface.ACCOUNT, call_site="strict_test") is strict_match
+                assert not access_refused_strict(
+                    SubjectInput(email="reader@unrelated.example"), Surface.ACCOUNT, call_site="strict_test"
+                )
+                assert access_refused(subject, Surface.APP, call_site="legacy_test") is legacy_match
+        seed_rules(exempt_rule(targetType="email_domain", targetValue=rule_domain))
+        assert is_email_code_exempt(subject.email or "") is legacy_match
+
+    @parameterized.expand(
+        [
+            ("reader@b*cher.example", ("bücher.example", "xn--bcher-kva.example")),
+            ("reader@xn--bcher*.example", ("bücher.example", "xn--bcher-kva.example")),
+            ("reader@xn---1-ibcq*.example", ("ΟΣ-1.example", "xn---1-ibcq.example")),
+        ]
+    )
+    def test_strict_idna_matching_keeps_original_glob_matches(self, pattern: str, domains: tuple[str, ...]) -> None:
+        seed_rules(block_rule(targetType="email_pattern", targetValue=pattern))
+        with enforcing("app"):
+            for domain in domains:
+                with self.subTest(domain=domain):
+                    assert access_refused_strict(
+                        SubjectInput(email=f"reader@{domain}"), Surface.ACCOUNT, call_site="strict_test"
+                    )
+
+    def test_account_policy_does_not_claim_source_ip_enforcement(self) -> None:
+        seed_rules(block_rule(targetType="ip", targetValue="198.18.0.0/24"))
+        subject = SubjectInput(email="reader@example.com", ip="198.18.0.9")
+        with enforcing("app"):
+            assert access_refused_strict(subject, Surface.APP, call_site="strict_test")
+            assert not access_refused_strict(subject, Surface.ACCOUNT, call_site="strict_test")
+            seed_rules(block_rule(targetType="email", targetValue=subject.email))
+            assert access_refused_strict(subject, Surface.ACCOUNT, call_site="strict_test")
+
+    @parameterized.expand([("POSTHOG.COM", False), ("posthog。com", True), ("ｐｏｓｔｈｏｇ.com", True)])
+    def test_strict_idna_matching_does_not_protect_a_lookalike_staff_domain(self, domain: str, blocked: bool) -> None:
+        seed_rules(block_rule(targetType="everyone", targetValue=""))
+        with enforcing("app"):
+            subject = SubjectInput(email=f"reader@{domain}")
+            assert access_refused_strict(subject, Surface.ACCOUNT, call_site="strict_test") is blocked
+            assert access_refused(subject, Surface.APP, call_site="legacy_test") is blocked
+
+    @parameterized.expand([("duplicate_id",), ("empty_id",), ("email",), ("email_root",), ("email_domain",)])
+    def test_strict_access_rejects_unrepresentable_rules(self, case: str) -> None:
+        if case == "duplicate_id":
+            seed_rules(block_rule(id="same"), exempt_rule(id="same", targetValue="blocked@example.com"))
+        elif case == "empty_id":
+            seed_rules(block_rule(id=""))
+        else:
+            seed_rules(block_rule(targetType=case, targetValue=" "))
+        with enforcing("app"), self.assertRaises(AccessPolicyUnavailable):
+            access_refused_strict(SubjectInput(email="blocked@example.com"), Surface.APP, call_site="strict_test")
+
+    @parameterized.expand(
+        [
+            ("signup", "signup", "asn", "AS64500", {Surface.SIGNUP}),
+            ("invalid_signup_ip", "signup", "ip", "203.0.113.7/24", {Surface.SIGNUP}),
+            ("gateway", "ai_gateway", "asn", "AS64500", {Surface.AI_GATEWAY}),
+            ("email_code", "email_code", "asn", "AS64500", {Surface.EMAIL_CODE}),
+            ("signup_risk", "signup_risk", "asn", "AS64500", {Surface.SIGNUP_RISK}),
+            (
+                "all_access",
+                "all_access",
+                "asn",
+                "AS64500",
+                {Surface.SIGNUP, Surface.APP, Surface.ACCOUNT, Surface.AI_GATEWAY},
+            ),
+            ("unknown_scope", "future_scope", "asn", "AS64500", set(Surface)),
+            ("missing_scope", None, "asn", "AS64500", set(Surface)),
+            ("malformed_scope", [], "asn", "AS64500", set(Surface)),
+        ]
+    )
+    def test_strict_access_checks_rule_scope_on_cached_reads(
+        self, _name: str, scope: object, target_type: str, target_value: str, unavailable: set[Surface]
+    ) -> None:
+        subject = SubjectInput(email="blocked@example.com")
+        with (
+            time_machine.travel("2026-09-17T12:00:00Z", tick=False) as frozen,
+            enforcing(*(surface.value for surface in Surface)),
+        ):
+            seed_rules(block_rule(), block_rule(scope=scope, targetType=target_type, targetValue=target_value))
+            for _ in range(2):
+                for surface in (Surface.APP, *Surface, Surface.APP):
+                    with self.subTest(surface=surface):
+                        if surface in unavailable:
+                            with self.assertRaises(AccessPolicyUnavailable):
+                                access_refused_strict(subject, surface, call_site="strict_test")
+                        else:
+                            assert access_refused_strict(subject, surface, call_site="strict_test") is (
+                                surface in {Surface.APP, Surface.ACCOUNT, Surface.SIGNUP, Surface.AI_GATEWAY}
+                            )
+                frozen.shift(snapshot.MEMO_TTL_SECONDS)
+            assert access_refused(subject, Surface.APP, call_site="legacy_test")
+
+    def test_damaged_same_version_retains_legacy_blocks_until_recovery(self) -> None:
+        rule = block_rule()
+        subject = SubjectInput(email="blocked@example.com")
+        with time_machine.travel("2026-09-17T12:00:00Z", tick=False) as frozen, enforcing("app"):
+            seed_rules(rule)
+            assert access_refused_strict(subject, Surface.APP, call_site="strict_test")
+            version = snapshot.stored_version()
+            get_client().set(snapshot.SNAPSHOT_KEY, json.dumps({"version": version, "rules": ["damaged"]}))
+            frozen.shift(snapshot.MEMO_TTL_SECONDS)
+            assert access_refused_strict(subject, Surface.APP, call_site="strict_test")
+            assert access_refused(subject, Surface.APP, call_site="legacy_test")
+            get_client().set(snapshot.SNAPSHOT_KEY, json.dumps({"version": version, "rules": []}))
+            frozen.shift(snapshot.MEMO_TTL_SECONDS)
+            assert access_refused_strict(subject, Surface.APP, call_site="strict_test")
+            assert access_refused(subject, Surface.APP, call_site="legacy_test")
+            assert snapshot.stored_version() is None
+            snapshot.reset_memo()
+            with self.assertRaises(AccessPolicyUnavailable):
+                access_refused_strict(subject, Surface.APP, call_site="strict_test")
+            snapshot.write_snapshot("repaired", [])
+            frozen.shift(snapshot.MEMO_TTL_SECONDS)
+            assert not access_refused_strict(subject, Surface.APP, call_site="strict_test")
+            assert not access_refused(subject, Surface.APP, call_site="legacy_test")
+
+    def test_strict_access_does_not_allow_a_failed_decision(self) -> None:
+        with patch("products.security.backend.facade.api.current_snapshot", side_effect=RuntimeError("boom")):
+            with self.assertRaises(AccessPolicyUnavailable):
+                access_refused_strict(SubjectInput(email="user@example.com"), Surface.APP, call_site="strict_test")
+
+    def test_strict_access_accepts_challenge_rules_without_losing_account_blocks(self) -> None:
+        seed_rules(
+            block_rule(targetType="ip", targetValue="198.18.0.0/24", effect="challenge"),
+            block_rule(targetValue="blocked@example.com"),
+        )
+        with enforcing("app"):
+            assert not access_refused_strict(SubjectInput(ip="198.18.0.9"), Surface.APP, call_site="strict_test")
+            assert access_refused_strict(
+                SubjectInput(email="blocked@example.com"), Surface.APP, call_site="strict_test"
+            )
+
+    @parameterized.expand([("user_uuid",), ("organization_id",)])
+    def test_strict_access_matches_canonical_uuid_targets(self, target_type: str) -> None:
+        value = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        seed_rules(block_rule(targetType=target_type, targetValue=value.upper()))
+        subject = SubjectInput(email="blocked@example.com", user_uuid=value, organization_ids=(value,))
+        with enforcing("app"):
+            assert access_refused_strict(subject, Surface.APP, call_site="strict_test")
+
+    @parameterized.expand(
+        [
+            ("first.last@example.com", "first.last+mail@example.com"),
+            ("firstlast@gmail.com", "first.last+mail@googlemail.com"),
+        ]
+    )
+    def test_strict_access_matches_canonical_email_roots(self, root: str, address: str) -> None:
+        seed_rules(block_rule(targetType="email_root", targetValue=root))
+        with enforcing("app"):
+            assert access_refused_strict(SubjectInput(email=address), Surface.APP, call_site="strict_test")
+
     def test_a_uuid_only_subject_is_resolved_before_the_posthog_check(self) -> None:
         staff = User.objects.create_and_join(self.organization, "staff@posthog.com", "password1234")
         seed_rules(block_rule(targetType="user_uuid", targetValue=str(staff.uuid)))

@@ -13,8 +13,11 @@ from datetime import UTC, datetime
 import structlog
 
 from ..logic.accounts import email_for_user
-from ..logic.decisions import deciding_rule
-from ..logic.enforcement import is_enforced as _is_enforced
+from ..logic.decisions import SURFACE_EFFECT, deciding_rule
+from ..logic.enforcement import (
+    is_enforced as _is_enforced,
+    require_enforcement,
+)
 from ..logic.snapshot import current_snapshot
 from ..logic.subjects import normalize_subject
 from ..metrics import DECISION_ERRORS_COUNTER, DECISIONS_COUNTER, REFUSALS_COUNTER, WOULD_BLOCK_COUNTER
@@ -30,7 +33,7 @@ _OUTCOME_FOR_MATCH = {Surface.EMAIL_CODE: Outcome.EXEMPT, Surface.SIGNUP_RISK: O
 REFUSAL_CODE = "access_blocked"
 
 
-def decide(subject: contracts.SubjectInput, surface: Surface) -> contracts.Decision:
+def decide(subject: contracts.SubjectInput, surface: Surface, *, require_available: bool = False) -> contracts.Decision:
     # Without the email, a posthog.com user named only by ID would skip the protection.
     email = subject.email or (email_for_user(subject.user_uuid) if subject.user_uuid else None)
     normalized = normalize_subject(
@@ -38,8 +41,27 @@ def decide(subject: contracts.SubjectInput, surface: Surface) -> contracts.Decis
         user_uuid=subject.user_uuid,
         organization_ids=subject.organization_ids,
         ip=subject.ip,
+        preserve_domain_case=require_available and SURFACE_EFFECT[surface] == "block",
     )
-    rule = deciding_rule(current_snapshot().index, normalized, surface, datetime.now(UTC))
+    snapshot = current_snapshot(require_available=require_available, surface=surface)
+    now = datetime.now(UTC)
+    rule = deciding_rule(
+        snapshot.strict_index if require_available else snapshot.index,
+        normalized,
+        surface,
+        now,
+        idna_matching=require_available,
+    )
+    if require_available and SURFACE_EFFECT[surface] == "block":
+        legacy = normalize_subject(
+            email=email,
+            user_uuid=subject.user_uuid,
+            organization_ids=subject.organization_ids,
+            ip=subject.ip,
+        )
+        legacy_rule = deciding_rule(snapshot.index, legacy, surface, now)
+        if legacy_rule is not None and (rule is None or legacy_rule.id < rule.id):
+            rule = legacy_rule
     if rule is None:
         return contracts.Decision(surface=surface, outcome=Outcome.ALLOW)
     return contracts.Decision(
@@ -133,3 +155,28 @@ def gateway_credentials_revoked(subject: contracts.SubjectInput) -> bool:
     if not _is_enforced(Surface.AI_GATEWAY):
         return False
     return access_refused(subject, Surface.AI_GATEWAY, call_site="revoke_sweep")
+
+
+class AccessPolicyUnavailable(RuntimeError):
+    pass
+
+
+def access_refused_strict(subject: contracts.SubjectInput, surface: Surface, *, call_site: str) -> bool:
+    decision: contracts.Decision | None = None
+    try:
+        decision = _counted(decide(subject, surface, require_available=True), call_site)
+        if decision.outcome != Outcome.BLOCK:
+            return False
+        refused = require_enforcement(surface)
+        _record_block(decision, subject, call_site, refused=refused)
+        return refused
+    except Exception:
+        logger.exception(
+            "security_access_check_unavailable",
+            call_site=call_site,
+            surface=surface.value,
+            user_uuid=subject.user_uuid,
+            rule_id=decision.rule_id if decision is not None else None,
+        )
+        DECISION_ERRORS_COUNTER.labels(call_site=call_site).inc()
+        raise AccessPolicyUnavailable("Account policy is unavailable") from None

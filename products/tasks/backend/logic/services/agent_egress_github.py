@@ -15,7 +15,7 @@ from posthog.models.user import User
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
-from products.security.backend.facade.api import access_refused
+from products.security.backend.facade.api import AccessPolicyUnavailable, access_refused_strict
 from products.security.backend.facade.contracts import SubjectInput
 from products.security.backend.facade.enums import Surface
 from products.tasks.backend.logic.services.agent_egress import AgentEgressRegistry
@@ -199,6 +199,28 @@ def github_integration_access(run: TaskRun, actor_id: int, integration_ref: str)
     )
 
 
+def _account_allows_read(registration: AgentEgressRegistration) -> bool:
+    actor = User.objects.filter(id=registration.actor_id).only("email", "uuid", "is_active", "type").first()
+    if actor is None:
+        return False
+    if OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(
+        actor, registration.task_run.task.team.organization
+    ):
+        return False
+    try:
+        return not access_refused_strict(
+            SubjectInput(
+                email=actor.email,
+                user_uuid=str(actor.uuid),
+                organization_ids=(str(registration.task_run.task.team.organization_id),),
+            ),
+            Surface.ACCOUNT,
+            call_site="agent_egress_github",
+        )
+    except AccessPolicyUnavailable:
+        raise GitHubGrantUnavailable("Account policy is unavailable") from None
+
+
 class AgentEgressGitHubGrants:
     def __init__(self, *, region: str) -> None:
         self.registry = AgentEgressRegistry(region=region)
@@ -305,20 +327,7 @@ class AgentEgressGitHubGrants:
         )
         if registration is None:
             return None
-        actor = User.objects.filter(id=registration.actor_id).only("email", "uuid", "is_active", "type").first()
-        if actor is not None and OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(
-            actor, registration.task_run.task.team.organization
-        ):
-            return None
-        if actor is None or access_refused(
-            SubjectInput(
-                email=actor.email,
-                user_uuid=str(actor.uuid),
-                organization_ids=(str(registration.task_run.task.team.organization_id),),
-            ),
-            Surface.APP,
-            call_site="agent_egress_github",
-        ):
+        if not _account_allows_read(registration):
             return None
         version, payload = registration.github_api_read_grant_version, registration.github_api_read_grant
         if version is None or payload is None:

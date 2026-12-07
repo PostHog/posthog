@@ -47,6 +47,7 @@ _MATCHERS: dict[str, Callable[[SnapshotRule, Subject], bool]] = {
     "ip": _match_ip,
     "everyone": lambda rule, subject: True,
 }
+SUPPORTED_TARGET_TYPES = frozenset(_MATCHERS)
 
 
 def rule_matches(rule: SnapshotRule, subject: Subject) -> bool:

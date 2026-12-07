@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from posthog.integrations import IntegrationManager, IntegrationRecord
 from posthog.models import Organization, OrganizationMembership, Team, User
 
+from products.security.backend.tests.helpers import seed_rules
 from products.tasks.backend.logic.services.agent_egress import AgentEgressRegistry
 from products.tasks.backend.logic.services.agent_egress_git import AgentEgressGitGrants, GitReadCredential, GitReadGrant
 from products.tasks.backend.logic.services.agent_egress_github import (
@@ -71,6 +72,7 @@ class TestAgentEgressGitHubGrants(TestCase):
         )
 
     def setUp(self) -> None:
+        seed_rules()
         self.registry = AgentEgressRegistry(region="test-us")
         self.grants = AgentEgressGitHubGrants(region="test-us")
         self.scope: EgressScope = {"team_id": self.team.id, "run_id": self.task_run.id, "execution_id": uuid4()}

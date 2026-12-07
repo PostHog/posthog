@@ -5,6 +5,8 @@ import ipaddress
 import dataclasses
 from collections.abc import Iterable
 
+import idna
+
 from posthog.dataclasses import frozen
 
 # Gmail ignores dots in the local part, so one mailbox has many spellings.
@@ -16,6 +18,7 @@ MAX_ADDRESS_LENGTH = 254
 LOOKALIKE_DOTS = "\u3002\uff0e\uff61\ufe52\u2024"
 HIDDEN_CHARACTERS = "\u00ad\u200b\u200c\u200d\u2060\ufeff"
 _FOLD_LOOKALIKES = str.maketrans(dict.fromkeys(LOOKALIKE_DOTS, ".") | dict.fromkeys(HIDDEN_CHARACTERS, None))
+_IDNA_DOTS = str.maketrans("。．｡", "...")
 
 
 @frozen
@@ -64,6 +67,11 @@ def _parse_ip(value: str | None) -> ipaddress.IPv4Address | ipaddress.IPv6Addres
         return None
 
 
+def _normalize_address(address: str, *, preserve_domain_case: bool) -> str:
+    local, at, domain = address.strip().rpartition("@")
+    return f"{local.lower()}@{domain}" if preserve_domain_case and at else address.strip().lower()
+
+
 def normalize_subject(
     *,
     email: str | None = None,
@@ -71,14 +79,17 @@ def normalize_subject(
     user_uuid: str | None = None,
     organization_ids: Iterable[str] = (),
     ip: str | None = None,
+    preserve_domain_case: bool = False,
 ) -> Subject:
-    address = (email or "").strip().lower() or None
+    address = _normalize_address(email or "", preserve_domain_case=preserve_domain_case) or None
     if address and len(address) > MAX_ADDRESS_LENGTH:
         address = None
     if address:
         subject_domain = address.rpartition("@")[2] or None
     else:
-        subject_domain = (domain or "").strip().lower().removeprefix("@") or None
+        subject_domain = (domain or "").strip().removeprefix("@") or None
+        if subject_domain and not preserve_domain_case:
+            subject_domain = subject_domain.lower()
     if subject_domain and len(subject_domain) > MAX_ADDRESS_LENGTH:
         subject_domain = None
     subject = Subject(
@@ -102,3 +113,55 @@ def normalize_subject(
             domain=folded_domain or None,
         ),
     )
+
+
+def _ascii_label(label: str) -> str:
+    try:
+        return idna.encode(label, uts46=True, transitional=False, std3_rules=True).decode("ascii")
+    except idna.IDNAError:
+        return label.encode("idna").decode("ascii").lower()
+
+
+def ascii_domain(domain: str) -> str:
+    normalized = domain.translate(_IDNA_DOTS)
+    without_root_dot = normalized[:-1] if normalized.endswith(".") else normalized
+    if len(without_root_dot) > 253:
+        raise ValueError("Domain too long")
+    labels = normalized.split(".")
+    name = ".".join(_ascii_label(label) for label in labels).encode("idna").decode("ascii").removesuffix(".")
+    if len(name) > 253:
+        raise ValueError("Domain too long")
+    return name
+
+
+def _unicode_label(label: str) -> str:
+    try:
+        return idna.decode(label)
+    except idna.IDNAError:
+        return label.encode("ascii").decode("idna")
+
+
+def unicode_domain(domain: str) -> str:
+    return ".".join(_unicode_label(label) if label.lower().startswith("xn--") else label for label in domain.split("."))
+
+
+def idna_subject_variants(subject: Subject) -> list[Subject]:
+    if subject.domain is None:
+        return [subject]
+    ascii_name = ascii_domain(subject.domain)
+    unicode_name = ".".join(_unicode_label(label) for label in ascii_name.split("."))
+    folded_name = fold_lookalikes(unicode_name)
+    variants = [subject]
+    for domain in dict.fromkeys((ascii_name, unicode_name, folded_name, ascii_domain(folded_name))):
+        if domain == subject.domain:
+            continue
+        address = f"{subject.email.rpartition('@')[0]}@{domain}" if subject.email else None
+        variants.append(
+            dataclasses.replace(
+                subject,
+                domain=domain,
+                email=address,
+                email_root=fold_email_root(address) if address else None,
+            )
+        )
+    return variants

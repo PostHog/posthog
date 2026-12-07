@@ -20,7 +20,7 @@ REFUSALS_COUNTER = Counter(
 )
 DECISION_ERRORS_COUNTER = Counter(
     "posthog_security_access_decision_errors_total",
-    "Access decisions that raised and were treated as allow",
+    "Access decisions that raised; strict callers refuse and legacy callers allow",
     labelnames=["call_site"],
 )
 SKIPPED_RULES_COUNTER = Counter(

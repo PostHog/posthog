@@ -8,9 +8,6 @@ from ..facade.enums import Surface
 
 logger = structlog.get_logger(__name__)
 
-# One flag in PostHog's own project. Its JSON payload names the surfaces where a block rule
-# refuses requests, for example {"signup": true, "ai_gateway": false, "app": false}. Turning the
-# flag off stops every refusal at once.
 ENFORCEMENT_FLAG = "security-access-enforcement"
 
 
@@ -33,7 +30,29 @@ def is_enforced(surface: Surface) -> bool:
     than a literal true, including missing definitions or an error, leaves the surface logging only.
     """
     try:
-        return _enforcement_payload().get(surface.value) is True
+        return _enforcement_payload().get("app" if surface == Surface.ACCOUNT else surface.value) is True
     except Exception:
         logger.warning("security_access_enforcement_flag_unreadable", exc_info=True)
         return False
+
+
+def require_enforcement(surface: Surface) -> bool:
+    result = posthoganalytics.get_feature_flag_result(
+        ENFORCEMENT_FLAG,
+        ENFORCEMENT_FLAG,
+        only_evaluate_locally=True,
+        send_feature_flag_events=False,
+    )
+    if result is None:
+        raise ValueError("Access enforcement is unavailable")
+    if result.get_value() is False:
+        raise ValueError("Access enforcement confirmation is unavailable")
+    if surface == Surface.ACCOUNT:
+        surface = Surface.APP
+    payload = result.payload
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    value = payload.get(surface.value) if isinstance(payload, dict) else None
+    if value is not True:
+        raise ValueError("Access enforcement is unavailable")
+    return True

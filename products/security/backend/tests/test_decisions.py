@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from unittest import TestCase
+from unittest.mock import patch
 
 from parameterized import parameterized
 
@@ -11,7 +12,7 @@ from products.security.backend.facade.enums import Surface
 from products.security.backend.logic.decisions import deciding_rule, is_protected_domain
 from products.security.backend.logic.matching import build_index
 from products.security.backend.logic.rules import SnapshotRule
-from products.security.backend.logic.subjects import normalize_subject
+from products.security.backend.logic.subjects import ascii_domain, normalize_subject
 
 VECTORS = json.loads((Path(__file__).parent / "fixtures" / "access-rules.json").read_text())
 ORDER = [Surface.SIGNUP, Surface.APP, Surface.AI_GATEWAY, Surface.EMAIL_CODE, Surface.SIGNUP_RISK]
@@ -172,8 +173,20 @@ class TestSubjectLength(TestCase):
         ]
     )
     def test_overlong_input_carries_no_email_or_domain(self, _name: str, kwargs: dict[str, str]) -> None:
-        subject = normalize_subject(**kwargs)
+        subject = normalize_subject(email=kwargs.get("email"), domain=kwargs.get("domain"))
         assert subject.email is None and subject.domain is None
+
+    def test_ascii_domain_rejects_long_contextual_unicode_before_idna_encoding(self) -> None:
+        with patch(
+            "products.security.backend.logic.subjects.idna.encode",
+            side_effect=AssertionError("IDNA encoding must not run for overlong input"),
+        ):
+            with self.assertRaisesRegex(ValueError, "Domain too long"):
+                ascii_domain("a" * 253 + "\u200d")
+
+    def test_ascii_domain_accepts_one_idna_root_dot(self) -> None:
+        domain = ".".join(["a" * 63] * 3 + ["a" * 61])
+        self.assertEqual(ascii_domain(domain + "\u3002"), domain)
 
 
 def _block_rule(target_type: str, target_value: str) -> SnapshotRule:

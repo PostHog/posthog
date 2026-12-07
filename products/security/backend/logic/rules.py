@@ -4,8 +4,11 @@ import re
 import ipaddress
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from posthog.dataclasses import frozen
+
+from .subjects import ascii_domain, fold_email_root
 
 _TEXT_FIELDS = ("id", "targetType", "targetValue", "effect", "scope")
 _EMAIL_TYPES = ("email", "email_root", "email_domain", "email_pattern")
@@ -81,7 +84,7 @@ class SnapshotRule:
     email_pattern: EmailPattern | None = None
 
     @classmethod
-    def from_wire(cls, raw: object) -> "SnapshotRule | None":
+    def from_wire(cls, raw: object, *, idna_matching: bool = False) -> "SnapshotRule | None":
         """The rule, or None when the hub sent something this release can't read."""
         if not isinstance(raw, dict):
             return None
@@ -115,9 +118,11 @@ class SnapshotRule:
         # case again here costs nothing and closes a silent failure: a rule that reached the
         # snapshot un-normalized would match nobody, and nothing would report it. The Redis
         # list this replaced lowercased on read, so it could not be defeated that way.
-        target_value = values["targetValue"]
-        if values["targetType"] in _EMAIL_TYPES:
-            target_value = target_value.strip().lower()
+        target_value = _normalize_target(
+            values["targetType"], values["targetValue"], idna_matching=idna_matching and values["effect"] == "block"
+        )
+        if target_value is None:
+            return None
 
         email_pattern = None
         if values["targetType"] == "email_pattern":
@@ -139,3 +144,21 @@ class SnapshotRule:
             network=network,
             email_pattern=email_pattern,
         )
+
+
+def _normalize_target(target_type: str, value: str, *, idna_matching: bool = False) -> str | None:
+    if target_type in ("user_uuid", "organization_id"):
+        try:
+            return str(UUID(value.strip()))
+        except ValueError:
+            return None
+    if idna_matching:
+        if target_type == "email_domain":
+            return ascii_domain(value.strip())
+        if target_type in {"email", "email_root"}:
+            local, at, domain = value.strip().rpartition("@")
+            if at and domain:
+                value = f"{local}@{ascii_domain(domain)}"
+                if target_type == "email_root":
+                    return fold_email_root(value)
+    return value.strip().lower() if target_type in _EMAIL_TYPES else value

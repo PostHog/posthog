@@ -32,6 +32,7 @@ from posthog.models import Integration, Organization, OrganizationMembership, Te
 from posthog.models.github_integration_base import GitHubIntegrationBase
 from posthog.temporal.common.posthog_client import is_expected_activity_failure
 
+from products.security.backend.tests.helpers import seed_rules
 from products.tasks.backend.logic.services.agent_egress import AGENT_EGRESS_LEASE_DURATION
 from products.tasks.backend.logic.services.agent_egress_enrollment import (
     AgentEgressEnrollmentConfig,
@@ -164,6 +165,7 @@ class TestAgentEgressLifecycle(TestCase):
         travel = time_machine.travel("2026-11-17T12:00:00Z", tick=False)
         self.clock = travel.start()
         self.addCleanup(travel.stop)
+        seed_rules()
         self.enterContext(
             override_settings(SANDBOX_JWT_PRIVATE_KEY=self.signing_key, SANDBOX_JWT_PRIVATE_KEY_SECONDARY="")
         )
