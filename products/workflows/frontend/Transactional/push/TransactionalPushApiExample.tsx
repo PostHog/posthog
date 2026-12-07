@@ -8,6 +8,27 @@ import { getBackendHost } from 'lib/utils/oauthClient'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
+/** A curl call that sends this push. Variable names come from the template, so the whole body is one shell-quoted
+ * argument: a name with a quote in it can't end the argument early. */
+export function pushSendCurl(host: string, teamId: number | string, templateId: string, variables: string[]): string {
+    const body = JSON.stringify(
+        {
+            template_id: templateId,
+            distinct_id: 'jane-distinct-id',
+            message_data: Object.fromEntries(
+                (variables.length ? variables : ['order_id']).map((name) => [name, '...'])
+            ),
+        },
+        null,
+        4
+    )
+    return `curl -X POST ${host}/api/projects/${teamId}/messaging/send/push/ \\
+  -H "Authorization: Bearer $POSTHOG_PROJECT_SECRET_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -H "Idempotency-Key: order-shipped-123" \\
+  -d '${body.replaceAll("'", "'\\''")}'`
+}
+
 export function TransactionalPushApiExample({
     templateId,
     variables,
@@ -17,7 +38,6 @@ export function TransactionalPushApiExample({
     variables: string[]
 }): JSX.Element {
     const { currentTeamIdStrict } = useValues(teamLogic)
-    const data = (variables.length ? variables : ['order_id']).map((name) => `"${name}": "..."`).join(', ')
 
     return (
         <div className="flex flex-col gap-4 max-w-200" data-attr="transactional-push-api-example">
@@ -49,15 +69,7 @@ export function TransactionalPushApiExample({
                 thing="code"
                 onCopy={() => posthog.capture('transactional push snippet copied')}
             >
-                {`curl -X POST ${getBackendHost() ?? window.location.origin}/api/projects/${currentTeamIdStrict}/messaging/send/push/ \\
-  -H "Authorization: Bearer $POSTHOG_PROJECT_SECRET_API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -H "Idempotency-Key: order-shipped-123" \\
-  -d '{
-    "template_id": "${templateId}",
-    "distinct_id": "jane-distinct-id",
-    "message_data": { ${data} }
-  }'`}
+                {pushSendCurl(getBackendHost() ?? window.location.origin, currentTeamIdStrict, templateId, variables)}
             </CodeSnippet>
         </div>
     )
