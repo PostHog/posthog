@@ -62,7 +62,7 @@ The `/dashboard-v2` scene is one host that composes them. It is not where they b
 
 - A host picks which primitives it uses and how. It can render a full dashboard, one tile, or a filter bar over its own content.
 - Components know nothing about the scene around them. They get data and callbacks through props, a `DashboardController`, or a small context such as `FiltersContext`. They never read a scene logic, the URL, feature flags or the current team.
-- The host owns everything scene-specific: where the document comes from and how it is saved, who can edit it, which panel types and filter kinds exist, and how queries run. `scene/` holds that code for the `/dashboard-v2` scene, and no primitive imports from it.
+- The host owns everything scene-specific: where the document comes from and how it is saved, who can edit it, which panel types and filter kinds exist, and how queries run. `scene/` holds that code for the `/dashboard-v2` scene, and `host/` holds PostHog wiring any host can use. No primitive imports from either.
 - A primitive renders with only the providers it needs. Do not add a provider that every primitive must have before it can render.
 
 To compose the primitives on another product's page, follow [composing.md](composing.md).
@@ -89,4 +89,4 @@ Primitives follow quill's pattern, so a host can restyle any part of one by its 
 - A state is a modifier class (`SectionTile__header--described`) or a data attribute, not a conditional utility.
 - To change a quill component's own default, such as `Metric`'s padding, pass a Tailwind utility through its `className`, as quill expects. A plain class loses to the component's own utility, which sits later in the cascade.
 - Marker classes that only a selector reads, such as `TileGrid__text` and `TileGrid__zoomable`, are not styles and stay as they are.
-- Host and demo code (`scene/`, `fixtures/`, `import/`) uses Tailwind like the rest of the app.
+- Host and demo code (`scene/`, `host/`, `fixtures/`, `import/`) uses Tailwind like the rest of the app.

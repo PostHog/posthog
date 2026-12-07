@@ -44,7 +44,7 @@ For "what kind of run was this?" questions — did it author a self-improvement 
 
 To find **pointless runs**, read `has_not_in_use_closeout`. It is true when the run wrote a `not-in-use:` scratchpad entry (its quick close-out found the product off) and produced no report, edit, finding, or structured-output record. The harness counts the write against the run whose sandbox token made it, so a sibling scout's close-out on the same team is not credited to this run. A quiet run that looked and found nothing reads `false`. The pointless-run rate of a scout is the share of its finalized runs (runs that carry a `derived` map) with this flag true. Use it to rank which scout to gate with a pre-check next, and to confirm that a shipped pre-check moves the rate toward zero. Runs from before this flag shipped have no `has_not_in_use_closeout` key, so exclude them rather than count them as false.
 
-There are six things you can observe about the fleet, each with its own tool:
+There are seven things you can observe about the fleet, each with its own tool:
 
 | What you want to know                        | Tool                              | What it tells you                                                                                                                                                                                                                                                                                                                                                                                         |
 | -------------------------------------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -53,7 +53,8 @@ There are six things you can observe about the fleet, each with its own tool:
 | What the fleet has learned across runs       | `scout-scratchpad-search`         | Durable per-team memory (baselines, noise, allowlists)                                                                                                                                                                                                                                                                                                                                                    |
 | What the team has told the fleet             | `scout-notes-list`                | Steering notes humans/agents left for scouts (per-scout or fleet-wide, newest first)                                                                                                                                                                                                                                                                                                                      |
 | Which reports a run wrote or edited          | the run row itself                | `emitted_report_ids` / `edited_report_ids`; resolve each id via `inbox-reports-retrieve`                                                                                                                                                                                                                                                                                                                  |
-| What the scouts surfaced to the user         | `inbox-reports-list`              | The scout-written reports, as the user sees them (`scout: "<skill_name>"` for one scout; `source_product: "signals_scout"` for the fleet)                                                                                                                                                                                                                                                                 |
+| What the scouts surfaced to the user         | `inbox-reports-list`              | The scout-written reports, as the user sees them (`scout: "<skill_name>"` for one scout; `source_product: "signals_scout"` for the fleet); add `include_unlisted=true` for a scout whose `output_destinations.inbox` is `false`                                                                                                                                                                           |
+| Which people the scouts interrupted          | `scout-messages-list`             | Each message a scout asked to send through a route, newest first: `status` `sent`, `dry_run`, or `dropped` (with a `drop_reason` such as `over_cap` or `duplicate`), and each Slack recipient's delivery outcome                                                                                                                                                                                          |
 
 `scout-config-list` takes a `tags` parameter (comma-separated) to narrow the roster to the scouts carrying any of the given labels — useful on a large fleet when the question is scoped to one area, e.g. `tags=revenue`.
 `scout-runs-list` takes `skill_name` (and optionally `skill_version`) to scope the dump to one scout, which is the normal way to answer any question about a single scout without paging through the fleet.
@@ -148,9 +149,11 @@ Present it as a table the user can scan — scout, cadence, posture, last run, l
 4. **Read what it remembered** — `scout-scratchpad-search` (see below).
    The memory entries a scout wrote reveal the baselines and noise it has internalized about this project.
 5. **Read what it was told** — `scout-notes-list {"skill_name": "signals-scout-error-tracking"}` returns the steering notes humans left for this scout plus the general fleet-wide ones — exactly what its runs read as prior context.
-   Each note carries an `origin`: `human` for one left directly, or a derived kind the inbox forwarded automatically: `report_dismissal` (a dismiss/snooze note), `report_discussion` (a question typed into a report's Discuss box), `report_feedback` (a note left with a thumbs rating), `report_reviewer_correction` (someone added or removed a suggested reviewer). Derived notes expire after ~30 days, and the list hides them from a caller without report read access (`inbox:read`), since they quote report content, so a credential with only `signal_scout:read` sees the human notes alone.
+   Each note carries an `origin`: `human` for one left directly, or a derived kind the inbox forwarded automatically: `report_note` (steering someone wrote for the scout from a report), `report_dismissal` (a dismiss/snooze note), `report_discussion` (a question typed into a report's Discuss box), `report_feedback` (a note left with a thumbs rating), `report_reviewer_correction` (someone added or removed a suggested reviewer, or, with a `Claimed:` section, claimed the report: evidence the person works in that area, not proof they own it). Derived notes expire after ~30 days, and the list hides them from a caller without report read access (`inbox:read`), since they quote report content, so a credential with only `signal_scout:read` sees the human notes alone.
    Notes addressed to `pipeline:report-research` steer the report pipeline's research stage, not this scout, so they won't appear here.
    A behavior change that doesn't trace to a skill edit or a scratchpad entry often traces to a note.
+   A page holds 20 notes, so to see what a run read, read the way the run does: `date_from` set to the `completed_at` of the scout's newest completed run for what is new, `only_without_expiry=true` with `date_from` 30 days ago for the standing notes, and a `text` search without `skill_name` for the topic.
+   A discussion note carries only the opening question. The outcome a report-channel scout acts on is the discussion's summary, which its run reads with `scout-report-discussions-list` (a run-only tool) and folds into memory, so look for it in the scratchpad and the run summary.
    When asked to _steer_ a scout with a note (rather than observe), hand off to the `authoring-scouts` skill, which covers the notes channel's write side.
 
 ## Workflow: read recent runs
@@ -160,13 +163,13 @@ Use it to answer "what happened lately?"
 
 - **Scope to one scout** with `skill_name` (and `skill_version` to isolate the runs of one body version): the primary scoping path whenever the question is about a single scout.
 - **Scope to a window** with `date_from` / `date_to` (ISO-8601; inclusive lower, exclusive upper on `created_at`).
-  Walk backwards by passing an earlier `date_to`.
+  Walk backwards past the 100-row cap with both cursors from the oldest row of the previous page: its `created_at` as `date_to` and its `run_id` as `before_id`. `before_id` keeps the runs that share that exact timestamp, which `date_to` alone would skip at a page boundary.
 - **Search summaries** with `text` — a case-insensitive substring match on each run's end-of-run `summary`.
   This is how the headless scout dedupes, and it's how you find "did any run already look at the checkout error spike?"
   Add `exclude_skill_name` to leave one scout's runs out of a fleet-wide search before `limit` applies.
-- **Filter by output** with `emitted` — `emitted=true` returns only runs that authored at least one report (or, on legacy runs, emitted a finding), `emitted=false` only the runs that authored nothing.
+- **Filter by output** with `emitted` or `touched_report`. `emitted=true` returns the runs that authored a report, edited a report, or (on legacy runs) emitted a finding; `emitted=false` returns the runs that did none of those.
+  `touched_report=true` narrows to report work alone: runs that authored or edited an inbox report. Neither filter separates authoring from editing, so read `emitted_report_ids` and `edited_report_ids` for that.
   This is the direct way to answer "which runs actually wrote something?" without parsing prose.
-  One caveat: a run that only **edited** an existing report doesn't count as `emitted=true` — check `edited_report_ids` before calling such a run quiet.
 
 Each summary row carries `run_id`, `skill_name`, `skill_version`, `status`, `created_at`, `started_at`, `completed_at`, `emitted_report_ids` / `edited_report_ids` (the reports the run wrote or edited, its output), `emitted_count` / `emitted_finding_ids` (the legacy signal-channel tally, `0` / empty on current scouts), `summary_lead` (the first 600 characters of the summary, ending in `…` when cut), and, on a run that didn't complete cleanly, `failure_reason` (a concise derived one-liner).
 `text` searches the whole summary, so a match can sit past the lead.
@@ -225,7 +228,10 @@ scout-scratchpad-search
 
 Returns entries newest-first: 20 by default, `limit` up to 1000; `text` matches `content` and `key` case-insensitively.
 Omit `text` to browse everything; pass `keys_only=true` for a cheap scan of what memories exist, or `content_max_chars` to preview long bodies, and `date_to` set to the oldest entry's `updated_at` to walk past the cap.
-Expired entries (an `expires_at` in the past) are excluded unless `include_expired=true`; every entry also carries `created_by_skill`, the original creator (a scout's skill name, or `pipeline:report-research` / `pipeline:implementation` for a pipeline stage). It is lineage, not authorship of the current text: an upsert by another writer on the same team-wide key keeps both the original creator and `created_by_run_id`, so neither field names the current writer of a shared key; treat it as unknown rather than attributing the content to that skill.
+Expired entries (an `expires_at` in the past) are excluded unless `include_expired=true`; every entry also carries `created_by_skill`, the original creator (a scout's skill name, or `pipeline:report-research` / `pipeline:implementation` for a pipeline stage). It is lineage, not authorship of the current text: an upsert by another writer on the same team-wide key keeps both the original creator and `created_by_run_id`.
+To learn who last changed one entry, read it by exact `key`: that read adds `last_changed_by_skill` and `last_changed_at` (null when nobody but the creator wrote it). An exact `key` read of an expired entry returns it with `expired=true`, a blank `content`, and its `expires_at`, so a retired entry reads as retired rather than missing; add `include_expired=true` for its content and `include_revisions=true` for the versions earlier writes replaced, kept for two weeks.
+Use `key_prefix` to read one family of keys (`followup:<skill-name>:`, `report:`) rather than a `text` search, which also matches bodies that quote the prefix.
+**A long body can come back in parts.** A search that returns bodies gives each entry `content_total_length` and `content_next_offset`. When `content_next_offset` is set, the body stopped early: read on with the same exact `key` and `content_offset` set to that value, and repeat until `content_next_offset` is null.
 Each entry's `key` carries a category prefix that tells you _what kind_ of learning it is:
 
 | Prefix        | Meaning                                                                                  |
@@ -278,7 +284,7 @@ An empty result means the fleet hasn't authored any reports (yet), **not** that 
 Scouts hold a high bar — most runs close out without writing — so on a quiet or newly enrolled project zero scout reports is the normal, expected state.
 Note the inbox only shows **surfaced** reports: a report the safety judge suppressed (or one filed as `not_actionable`) persists with status `SUPPRESSED` but doesn't appear in the default inbox view.
 
-For the per-run view, work from the runs instead: `scout-runs-list?emitted=true` lists every run that authored a report, and each run's `emitted_report_ids` / `edited_report_ids` name exactly which reports it wrote or updated — resolve them via `inbox-reports-retrieve`.
+For the per-run view, work from the runs instead: `scout-runs-list?touched_report=true` lists every run that authored or edited a report, and each run's `emitted_report_ids` / `edited_report_ids` name exactly which reports it wrote or updated — resolve them via `inbox-reports-retrieve`.
 The flip side matters when explaining a gap: a run can narrate "authored a report" in its `summary` yet have the write **silently dropped** by a preflight gate (dry-run at the time, the org hasn't approved AI processing, or the `signals_scout` source is disabled) — those leave `emitted_report_ids` empty, so a claimed-but-absent report is itself a diagnostic.
 To browse the inbox more broadly, use the `inbox-exploration` skill (statuses, suggested reviewers, drilling into a report's underlying signals).
 The report contract behind each report — the report bar, evidence, actionability, reviewer routing — is documented in the `authoring-scouts` skill (`references/report-contract.md`).
@@ -310,7 +316,7 @@ The full playbook, including how to read each signal and the common failure mode
 - **Success rate** — how many runs reach a clean `status` vs. error out?
   A run of errors is a broken scout, not a quiet one; group the failed runs by `failure_reason` to see whether it is one cause repeating.
 - **Report rate** — what fraction of runs wrote or edited a report vs. closed out empty.
-  Read it straight off `emitted_report_ids` / `edited_report_ids` per run (or split the window with `runs-list?emitted=true` / `?emitted=false`, remembering edit-only runs read as not-emitted).
+  Read it straight off `emitted_report_ids` / `edited_report_ids` per run (or split the window with `runs-list?touched_report=true` / `?touched_report=false`, which count edits as report work).
   Near-zero over a long window on a live surface can mean the discriminator is too strict (or the surface really is quiet); near-100% usually means it's too noisy.
   Don't score a **measurement scout** on this at all — a near-zero report rate is its designed behavior, so read its record stream instead.
   Most healthy scouts write rarely.
@@ -388,7 +394,7 @@ The report rate reads the run rows' `emitted_report_ids` / `edited_report_ids` d
 - **Always surface the `emit` posture.** "Running but in dry-run" is the single most common reason a user thinks a scout is broken when it isn't.
 - **An empty close-out is success.** Most runs should find nothing.
   Don't report a wall of clean, empty runs as a problem.
-- **What a run wrote is a first-class run field.** Read `emitted_report_ids` / `edited_report_ids` per run (or filter with `runs-list?emitted=true`) to find what was written, without parsing the prose `summary`.
+- **What a run wrote is a first-class run field.** Read `emitted_report_ids` / `edited_report_ids` per run (or filter with `runs-list?touched_report=true`) to find what was written, without parsing the prose `summary`.
   The `source_product: "signals_scout"` inbox filter lists the _reports_ the fleet surfaced; an empty result there means it hasn't written anything yet (scouts hold a high bar), not that the filter is broken.
 - **`emitted_count: 0` does not mean "did nothing".** `emitted_count` / `emitted_finding_ids` are legacy signal-channel fields — they stay `0` / empty on report-channel scouts, productive or not.
   Judge output by the report columns; a non-zero legacy tally means the run came from a scout still on the legacy channel, and is that run's real output.

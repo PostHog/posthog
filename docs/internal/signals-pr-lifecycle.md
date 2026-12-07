@@ -296,6 +296,10 @@ With `signals-research-reviewer-selection` enabled, project context, report evid
 
 With `signals-default-owner-fallback` enabled, a report that still has no reviewers when its inbox notification settles goes to a default owner. It runs only where Self-driving cannot read the team's code, meaning no GitHub installation, none that still reaches a repository, or none healthy enough to use. Where a repository is in reach, commit history names a relevant reviewer often enough that a report with no reviewers is left unassigned instead. The candidates are, in order: the configured owners of the scout that authored the report, then whoever enabled or created that scout, the person who activated Self-driving, the people who enabled a signal source, and finally the organization's owner and admins. Each candidate must be an active member with project access when the fallback runs. The entry carries `is_default_owner` and shows as "Default owner". It never selects the autostart task identity. The fallback does not run on a report whose reviewers a person already edited, on a report that already had a default owner, or on a report that its scout keeps out of the inbox. When a person removes a default owner, no scout correction note is sent and the reviewer-corrections profile does not show the removal.
 
+## Writing-style prompt variants
+
+Scout report authoring, report research, and automatic implementation prompts can render writing instructions from a resolved scout experiment. Define the text for each named section in the experiment registry. A section uses its standard instruction when the assignment has no override. An empty override omits that instruction. Every exposed arm renders its selected instruction near the end so control and treatment share the cached prefix.
+
 ## Repository selection
 
 For reports built from GitHub issues, the issue repository is a default when it is an eligible candidate.
