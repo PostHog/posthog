@@ -13,7 +13,7 @@ can miss persons whose only target properties hold null values.
 Scrubbing happens either by:
 
   - events mode (fewest requests): sends `$delete_person_property` capture events
-    with `$unset` through the batch endpoint - one event per person covers all matched
+    with `$unset` through capture v1 - one event per person covers all matched
     properties, batched --batch-size events per request.
   - api mode: calls `POST /api/projects/:id/persons/:uuid/delete_property/` - one request
     per person covers all matched properties, but still one request per person, so prefer
@@ -45,9 +45,11 @@ email, so acting on behalf of an impersonated user is always a conscious choice.
 import os
 import sys
 import json
+import uuid
 import argparse
 from collections import Counter
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any, Optional
 from urllib.parse import urlencode
 
@@ -61,6 +63,7 @@ from lib.posthog_api import (
     request_with_retries,
     resolve_host,
     run_hogql_query,
+    send_capture_batch,
 )
 
 # api mode deletes the properties for one person per request (all matched properties in one $unset list);
@@ -198,8 +201,10 @@ def scrub_via_events(
         events.append(
             {
                 "event": "$delete_person_property",
+                "uuid": str(uuid.uuid4()),
                 # any of the person's distinct_ids routes the event to the same merged person
                 "distinct_id": person["distinct_ids"][0],
+                "timestamp": datetime.now(UTC).isoformat(timespec="milliseconds"),
                 "properties": {"$unset": person["matched_properties"]},
             }
         )
@@ -208,14 +213,12 @@ def scrub_via_events(
     request_count = 0
     for start in range(0, len(events), batch_size):
         chunk = events[start : start + batch_size]
-        response = request_with_retries(
-            session, "POST", f"{host}/batch/", json={"api_key": project_api_key, "batch": chunk}
-        )
-        if response.status_code >= 400:
-            raise PostHogScriptError(f"Batch capture failed (HTTP {response.status_code}): {response.text[:500]}")
-        sent += len(chunk)
+        rejected = send_capture_batch(session, host, project_api_key, chunk)
+        sent += len(chunk) - rejected.total()
         request_count += 1
         log(f"  sent {sent}/{len(events)} scrub events ({request_count} batch requests)")
+        if rejected:
+            log(f"  capture did not store {rejected.total()} events in this batch: {format_status_counts(rejected)}")
     return sent, request_count
 
 
