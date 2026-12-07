@@ -712,7 +712,10 @@ def finish_turn(run_id: UUID, team_id: int) -> None:
         return
     run = api.get_task_run(run_id, team_id)
     reports = import_module("products.hogs.backend.report_turns")
-    if run is not None and (not run.is_terminal or run.task_id != reports.turn_task_id(turns[-1].topic, turns[-1])):
+    turn = turns[-1]
+    if run is not None and (
+        not run.is_terminal or (not turn.topic.deleted and run.task_id != reports.turn_task_id(turn.topic, turn))
+    ):
         return
     answer = run_answer(run)
     events = reply_events(run)
@@ -744,7 +747,14 @@ def stop_turn(run_id: UUID, team_id: int, user: User) -> bool:
         return True
     from products.tasks.backend.facade import cancellation  # noqa: PLC0415
 
-    task_id = import_module("products.hogs.backend.report_turns").turn_task_id(turns[-1].topic, turns[-1])
+    turn = turns[-1]
+    deleted = turn.topic.deleted
+    active_run = api.get_task_run(run_id, team_id) if deleted else None
+    task_id = (
+        active_run.task_id
+        if active_run
+        else import_module("products.hogs.backend.report_turns").turn_task_id(turn.topic, turn)
+    )
     try:
         outcome, _ = cancellation.cancel_task_run(
             run_id,
@@ -761,6 +771,8 @@ def stop_turn(run_id: UUID, team_id: int, user: User) -> bool:
         return False
     if outcome == "already_terminal":
         finish_turn(run_id, team_id)
+    if deleted and outcome == "accepted" and (run := api.get_task_run(run_id, team_id)) and not run.is_terminal:
+        return True
     if turns := _open_turns(run_id, team_id):
         run = api.get_task_run(run_id, team_id)
         work = reply_work(run, timezone.now(), reply_events(run)) if run and run.task_id == task_id else {}

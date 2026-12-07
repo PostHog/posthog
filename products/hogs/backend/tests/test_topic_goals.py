@@ -629,6 +629,10 @@ class TestTopicGoals(conftest.TopicsTestCase):
         assert setup_thread["unseen"] is False
         live_mission = next(row["Reply"]["change"] for row in setup_thread["outcomes"] if "change" in row["Reply"])
         assert live_mission["kind"] == "mission_set" and live_mission["mission"] == mission
+        [watch_notice] = [
+            row["Reply"] for row in setup_thread["outcomes"] if row["Reply"]["text"].startswith("Set up the Scout")
+        ]
+        assert watch_notice["system"] and watch_notice["text"] == "Set up the Scout “Activation watch”."
         recap = "I saved the mission and the goal. Next, I can also make a dashboard."
         complete_task_run(team_id=self.team.pk, run_id=turn.run_id, output={"reply": recap})
         finish_turn(turn.run_id, self.team.pk)
@@ -641,6 +645,7 @@ class TestTopicGoals(conftest.TopicsTestCase):
         assert [row["text"] for row in replies] == [
             f"Set the mission to “{mission}”.",
             "Added the goal “Improve activation”.",
+            "Set up the Scout “Activation watch”.",
             "I'll keep an eye on it.",
             "I’m tracking “Improve activation”.\nPage views measures $pageview.\nI’ll check it daily for changes.",
         ]

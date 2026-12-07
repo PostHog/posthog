@@ -129,7 +129,12 @@ class TestTopicScouts(APIBaseTest):
     @parameterized.expand(
         [
             ("multiple_open_proposals", 2, ["Yes"], "More than one proposal is open."),
-            ("later_person_turn", 1, ["What changed?", "Thanks"], "Only the first reply can approve a proposal."),
+            (
+                "later_person_turn",
+                1,
+                ["What changed?", "Would that fix the issue?"],
+                "Only the first reply can approve a proposal.",
+            ),
             ("only_open_proposal_first_reply", 1, ["Yes"], None),
             ("first_reply_question_with_agent_approval", 1, ["What changed?"], None),
         ]
@@ -237,16 +242,45 @@ class TestTopicScouts(APIBaseTest):
         assert response.status_code == 403, response.content
         assert response.json()["detail"] == f"{reason} Use the Approve or Decline button on the proposal in chat."
         later_context = needs.reply_context(self.topic.state)
-        assert all(card_id not in later_context for card_id in card_ids)
         assert all(self.topic.state["goal_proposals"][proposal_id]["status"] == "open" for proposal_id in proposal_ids)
         assert not self.topic.board_runs.exists()
 
-        decline = self.agent.post(
-            self.url + "proposals/respond/", {"proposal_id": proposal_ids[0], "approve": False}, format="json"
+        if proposal_count == 2:
+            assert all(card_id not in later_context for card_id in card_ids)
+            decline = self.agent.post(
+                self.url + "proposals/respond/", {"proposal_id": proposal_ids[0], "approve": False}, format="json"
+            )
+            assert decline.status_code == 403, decline.content
+            return
+
+        assert card_ids[0] in later_context
+        assert '"id": "decline"' in later_context and '"id": "approve"' not in later_context
+        approve = self.agent.post(
+            self.url + "needs/respond/", {"need_id": card_ids[0], "option": "approve"}, format="json"
         )
-        assert decline.status_code == 403, decline.content
+        assert approve.status_code == 403, approve.content
+        with (
+            patch("products.hogs.backend.chat.check_access"),
+            patch.object(api, "signal_task_run_user_message", return_value=True),
+        ):
+            decline_message = str(uuid4())
+            result = apply_command(
+                self.team.pk,
+                self.user,
+                uuid4(),
+                self.topic.pk,
+                {"kind": "Chat", "message_id": decline_message, "task_id": str(uuid4()), "text": "No, not now."},
+                steer=True,
+            )
+            assert result["status"] == "applied"
+        body = {"need_id": card_ids[0], "option": "decline"}
+        decline = self.agent.post(self.url + "needs/respond/", body, format="json")
+        assert decline.status_code == 200 and decline.json()["status"] == "applied", decline.content
+        assert self.agent.post(self.url + "needs/respond/", body, format="json").json() == decline.json()
         self.topic.refresh_from_db()
-        assert self.topic.state["goal_proposals"][proposal_ids[0]]["status"] == "open"
+        assert self.topic.state["goal_proposals"][proposal_ids[0]]["status"] == "declined"
+        assert not needs.open_needs(self.topic.state)
+        assert not self.topic.board_runs.exists()
 
     def test_parent_credential_starts_a_child_and_stale_or_child_credentials_cannot_delegate(self):
         create = api.create_and_run_task

@@ -257,8 +257,12 @@ def create_topic_scout(
             "watch_subject": subject,
             "watch_confirmation": f"I've set it up.\nWhat I'll cover: {subject}\n{cadence}",
         }
-        changed = any(thread.get(key) != value for key, value in confirmation.items())
+        changed = created or any(thread.get(key) != value for key, value in confirmation.items())
         thread.update(confirmation)
+        if created:
+            conversation_notice(
+                topic.state, str(uuid4()), thread_id, f"Set up the Scout “{subject}”.", timestamp(timezone.now())
+            )
         if changed and topic.revision == revision:
             topic.save_and_publish()
         else:

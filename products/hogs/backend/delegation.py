@@ -89,8 +89,12 @@ def respond_to_proposal(
         or posted_at is None
         or turn is None
         or turn.created_at <= posted_at
-        or first_person_message_after(topic.state, posted_at) != str(turn.message_id)
+        or (approve and first_person_message_after(topic.state, posted_at) != str(turn.message_id))
     ):
+        if not approve:
+            raise PermissionDenied(
+                f"Decline the only open proposal from the person's current reply. {PROPOSAL_BUTTONS}"
+            )
         raise PermissionDenied(f"Only the first reply to the only open item can resolve a proposal. {PROPOSAL_BUTTONS}")
     result = apply_command(
         team.pk,
@@ -129,7 +133,10 @@ def respond_to_need(
         raise PermissionDenied(f"Exactly one item must be open. {BUTTONS}")
     need = open_items[0]
     posted_at = parse_datetime(need["opened_at"])
-    if posted_at is None or first_person_message_after(topic.state, posted_at) != str(turn.message_id):
+    if need["kind"] == "proposal" and option == "decline":
+        if posted_at is None or turn.created_at <= posted_at:
+            raise PermissionDenied(f"Decline this proposal from the person's current reply. {PROPOSAL_BUTTONS}")
+    elif posted_at is None or first_person_message_after(topic.state, posted_at) != str(turn.message_id):
         raise PermissionDenied(f"Only the first reply can answer this card from the conversation. {BUTTONS}")
     result = apply_command(
         team.pk,
@@ -395,10 +402,10 @@ def reconcile_wait(team_id: int, wait_id: int) -> None:
         return
     lock_owner(wait.topic.owner_id)
     topic = Topic.objects.for_team(wait.topic.team_id).select_for_update().get(pk=wait.topic_id)
-    wait = ChildWait.objects.for_team(team_id).select_for_update().get(pk=wait_id)
-    turn = ChatTurn.objects.for_team(team_id).select_for_update().get(pk=wait.turn_id)
-    if wait.status != "waiting":
+    wait = ChildWait.objects.for_team(team_id).select_for_update().filter(pk=wait_id, status="waiting").first()
+    if wait is None:
         return
+    turn = ChatTurn.objects.for_team(team_id).select_for_update().get(pk=wait.turn_id)
     if topic.archived or topic.deleted:
         wait.status = "cancelled"
         wait.save(update_fields=["status"])

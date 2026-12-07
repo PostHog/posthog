@@ -82,9 +82,7 @@ def schedule_delegated_task_recovery() -> None:
         .filter(deleted=False, archived=False, state__has_key="pending_board_followups")
         .order_by()
     )
-    deleted_chats = (
-        ChatTurn.objects.unscoped().filter(topic__deleted=True).filter(Q(finished_at=None) | ~Q(text="")).order_by()
-    )
+    deleted_chats = ChatTurn.objects.unscoped().filter(topic__deleted=True).order_by()
     deleted_files = FileRevision.objects.unscoped().filter(topic__deleted=True).order_by()
     fields = ("team_id", "topic_id")
     topics = pending.values_list(*fields).union(
@@ -187,9 +185,11 @@ def reconcile_goal_scouts(team_id: int, topic_id: str, trigger_id: str) -> None:
 
 def purge_deleted_topic(team_id: int, topic_id: UUID) -> None:
     with transaction.atomic():
-        ChatTurn.objects.for_team(team_id).filter(topic_id=topic_id, topic__deleted=True).exclude(text="").update(
-            text=""
-        )
+        turns = ChatTurn.objects.for_team(team_id).filter(topic_id=topic_id, topic__deleted=True)
+        if turns.filter(finished_at=None).exists():
+            turns.exclude(text="").update(text="")
+        else:
+            turns.delete()
         FileRevision.objects.for_team(team_id).filter(topic_id=topic_id, topic__deleted=True).delete()
 
 

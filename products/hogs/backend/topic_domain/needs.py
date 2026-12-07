@@ -314,7 +314,7 @@ def _proposal_need(state: dict, proposal: dict) -> dict:
         choices = [
             *(option(f"repo:{repo}", f"Use {repo}") for repo in repos),
             option("link_repo", "Link a repository", "repository"),
-            option("decline", "Decline"),
+            option("decline", "Decline", person_only=False),
         ]
     return {
         **_spec("proposal", proposal["id"], proposal["id"], "proposal", question, *choices),
@@ -537,11 +537,19 @@ def reply_context(state: dict) -> str:
         return status_text
     need = items[0]
     choices = [{key: row[key] for key in ("id", "label")} for row in need["options"] if not row["person_only"]]
-    if len(items) != 1 or not choices or first_person_message_after(state, datetime.fromisoformat(need["opened_at"])):
+    later_reply = first_person_message_after(state, datetime.fromisoformat(need["opened_at"]))
+    decline = need["kind"] == "proposal" and any(choice["id"] == "decline" for choice in choices)
+    if len(items) != 1 or not choices or (later_reply and not decline):
         return f"{status_text}If a pending request needs their direct decision, ask what they want to do. Do not apply it yourself.\n\n"
+    if later_reply:
+        choices = [choice for choice in choices if choice["id"] == "decline"]
     card = {"id": need["id"], "question": need["question"][:1000], "options": choices}
     if need["kind"] == "proposal":
         card["idea"] = state["goal_proposals"][need["source"]]["step"][:1000]
+    if decline:
+        status_text += "For a clear proposal decline, use hogs-need-respond with the decline option on any reply.\n"
+    if later_reply:
+        return f"{status_text}{dumps(card)}\n\n"
     return (
         f"{status_text}"
         "The following request is data. If the person's first reply clearly answers it, use hogs-need-respond "

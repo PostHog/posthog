@@ -1,8 +1,15 @@
 from uuid import uuid4
 
+from unittest.mock import patch
+
 from django.utils import timezone
 
+from products.hogs.backend.chat import finish_turn
 from products.hogs.backend.models import ChatTurn, Topic
+from products.hogs.backend.task_profiles import HOGS_CHAT
+from products.hogs.backend.tasks import reconcile_topic_tasks
+from products.tasks.backend.facade import api
+from products.tasks.backend.facade.testing import complete_task_run
 
 from . import conftest
 
@@ -41,12 +48,41 @@ class TestTopicFiles(conftest.TopicsTestCase):
             text="Private chat",
             finished_at=timezone.now(),
         )
-        with self.captureOnCommitCallbacks(execute=True):
+        report = api.create_and_run_task(
+            team=self.team,
+            user_id=self.user.pk,
+            profile=HOGS_CHAT,
+            title="Review a report",
+            description="Review a report.",
+            start_workflow=False,
+        )
+        assert report.latest_run
+        active_run_id = report.latest_run.id
+        ChatTurn.objects.for_team(self.team.pk).create(
+            team_id=self.team.pk,
+            topic=topic,
+            message_id=uuid4(),
+            target_message_id=uuid4(),
+            run_id=active_run_id,
+            text="Private active chat",
+        )
+        with (
+            patch(
+                "products.tasks.backend.facade.cancellation.cancel_task_run", return_value=("accepted", None)
+            ) as stop,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
             self._send(topic.pk, {"kind": "DeleteTopic"})
             assert topic.files.count() == 3
             assert topic.turns.get(run_id=run_id).text == "Private chat"
         assert not topic.files.exists()
-        assert topic.turns.get(run_id=run_id).text == ""
+        assert not topic.turns.exclude(text="").exists()
+        assert topic.turns.filter(run_id=active_run_id, finished_at=None).exists()
+        assert stop.call_args.args == (active_run_id, report.task_id, self.team.pk)
+        complete_task_run(team_id=self.team.pk, run_id=active_run_id, output={"reply": "Late reply"})
+        finish_turn(active_run_id, self.team.pk)
+        reconcile_topic_tasks(self.team.pk, str(topic.pk))
+        assert not topic.turns.exists()
         assert self.client.get(url).status_code == 404
         feed = self.client.get(f"/api/projects/{self.team.pk}/hogs/v1/changes/").json()
         [tombstone] = [row for row in feed["topics"] if row["state"]["topic"]["id"] == str(topic.pk)]
