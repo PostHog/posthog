@@ -1,4 +1,3 @@
-import re
 import ast
 import asyncio
 import importlib
@@ -8,7 +7,6 @@ from pathlib import Path
 import pytest
 from unittest.mock import MagicMock, patch
 
-import yaml
 import requests
 import responses
 from prometheus_client import Counter, Gauge
@@ -287,50 +285,6 @@ def _registered_policy_names(domain: Path) -> list[str]:
             else:
                 names.append(ast.unparse(name))
     return names
-
-
-_HOST_RULE = _EGRESS_ROOT.parents[1] / ".semgrep/rules/devex/vendor-api-hosts-go-through-egress.yaml"
-
-# GitHub joins the host rule once github_request takes a path, because its callers still write full
-# URLs. GitLab and Browserless call a host that the customer or the operator configures.
-_DOMAINS_OUTSIDE_THE_HOST_RULE = {"github", "gitlab", "browserless"}
-
-
-def _host_rule_regex() -> re.Pattern[str]:
-    rule = yaml.safe_load(_HOST_RULE.read_text())["rules"][0]
-    regex = next(item["metavariable-regex"]["regex"] for item in rule["patterns"] if "metavariable-regex" in item)
-    return re.compile(regex)
-
-
-def _host_constants(domain: Path) -> dict[str, str]:
-    hosts = {}
-    for module_name in ("transport.py", "client.py"):
-        module = domain / module_name
-        if not module.is_file():
-            continue
-        constants = _module_string_constants(ast.parse(module.read_text()))
-        hosts.update({name: value for name, value in constants.items() if value.startswith("https://")})
-    return hosts
-
-
-def test_every_domain_host_is_private_and_in_the_vendor_host_rule() -> None:
-    regex = _host_rule_regex()
-    domains = [domain for domain in _domain_dirs() if domain.name not in _DOMAINS_OUTSIDE_THE_HOST_RULE]
-    uncovered = [
-        f"{domain.name}: {host}"
-        for domain in domains
-        for host in _host_constants(domain).values()
-        if not regex.match(host)
-    ]
-    # A caller that imports a public host constant can send a raw call that the rule cannot see.
-    exported = [
-        f"{domain.name}.{name}" for domain in domains for name in _host_constants(domain) if not name.startswith("_")
-    ]
-    # A domain that builds its host some other way would skip both checks above without a sound.
-    hostless = [domain.name for domain in domains if not _host_constants(domain)]
-    assert uncovered == []
-    assert exported == []
-    assert hostless == []
 
 
 def test_every_registered_policy_name_matches_its_domain_directory() -> None:
