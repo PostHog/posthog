@@ -52,6 +52,8 @@ const TURN_ENDED_WITHOUT_RESPONSE_PATTERN =
 // out to differ.
 const SUBSCRIPTION_USAGE_LIMIT_PATTERN = /usage limit/i;
 const LEADING_STATUS_PATTERN = /\b(?:API Error:|unexpected status)\s*(\d+)/i;
+const PROVIDER_SAFETY_REFUSAL_PATTERN =
+  /flagged for potentially high-risk cyber activity/i;
 
 /**
  * Classify error strings surfaced by agent adapters. Transient upstream
@@ -93,6 +95,9 @@ export function classifyAgentError(
   }
   if (SANDBOX_TASK_SPEND_LIMIT_PATTERN.test(text)) {
     return "task_spend_limit";
+  }
+  if (PROVIDER_SAFETY_REFUSAL_PATTERN.test(text)) {
+    return "upstream_request_rejected";
   }
   if (
     UPSTREAM_RATE_LIMIT_PATTERN.test(text) ||

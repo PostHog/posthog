@@ -64,6 +64,7 @@ import {
   estimateTokens,
 } from "../claude/context-breakdown";
 import {
+  type AgentErrorClassification,
   agentErrorRetryAfterMs,
   classifyAgentError,
   isRetryableUpstreamErrorClassification,
@@ -1948,7 +1949,10 @@ export class CodexAppServerAgent extends BaseAcpAgent {
           policyErrorMessage = POLICY_ERROR_MESSAGE;
         }
         if (policyErrorMessage) {
-          void this.refuseTurnWithMessage(policyErrorMessage);
+          void this.refuseTurnWithMessage(
+            policyErrorMessage,
+            "upstream_request_rejected",
+          );
           return;
         }
         // ChatGPT's own usage limit, not a PostHog gateway denial — show the
@@ -2348,7 +2352,10 @@ export class CodexAppServerAgent extends BaseAcpAgent {
         void this.failTurn(failure.error, false);
         return;
       }
-      this.refuseTurnWithMessage(describeFatalError(cause));
+      this.refuseTurnWithMessage(
+        describeFatalError(cause),
+        failure.classification,
+      );
     }, 250);
   }
 
@@ -2372,7 +2379,10 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     };
   }
 
-  private refuseTurnWithMessage(message: string): void {
+  private refuseTurnWithMessage(
+    message: string,
+    errorCategory?: AgentErrorClassification,
+  ): void {
     if (this.session.cancelled) return;
     this.turns.markInterrupted();
     const pending = this.turns.claim();
@@ -2385,6 +2395,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     pending.resolve({
       stopReason: "refusal",
       ...(usage ? { usage } : {}),
+      ...(errorCategory ? { _meta: { errorCategory } } : {}),
     });
   }
 
