@@ -163,6 +163,14 @@ class TestParsePromQL(SimpleTestCase):
             ("grafana_variable", "rate(x[$__rate_interval])", None, None),
             ("unparseable_range", "rate(x[5])", None, None),
             ("subquery", "max_over_time(rate(x[5m])[1h:])", None, None),
+            ("pinned_by_at_after_offset", "rate(x[5m] offset -1h @ 100)", None, None),
+            (
+                "pinned_range_ignored",
+                "rate(x[5m] @ end()) / rate(y[15m])",
+                None,
+                "The step is 30m, wider than the [15m] range in the expression, so the samples between ranges are "
+                "skipped. Set interval to minute_15, or widen the range to [30m] or more.",
+            ),
         ]
     )
     def test_step_skips_samples_hint(self, _name, expr, interval, expected):

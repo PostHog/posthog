@@ -208,6 +208,10 @@ def step_skips_samples_hint(
             # A subquery sets its own step, so the query step says nothing about the ranges inside it.
             if ":" in inner:
                 return None
+            after = [t.text for t in tokens[closing + 1 : closing + 5]]
+            # An @ modifier pins the range to one time, so a finer step reads no new samples.
+            if after[:1] == ["@"] or (after[:1] == ["offset"] and "@" in after[2:4]):
+                continue
             if (duration := parse_duration(inner)) is not None:
                 ranges.append((duration, inner))
     if not ranges:
