@@ -453,11 +453,9 @@ class TaskProcessingContext:
         }
 
 
-PR_LOOP_FEATURE_FLAG = "tasks-pr-loop"
 CUSTOM_IMAGE_FALLBACK_REASON_STATE_KEY = "custom_image_fallback_reason"
 
 RUN_FEATURE_FLAG_KEYS: list[str] = [
-    PR_LOOP_FEATURE_FLAG,
     BENJAMIN_FEATURE_FLAG,
     MODAL_VM_SANDBOX_FEATURE_FLAG,
     OVERLAP_CLONE_BOOT_FEATURE_FLAG,
@@ -1249,16 +1247,9 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
         distinct_id=distinct_id,
         sandbox_environment_id=sandbox_environment_id,
     )
-    # Signals implementation PRs are bot-authored and always benefit from the PR
-    # follow-up loop (fixing CI, replying to and resolving review threads), so they
-    # opt in unconditionally — independent of the org-level `tasks-pr-loop` rollout
-    # that gates other origins. This mirrors the babysitting the Slack coding bot
-    # gets for its PRs.
     flags = _fetch_run_flags(distinct_id=distinct_id, organization_id=organization_id, run_id=run_id)
     # The PR follow-up loop reads GitHub checks and reviews, so it stays off for GitLab merge requests.
-    pr_loop_enabled = task.repository_integration_id is None and (
-        task.origin_product == Task.OriginProduct.SIGNAL_REPORT or _flag_enabled(flags, PR_LOOP_FEATURE_FLAG)
-    )
+    pr_loop_enabled = task.repository_integration_id is None and task.origin_product == Task.OriginProduct.SIGNAL_REPORT
     log_with_activity_context(f"pr_loop_enabled: {pr_loop_enabled} for this task run", run_id=run_id)
     state_updates: dict[str, Any] = {PR_LOOP_ENABLED_STATE_KEY: pr_loop_enabled}
     include_live_context = state.get("include_live_context") is not False

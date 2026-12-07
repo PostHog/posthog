@@ -34,6 +34,7 @@ from products.tasks.backend.constants import (
     DEV_STACK_PREVIEW_FEATURE_FLAG,
     HOGLAND_SANDBOX_FEATURE_FLAG,
     MODAL_VM_SANDBOX_FEATURE_FLAG,
+    PR_LOOP_ENABLED_STATE_KEY,
     RTK_DISABLED_FEATURE_FLAG,
     STORE_SKILLS_BRIDGE_STATE_KEY,
     STORE_SKILLS_STATE_KEY,
@@ -1661,22 +1662,13 @@ class TestGetTaskProcessingContextActivity:
             async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
 
     @pytest.mark.django_db(transaction=True)
-    @pytest.mark.parametrize(
-        "flag_value, expected",
-        [
-            (True, True),
-            (False, False),
-            (None, False),  # the activity coalesces None to False
-        ],
-    )
-    def test_pr_loop_enabled_reflects_feature_flag(self, activity_environment, test_task, flag_value, expected):
+    def test_run_flags_are_evaluated_for_the_task_creator_and_organization(self, activity_environment, test_task):
         task_run = test_task.create_run()
         input_data = GetTaskProcessingContextInput(run_id=str(task_run.id))
 
-        with patch(ALL_FLAGS_TARGET, return_value=_flags({"tasks-pr-loop": flag_value})) as all_flags_mock:
-            result = async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
+        with patch(ALL_FLAGS_TARGET, return_value=_flags()) as all_flags_mock:
+            async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
 
-        assert result.pr_loop_enabled is expected
         args, kwargs = all_flags_mock.call_args
         assert args[0] == get_actor_distinct_id(test_task.created_by)
         org_id = str(test_task.team.organization_id)
@@ -1827,30 +1819,29 @@ class TestGetTaskProcessingContextActivity:
             assert stored == expected_state
 
     @pytest.mark.django_db(transaction=True)
-    def test_pr_loop_enabled_for_signal_report_origin_ignores_flag(self, activity_environment, test_task):
-        # Signals implementation PRs are bot-authored and always opt into the PR
-        # follow-up loop ("babysitting"), independent of the org-level `tasks-pr-loop`
-        # rollout that gates other origins.
-        test_task.origin_product = Task.OriginProduct.SIGNAL_REPORT
-        test_task.save(update_fields=["origin_product"])
+    @pytest.mark.parametrize(
+        "origin_product, repository_integration_id, expected",
+        [
+            (Task.OriginProduct.SIGNAL_REPORT, None, True),
+            (Task.OriginProduct.SIGNAL_REPORT, 1, False),
+            (Task.OriginProduct.USER_CREATED, None, False),
+            (Task.OriginProduct.SLACK, None, False),
+        ],
+    )
+    def test_pr_loop_runs_only_for_github_signal_report_runs(
+        self, activity_environment, test_task, origin_product, repository_integration_id, expected
+    ):
+        test_task.origin_product = origin_product
+        test_task.repository_integration_id = repository_integration_id
+        test_task.save(update_fields=["origin_product", "repository_integration_id"])
         task_run = test_task.create_run()
         input_data = GetTaskProcessingContextInput(run_id=str(task_run.id))
 
-        with patch(ALL_FLAGS_TARGET, return_value=_flags({"tasks-pr-loop": False})):
-            result = async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
+        result = async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
 
-        assert result.pr_loop_enabled is True
-
-    @pytest.mark.django_db(transaction=True)
-    @pytest.mark.parametrize("pr_loop_flag", [False, True])
-    def test_pr_babysit_enabled_follows_the_pr_loop(self, activity_environment, test_task, pr_loop_flag):
-        task_run = test_task.create_run()
-        input_data = GetTaskProcessingContextInput(run_id=str(task_run.id))
-
-        with patch(ALL_FLAGS_TARGET, return_value=_flags({"tasks-pr-loop": pr_loop_flag})):
-            result = async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
-
-        assert result.pr_babysit_enabled is pr_loop_flag
+        assert result.pr_loop_enabled is expected
+        assert result.pr_babysit_enabled is expected
+        assert TaskRun.objects.get(id=task_run.id).state[PR_LOOP_ENABLED_STATE_KEY] is expected
 
     @pytest.mark.parametrize(
         "state, expected",
