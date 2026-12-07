@@ -1409,7 +1409,10 @@ def rehome_organization_alerts(
         ):
             # nosemgrep: idor-lookup-without-team (scoped by configuration ids read under `from_team_id`)
             model.objects.unscoped().filter(configuration_id__in=ids).delete()
-        rows.update(
+        # By id: the team has no database constraint to lock, so a row created since the read above
+        # would otherwise move with its destinations and without its history row.
+        # nosemgrep: idor-lookup-without-team (ids read under `from_team_id`, the team being deleted)
+        PlatformAlertConfiguration.objects.unscoped().filter(id__in=ids).update(
             team_id=to_team_id,
             enabled=False,
             snooze_until=None,

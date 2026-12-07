@@ -190,7 +190,9 @@ class TestOrganizationAlertsOutliveTheirHomeTeam(ClickhouseTestMixin, _Organizat
     def _firing_alert_with_a_destination(self) -> UUID:
         configuration_id = self._create()
         configuration = PlatformAlertConfiguration.objects.unscoped().get(id=configuration_id)
-        PlatformAlert.objects.create(team_id=self.team.id, configuration=configuration, state=PlatformAlertState.FIRING)
+        PlatformAlert.objects.unscoped().create(
+            team_id=self.team.id, configuration=configuration, state=PlatformAlertState.FIRING
+        )
         platform_api.create_alert_destinations(
             team_id=self.team.id,
             configuration_id=configuration_id,
@@ -210,7 +212,7 @@ class TestOrganizationAlertsOutliveTheirHomeTeam(ClickhouseTestMixin, _Organizat
         teams = [self.team, *(Team.objects.create(organization=self.organization, name=f"Team {i}") for i in range(2))]
         survivor = teams[deleted_count]
         configuration_id = self._firing_alert_with_a_destination()
-        project_alert = PlatformAlertConfiguration.objects.create(
+        project_alert = PlatformAlertConfiguration.objects.unscoped().create(
             team_id=self.team.id, name="Logs", source_kind=SourceKind.LOGS.value, check_interval_minutes=5
         )
 
