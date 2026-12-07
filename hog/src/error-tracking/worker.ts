@@ -18,7 +18,7 @@ import type { ReleaseMode } from './session'
 
 // Must equal PROTOCOL in hog/worker/src/main.rs. hog and the worker are two files, so an upgrade
 // that replaced only one of them is caught here instead of in a request the other can't read.
-export const WORKER_PROTOCOL = 3
+export const WORKER_PROTOCOL = 4
 
 // A first run of a signed binary can wait on the system's notarization check.
 const WORKER_CHECK_TIMEOUT_MS = 30_000
@@ -141,6 +141,7 @@ const JvmBundled = z.object({
     maxFiles: z.number(),
     sourceBytes: z.number(),
     maxSourceBytes: z.number(),
+    invalidMapping: z.enum(['not_utf8', 'not_a_mapping']).nullable(),
     bundle: Container.extend({ id: z.string() }).nullable(),
 })
 const JvmRead = z.union([
@@ -413,8 +414,8 @@ export class Worker {
     }
 
     // A null `output` writes no file, for a dry run.
-    async jvmBundle(files: string[], output: string | null): Promise<JvmBundled> {
-        return this.call({ op: 'jvm_bundle', files, output }, JvmBundled)
+    async jvmBundle(files: string[], mapping: string | null, output: string | null): Promise<JvmBundled> {
+        return this.call({ op: 'jvm_bundle', files, mapping, output }, JvmBundled)
     }
 
     async jvmRead(path: string): Promise<JvmRead> {

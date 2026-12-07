@@ -6,6 +6,7 @@ import { jvmSourceRoots, processArtifacts, select } from '@/error-tracking/run'
 
 import {
     DRY_RUN_OPTION,
+    MAPPING_OPTION,
     PATHS_OR_STDIN,
     readOptions,
     RELEASE_OPTIONS,
@@ -18,7 +19,7 @@ import {
 export default defineCommand({
     description: 'Inject chunk IDs into JavaScript bundles and bundle JVM sources, then upload every artifact',
     args: PATHS_OR_STDIN,
-    options: { ...SELECTION_OPTIONS, ...UPLOAD_OPTIONS, ...RELEASE_OPTIONS, ...DRY_RUN_OPTION },
+    options: { ...SELECTION_OPTIONS, ...UPLOAD_OPTIONS, ...MAPPING_OPTION, ...RELEASE_OPTIONS, ...DRY_RUN_OPTION },
     scopes: UPLOAD_SCOPES,
     notes: [
         'Runs `hog error-tracking inject` on the JavaScript bundles and `hog error-tracking bundle` on the folders of the jvm kind, then `hog error-tracking upload` on everything it found. Use it in CI after the build.',
@@ -28,6 +29,7 @@ export default defineCommand({
         'hog error-tracking process dist',
         'hog et process dist --delete-after',
         'hog et process src/main/java src/main/kotlin --kind jvm --meta-out build/generated/posthog',
+        'hog et process src/main/java --kind jvm --mapping build/proguard/mapping.txt --meta-out build/posthog',
     ],
 
     async run({ args, options, ctx }) {

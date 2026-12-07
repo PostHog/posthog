@@ -44,6 +44,8 @@ const BYTES_PER_MB = 1024 * 1024
 
 const SOURCE_FOLDERS_HINT = 'Pass the folders that hold your .java and .kt files, such as src/main/java.'
 const SMALLER_BUNDLE_HINT = 'Bundle fewer source folders, or skip generated sources with ignore globs in posthog.json.'
+const MAPPING_HINT =
+    'Pass the mapping that ProGuard or R8 writes with -printmapping, such as build/proguard/mapping.txt.'
 
 function tooLarge(subject: string, size: number): HogError {
     return new HogError(
@@ -89,12 +91,19 @@ export interface JvmBundleReport {
     warnings: string[]
 }
 
+// `mapping` is the absolute path of the build's ProGuard or R8 mapping, which PostHog applies to a
+// frame before it looks up the frame's source file.
 export async function bundleSources(
     ctx: Context,
     roots: readonly Root[],
     cwd: string,
-    output: string | null
+    output: string | null,
+    mapping: string | null = null
 ): Promise<JvmBundleReport> {
+    const shown = (path: string): string => relative(cwd, path) || path
+    if (mapping !== null && !statSync(mapping, { throwIfNoEntry: false })?.isFile()) {
+        throw new HogError('proguard_mapping_not_found', `${shown(mapping)} isn't a file.`, MAPPING_HINT)
+    }
     const sources = roots.map((root) => root.path)
     const files = listSources(roots, cwd)
     if (files.length === 0) {
@@ -105,8 +114,16 @@ export async function bundleSources(
         )
     }
 
-    const answer = await commandWorker(ctx).jvmBundle(files, output)
-    const shown = (path: string): string => relative(cwd, path) || path
+    const answer = await commandWorker(ctx).jvmBundle(files, mapping, output)
+    if (mapping !== null && answer.invalidMapping !== null) {
+        throw new HogError(
+            'invalid_proguard_mapping',
+            answer.invalidMapping === 'not_utf8'
+                ? `${shown(mapping)} isn't valid UTF-8, so it can't be a ProGuard mapping.`
+                : `${shown(mapping)} is not a valid ProGuard mapping file.`,
+            MAPPING_HINT
+        )
+    }
     const skipped = answer.skipped.map((skip) => ({ path: shown(skip.path), reason: skip.reason }))
     const warnings = answer.conflicts.map(
         ({ key, paths }) =>

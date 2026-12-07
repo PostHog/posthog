@@ -108,6 +108,16 @@ export const UPLOAD_OPTIONS = {
     },
 } as const satisfies Record<string, OptionSpec>
 
+// For `bundle` and `process`, which bundle JVM sources.
+export const MAPPING_OPTION = {
+    mapping: {
+        type: 'string',
+        placeholder: 'path',
+        description:
+            'JVM only: the ProGuard or R8 mapping of an obfuscated build, bundled with the sources so PostHog can deobfuscate each frame before it shows its code',
+    },
+} as const satisfies Record<string, OptionSpec>
+
 export const DRY_RUN_OPTION = {
     dryRun: {
         type: 'boolean',
@@ -131,6 +141,7 @@ interface RawOptions {
     batchSize?: string
     concurrency?: string
     metaOut?: string
+    mapping?: string
     dryRun?: boolean
 }
 
@@ -188,6 +199,7 @@ export async function readOptions(options: RawOptions, ctx: Context): Promise<Er
         deleteAfter: options.deleteAfter === true,
         includeSource: options.includeSource === true,
         metaOut: options.metaOut === undefined ? undefined : resolve(ctx.runtime.cwd(), options.metaOut),
+        mapping: options.mapping === undefined ? undefined : resolve(ctx.runtime.cwd(), options.mapping),
         dryRun: options.dryRun === true,
     }
 }
