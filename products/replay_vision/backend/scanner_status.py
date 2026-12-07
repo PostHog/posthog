@@ -54,6 +54,12 @@ class ScannerStatusReason(models.TextChoices):
 
 
 @frozen
+class ObservationPresence:
+    since_current_version: bool
+    ever: bool
+
+
+@frozen
 class ScannerStatusInputs:
     enabled: bool
     disabled_reason: str | None
@@ -71,14 +77,8 @@ class ScannerStatusInputs:
     # None when the check could not answer, so a failed probe never blames the project.
     has_recent_recordings: bool | None
     quota_exhausted: bool
-    observed_current_version: bool | None
-    ever_observed: bool | None
-
-
-@frozen
-class ObservationPresence:
-    since_current_version: bool
-    ever: bool
+    # None when observations were not checked, so the no-matches status never fires on a guess.
+    observation_presence: ObservationPresence | None
 
 
 @frozen
@@ -122,12 +122,15 @@ def scanner_status(inputs: ScannerStatusInputs, now: dt.datetime) -> ScannerStat
     last_checked_at = min(inputs.last_swept_at + SWEEP_SETTLE, now)
     if now - last_checked_at > inputs.sweep_interval + DELAYED_GRACE:
         return ScannerStatusResult(status=ScannerStatus.DELAYED)
-    if no_matches_possible(inputs.updated_at, inputs.last_swept_at, now) and inputs.observed_current_version is False:
+    presence = inputs.observation_presence
+    if (
+        presence is not None
+        and not presence.since_current_version
+        and no_matches_possible(inputs.updated_at, inputs.last_swept_at, now)
+    ):
         return ScannerStatusResult(
             status=ScannerStatus.NO_MATCHES,
-            reason=ScannerStatusReason.NO_MATCHES_SINCE_CHANGE
-            if inputs.ever_observed
-            else ScannerStatusReason.NEVER_MATCHED,
+            reason=ScannerStatusReason.NO_MATCHES_SINCE_CHANGE if presence.ever else ScannerStatusReason.NEVER_MATCHED,
         )
     if inputs.throttle_factor > 1:
         return ScannerStatusResult(status=ScannerStatus.THROTTLED)

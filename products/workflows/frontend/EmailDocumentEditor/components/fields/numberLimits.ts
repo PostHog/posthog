@@ -18,6 +18,8 @@ export const NUMBER_LIMITS = {
     lineHeight: { min: 80, max: 300 },
     letterSpacing: { min: -10, max: 20 },
     percent: { min: 1, max: 100 },
+    socialIconSize: { min: 16, max: 64 },
+    socialSpacing: { min: 0, max: 40 },
 } satisfies Record<string, NumberLimit>
 
 export function clampNumber(value: number, { min, max }: NumberLimit): number {

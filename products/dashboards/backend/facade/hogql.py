@@ -89,3 +89,19 @@ dashboard_tiles: PostgresTable = PostgresTable(
         ),
     },
 )
+
+
+# Only the activity-log rules read this: it lists the boards a caller may open, so their activity stays hidden
+# from the rest. Deleted boards are kept, so a board's earlier activity stays hidden after a delete.
+dashboard_v2_boards: PostgresTable = PostgresTable(
+    name="_dashboard_v2_boards",
+    postgres_table_name="dashboards_v2_board",
+    access_scope="dashboard",
+    access_control_creator_id_field="created_by_id",
+    description="Dashboards v2 boards the caller may open, deleted ones included.",
+    fields={
+        "id": StringDatabaseField(name="id", description="Board row UUID."),
+        "team_id": IntegerDatabaseField(name="team_id", hidden=True),
+        "created_by_id": IntegerDatabaseField(name="created_by_id", nullable=True, description="Creator user id."),
+    },
+)

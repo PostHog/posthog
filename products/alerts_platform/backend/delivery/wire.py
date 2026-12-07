@@ -16,8 +16,17 @@ import requests
 from urllib3.exceptions import ProtocolError
 
 from posthog.security.pinned_requests import SSRFBlockedError, pinned_session
+from posthog.security.url_validation import UNRESOLVED_HOST_REASON
 
-from products.alerts_platform.backend.delivery.transport import DeliveryAmbiguous, DeliveryError, DestinationRefused
+from products.alerts_platform.backend.delivery.transport import (
+    DeliveryAmbiguous,
+    DeliveryError,
+    DestinationMisconfigured,
+    DestinationRefused,
+    DestinationUnavailable,
+)
+
+_CHECK_THE_HOST_NAME: Final = "Check the host name in the destination's URL, then update the destination on the alert."
 
 # Request Timeout and Too Many Requests: the destination accepts this request at another time.
 _RETRYABLE_CLIENT_ERRORS: Final = frozenset({408, 429})
@@ -55,12 +64,16 @@ def post_json(
     display_name: str,
     headers: dict[str, str] | None = None,
     owner_refusals: Mapping[int, bytes | None] | None = None,
+    owner_host: bool = False,
 ) -> None:
     """Posts `body` as JSON, raising `DestinationRefused` for a 4xx the destination's owner can fix.
 
     `owner_refusals` maps each such 4xx to None, or to the lowercase text that only the owner's
     mistake carries when the provider answers PostHog's mistakes with the same status. None means
     every 4xx except 408 and 429.
+
+    `owner_host` is True when the destination's owner controls the URL's host, so a host DNS gives
+    no address for is theirs to fix. A provider's own host that DNS cannot find stays retryable.
     """
     try:
         # `pinned_session` validates the URL and connects to the IPs it validated, which
@@ -94,8 +107,16 @@ def post_json(
             status = response.status_code
             refused = _is_owner_refusal(status, response, owner_refusals)
             response.close()
-    except SSRFBlockedError:
-        raise DeliveryError(
+    except SSRFBlockedError as error:
+        # A failed lookup reaches here too. A name DNS gives no address for stays that way until the
+        # owner changes the URL, but a DNS timeout or server failure passes on a retry.
+        if error.host_not_found and owner_host:
+            raise DestinationRefused(
+                f"The {display_name} destination's host name has no address in DNS.", remedy=_CHECK_THE_HOST_NAME
+            ) from None
+        if str(error) == UNRESOLVED_HOST_REASON:
+            raise DeliveryError(f"The {display_name} destination's host could not be resolved.") from None
+        raise DestinationMisconfigured(
             f"The {display_name} destination URL points to an address PostHog does not send to."
         ) from None
     except requests.RequestException as error:
@@ -111,6 +132,12 @@ def post_json(
         refusal = f"The {display_name} destination refused the message with status {status}."
         if refused:
             raise DestinationRefused(refusal)
+        # Redirects are not followed, so a destination that answers with one refuses every send
+        # until its owner points the alert at the final URL.
+        if 300 <= status < 400:
+            raise DestinationMisconfigured(refusal)
+        if status >= 500 or status in _RETRYABLE_CLIENT_ERRORS:
+            raise DestinationUnavailable(refusal)
         raise DeliveryError(refusal)
 
 

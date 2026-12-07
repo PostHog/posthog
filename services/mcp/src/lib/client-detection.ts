@@ -142,6 +142,11 @@ export const ANTHROPIC_UI_HOST_VENDOR_FRAGMENTS = ['claudeai', 'cowork'] as cons
 // is not a chat host even though it is a UI host.
 export const ANTHROPIC_CHAT_HOST_VENDOR_FRAGMENTS = ['claudeai'] as const
 
+// Claude Code runs shell commands for the user. Cowork can too, but Claude desktop chat also
+// reports `Cowork`, so a session with that header may have no shell.
+export const ANTHROPIC_SHELL_VENDOR_FRAGMENTS = ['claudecode'] as const
+export const ANTHROPIC_MAYBE_SHELL_VENDOR_FRAGMENTS = ['cowork'] as const
+
 // Anthropic surfaces that render MCP UI apps on the `exec` response itself, so they
 // get the same treatment as the PostHog Desktop consumer. `Cowork` is not one: Claude
 // desktop chat reports `Cowork` and mounts an iframe only for a tool that declares
@@ -375,6 +380,15 @@ export class MCPClientProfile {
 
 export function isLegacyDialectOnlyClient(clientName: string | undefined): boolean {
     return new MCPClientProfile({ clientName }).isLegacyDialectOnly()
+}
+
+export type ShellAccess = 'yes' | 'maybe' | 'no'
+
+export function vendorShellAccess(vendorClient: string | undefined): ShellAccess {
+    if (matchesAnyFragment(vendorClient, ANTHROPIC_SHELL_VENDOR_FRAGMENTS)) {
+        return 'yes'
+    }
+    return matchesAnyFragment(vendorClient, ANTHROPIC_MAYBE_SHELL_VENDOR_FRAGMENTS) ? 'maybe' : 'no'
 }
 
 export function isPostHogCodeConsumer(mcpConsumer: string | undefined): boolean {

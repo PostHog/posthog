@@ -5,7 +5,7 @@ from products.warehouse_sources.sources.cortex.cortex import (
     cortex_source,
     validate_credentials as validate_cortex_credentials,
 )
-from products.warehouse_sources.sources.cortex.settings import ENDPOINTS, INCREMENTAL_FIELDS
+from products.warehouse_sources.sources.cortex.settings import CORTEX_ENDPOINTS, ENDPOINTS, INCREMENTAL_FIELDS
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
     DataWarehouseSourceCategory,
@@ -58,7 +58,12 @@ class CortexSource(SimpleSource[CortexSourceConfig]):
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names)
+        return build_endpoint_schemas(
+            ENDPOINTS,
+            INCREMENTAL_FIELDS,
+            names,
+            should_sync_default={name: endpoint.should_sync_default for name, endpoint in CORTEX_ENDPOINTS.items()},
+        )
 
     def validate_credentials(
         self,
@@ -90,7 +95,7 @@ class CortexSource(SimpleSource[CortexSourceConfig]):
             label="Cortex",
             caption="""Enter your Cortex API key to sync your service catalog, scorecards, initiatives, teams, users, deploys, dependencies, and entity relationships into the PostHog Data warehouse.
 
-Create an API key in your Cortex workspace under **Settings → API Keys**. The key needs read access to the catalog, scorecards, and teams you want to sync. The entity groups and team hierarchies tables need the `Edit entities` permission. Syncing the users table also needs the `View Roles` permission, which the built-in viewer, user, and manager key roles do not include. Syncing the initiatives table needs `View Initiatives`.""",
+Create an API key in your Cortex workspace under **Settings → API Keys**. The key needs read access to the catalog, scorecards, and teams you want to sync. The entity groups, team hierarchies, packages, custom data, and current on-call tables need `Edit entities`. The audit logs table needs `View audit logs`. Syncing the users table also needs the `View Roles` permission, which the built-in viewer, user, and manager key roles do not include. Syncing the initiatives table needs `View Initiatives`.""",
             docsUrl="https://posthog.com/docs/cdp/sources/cortex",
             iconPath="/static/services/cortex.png",
             keywords=["service catalog", "developer portal", "scorecards"],

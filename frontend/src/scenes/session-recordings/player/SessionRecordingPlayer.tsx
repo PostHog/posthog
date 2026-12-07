@@ -9,8 +9,7 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@posthog/q
 import { FEATURE_FLAGS } from 'lib/constants'
 import { FloatingContainerContext } from 'lib/hooks/useFloatingContainerContext'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
-import { isFeedReplayLayout, playerUsesWatchLayout } from 'scenes/session-recordings/playlist/replayLayout'
-import { replayLayoutFeedbackLogic } from 'scenes/session-recordings/playlist/replayLayoutFeedbackLogic'
+import { playerUsesWatchLayout } from 'scenes/session-recordings/playlist/replayLayout'
 import { MatchingEventsMatchType } from 'scenes/session-recordings/playlist/sessionRecordingsPlaylistLogic'
 import { userLogic } from 'scenes/userLogic'
 
@@ -175,14 +174,8 @@ function SessionRecordingPlayerInternal({
     const { isVerticallyStacked, sidebarOpen, debugMode, replayLayout, watchDebugDock, watchPanelLayout } =
         useValues(playerSettingsLogic)
     const { setWatchDebugDock, setWatchPanelLayout } = useActions(playerSettingsLogic)
-    const { logicProps, isFullScreen, endReached } = useValues(sessionRecordingPlayerLogic)
-    const { recordingEnded } = useActions(replayLayoutFeedbackLogic)
+    const { logicProps, isFullScreen } = useValues(sessionRecordingPlayerLogic)
     const watchLayout = playerUsesWatchLayout(replayLayout, logicProps)
-    useEffect(() => {
-        if (endReached && watchLayout) {
-            recordingEnded()
-        }
-    }, [endReached, watchLayout, recordingEnded])
     const visionSurfaceShown = useVisionSurfaceShown()
     const { featureFlags } = useValues(featureFlagLogic)
     const { user } = useValues(userLogic)
@@ -192,9 +185,7 @@ function SessionRecordingPlayerInternal({
     const debugReplayAction = showDebugReplayButton && logicProps.playerKey !== 'modal' ? <DebugReplayButton /> : null
 
     if (watchLayout) {
-        const feed = isFeedReplayLayout(replayLayout)
-        const debugInListColumn = feed || watchStacked
-        const rightDock = debugMode && !debugInListColumn && watchDebugDock === 'right' && !isFullScreen
+        const rightDock = debugMode && !watchStacked && watchDebugDock === 'right' && !isFullScreen
         const playerClassName = clsx(
             'SessionRecordingPlayerWrapper__player',
             isFullScreen && 'SessionRecordingPlayerWrapper__player--fullscreen'
@@ -252,7 +243,7 @@ function SessionRecordingPlayerInternal({
                         <WatchPanelResizablePanel />
                     </ResizablePanelGroup>
                 )}
-                {debugInListColumn && debugMode && !isFullScreen && <FeedDebugPanel belowList={watchStacked} />}
+                {watchStacked && debugMode && !isFullScreen && <FeedDebugPanel />}
                 {rightDock && (
                     <PlayerSidebar
                         tabs={debugTabKeys(linkedIssuesAvailable)}

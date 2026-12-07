@@ -15,7 +15,10 @@ from posthog.models.utils import transaction_with_timeouts
 from products.ai_training.backend.facade.api import queue_training_deletion
 from products.dashboards.backend.facade.api import delete_widget_tiles_for_teams
 from products.error_tracking.backend.facade import api as error_tracking_facade
-from products.event_definitions.backend.facade.api import delete_event_properties_for_team
+from products.event_definitions.backend.facade.api import (
+    delete_event_properties_for_team,
+    delete_retained_ee_rows_for_teams,
+)
 from products.event_definitions.backend.models import EventDefinition
 from products.ui_customization.backend.facade.api import delete_fragments_for_teams
 
@@ -143,6 +146,8 @@ def _delete_misc_small_tables_for_teams(team_ids: list[int], should_stop: Callab
     # FeatureFlagHashKeyOverride references Person, so it must go before persons are deleted.
     _delete_hash_key_overrides_for_teams(team_ids)
     _delete_llm_evaluations_for_teams(team_ids)
+    # Before the definitions, which it finds the retained rows through
+    delete_retained_ee_rows_for_teams(team_ids)
     _delete_event_definitions_for_teams(team_ids, should_stop=should_stop)
     _delete_stack_frames_and_symbol_sets_for_teams(team_ids, should_stop=should_stop)
     _delete_retired_session_summaries_for_teams(team_ids)
@@ -173,7 +178,7 @@ def _delete_event_definitions_for_teams(
 
     The cascade loads every event definition of a team into memory at once, so a team with millions of them
     runs the worker out of memory. A queryset delete per batch keeps memory bounded, and it still cascades to
-    the rows that reference each definition, such as EnterpriseEventDefinition.
+    the rows that reference each definition, such as its metadata.
 
     Each batch resumes the (team_id, name) index walk at the last name it deleted, so no batch reads the index
     entries of rows that earlier batches deleted. ``should_stop`` is checked before each batch.
@@ -456,6 +461,7 @@ def delete_team_records(team_ids: list[int], should_stop: Callable[[], bool] | N
     # A workflow that passed the small-tables step before these purges existed retries only this step, so they run
     # here too. Each purge finds nothing to delete once the small-tables step ran it.
     _delete_stack_frames_and_symbol_sets_for_teams(team_ids, should_stop=should_stop)
+    delete_retained_ee_rows_for_teams(team_ids)
     _delete_event_definitions_for_teams(team_ids, should_stop=should_stop)
 
     with transaction_with_timeouts(TEAM_RECORDS_LOCK_TIMEOUT_MS, TEAM_RECORDS_STATEMENT_TIMEOUT_MS):

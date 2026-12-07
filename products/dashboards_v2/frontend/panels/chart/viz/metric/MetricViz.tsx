@@ -9,21 +9,26 @@ import { dayjs } from 'lib/dayjs'
 
 import type { DataFrame } from '../../../../query/queryTypes'
 import { PanelHostContext } from '../../../core/panelHostContext'
-import { latestValue } from '../../data/frameShapes'
+import { latestValue, splitPrevious } from '../../data/frameShapes'
 import { timeSeriesFromFrames } from '../../data/timeSeriesFrames'
-import { METRIC_FORMATTERS, type MetricOptions } from './metricSpec'
+import { formatMetricValue, type MetricOptions, thresholdColor } from './metricSpec'
+import { useElementSize } from './useElementSize'
 
 /** The latest value of the first frame as a metric card, over a sparkline of the whole range when the frame has timestamps. */
 export function MetricViz({ frames, options }: { frames: DataFrame[]; options: MetricOptions }): JSX.Element {
     const theme = useResolvedChartTheme()
     const { timezone } = useContext(PanelHostContext)
+    const [ref, { width }] = useElementSize<HTMLDivElement>()
     const { thresholds } = options
-    const first = frames.slice(0, 1)
+    const { current, compared, change } = splitPrevious(frames)
+    const first = current.slice(0, 1)
     const latest = latestValue(first)
     if (latest === null) {
         return <span className="MetricViz__empty">-</span>
     }
     const { labels, series } = timeSeriesFromFrames(first)
+    // A compared query's change is from its previous period; otherwise the card measures it across the sparkline.
+    const comparedChange = change === null ? null : { value: change }
     const data = series[0]?.data.filter(Number.isFinite) ?? []
     const trend = data.length > 1
     return (
@@ -32,18 +37,19 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
             data={trend ? data : undefined}
             labels={trend ? labels.filter((_, index) => Number.isFinite(series[0].data[index])) : undefined}
             formatLabel={(label) => formatTimeLabel(label, first[0]?.meta?.interval, timezone)}
+            {...(compared ? { change: comparedChange } : {})}
             goodDirection={options.lowerIsBetter ? 'down' : 'up'}
             valueColor={thresholds?.length ? (value) => thresholdColor(value, thresholds) : undefined}
-            formatValue={METRIC_FORMATTERS[options.format ?? 'number']}
+            formatValue={(value) => formatMetricValue(value, options.format, (text) => textWidth(text) <= width)}
             theme={theme}
             sparklineFill
             // The tile already pads its content, so the card's own padding would inset the number past the title.
             className="MetricViz px-0"
         >
             {/* The change wraps under the value when both do not fit, so a narrow tile cuts the value off last. */}
-            <div className="MetricViz__headline">
+            <div className="MetricViz__headline" ref={ref}>
                 <MetricValue />
-                {trend && <MetricDelta />}
+                {(trend || compared) && <MetricDelta />}
             </div>
             {trend && <MetricSubtitle className="MetricViz__subtitle" />}
             {trend ? (
@@ -57,6 +63,18 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
     )
 }
 
+let measureContext: CanvasRenderingContext2D | null = null
+
+// Matches MetricValue's text-4xl bold, so the full value is only shown when it would not be truncated.
+function textWidth(text: string): number {
+    measureContext ??= document.createElement('canvas').getContext('2d')
+    if (!measureContext) {
+        return 0
+    }
+    measureContext.font = `700 36px ${getComputedStyle(document.body).fontFamily}`
+    return measureContext.measureText(text).width
+}
+
 const DATE_INTERVALS = new Set(['day', 'week', 'month'])
 
 function formatTimeLabel(label: string, interval: string | null | undefined, timezone: string | undefined): string {
@@ -67,18 +85,4 @@ function formatTimeLabel(label: string, interval: string | null | undefined, tim
     // Trends buckets are midnight in the project's timezone, so they are read there to keep their date.
     const time = timezone ? dayjs.utc(label).tz(timezone) : dayjs.utc(label).local()
     return time.format(interval && DATE_INTERVALS.has(interval) ? 'MMM D, YYYY' : 'MMM D, YYYY HH:mm')
-}
-
-const THRESHOLD_COLORS = {
-    green: 'var(--success-foreground)',
-    yellow: 'var(--warning-foreground)',
-    red: 'var(--destructive-foreground)',
-} as const
-
-function thresholdColor(value: number, thresholds: NonNullable<MetricOptions['thresholds']>): string | undefined {
-    const reached = thresholds.filter((threshold) => value > threshold.above)
-    if (reached.length === 0) {
-        return undefined
-    }
-    return THRESHOLD_COLORS[reached.reduce((top, next) => (next.above > top.above ? next : top)).color]
 }

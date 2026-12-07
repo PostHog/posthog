@@ -5,10 +5,12 @@ import { AddToStaticCohortConfiguration } from './components/AddToStaticCohortCo
 import { AiTaskInstructionsCompare } from './components/AiTaskInstructionsCompare'
 import { HogFlowFunctionConfiguration } from './components/HogFlowFunctionConfiguration'
 import { OptOutOfMessagesConfiguration } from './components/OptOutOfMessagesConfiguration'
+import { SlackRecipientModeConfiguration } from './components/SlackRecipientModeConfiguration'
 import { StepSchemaErrors } from './components/StepSchemaErrors'
 import { SurveyResponseWaitConfiguration } from './components/SurveyResponseWaitConfiguration'
 import { SandboxSenderChoiceProvider } from './email/SandboxSenderChoiceProvider'
 import { StepFunctionNode } from './hogFunctionStepLogic'
+import { slackRecipientMode } from './slackRecipientMode'
 import { SHOW_SURVEY_TEMPLATE_ID } from './surveyResponseWait'
 
 export function StepFunctionConfiguration({ node }: { node: StepFunctionNode }): JSX.Element {
@@ -19,10 +21,11 @@ export function StepFunctionConfiguration({ node }: { node: StepFunctionNode }):
     const validationResult = actionValidationErrorsById[node.id]
     const inputs = node.data.config.inputs
     const mappings = 'mappings' in node.data.config ? node.data.config.mappings : undefined
+    const slackMode = slackRecipientMode(templateId)
 
     const functionConfiguration = (
         <HogFlowFunctionConfiguration
-            key={node.id}
+            key={`${node.id}:${templateId}`}
             templateId={templateId}
             inputs={inputs}
             setInputs={(inputs) => partialSetWorkflowActionConfig(node.id, { inputs })}
@@ -38,6 +41,7 @@ export function StepFunctionConfiguration({ node }: { node: StepFunctionNode }):
         <>
             <StepSchemaErrors />
             {templateId === 'template-posthog-create-task' && <AiTaskInstructionsCompare actionId={node.id} />}
+            {slackMode && <SlackRecipientModeConfiguration actionId={node.id} mode={slackMode} />}
             {templateId === 'template-posthog-opt-out-of-messages' && (
                 <OptOutOfMessagesConfiguration
                     inputs={inputs}

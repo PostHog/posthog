@@ -6,6 +6,7 @@ import { CyclotronInputType } from '~/cdp/schema/cyclotron'
 import { ACCESS_TOKEN_PLACEHOLDER } from '~/common/config/constants'
 import { logger } from '~/common/utils/logger'
 
+import { template as slackDmTeamMemberTemplate } from '../templates/_destinations/posthog_workflows/posthog-slack-dm-team-member.template'
 import {
     HogFunctionInvocationGlobals,
     HogFunctionInvocationGlobalsWithInputs,
@@ -37,6 +38,13 @@ import { PreferencesTokenSource, RecipientTokensService } from './messaging/reci
 export const EXTEND_OBJECT_KEY = '$$_extend_object'
 
 const EMAIL_INPUT_TYPES = ['native_email', 'email']
+
+const PLAIN_TEXT_TEMPLATE_IDS = new Set([NATIVE_PUSH_TEMPLATE_ID, slackDmTeamMemberTemplate.id])
+
+const ID_ONLY_INTEGRATION_TEMPLATE_IDS = new Set([slackDmTeamMemberTemplate.id])
+
+const isIdOnlyIntegrationFunction = (hogFunction: HogFunctionType): boolean =>
+    !!hogFunction.template_id && ID_ONLY_INTEGRATION_TEMPLATE_IDS.has(hogFunction.template_id)
 
 // Email fields that become headers or the plain-text part, where an HTML entity shows up literally.
 // `html` and `preheader` are not here: both are written into the HTML body, so their output stays escaped.
@@ -121,7 +129,7 @@ export class HogInputsService {
                 // A device shows push text literally, so an HTML entity would reach the person as written.
                 const plainTextKeys = EMAIL_INPUT_TYPES.includes(schemaTypes[key])
                     ? new Set(EMAIL_PLAIN_TEXT_FIELDS.map((field) => `${key}.${field}`))
-                    : hogFunction.template_id === NATIVE_PUSH_TEMPLATE_ID
+                    : hogFunction.template_id && PLAIN_TEXT_TEMPLATE_IDS.has(hogFunction.template_id)
                       ? new Set([key])
                       : undefined
                 try {
@@ -273,7 +281,8 @@ export class HogInputsService {
     private resolveIntegration(
         integration: IntegrationType | null | undefined,
         teamId: HogFunctionType['team_id'],
-        decryptFailed = false
+        decryptFailed = false,
+        idOnly = false
     ): Record<string, any> | null {
         if (!integration || integration.team_id !== teamId) {
             return null
@@ -289,6 +298,9 @@ export class HogInputsService {
         }
         // An undecryptable field still holds ciphertext, so never hand out the secrets. The id stays so a
         // per-channel push send can fail just this channel.
+        if (idOnly) {
+            return markServerResolvedIntegration({ $integration_id: integration.id })
+        }
         if (decryptFailed) {
             return markServerResolvedIntegration({ $integration_id: integration.id, ...integration.config })
         }
@@ -350,7 +362,12 @@ export class HogInputsService {
                 return value
             }
             const resolved = isTrustedRef(key, value)
-                ? this.resolveIntegration(integrations[value[INTEGRATION_REF_KEY]], hogFunction.team_id)
+                ? this.resolveIntegration(
+                      integrations[value[INTEGRATION_REF_KEY]],
+                      hogFunction.team_id,
+                      false,
+                      isIdOnlyIntegrationFunction(hogFunction)
+                  )
                 : null
             if (resolved && (decryptFailures[value[INTEGRATION_REF_KEY]]?.length ?? 0) > 0) {
                 throw new HogConfigurationError(decryptIntegrationMessage(key))
@@ -416,7 +433,12 @@ export class HogInputsService {
         const returnInputs: Record<string, { value: Record<string, any> | Record<string, any>[] | null }> = {}
 
         const resolveIntegration = (id: number): Record<string, any> | null =>
-            this.resolveIntegration(integrations[id], hogFunction.team_id, (decryptFailures[id]?.length ?? 0) > 0)
+            this.resolveIntegration(
+                integrations[id],
+                hogFunction.team_id,
+                (decryptFailures[id]?.length ?? 0) > 0,
+                isIdOnlyIntegrationFunction(hogFunction)
+            )
 
         Object.entries(singleInputsToLoad).forEach(([key, id]) => {
             // Without this the template runs with an empty connection, and a URL built from it fails far from the cause.

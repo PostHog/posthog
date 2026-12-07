@@ -19,7 +19,7 @@ from temporalio.testing import WorkflowEnvironment
 
 from posthog.sync import database_sync_to_async
 
-from products.managed_warehouse.backend.facade.contracts import ManagedWarehouseSourceJobStatus
+from products.managed_warehouse.backend.facade.contracts import CPUnavailableError, ManagedWarehouseSourceJobStatus
 from products.managed_warehouse.backend.logic.verification import (
     DuckLakeCopyVerificationParameter,
     DuckLakeCopyVerificationQuery,
@@ -106,8 +106,7 @@ async def test_data_imports_ducklake_copy_inputs_round_trip_serialization():
 @pytest.fixture(autouse=True)
 def _trino_engine_off(monkeypatch):
     monkeypatch.setattr(ducklake_module, "data_imports_through_trino", lambda organization_id: False)
-    monkeypatch.setattr(ducklake_module, "data_imports_register_in_hoglake", lambda organization_id: False)
-    monkeypatch.setattr(ducklake_module, "data_imports_gigahog_flag", lambda organization_id: False)
+    monkeypatch.setattr(ducklake_module, "trino_backend_for", lambda organization_id, use_cache=False: "ducklake")
 
 
 @pytest.mark.asyncio
@@ -1764,9 +1763,7 @@ def test_stage_gives_up_after_rebuild_wait_budget(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "engine", ["data_imports_through_trino", "data_imports_register_in_hoglake", "data_imports_gigahog_flag"]
-)
+@pytest.mark.parametrize("engine", ["trino_flag", "hoglake_backend"])
 @pytest.mark.parametrize("bootstrap", [True, False])
 async def test_ducklake_copy_data_imports_gate_refuses_organizations_without_duckgres(monkeypatch, bootstrap, engine):
     team = MagicMock(organization_id="org", uuid="team-uuid")
@@ -1775,38 +1772,33 @@ async def test_ducklake_copy_data_imports_gate_refuses_organizations_without_duc
     monkeypatch.setattr(
         "products.managed_warehouse.backend.facade.access.internal_loading_enabled", lambda organization_id: True
     )
-    engine_on = MagicMock(return_value=True)
-    monkeypatch.setattr(ducklake_module, engine, engine_on)
+    if engine == "trino_flag":
+        monkeypatch.setattr(ducklake_module, "data_imports_through_trino", lambda organization_id: True)
+    else:
+        monkeypatch.setattr(ducklake_module, "trino_backend_for", lambda organization_id, use_cache=False: "hoglake")
+        monkeypatch.setattr(ducklake_module, "data_imports_through_trino", MagicMock(side_effect=AssertionError))
 
     result = await ducklake_copy_data_imports_gate_activity(
         DuckLakeCopyWorkflowGateInputs(team_id=1, internal_bootstrap=bootstrap)
     )
 
     assert result is False
-    engine_on.assert_called_once_with("org")
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("gigahog_url", ["http://gigahog.test", None])
 @pytest.mark.parametrize("bootstrap", [True, False])
-async def test_ducklake_copy_data_imports_gate_retries_an_unanswered_gigahog_flag_where_gigahog_runs(
-    monkeypatch, settings, bootstrap, gigahog_url
-):
+async def test_ducklake_copy_data_imports_gate_retries_when_the_warehouse_backend_is_unknown(monkeypatch, bootstrap):
     team = MagicMock(organization_id="org", uuid="team-uuid")
     monkeypatch.setattr(ducklake_module.Team.objects, "only", lambda *fields: MagicMock(get=lambda id: team))
     monkeypatch.setattr(ducklake_module, "data_imports_ducklake_copy_enabled", lambda *args, **kwargs: True)
     monkeypatch.setattr(
         "products.managed_warehouse.backend.facade.access.internal_loading_enabled", lambda organization_id: True
     )
-    monkeypatch.setattr(ducklake_module, "data_imports_gigahog_flag", lambda organization_id: None)
-    settings.GIGAHOG_URL = gigahog_url
-    gate = ducklake_copy_data_imports_gate_activity(
-        DuckLakeCopyWorkflowGateInputs(team_id=1, internal_bootstrap=bootstrap)
-    )
+    monkeypatch.setattr(ducklake_module, "trino_backend_for", MagicMock(side_effect=CPUnavailableError("down")))
 
-    if gigahog_url is None:
-        assert await gate is True
-        return
-    with pytest.raises(ApplicationError, match="gave no answer") as raised:
-        await gate
+    with pytest.raises(ApplicationError) as raised:
+        await ducklake_copy_data_imports_gate_activity(
+            DuckLakeCopyWorkflowGateInputs(team_id=1, internal_bootstrap=bootstrap)
+        )
+
     assert raised.value.non_retryable is False

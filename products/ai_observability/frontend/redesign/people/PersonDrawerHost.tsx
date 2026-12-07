@@ -2,13 +2,14 @@ import { useActions, useValues } from 'kea'
 import { useRef } from 'react'
 
 import { Resizer } from 'lib/lemon-ui/Resizer/Resizer'
-import { ResizerLogicProps, resizerLogic } from 'lib/lemon-ui/Resizer/resizerLogic'
+import { resizerLogic } from 'lib/lemon-ui/Resizer/resizerLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { panelLayoutLogic } from '~/layout/panel-layout/panelLayoutLogic'
 
 import type { TraceListItemApi } from '../../generated/api.schemas'
 import { isDetailPanelFullWidth } from '../shared/components/DetailPanel'
+import { swappingDrawerResizerProps } from '../shared/swappingDrawerResizer'
 import { TraceDrawerHost } from '../trace/TraceDrawerHost'
 import { traceDrawerLogic } from '../trace/traceDrawerLogic'
 import { TraceDrawerRowsSync } from '../trace/TraceDrawerRowsHost'
@@ -43,13 +44,7 @@ export function PersonDrawerHost({ personId }: PersonDrawerHostProps): JSX.Eleme
     const { mainContentRect } = useValues(panelLayoutLogic)
 
     const containerRef = useRef<HTMLDivElement>(null)
-    const resizerProps: ResizerLogicProps = {
-        containerRef,
-        logicKey: 'person-drawer',
-        placement: 'left',
-        persistent: true,
-        minSize: 480,
-    }
+    const resizerProps = swappingDrawerResizerProps(containerRef)
     const { desiredSize } = useValues(resizerLogic(resizerProps))
 
     const openTrace = (trace: TraceListItemApi): void => {
@@ -65,6 +60,7 @@ export function PersonDrawerHost({ personId }: PersonDrawerHostProps): JSX.Eleme
             <TraceDrawerHost
                 listId={PERSON_TRACES_LIST}
                 back={{ label: person?.person.label ?? 'Back to person', onBack: closeTrace }}
+                swapContainerRef={containerRef}
             />
             {/* An open trace takes the drawer's place, and closing it shows the person again. */}
             {!openTraceId && mainContentRect ? (

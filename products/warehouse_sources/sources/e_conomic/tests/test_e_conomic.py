@@ -233,6 +233,65 @@ class TestTotalsAndVouchersFanout:
         # The vouchers endpoint rejects every sort field with a 400.
         assert result.params("sort")[1:] == [None, None]
 
+    def test_customer_contacts_carry_customer_number(self) -> None:
+        result = _driver().run(
+            "customer_contacts",
+            [
+                _page([{"customerNumber": 1}, {"customerNumber": 2}]),
+                _page([{"customerContactNumber": 1, "customer": {"customerNumber": 1}}]),
+                _page([{"customerContactNumber": 3, "customer": {"customerNumber": 2}}]),
+            ],
+        )
+
+        assert result.raised is None
+        assert [(r["customerNumber"], r["customerContactNumber"]) for r in result.rows] == [(1, 1), (2, 3)]
+        assert result.paths[1:] == ["/customers/1/contacts", "/customers/2/contacts"]
+        assert result.params("sort") == ["customerNumber", "customerContactNumber", "customerContactNumber"]
+
+    def test_periods_walk_each_year_through_its_periods_link(self) -> None:
+        def period(number: int, year: str) -> dict[str, Any]:
+            return {"periodNumber": number, "accountingYear": {"year": year}}
+
+        second_page = f"{E_CONOMIC_BASE_URL}/accounting-years/2022/periods?skippages=1"
+        result = _driver().run(
+            "accounting_periods",
+            [
+                _page(
+                    [
+                        {"year": "2022", "periods": f"{E_CONOMIC_BASE_URL}/accounting-years/2022/periods"},
+                        {"year": "2022/2023", "periods": f"{E_CONOMIC_BASE_URL}/accounting-years/2022_6_2023/periods"},
+                    ]
+                ),
+                _page([period(1, "2022")], next_page=second_page),
+                _page([period(2, "2022")]),
+                _page([period(13, "2022/2023")]),
+            ],
+        )
+
+        assert result.raised is None
+        assert [(r["accountingYear"], r["periodNumber"]) for r in result.rows] == [
+            ("2022", 1),
+            ("2022", 2),
+            ("2022/2023", 13),
+        ]
+        assert result.paths[1:] == [
+            "/accounting-years/2022/periods",
+            "/accounting-years/2022/periods",
+            "/accounting-years/2022_6_2023/periods",
+        ]
+        assert result.urls[2] == second_page
+        assert result.params("sort")[1] == "periodNumber"
+
+
+class TestUnsortableEndpoints:
+    # The API answers 400 to any `sort` on these endpoints.
+    @parameterized.expand([("payment_terms",), ("invoices_sent",)])
+    def test_sends_no_sort(self, endpoint: str) -> None:
+        result = _driver().run(endpoint, [_page([{"id": 1, "paymentTermsNumber": 1}])])
+
+        assert result.raised is None
+        assert result.params("sort") == [None]
+
 
 class TestErrorHandling:
     @parameterized.expand([("server_error", 500), ("bad_gateway", 503), ("throttled", 429)])

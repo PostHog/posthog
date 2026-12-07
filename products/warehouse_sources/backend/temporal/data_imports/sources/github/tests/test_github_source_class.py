@@ -1,8 +1,13 @@
+import json
 import datetime
+from types import SimpleNamespace
 
 import pytest
 from unittest import mock
 
+import requests
+
+from posthog.models.github_integration_base import GitHubIntegrationBase
 from posthog.models.integration import GitHubIntegrationError
 
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import error_message_matches
@@ -33,6 +38,26 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.github.sou
 _GITHUB_INTEGRATION_PATH = (
     "products.warehouse_sources.backend.temporal.data_imports.sources.github.source.GitHubIntegration"
 )
+
+
+def _token_refresh_error(status_code: int, body: str) -> str:
+    response = requests.Response()
+    response.status_code = status_code
+    response._content = body.encode()
+
+    class _Integration(GitHubIntegrationBase):
+        integration = SimpleNamespace(id=1, integration_id="123", config={})
+
+        @classmethod
+        def client_request(cls, endpoint, method="GET", timeout=10, json_body=None):
+            return response
+
+        def _on_token_refresh_failed(self, _response):
+            pass
+
+    with pytest.raises(GitHubIntegrationError) as exc_info:
+        _Integration().refresh_access_token()
+    return str(exc_info.value)
 
 
 def _pat_config(repository: str | None = None, repositories: list[str] | None = None) -> GithubSourceConfig:
@@ -182,6 +207,10 @@ class TestGithubSource:
             "'[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)')))",
             # A read timeout on the same call.
             "HTTPSConnectionPool(host='api.github.com', port=443): Read timed out. (read timeout=10)",
+            # A dropped proxy connection on the same call.
+            "HTTPSConnectionPool(host='api.github.com', port=443): Max retries exceeded with url: "
+            "/app/installations/123/access_tokens (Caused by ProxyError('Unable to connect to proxy', "
+            "RemoteDisconnected('Remote end closed connection without response')))",
             # An empty/non-JSON body on the same call, e.g. a GitHub-side error page or a truncated
             # response rather than the expected token payload.
             "Non-JSON response when refreshing installation token: ",
@@ -195,6 +224,22 @@ class TestGithubSource:
         assert not any(key in observed_error for key in non_retryable_errors)
         retryable_errors = self.source.get_retryable_errors()
         assert error_message_matches(observed_error, retryable_errors)
+
+    @pytest.mark.parametrize(
+        "status_code,body,retryable",
+        [
+            # GitHub sends its 5xx error body pretty-printed, so only the status wording can match it.
+            (500, json.dumps({"message": "Server Error"}, indent=2), True),
+            (502, json.dumps({"message": "Server Error"}), True),
+            (503, "", True),
+            (404, json.dumps({"message": "Not Found", "status": "404"}, separators=(",", ":")), False),
+            (403, json.dumps({"message": "This installation has been suspended"}), False),
+        ],
+    )
+    def test_token_refresh_failure_is_classified_by_status(self, status_code, body, retryable):
+        error = _token_refresh_error(status_code, body)
+        assert error_message_matches(error, self.source.get_retryable_errors()) == retryable
+        assert error_message_matches(error, self.source.get_non_retryable_errors()) != retryable
 
     @pytest.mark.parametrize(
         "raised_message,expected_key",

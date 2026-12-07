@@ -251,4 +251,53 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             active="Whether the option can still be selected. False after the option is archived.",
         ),
     },
+    "candidate_tags": {
+        "description": "A tag name defined in the organization that can be applied to candidates.",
+        "docs_url": "https://harvestdocs.greenhouse.io/reference/get_v3-candidate-tags",
+        "columns": _columns(
+            name="Tag label shown on candidate profiles.",
+        ),
+    },
+    "demographic_answers": {
+        "description": "An applicant's answer to a demographic question, one row per selected option. Only Site Admins with access to private data and EEOC reports see answers.",
+        "docs_url": "https://harvestdocs.greenhouse.io/reference/get_v3-demographic-answers",
+        "columns": _columns(
+            application_id="ID of the application the answer was submitted on.",
+            demographic_question_id="ID of the demographic question the answer responds to.",
+            demographic_answer_option_id="ID of the answer option the applicant selected. Null when the question was skipped or the row holds only free-form text.",
+            free_form_text="Text the applicant entered for a free-form answer option.",
+        ),
+    },
+    "eeoc": {
+        "description": "A voluntary EEOC self-identification response, at most one per application. Only Site Admins with access to private data and EEOC reports see responses.",
+        "docs_url": "https://harvestdocs.greenhouse.io/reference/get_v3-eeoc",
+        "columns": _columns(
+            application_id="ID of the application the response is attached to.",
+            candidate_id="ID of the candidate who submitted the response.",
+            gender="Self-identified gender, as an object with id and description. Null values mean the question was skipped.",
+            race="Self-identified race or ethnicity, as an object with id and description. Null values mean the question was skipped.",
+            veteran_status="Self-identified protected-veteran status, as an object with id and description. Null values mean the question was skipped.",
+            disability_status="Self-identified disability status, as an object with id and description. Null values mean the question was skipped.",
+            submitted_at="Time at which the candidate submitted the questionnaire. Null until the candidate responds.",
+        ),
+    },
+    "notes": {
+        "description": "An entry on a candidate's activity feed: a note, a logged email, a system activity, or another note type.",
+        "docs_url": "https://harvestdocs.greenhouse.io/reference/get_v3-notes",
+        "columns": _columns(
+            candidate_id="ID of the candidate the note is attached to.",
+            application_id="ID of the application the note is attached to. Null for candidate-level notes.",
+            type="Note type, such as NOTE, EMAIL, ACTIVITY, INTERVIEW, or FEEDBACK.",
+            subject="Subject line of the note. Always set for EMAIL notes.",
+            body="Free-text body of the note, with mentions shown as plain user names.",
+            body_with_tags="Body of the note with mentions kept as embedded user tags.",
+            user_id="ID of the user who wrote the note. Null for system-generated notes.",
+            visibility="Who can see the note: publicly_visible, privately_visible, or admin_only_visible.",
+            email_from="Comma-separated From addresses of a logged email.",
+            email_to="Comma-separated To addresses of a logged email.",
+            email_cc="Cc addresses of a logged email.",
+            email_attachment_file_names="File names of the attachments on a logged email.",
+            import_hash="De-duplication key set when a bulk import created the note.",
+        ),
+    },
 }

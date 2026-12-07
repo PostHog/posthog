@@ -6,7 +6,7 @@ import { LemonTag } from '@posthog/lemon-ui'
 import { Link } from 'lib/lemon-ui/Link'
 import { urls } from 'scenes/urls'
 
-import { scannerExperimentScope, scopeVariantsLabel } from '../experimentTargeting'
+import { scannerExperimentScope, scannerScopeEnabled, scopeVariantsLabel } from '../experimentTargeting'
 import { replayScannerLogic } from '../replayScannerLogic'
 
 export interface ExperimentScopeFilterProps {
@@ -22,7 +22,8 @@ export function ExperimentScopeFilter({ scannerId }: ExperimentScopeFilterProps)
     // Read off the scope, not the type: a scanner carrying its experiment in the `scope` column
     // keeps an answer format of its own, and gating on the type hides this banner for every one
     // of them. `scannerExperimentScope` reads whichever store holds it.
-    const scope = scannerExperimentScope(scanner)
+    // Same precedence the estimate uses, so the card and the forecast never disagree mid-edit.
+    const scope = scannerExperimentScope(scanner, scannerScopeEnabled())
     if (!scope) {
         return null
     }

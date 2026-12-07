@@ -35,7 +35,7 @@ from products.replay_vision.backend.embeddings import (
     OBSERVATION_EMBEDDING_MODEL,
 )
 from products.replay_vision.backend.highlight_feed_groups import feed_group_cache
-from products.replay_vision.backend.highlight_rank import RankRequest, rank_observation
+from products.replay_vision.backend.highlight_rank.rank_store import RankRequest, rank_observation
 from products.replay_vision.backend.highlight_semantics import SemanticAssignment, assign_semantics
 from products.replay_vision.backend.highlight_themes import name_theme
 

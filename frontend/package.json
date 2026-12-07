@@ -147,7 +147,6 @@
         "@posthog/products-product-analytics": "workspace:*",
         "@posthog/products-pulse": "workspace:*",
         "@posthog/products-release": "workspace:*",
-        "@posthog/products-replay": "workspace:*",
         "@posthog/products-replay-vision": "workspace:*",
         "@posthog/products-revenue-analytics": "workspace:*",
         "@posthog/products-review-hog": "workspace:*",
