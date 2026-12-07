@@ -3,7 +3,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("workflows", "0056_drop_advent_calendar_tables"),
+        ("workflows", "0057_messaging_failure_notices"),
     ]
 
     operations = [

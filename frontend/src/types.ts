@@ -6021,6 +6021,7 @@ export enum ActivityScope {
     RECOMMENDATION_RESOLUTION = 'RecommendationResolution',
     SANDBOX_ENVIRONMENT = 'SandboxEnvironment',
     SANDBOX_CUSTOM_IMAGE = 'SandboxCustomImage',
+    AUTORESEARCH_PROJECT_SETTINGS = 'AutoresearchProjectSettings',
 }
 
 export type CommentType = {

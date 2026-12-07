@@ -74378,6 +74378,7 @@ export namespace Schemas {
      * * `project` - Project
      * * `default` - Default
      * * `code` - Code
+     * * `project_setting` - Project Setting
      */
     export type LimitSourceEnum = typeof LimitSourceEnum[keyof typeof LimitSourceEnum];
 
@@ -74386,6 +74387,7 @@ export namespace Schemas {
       Project: 'project',
       Default: 'default',
       Code: 'code',
+      ProjectSetting: 'project_setting',
     } as const;
 
     /**
@@ -102869,6 +102871,15 @@ export namespace Schemas {
       web_analytics_pre_aggregated_tables_enabled?: boolean | null;
     }
 
+    export interface PatchedProjectLimitsUpdate {
+      /**
+         * The project's own monthly training budget, in whole US dollars. It covers sandbox training runs only: at the budget a new training run is refused, a run in progress finishes, and scoring continues. Must be at most training_spend_ceiling_usd_per_month. 0 turns training off. Null clears the project's budget, so the ceiling applies.
+         * @minimum 0
+         * @nullable
+         */
+      max_training_spend_usd_per_month?: number | null;
+    }
+
     export interface PatchedProjectSecretAPIKey {
       readonly id?: string;
       /** @maxLength 40 */
@@ -104082,7 +104093,12 @@ export namespace Schemas {
          */
       max_messages_per_day?: number | null;
       /**
-         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.
+         * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+         * @nullable
+         */
+      combine_messages?: boolean | null;
+      /**
+         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts and never during a run, so the scout can go over it by the cost of one run. Set it together with `spend_limit_window`, or set both to null.
          * @minimum 0.01
          * @exclusiveMaximum 100000000
          * @nullable
@@ -110875,33 +110891,39 @@ export namespace Schemas {
       live_pipelines: number;
       /** The project's monthly training budget, in whole US dollars. A training run is refused once training_spend_usd reaches it. A run in progress is never stopped. 0 means training is turned off. */
       max_training_spend_usd_per_month: number;
+      /** The most the project can set max_training_spend_usd_per_month to, in whole US dollars. Only staff can change it. */
+      training_spend_ceiling_usd_per_month: number;
       /** Token and compute cost, in US dollars, of the project's sandbox training runs created this UTC calendar month, a run in progress included. A run whose cost is not recorded yet counts as 0. */
       training_spend_usd: number;
       /** When training_spend_usd resets to 0: the start of the next UTC calendar month. */
       training_spend_resets_at: string;
-      /** Where max_training_runs_per_day comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+      /** Where max_training_runs_per_day comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
        *
        * * `project` - Project
        * * `default` - Default
-       * * `code` - Code */
+       * * `code` - Code
+       * * `project_setting` - Project Setting */
       max_training_runs_per_day_source: LimitSourceEnum;
-      /** Where max_iterations_per_run comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+      /** Where max_iterations_per_run comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
        *
        * * `project` - Project
        * * `default` - Default
-       * * `code` - Code */
+       * * `code` - Code
+       * * `project_setting` - Project Setting */
       max_iterations_per_run_source: LimitSourceEnum;
-      /** Where max_live_pipelines comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+      /** Where max_live_pipelines comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
        *
        * * `project` - Project
        * * `default` - Default
-       * * `code` - Code */
+       * * `code` - Code
+       * * `project_setting` - Project Setting */
       max_live_pipelines_source: LimitSourceEnum;
-      /** Where max_training_spend_usd_per_month comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+      /** Where max_training_spend_usd_per_month comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
        *
        * * `project` - Project
        * * `default` - Default
-       * * `code` - Code */
+       * * `code` - Code
+       * * `project_setting` - Project Setting */
       max_training_spend_usd_per_month_source: LimitSourceEnum;
     }
 
@@ -122606,6 +122628,11 @@ export namespace Schemas {
          * @nullable
          */
       max_messages_per_day?: number | null;
+      /**
+         * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+         * @nullable
+         */
+      combine_messages?: boolean | null;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       lifecycle_locked?: boolean;
       /**
@@ -122974,6 +123001,11 @@ export namespace Schemas {
          * @nullable
          */
       readonly max_messages_per_day: number | null;
+      /**
+         * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+         * @nullable
+         */
+      readonly combine_messages: boolean | null;
       /** The message limit this scout's runs apply in any 24 hours: `max_messages_per_day`, or the project default when it is null, capped at the project's ceiling. */
       readonly message_cap: number;
       /** The project default message limit, which applies while `max_messages_per_day` is null. */
@@ -122981,7 +123013,7 @@ export namespace Schemas {
       /** The highest `max_messages_per_day` this project allows. */
       readonly message_cap_ceiling: number;
       /**
-         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.
+         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts and never during a run, so the scout can go over it by the cost of one run. Set it together with `spend_limit_window`, or set both to null.
          * @minimum 0.01
          * @exclusiveMaximum 100000000
          * @nullable
@@ -128373,6 +128405,11 @@ export namespace Schemas {
          * @nullable
          */
       max_messages_per_day?: number | null;
+      /**
+         * Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`.
+         * @nullable
+         */
+      combine_messages?: boolean | null;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       lifecycle_locked?: boolean;
       /**
@@ -146086,6 +146123,7 @@ export namespace Schemas {
      * * `ReviewProjectSettings` - ReviewProjectSettings
      * * `ReviewInstallationClaim` - ReviewInstallationClaim
      * * `RecommendationResolution` - RecommendationResolution
+     * * `AutoresearchProjectSettings` - AutoresearchProjectSettings
      * @minLength 1
      */
     scope?: ActivityLogListScope;
@@ -146215,6 +146253,7 @@ export namespace Schemas {
       ReviewProjectSettings: 'ReviewProjectSettings',
       ReviewInstallationClaim: 'ReviewInstallationClaim',
       RecommendationResolution: 'RecommendationResolution',
+      AutoresearchProjectSettings: 'AutoresearchProjectSettings',
     } as const;
 
     /**
@@ -146330,6 +146369,7 @@ export namespace Schemas {
      * * `ReviewProjectSettings` - ReviewProjectSettings
      * * `ReviewInstallationClaim` - ReviewInstallationClaim
      * * `RecommendationResolution` - RecommendationResolution
+     * * `AutoresearchProjectSettings` - AutoresearchProjectSettings
      */
     export type ActivityLogListScopesItem = typeof ActivityLogListScopesItem[keyof typeof ActivityLogListScopesItem];
 
@@ -146447,6 +146487,7 @@ export namespace Schemas {
       ReviewProjectSettings: 'ReviewProjectSettings',
       ReviewInstallationClaim: 'ReviewInstallationClaim',
       RecommendationResolution: 'RecommendationResolution',
+      AutoresearchProjectSettings: 'AutoresearchProjectSettings',
     } as const;
 
     export type AdvancedActivityLogsListParams = {
@@ -155793,7 +155834,7 @@ export namespace Schemas {
      */
     limit?: number;
     /**
-     * Comma-separated invocation statuses to include, e.g. 'failed' or 'success,failed'.
+     * Comma-separated invocation statuses to include: running, succeeded, failed, or canceled. For example 'failed' or 'succeeded,failed'.
      * @minLength 1
      */
     status?: string;
@@ -155822,7 +155863,7 @@ export namespace Schemas {
      */
     error_message_contains?: string;
     /**
-     * Comma-separated invocation statuses to include, e.g. 'failed' or 'success,failed'.
+     * Comma-separated invocation statuses to include: running, succeeded, failed, or canceled. For example 'failed' or 'succeeded,failed'.
      * @minLength 1
      */
     status?: string;
