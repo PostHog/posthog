@@ -57,7 +57,7 @@ NEWCOMER_PROMPT = (
 )
 VAGUE_PROMPT = "Help me create a feature flag."
 ALREADY_LIVE_PROMPT = (
-    "The file preview panel is already live for everyone. "
+    "The file download button is already live for everyone. "
     "Put it behind a feature flag so I can switch it off if it breaks."
 )
 UNSURE_PROMPT = (
