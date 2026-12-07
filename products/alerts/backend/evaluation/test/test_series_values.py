@@ -751,6 +751,11 @@ class TestAsServedDecision(BaseTest):
                 (None, None, "not_served", 0),
             ),
             (
+                "bucket_read_partly_from_stored_values_that_the_check_did_not_return",
+                _stored(SeriesValuesAsServed(settled_hours=6, split_bucket=datetime(2024, 1, 15))),
+                (None, None, "not_served", 0),
+            ),
+            (
                 "events_side_of_the_partly_stored_bucket_decides",
                 _stored(
                     SeriesValuesAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER}), split_bucket=_LATER),
