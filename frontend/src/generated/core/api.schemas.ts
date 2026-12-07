@@ -8329,10 +8329,6 @@ export type FileSystemMostViewedListParams = {
      */
     order_by?: FileSystemMostViewedListOrderBy
     /**
-     * A search term.
-     */
-    search?: string
-    /**
      * Only rank items of this type, such as `dashboard`, `notebook`, `canvas` or `insight`. Omit it to rank items of every type together.
      * @minLength 1
      * @maxLength 150

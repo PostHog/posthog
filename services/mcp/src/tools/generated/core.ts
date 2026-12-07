@@ -120,7 +120,6 @@ const fileSystemMostViewedList = (): ToolBase<
                 days: params.days,
                 limit: params.limit,
                 order_by: params.order_by,
-                search: params.search,
                 type: params.type,
             },
         })

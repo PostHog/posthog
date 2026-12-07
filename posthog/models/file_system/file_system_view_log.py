@@ -269,6 +269,7 @@ def most_viewed_file_system_items(
     team_id: int,
     file_system_queryset: QuerySet[FileSystem],
     since: datetime,
+    day_timezone: str = "UTC",
     surface: str = DEFAULT_SURFACE,
     type: Optional[str] = None,
     exclude_types: Collection[str] = (),
@@ -292,7 +293,8 @@ def most_viewed_file_system_items(
         logs = logs.filter(type=type)
     if exclude_types:
         logs = logs.exclude(type__in=list(exclude_types))
-    days_in_window = _DaysSince(F("view_days"), Value(since.date()))
+    # `log_file_system_view` stores view days in the project's timezone, so the first day of the window must too.
+    days_in_window = _DaysSince(F("view_days"), Value(since.astimezone(ZoneInfo(day_timezone)).date()))
     ordering = ["-viewer_count", "-view_day_count", "-latest_view", "type", "ref"]
     if order_by == "repeat_viewers":
         ordering.insert(0, "-repeat_viewer_count")

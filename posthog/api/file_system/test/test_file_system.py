@@ -1,6 +1,6 @@
 import json
 from collections.abc import Callable, Iterable, Mapping
-from datetime import UTC, timedelta
+from datetime import UTC, date, timedelta
 from typing import Any, TypedDict, cast
 
 import pytest
@@ -148,6 +148,29 @@ class TestFileSystemAPI(APIBaseTest):
         )
         self.assertEqual([item["ref"] for item in self.client.get(url, {"type": "dashboard"}).json()], ["one-off-pair"])
         self.assertEqual([item["ref"] for item in self.client.get(url, {"days": 1}).json()], ["solo"])
+
+    @time_machine.travel("2026-03-15T03:00:00Z", tick=False)
+    def test_most_viewed_starts_the_window_on_the_projects_day(self) -> None:
+        # One day back is 20:00 on 13 March in Los Angeles, so that local day is inside the window.
+        self.team.timezone = "America/Los_Angeles"
+        self.team.save()
+        FileSystem.objects.create(team=self.team, path="Docs/evening", type="notebook", ref="evening")
+        FileSystemViewLog.objects.create(
+            team=self.team,
+            user=self.user,
+            type="notebook",
+            ref="evening",
+            viewed_at=timezone.now() - timedelta(hours=1),
+            view_days=[date(2026, 3, 13), date(2026, 3, 14)],
+        )
+
+        response = self.client.get(f"/api/projects/{self.team.id}/file_system/most_viewed/", {"days": 1})
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(
+            [(item["ref"], item["repeat_viewers"], item["view_days"]) for item in response.json()],
+            [("evening", 1, 2)],
+        )
 
     def test_list_files_initially_empty(self):
         """
@@ -1907,6 +1930,39 @@ class TestFileSystemAPIAdvancedPermissions(APIBaseTest):
     # access resolution has to hold across that boundary, not just within self.team.
     def _create_sibling_team(self) -> Team:
         return Team.objects.create(project=self.project, organization=self.organization, name="Env-2")
+
+    @patch("posthoganalytics.feature_enabled", return_value=True)
+    def test_most_viewed_skips_items_whose_backing_object_the_caller_cannot_view(self, _mock_flag: MagicMock) -> None:
+        denied_dashboard = Dashboard.objects.create(team=self.team, name="Denied", created_by=self.other_user)
+        # The caller filed this row, which the tree filter lets through, but the dashboard denies them.
+        FileSystem.objects.create(
+            team=self.team, path="Docs/Denied", type="dashboard", ref=str(denied_dashboard.id), created_by=self.user
+        )
+        self._create_access_control("dashboard", str(denied_dashboard.id), "none")
+        notebook = Notebook.objects.create(team=self.team, title="Hidden", created_by=self.other_user)
+        FileSystem.objects.create(
+            team=self.team, path="Docs/Hidden", type="notebook", ref=notebook.short_id, created_by=self.other_user
+        )
+        self._create_access_control("notebook", None, "none")
+        now = timezone.now()
+        for item_type, ref in (
+            ("dashboard", self.file_b.ref),
+            ("dashboard", str(denied_dashboard.id)),
+            ("notebook", notebook.short_id),
+        ):
+            FileSystemViewLog.objects.create(
+                team=self.team,
+                user=self.other_user,
+                type=item_type,
+                ref=ref,
+                viewed_at=now - timedelta(hours=1),
+                view_days=[now.date()],
+            )
+
+        response = self.client.get(f"/api/projects/{self.team.id}/file_system/most_viewed/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertEqual([item["ref"] for item in response.json()], [self.file_b.ref])
 
     @parameterized.expand(
         [

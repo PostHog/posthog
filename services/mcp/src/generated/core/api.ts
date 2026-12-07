@@ -6352,7 +6352,6 @@ export const FileSystemMostViewedListQueryParams = () => zod.object({
         .describe(
             '`repeat_viewers` (default) ranks first the items that people opened on two or more days, which favors the work a team returns to over a report that many people opened once. `viewers` ranks by the number of people who opened the item.\n\n\* `repeat_viewers` - Repeat viewers\n\* `viewers` - Viewers'
         ),
-    search: zod.string().optional().describe('A search term.'),
     type: zod
         .string()
         .min(1)

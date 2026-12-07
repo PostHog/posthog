@@ -71,6 +71,7 @@ from posthog.models.file_system.file_system_shortcut import FileSystemShortcut
 from posthog.models.file_system.file_system_view_log import (
     VIEW_DAYS_KEPT,
     FileSystemViewLog,
+    MostViewedItem,
     get_recent_file_system_items,
     most_viewed_file_system_items,
     recent_view_logs,
@@ -1160,22 +1161,44 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             "first. Lists only the items that the caller can open."
         ),
     )
-    @action(methods=["GET"], detail=False, pagination_class=None, url_path="most_viewed")
+    @action(methods=["GET"], detail=False, pagination_class=None, filter_backends=[], url_path="most_viewed")
     def most_viewed(self, request: Request, **kwargs: object) -> Response:
         query = request.validated_query_data
         queryset = FileSystem.objects.filter(surface_q(self.file_system_surface), team_id=self.team.id)
         queryset = self._filter_by_access_control(queryset)
-        items = most_viewed_file_system_items(
+        # The tree filter keeps rows the caller filed and misses resource-wide denials, so the ranking asks for
+        # spare candidates and drops every item whose backing object the caller cannot view.
+        candidates = most_viewed_file_system_items(
             team_id=self.team.id,
             file_system_queryset=queryset,
             since=timezone.now() - timedelta(days=query["days"]),
+            day_timezone=self.team.timezone or "UTC",
             surface=self.file_system_surface,
             type=query.get("type"),
             exclude_types=[*RETIRED_FILE_SYSTEM_TYPES, *UNFILED_FILE_SYSTEM_TYPES, "folder", "task"],
-            limit=query["limit"],
+            limit=query["limit"] * 2,
             order_by=query["order_by"],
         )
+        items = self._viewable_most_viewed(candidates)[: query["limit"]]
         return Response(FileSystemMostViewedSerializer(items, many=True).data)
+
+    def _viewable_most_viewed(self, items: builtins.list[MostViewedItem]) -> builtins.list[MostViewedItem]:
+        if not self.user_access_control:
+            return items
+        denied: set[tuple[str, str, int]] = set()
+        for team_id in {item.entry.team_id for item in items}:
+            entries = [
+                (item.entry.type, item.entry.ref, team_id)
+                for item in items
+                if item.entry.ref and item.entry.team_id == team_id
+            ]
+            denied.update(
+                (entry_type, ref, team_id)
+                for entry_type, ref in entries_missing_access_level(
+                    entries, self.user_access_control, self.team.project_id, "viewer"
+                )
+            )
+        return [item for item in items if (item.entry.type, item.entry.ref, item.entry.team_id) not in denied]
 
     def _created_by_users(self, results: builtins.list[dict[str, Any]]) -> builtins.list[dict[str, Any]]:
         # Collect user IDs from the "created_by" meta field so the client can render avatars
