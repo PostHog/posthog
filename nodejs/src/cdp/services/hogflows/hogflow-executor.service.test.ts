@@ -49,7 +49,7 @@ import { EmailService } from '../messaging/email.service'
 import { EmailTrackingCodeSigner } from '../messaging/helpers/tracking-code'
 import { Admission, InFlightRegistry, admittedFiles, filesOf } from '../messaging/in-flight-registry'
 import { PushNotificationFetchUtils, PushNotificationService } from '../messaging/push-notification.service'
-import { RecipientPreferencesService } from '../messaging/recipient-preferences.service'
+import { OptOutLookupError, RecipientPreferencesService } from '../messaging/recipient-preferences.service'
 import { RecipientTokensService } from '../messaging/recipient-tokens.service'
 import { SandboxEmailService } from '../messaging/sandbox/sandbox-email.service'
 import { SandboxEmailSendStep } from '../messaging/sandbox/sandbox-email-step'
@@ -3916,6 +3916,48 @@ describe('Hogflow Executor', () => {
             expect(result.invocation.queueMetadata?.originQueue).toBeDefined()
             expect(result.invocation.queueParameters).toBeDefined()
             expect(result.invocation.queueParameters?.type).toBe('email')
+        })
+
+        it('keeps the pending email when the opt-out lookup fails on the email queue, and sends it once the lookup works', async () => {
+            await insertEmailSetup('ses')
+            const ses = await startSes()
+            const { executor: runner } = createExecutor(createEmailService({ ses }))
+            const hogFlow = new FixtureHogFlowBuilder()
+                .withTeamId(team.id)
+                .withExitCondition('exit_only_at_end')
+                .withWorkflow({
+                    actions: {
+                        trigger: {
+                            type: 'trigger',
+                            config: { type: 'event', filters: HOG_FILTERS_EXAMPLES.no_filters.filters ?? {} },
+                        },
+                        email_1: emailAction('Test Email'),
+                        exit: { type: 'exit', config: {} },
+                    },
+                    edges: [
+                        { from: 'trigger', to: 'email_1', type: 'continue' },
+                        { from: 'email_1', to: 'exit', type: 'continue' },
+                    ],
+                })
+                .build()
+
+            const routed = await runner.execute(createExampleHogFlowInvocation(hogFlow))
+            expect(routed.invocation.queue).toBe('email')
+
+            jest.spyOn(recipientPreferencesService, 'shouldSkipAction').mockRejectedValueOnce(
+                new OptOutLookupError(new Error('connection terminated'))
+            )
+            const waiting = await runner.execute(routed.invocation)
+            expect(waiting.finished).toBe(false)
+            expect(waiting.invocation.queueScheduledAt).toBeDefined()
+            expect(ses.delivered).toHaveLength(0)
+
+            let result = await runner.execute(waiting.invocation)
+            while (!result.finished) {
+                result = await runner.execute(result.invocation)
+            }
+            expect(result.error).toBeUndefined()
+            expect(ses.delivered.map((email) => email.subject)).toEqual(['Test Email'])
         })
 
         it('returns consecutive emails and push retries to their origin queue and priority: hogflow → email queue → messages sent → workflow continues', async () => {

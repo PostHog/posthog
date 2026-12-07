@@ -162,7 +162,7 @@ for (const outcome of ['retried', 'failed']) {
     counterHogflowRenderTimeout.inc({ outcome }, 0)
 }
 
-// About 48 minutes in total, so a database failover or restart ends before the send gives up.
+// About 48 minutes in total before jitter (up to an hour after it), so a database failover or restart ends before the send gives up.
 export const OPT_OUT_LOOKUP_RETRY_DELAYS_SECONDS = [10, 30, 120, 300, 900, 1500]
 // Up to a quarter more per delay, so sends that failed together during an outage do not all retry together.
 const OPT_OUT_LOOKUP_RETRY_JITTER = 0.25
@@ -818,6 +818,9 @@ function retryOrFailOptOutLookup(
             timestamp: DateTime.now(),
             message: `${actionIdForLogging(action)} Could not read the recipient opt-out preferences, so the message is waiting. Retrying in ${delaySeconds}s.`,
         })
+        // A step that is partway through (on the email queue, or waiting on a fetch retry) holds its pending
+        // send in the queue parameters. The result starts without them, so without this the retry drops the send.
+        result.invocation.queueParameters = invocation.queueParameters
         return { scheduledAt: DateTime.now().plus({ seconds: delaySeconds }) }
     }
 
