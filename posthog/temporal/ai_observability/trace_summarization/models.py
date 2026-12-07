@@ -30,7 +30,7 @@ class TraceSummary(BaseModel):
     metadata: dict[str, Any]
 
 
-@dataclass
+@frozen(kw_only=False, slots=False)
 class BatchSummarizationInputs:
     """Inputs for batch trace summarization workflow.
 

@@ -25,7 +25,7 @@ class ClusterItem:
     generation_id: str | None = None  # Only set for generation-level clustering
 
 
-@dataclass
+@frozen(kw_only=False, slots=False)
 class ClusteringWorkflowInputs:
     """Input parameters for the daily trace clustering workflow.
 
@@ -299,7 +299,7 @@ class GenerateLabelsActivityOutputs:
     cluster_labels: dict[int, ClusterLabel]
 
 
-@dataclass
+@frozen(kw_only=False, slots=False)
 class ClusteringParams:
     """Parameters used for a clustering run, stored with the event for debugging/analysis."""
 

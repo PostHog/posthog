@@ -58,7 +58,7 @@ async def check_ai_data_processing_consent_activity(inputs: TeamAIConsentInput) 
     return inputs.team_id in consented and inputs.team_id in enabled
 
 
-@dataclass
+@frozen(kw_only=False, slots=False)
 class JobConfig:
     """One clustering job's configuration, serializable over Temporal."""
 

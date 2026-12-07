@@ -1,12 +1,12 @@
 """Activity for generating LLM summary and saving the result."""
 
 import time
-from dataclasses import dataclass
 from uuid import uuid4
 
 import structlog
 import temporalio
 
+from posthog.dataclasses import frozen
 from posthog.models.team import Team
 from posthog.redis import get_async_client
 from posthog.temporal.ai_observability.generated_event_usage import create_generated_ai_event
@@ -30,7 +30,7 @@ from ee.hogai.llm_traces_summaries.tools.embed_summaries import LLMTracesSummari
 logger = structlog.get_logger(__name__)
 
 
-@dataclass
+@frozen
 class SaveSummaryEventContext:
     """Shared context for saving summary events to ClickHouse."""
 
