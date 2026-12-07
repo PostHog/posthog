@@ -757,7 +757,7 @@ class TestMetricSuggestionAPI(APIBaseTest):
         with patch(_UI_FLAG, return_value=True):
             response = self.client.get(self.url)
 
-        assert [item["proposal"]["name"] for item in response.json()["results"]] == (["paidRevenue"] if shown else [])
+        assert [entry["name"] for entry in response.json()["results"]] == (["paidRevenue"] if shown else [])
 
     @patch("products.data_catalog.backend.logic.usage_snapshots.Database.create_for")
     def test_a_table_denied_in_another_environment_of_the_project_hides_the_proposal(

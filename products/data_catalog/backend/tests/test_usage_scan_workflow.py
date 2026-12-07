@@ -1,7 +1,6 @@
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import timedelta
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -200,7 +199,8 @@ class TestUncoveredStepLeavesServedProjects(BaseTest):
             ("served_by_proposed_metrics", True, True, 0),
             ("not_on_the_compute_list", True, False, 7),
             ("no_ai_consent", False, True, 7),
-            ("unreadable_compute_list", True, None, 7),
+            # The scan does not redact credentials, so a project that may be on the list gets no draft from it.
+            ("unreadable_compute_list", True, None, 0),
         ]
     )
     # Only cloud defines the compute flag, so the list is empty anywhere else.
@@ -218,8 +218,8 @@ class TestUncoveredStepLeavesServedProjects(BaseTest):
 
         with (
             patch(
-                "products.data_catalog.backend.logic.proposed_metrics_gate.posthoganalytics.evaluate_flags",
-                return_value=SimpleNamespace(get_flag_payload=lambda _key: payload),
+                "products.data_catalog.backend.logic.proposed_metrics_gate.posthoganalytics.get_remote_config_payload",
+                return_value=payload,
             ),
             patch(f"{_ACTIVITIES}.database_sync_to_async", _on_test_thread),
             patch(f"{_ACTIVITIES}.find_uncovered_into_snapshot", AsyncMock(return_value=7)),

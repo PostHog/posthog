@@ -76,9 +76,9 @@ def _served_by_proposed_metrics(team_id: int) -> bool:
     try:
         return project_is_eligible(resolve_effective_team_id(team_id))
     except ComputeListUnavailable:
-        # The proposed metrics run takes no team while the list is unreadable, so the scan drafts as before.
+        # The project may be on the list, and the scan's drafts do not redact credentials, so the step skips it.
         logger.warning("data_catalog_usage_uncovered_compute_list_unavailable", team_id=team_id, exc_info=True)
-        return False
+        return True
 
 
 @activity.defn(name="data-catalog-usage-find-uncovered")
