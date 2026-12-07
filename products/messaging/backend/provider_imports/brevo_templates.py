@@ -15,6 +15,8 @@ from collections.abc import Iterable
 
 from posthog.dataclasses import frozen
 
+from products.messaging.backend.provider_imports.html_context import HtmlContext
+
 _MAX_NOTED_TAGS = 5
 # Tag bodies are capped, and stop at the next opening, so an unclosed tag can't swallow a real one after it. The last
 # alternative catches that unclosed opening, which Liquid would otherwise refuse to parse.
@@ -69,14 +71,14 @@ class _Value:
     param: str | None = None
 
 
-def convert_text(text: str | None) -> ConvertedText:
+def convert_text(text: str | None, *, is_html: bool = False) -> ConvertedText:
     if not text:
         return ConvertedText(text="")
-    return _Converter(text.replace("\x00", "")).convert()
+    return _Converter(text.replace("\x00", ""), is_html=is_html).convert()
 
 
 def convert_email(subject: str | None, html: str | None) -> ConvertedEmail:
-    parts = (convert_text(subject), convert_text(html))
+    parts = (convert_text(subject), convert_text(html, is_html=True))
     notes: list[str] = []
     send_notes: list[str] = []
     if unsupported := list(dict.fromkeys(tag for part in parts for tag in part.unsupported)):
@@ -117,8 +119,10 @@ def _shown(items: list[str]) -> str:
 
 
 class _Converter:
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, *, is_html: bool) -> None:
         self.text = text
+        self.html = HtmlContext() if is_html else None
+        self._fed = 0
         self.contact_attributes: list[str] = []
         self.params: list[str] = []
         self.unsupported: list[str] = []
@@ -130,12 +134,17 @@ class _Converter:
         out: list[str] = []
         cursor = 0
         for match in matches:
+            self._feed(match.start())
             liquid = conditions.get(match.start())
             if liquid is None and match.group(1) is not None:
                 liquid = self._output(match.group(1))
             if liquid is None:
                 self.unsupported.append(match.group(0))
+                self._feed(match.end())
                 continue
+            if self.html is not None and match.start() not in conditions:
+                self.html.feed("x")
+            self._fed = match.end()
             _append(out, _literal(self.text[cursor : match.start()]))
             _append(out, liquid)
             cursor = match.end()
@@ -149,7 +158,20 @@ class _Converter:
             preferences_link=self.preferences_link,
         )
 
+    def _feed(self, end: int) -> None:
+        if self.html is not None:
+            self.html.feed(self.text[self._fed : end])
+        self._fed = end
+
     def _output(self, body: str) -> str | None:
+        # In HTML, a value goes only where Liquid's escaping keeps it inside: page text, or a quoted attribute that
+        # isn't a script, style or URL list. Anywhere else, such as an unquoted attribute, the tag stays as written.
+        where = None if self.html is None else self.html.where()
+        if self.html is not None and (
+            self.html.untrusted
+            or not (where in ("text", "title") or (where == "value" and self.html.plain_attribute()))
+        ):
+            return None
         head, *filters = _split_filters(body)
         head = head.strip()
         if head == _UNSUBSCRIBE and not filters:
@@ -161,7 +183,8 @@ class _Converter:
         if value is None:
             return None
         # Anyone with the project token can set their own person properties, so their HTML never goes into an email.
-        converted_filters = _filters(filters, allows_raw=value.contact_attribute is None)
+        # Unescaped HTML only goes into page text, where it can't end an attribute.
+        converted_filters = _filters(filters, allows_raw=value.contact_attribute is None and where in (None, "text"))
         if converted_filters is None:
             return None
         self._record(value)

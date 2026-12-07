@@ -63,6 +63,21 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
             assert "{{" not in converted.text.replace('{{ "{{" }}', "").replace('{{ "{%" }}', "")
             assert "{%" not in converted.text.replace('{{ "{%" }}', "")
 
+    @parameterized.expand(
+        [
+            ("quoted_attribute", '<a title="{{ contact.X }}">a</a>', '<a title="{{ person.properties.X }}">a</a>'),
+            # Escaping keeps spaces, so a value in an unquoted attribute could add an attribute of its own.
+            ("unquoted_attribute", "<a title={{ contact.X }}>a</a>", '<a title={{ "{{" }} contact.X }}>a</a>'),
+            ("event_handler", '<a onclick="{{ params.X }}">a</a>', '<a onclick="{{ "{{" }} params.X }}">a</a>'),
+            ("safe_param_in_attribute", '<a href="{{ params.U | safe }}">a</a>', '<a href="{{ variables.U }}">a</a>'),
+            ("safe_param_in_text", "<p>{{ params.B | safe }}</p>", "<p>{{ variables.B | raw }}</p>"),
+        ]
+    )
+    def test_a_value_in_html_converts_only_where_liquid_escaping_keeps_it_in_place(
+        self, _name: str, html: str, expected: str
+    ) -> None:
+        assert convert_email("Subject", html).html == expected
+
     def test_notes_name_each_tag_left_and_each_value_to_provide(self) -> None:
         converted = convert_email(
             "Hi {{ contact.PRENOM }}",
