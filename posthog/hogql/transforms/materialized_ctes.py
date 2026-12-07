@@ -1,11 +1,27 @@
 from collections import defaultdict
 
 from posthog.hogql import ast
+from posthog.hogql.constants import HogQLGlobalSettings
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.schema.events import EventsTable
 from posthog.hogql.visitor import TraversingVisitor
 
 from posthog.dataclasses import frozen
+
+
+def materialized_ctes_supported(settings: HogQLGlobalSettings | None) -> bool:
+    """
+    Whether a ClickHouse query that runs with these settings can declare a CTE AS MATERIALIZED.
+    A caller that declares one must also set enable_materialized_cte, because ClickHouse ignores
+    the keyword without it and inlines the CTE at each reference.
+    """
+    from django.conf import (
+        settings as django_settings,  # noqa: PLC0415 -- deployment capability is read only on opt-in compilation
+    )
+
+    return bool(django_settings.HOGQL_MATERIALIZED_CTE_SUPPORTED) and (
+        settings is None or settings.enable_analyzer is not False
+    )
 
 
 @frozen

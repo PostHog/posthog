@@ -186,6 +186,7 @@ class ExperimentQueryBuilder:
         cuped_config: CupedQueryConfig | None = None,
         activation_config: ExperimentEventExposureConfig | ActionsNode | None = None,
         feature_flag_rule_id: str | None = None,
+        materialize_ctes: bool = False,
     ) -> None:
         self.team = team
         self.metric = metric
@@ -224,6 +225,7 @@ class ExperimentQueryBuilder:
             activation_config=self.activation_config,
             read_exposure_copies=metric is None or not metric_reads_flag_call(team, metric),
             feature_flag_rule_id=feature_flag_rule_id,
+            materialize_ctes=materialize_ctes,
         )
 
     # Experiment queries group by (variant, breakdown_values), so the row count is

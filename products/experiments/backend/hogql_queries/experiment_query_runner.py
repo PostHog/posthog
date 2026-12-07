@@ -33,6 +33,7 @@ from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.errors import ExposedHogQLError, InternalHogQLError, QueryError, TableAccessDeniedError
 from posthog.hogql.query import HogQLQueryExecutor, execute_hogql_query
+from posthog.hogql.transforms.materialized_ctes import materialized_ctes_supported
 
 from posthog.clickhouse.query_tagging import Product, tag_queries, tags_context
 from posthog.exceptions import ClickHouseAtCapacity
@@ -348,7 +349,22 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
             cuped_config=self.cuped_config,
             activation_config=exposure_params.activation_config,
             feature_flag_rule_id=self.feature_flag_rule_id,
+            materialize_ctes=bool(self._query_settings().enable_materialized_cte),
         )
+
+    def _query_settings(self) -> HogQLGlobalSettings:
+        settings = HogQLGlobalSettings(
+            max_execution_time=self.max_execution_time,
+            max_bytes_before_external_group_by=MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY,
+        )
+        # Mean metric queries join exposures with a potentially large metric-events table and
+        # can exceed memory with the default hash join. grace_hash spills to disk when needed.
+        if isinstance(self.metric, ExperimentMeanMetric):
+            settings.join_algorithm = "grace_hash"
+            settings.grace_hash_join_initial_buckets = 2
+        if materialized_ctes_supported(settings):
+            settings.enable_materialized_cte = True
+        return settings
 
     def _get_experiment_query(self) -> ast.SelectQuery:
         builder = self._query_builder()
@@ -557,16 +573,6 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
             self.hogql = experiment_query_debug[0]
             self.clickhouse_sql = experiment_query_debug[1]
 
-        settings = HogQLGlobalSettings(
-            max_execution_time=self.max_execution_time,
-            max_bytes_before_external_group_by=MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY,
-        )
-        # Mean metric queries join exposures with a potentially large metric-events table and
-        # can exceed memory with the default hash join. grace_hash spills to disk when needed.
-        if isinstance(self.metric, ExperimentMeanMetric):
-            settings.join_algorithm = "grace_hash"
-            settings.grace_hash_join_initial_buckets = 2
-
         # Built once here and handed to the executor, so the timestamp check reads the same catalog
         # the query runs against. The column can change type after the metric was saved.
         database = self.create_database(modifiers)
@@ -586,7 +592,7 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
             ),
             timings=self.timings,
             modifiers=modifiers,
-            settings=settings,
+            settings=self._query_settings(),
             workload=self.workload,
         )
 

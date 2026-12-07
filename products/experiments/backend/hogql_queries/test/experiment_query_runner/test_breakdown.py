@@ -1,3 +1,5 @@
+import re
+from datetime import datetime
 from typing import cast
 
 import time_machine
@@ -5,6 +7,7 @@ from posthog.test.base import _create_event, _create_person, flush_persons_and_e
 
 from django.test import override_settings
 
+from parameterized import parameterized
 from rest_framework.exceptions import ValidationError
 
 from posthog.schema import (
@@ -14,6 +17,7 @@ from posthog.schema import (
     ExperimentFunnelMetric,
     ExperimentMeanMetric,
     ExperimentMetricMathType,
+    ExperimentMetricOutlierHandling,
     ExperimentQuery,
     ExperimentQueryResponse,
     ExperimentRatioMetric,
@@ -712,6 +716,106 @@ class TestExperimentBreakdown(ExperimentQueryRunnerBaseTest):
             self.assertIsNotNone(breakdown_result.baseline)
             self.assertIsNotNone(breakdown_result.variants)
             self.assertGreater(len(breakdown_result.variants), 0)
+
+    @parameterized.expand(
+        [
+            (
+                "mean_with_cuped",
+                ExperimentMeanMetric(
+                    source=EventsNode(event="purchase", math=ExperimentMetricMathType.SUM, math_property="amount"),
+                    breakdownFilter=BreakdownFilter(breakdowns=[Breakdown(property="$browser")]),
+                    lower_bound_percentile=0.1,
+                    upper_bound_percentile=0.9,
+                ),
+                55,
+            ),
+            (
+                "ratio",
+                ExperimentRatioMetric(
+                    numerator=EventsNode(event="purchase", math=ExperimentMetricMathType.SUM, math_property="amount"),
+                    denominator=EventsNode(event="pageview", math=ExperimentMetricMathType.TOTAL),
+                    breakdownFilter=BreakdownFilter(breakdowns=[Breakdown(property="$browser")]),
+                    numerator_outlier_handling=ExperimentMetricOutlierHandling(
+                        lower_bound_percentile=0.1, upper_bound_percentile=0.9
+                    ),
+                    denominator_outlier_handling=ExperimentMetricOutlierHandling(upper_bound_percentile=0.9),
+                ),
+                None,
+            ),
+        ]
+    )
+    @time_machine.travel("2020-01-15T12:00:00Z", tick=False)
+    def test_winsorized_metric_with_breakdown_reads_entity_metrics_once(
+        self, _name: str, metric: ExperimentMeanMetric | ExperimentRatioMetric, control_covariate_sum: float | None
+    ) -> None:
+        feature_flag = self.create_feature_flag()
+        experiment = self.create_experiment(
+            feature_flag=feature_flag, start_date=datetime(2020, 1, 10), end_date=datetime(2020, 1, 15)
+        )
+        experiment.stats_config = {"method": "frequentist", "cuped": {"enabled": True, "lookback_days": 7}}
+        experiment.metrics = [metric.model_dump(mode="json")]
+        experiment.save()
+
+        for variant, offset in [("control", 0), ("test", 5)]:
+            for i in range(10):
+                distinct_id = f"user_{variant}_{i}"
+                properties = {"$browser": "Chrome" if i % 2 == 0 else "Safari"}
+                _create_person(distinct_ids=[distinct_id], team_id=self.team.pk)
+                _create_event(
+                    team=self.team,
+                    event="purchase",
+                    distinct_id=distinct_id,
+                    timestamp="2020-01-08T12:00:00Z",
+                    properties={**properties, "amount": i + 1},
+                )
+                _create_event(
+                    team=self.team,
+                    event="$feature_flag_called",
+                    distinct_id=distinct_id,
+                    timestamp="2020-01-10T12:00:00Z",
+                    properties={
+                        **properties,
+                        f"$feature/{feature_flag.key}": variant,
+                        "$feature_flag_response": variant,
+                        "$feature_flag": feature_flag.key,
+                    },
+                )
+                _create_event(
+                    team=self.team,
+                    event="purchase",
+                    distinct_id=distinct_id,
+                    timestamp="2020-01-10T13:00:00Z",
+                    properties={**properties, "amount": 5000 if i >= 8 else (i + 1) * 10 + offset},
+                )
+                for minute in range(12 if i >= 8 else 1 + i % 3):
+                    _create_event(
+                        team=self.team,
+                        event="pageview",
+                        distinct_id=distinct_id,
+                        timestamp=f"2020-01-10T14:{minute:02d}:00Z",
+                        properties=properties,
+                    )
+        flush_persons_and_events()
+
+        experiment_query = ExperimentQuery(experiment_id=experiment.id, kind="ExperimentQuery", metric=metric)
+        results: dict[bool, ExperimentQueryResponse] = {}
+        for supported in (False, True):
+            with (
+                override_settings(HOGQL_MATERIALIZED_CTE_SUPPORTED=supported),
+                self.capture_select_queries() as queries,
+            ):
+                runner = ExperimentQueryRunner(query=experiment_query, team=self.team)
+                results[supported] = cast(ExperimentQueryResponse, runner.calculate())
+            [sql] = [query for query in queries if "winsorized_entity_metrics" in query]
+            assert re.findall(r"\b(\w+) AS MATERIALIZED\b", sql) == (["entity_metrics"] if supported else [])
+            assert ("enable_materialized_cte=1" in sql) is supported
+
+        assert results[True].baseline is not None
+        assert results[True].baseline.covariate_sum == control_covariate_sum
+        assert results[True].breakdown_results is not None
+        assert len(results[True].breakdown_results) == 2
+        debug_sql = {"clickhouse_sql", "hogql"}
+        assert results[True].model_dump(exclude=debug_sql) == results[False].model_dump(exclude=debug_sql)
 
     @time_machine.travel("2020-01-01T12:00:00Z", tick=False)
     @snapshot_clickhouse_queries

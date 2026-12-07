@@ -7,6 +7,7 @@ from posthog.hogql.parser import parse_expr, parse_select
 
 from products.experiments.backend.hogql_queries.base_query_utils import (
     is_session_property_metric,
+    materialize_entity_metrics,
     validate_session_property,
     winsorization_bound_expr,
 )
@@ -430,5 +431,8 @@ class MeanQueryBuilder:
 
         if self._b.breakdown_injector:
             self._b.breakdown_injector.inject_mean_breakdown_columns(query, final_cte_name="winsorized_entity_metrics")
+
+        if self._b.context.materialize_ctes:
+            materialize_entity_metrics(query)
 
         return query

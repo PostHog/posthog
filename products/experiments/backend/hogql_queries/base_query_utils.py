@@ -243,6 +243,15 @@ def winsorization_bound_expr(level: float, value: str, *, ignore_zeros: bool = F
     return parse_expr(f"quantileExact({{level}})({over})", placeholders={"level": ast.Constant(value=level)})
 
 
+def materialize_entity_metrics(query: ast.SelectQuery) -> None:
+    """Declares the entity_metrics CTE of a winsorized query AS MATERIALIZED. ClickHouse inlines a plain CTE at each
+    reference, and the percentiles CTE and the clamp both read entity_metrics, so the exposures scan, the metric-events
+    scan and their join would otherwise run twice."""
+    cte = query.ctes.get("entity_metrics") if query.ctes else None
+    assert isinstance(cte, ast.CTE)
+    cte.materialized = True
+
+
 def quantile_exact_position(level: float, count: int) -> int:
     """The position, among `count` values in ascending order, of the value that `quantileExact(level)` returns."""
     # ClickHouse truncates `level * count` computed in double precision, which Python's float multiplication matches.

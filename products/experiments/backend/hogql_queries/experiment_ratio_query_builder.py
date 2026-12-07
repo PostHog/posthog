@@ -14,7 +14,10 @@ from posthog.hogql.parser import parse_expr, parse_select
 
 from posthog.dataclasses import frozen
 
-from products.experiments.backend.hogql_queries.base_query_utils import winsorization_bound_expr
+from products.experiments.backend.hogql_queries.base_query_utils import (
+    materialize_entity_metrics,
+    winsorization_bound_expr,
+)
 from products.experiments.backend.hogql_queries.experiment_exposure_query_builder import ExposureQueryBuilder
 from products.experiments.backend.hogql_queries.metric_source import MetricSourceInfo
 from products.experiments.backend.hogql_queries.metric_source_precompute import (
@@ -241,6 +244,9 @@ class RatioQueryBuilder:
 
         if self._b.breakdown_injector:
             self._b.breakdown_injector.inject_ratio_breakdown_columns(query, winsorized=True)
+
+        if self._b.context.materialize_ctes:
+            materialize_entity_metrics(query)
 
         return query
 
