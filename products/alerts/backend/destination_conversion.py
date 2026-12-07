@@ -14,6 +14,10 @@ HogFunctions, because a row must not change what the receiver gets:
   so a row would send the Alertmanager body instead.
 - A group a Terraform state reads: retiring it deletes a `posthog_hog_function` resource under Terraform.
 
+A firing alert converts too. Its fire decisions come from the platform alert's state, which conversion
+leaves alone, so the row sends the next notification the HogFunction would have sent. PagerDuty, the
+only receiver whose incident would differ, stays on HogFunctions anyway.
+
 Each alert converts in its own transaction under its platform copy's lock, which a handback takes before
 it changes the owner, then its HogFunctions' locks. A run is safe to repeat: a retired group is no longer
 listed.
@@ -63,7 +67,7 @@ from products.alerts_platform.backend.facade.contracts import (
     DestinationType,
     SourceKind,
 )
-from products.alerts_platform.backend.facade.enums import DeliveryPath, PlatformAlertState
+from products.alerts_platform.backend.facade.enums import DeliveryPath
 
 # An emitted event waits in the internal events queue until the CDP consumer picks its HogFunctions, so
 # retiring them sooner loses a message the platform already counted as delivered.
@@ -80,7 +84,6 @@ class GroupOutcome(StrEnum):
     TERRAFORM_HELD = "terraform_held"
     PAGERDUTY_NOT_NATIVE = "pagerduty_not_native"
     LEGACY_WEBHOOK_BODY = "legacy_webhook_body"
-    FIRING = "firing"
     RECENTLY_EMITTED = "recently_emitted"
     PARTLY_ENABLED = "partly_enabled"
     PARTLY_COPIED = "partly_copied"
@@ -126,20 +129,15 @@ def _convert_alert(team_id: int, alert_id: UUID, *, apply: bool) -> list[GroupCo
             candidates = _stock_candidates(team_id, alert_id)
             if not candidates:
                 return []
-            whole_alert_outcome = None
-            if runtime.state == PlatformAlertState.FIRING:
-                whole_alert_outcome = GroupOutcome.FIRING
-            elif legacy_events_emitted_since(
+            if legacy_events_emitted_since(
                 team_id=team_id, public_id=alert_id, since=timezone.now() - LEGACY_EVENTS_QUIET_PERIOD
             ):
-                whole_alert_outcome = GroupOutcome.RECENTLY_EMITTED
-            if whole_alert_outcome is not None:
-                # A Terraform-held group stays held after the firing ends, so the summary counts it as held.
+                # A Terraform-held group stays held after the quiet period, so the summary counts it as held.
                 return [
                     GroupConversion(
                         alert_id=alert_id,
                         hog_function_ids=group.hog_function_ids,
-                        outcome=GroupOutcome.TERRAFORM_HELD if facts.terraform_held else whole_alert_outcome,
+                        outcome=GroupOutcome.TERRAFORM_HELD if facts.terraform_held else GroupOutcome.RECENTLY_EMITTED,
                     )
                     for group, facts in candidates
                 ]

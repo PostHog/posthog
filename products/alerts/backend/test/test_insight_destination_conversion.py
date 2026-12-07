@@ -269,7 +269,6 @@ class TestConvertInsightAlertDestinations(ClickhouseTestMixin, APIBaseTest):
             (customized_alert, customized_ids, "customized"),
             (terraform_alert, terraform_ids, "terraform_held"),
             (pagerduty_alert, pagerduty_ids, "pagerduty_not_native"),
-            (firing_alert, firing_ids, "firing"),
             (emitting_alert, emitting_ids, "recently_emitted"),
             (duplicated_alert, [duplicated_id, str(duplicate.pk)], "partly_enabled"),
             (refused_alert, refused_ids, "refused"),
@@ -277,6 +276,8 @@ class TestConvertInsightAlertDestinations(ClickhouseTestMixin, APIBaseTest):
             assert (str(alert_id), outcome) in printed, out
             assert self._live(hog_function_ids) == len(hog_function_ids), outcome
 
+        assert str(firing_alert) not in out
+        assert self._live(firing_ids) == 0
         assert self._live(captured_ids) == 1
         assert str(captured_events_alert) not in out
 
