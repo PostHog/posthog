@@ -39,7 +39,6 @@ import { HogFlowFunctionsService } from './services/hogflows/hogflow-functions.s
 import { HogFlowInvocationRunner } from './services/hogflows/hogflow-invocation-runner.service'
 import { HogFlowManagerService } from './services/hogflows/hogflow-manager.service'
 import { InvocationResultsService } from './services/invocation-results.service'
-import { HiddenPropertiesManagerService } from './services/managers/hidden-properties-manager.service'
 import { HogFunctionManagerService } from './services/managers/hog-function-manager.service'
 import { HogFunctionTemplateManagerService } from './services/managers/hog-function-template-manager.service'
 import { IntegrationManagerService } from './services/managers/integration-manager.service'
