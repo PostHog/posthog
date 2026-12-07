@@ -1759,7 +1759,14 @@ class MarketingAnalyticsViewSet(TeamAndOrgViewSetMixin, GenericViewSet):
             team=self.team,
             user=cast(User, request.user),
         )
-        suggestions = [asdict(suggestion) for suggestion in runner.brand_name_suggestions()]
+        try:
+            with app_org_concurrency_slot(self.team):
+                suggestions = [asdict(suggestion) for suggestion in runner.brand_name_suggestions()]
+        except ConcurrencyLimitExceeded as error:
+            raise Throttled(
+                wait=CONCURRENCY_LIMIT_RETRY_AFTER_SECONDS,
+                detail="Too many queries are running. Try again in a moment.",
+            ) from error
         return Response(BrandNameSuggestionsResponseSerializer({"suggestions": suggestions}).data)
 
     @validated_request(
