@@ -852,7 +852,14 @@ def _read_agent_boot_metrics(sandbox: SandboxBase, input: StartAgentServerInput)
     return session_init_ms, boot_phases_ms
 
 
+SANDBOX_IMAGE_STARTUP_FAILURE_REASONS = frozenset(
+    {"proxy_invalid", "shell_tool_missing", "cli_version_too_old", "bypass_root"}
+)
+
+
 def _startup_failure_needs_user_action(ctx: TaskProcessingContext, failure: AgentStartupFailure) -> bool:
+    if failure.reason in SANDBOX_IMAGE_STARTUP_FAILURE_REASONS:
+        return False
     if failure.reason != "credential_unavailable":
         return True
     model_access = ctx.codex_model_access if failure.provider == "codex" else ctx.claude_model_access
