@@ -18,6 +18,7 @@ priority-based denial rule via :func:`_raise_if_denied` rather than each encodin
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -26,6 +27,7 @@ from urllib.parse import unquote, urlparse
 import requests
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
+from requests.utils import requote_uri
 
 # aiohttp is only needed by AsyncEgressClient, and the sync domains import this module during
 # django.setup(). A module-level import would put aiohttp on the startup path of every process.
@@ -83,10 +85,9 @@ def _is_safe_api_path(path: str) -> bool:
         return False
     if "#" in path or "\\" in path:
         return False
-    if any(character.isspace() or ord(character) < 0x20 or ord(character) == 0x7F for character in path):
-        return False
     path_part = path.split("?", 1)[0]
-    return all(unquote(segment) not in (".", "..") for segment in path_part.split("/"))
+    # Decode first, so `..%2f` and `..;` cannot hide a dot segment that climbs out of a base path.
+    return all(piece not in (".", "..") for piece in re.split(r"[/\\;]", unquote(path_part)))
 
 
 def api_url(base_url: str, path: str) -> str:
@@ -103,9 +104,10 @@ def api_url(base_url: str, path: str) -> str:
     if not _is_safe_api_path(path):
         raise ValueError(
             "Egress helpers take an API path that starts with a single '/' and has no '.' or '..' "
-            "segment, fragment, backslash, whitespace or control character"
+            "segment, fragment or backslash"
         )
-    return f"{base_url}{path}"
+    # A file or branch name can hold spaces, so percent-encode the way requests does for a full URL.
+    return f"{base_url}{requote_uri(path)}"
 
 
 class _EgressHooks:
