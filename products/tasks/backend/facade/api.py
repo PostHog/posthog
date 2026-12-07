@@ -197,6 +197,7 @@ from products.tasks.backend.logic.services.thread_forwarding import (
     claim_thread_message_forward,
     confirm_thread_message_forward,
     release_thread_message_forward,
+    release_warm_activation_claim,
 )
 from products.tasks.backend.logic.services.unattended_plan import (
     can_bill_plan_unattended as can_bill_plan_unattended,
@@ -6564,7 +6565,6 @@ def signal_task_run_user_message(
     rpc_timeout: timedelta | None = None,
     workflow_id: str | None = None,
     plan_owner_consented: bool = False,
-    clear_matching_warm_claim: bool = False,
 ) -> bool | None:
     """Queue a user_message follow-up signal on the run's workflow.
 
@@ -6648,7 +6648,7 @@ def signal_task_run_user_message(
         )
     except RPCError as e:
         if e.status == RPCStatusCode.NOT_FOUND:
-            if claimed_warm_run or clear_matching_warm_claim:
+            if claimed_warm_run:
                 with transaction.atomic():
                     claimed = TaskRun.objects.select_for_update().get(id=run.id, team_id=team_id)
                     state = claimed.state or {}
@@ -13380,7 +13380,6 @@ def forward_thread_message(
             artifact_ids=[],
             actor_user_id=user_id,
             message_id=str(message.id),
-            clear_matching_warm_claim=True,
         ):
             outcome = "ok"
     except (TaskDoneError, TaskRunAlreadyLiveError):
@@ -13389,6 +13388,7 @@ def forward_thread_message(
         if outcome == "ok":
             confirm_thread_message_forward(message, run)
         else:
+            release_warm_activation_claim(run.id, team_id, str(message.id))
             release_thread_message_forward(message)
     if outcome != "ok":
         return outcome, None

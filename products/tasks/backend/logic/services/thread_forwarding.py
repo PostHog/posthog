@@ -67,3 +67,15 @@ def release_thread_message_forward(message: TaskThreadMessage) -> None:
     TaskThreadMessage.objects.filter(
         id=message.id, team_id=message.team_id, forwarded_to_agent_at=message.forwarded_to_agent_at
     ).update(forwarded_to_agent_at=None, forwarded_by=None, forwarded_run=None)
+
+
+def release_warm_activation_claim(run_id: UUID, team_id: int, message_id: str) -> None:
+    with transaction.atomic():
+        run = TaskRun.objects.select_for_update().filter(id=run_id, team_id=team_id).first()
+        state = (run.state if run is not None else None) or {}
+        if run is None or not state.get("await_user_message") or state.get("warm_activation_message_id") != message_id:
+            return
+        state.pop("warm_activation_started", None)
+        state.pop("warm_activation_message_id", None)
+        run.state = state
+        run.save(update_fields=["state", "updated_at"])

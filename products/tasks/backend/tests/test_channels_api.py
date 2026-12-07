@@ -1045,7 +1045,13 @@ class ThreadMessagesAPITestCase(ChannelTaskAPITestCase):
         self.assertEqual(retried.status_code, status.HTTP_200_OK, retried.content)
         self.assertIsNotNone(retried.json()["forwarded_to_agent_at"])
 
-    def test_send_to_agent_frees_warm_run_when_retry_finds_workflow_gone(self):
+    @parameterized.expand(
+        [
+            ("temporal_unavailable", [RPCStatusCode.UNAVAILABLE]),
+            ("retry_finds_workflow_gone", [RPCStatusCode.UNAVAILABLE, RPCStatusCode.NOT_FOUND]),
+        ]
+    )
+    def test_send_to_agent_frees_warm_run_after_failed_forward(self, _name: str, codes: list[RPCStatusCode]):
         TaskRun.objects.create(
             task=self.task, team=self.team, status=TaskRun.Status.IN_PROGRESS, state={"await_user_message": True}
         )
@@ -1053,7 +1059,7 @@ class ThreadMessagesAPITestCase(ChannelTaskAPITestCase):
         url = f"{self._thread_url()}{message_id}/send_to_agent/"
         signal = "products.tasks.backend.temporal.client.signal_task_followup_message"
 
-        for code in (RPCStatusCode.UNAVAILABLE, RPCStatusCode.NOT_FOUND):
+        for code in codes:
             with patch(signal, side_effect=RPCError("signal failed", code, b"")):
                 self.author_client.post(url)
 
