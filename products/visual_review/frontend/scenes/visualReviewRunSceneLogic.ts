@@ -1328,7 +1328,9 @@ export const visualReviewRunSceneLogic = kea<visualReviewRunSceneLogicType>([
                     await visualReviewRunsReopenCreate(String(values.currentProjectId), props.runId)
                     actions.reopenRunSuccess()
                     posthog.capture('visual_review_run_reopened')
-                    lemonToast.success('Run reopened. Decisions can change, and the status check waits for a finalize.')
+                    lemonToast.success(
+                        'Run reopened. Decisions can change, and the status check fails until the run is finalized again.'
+                    )
                 } catch (e: any) {
                     actions.reopenRunFailure()
                     const outcome = decisionErrorOutcome(e, 'Failed to reopen run')

@@ -503,16 +503,14 @@ tools:
         title: Reopen a finalized visual review run
         description: >
             Undo the finalize of a ledger-mode pull request's newest run, so the decisions on the pull request can
-            change without a push. Pass the run's UUID as `id`. The approvals the finalize recorded close, the required
-            status turns red until the run is finalized again, and the accepts and rejects stay as they are. Refused
-            with 409 when the run is not finalized (`not_finalized`), is not the pull request's newest run
-            (`not_head_run`), the pull request is merged or closed (`pr_closed`), it is in the merge queue or a
-            merge-queue run already tested it (`in_merge_queue`), its approvals already reached the baseline
-            (`already_landed`, `approvals_closed`), or GitHub did not answer (`github_unavailable`). Refused with 400
-            outside ledger mode (`not_ledger_mode`) or when a CI job gates the run (`not_status_gate`). A reopened run
-            whose only accepted changes are on quarantined snapshots passes its check without a new finalize, and those
-            pictures do not reach the baseline until the run is finalized again. STOP: never reopen without an explicit
-            human yes for this run.
+            change without a push. Pass the run's UUID as `id`. The required status turns red until the run is
+            finalized again, and the accepts and rejects stay as they are. The approvals the finalize recorded stay
+            until the run is finalized again, which replaces them with the changes accepted then. A merge before that
+            lands the approvals of the last finalize. Refused with 409 when the run is not finalized (`not_finalized`),
+            is not the pull request's newest run (`not_head_run`), the pull request is merged or closed (`pr_closed`),
+            its approvals already reached the baseline (`already_landed`), or GitHub did not answer
+            (`github_unavailable`). Refused with 400 outside ledger mode (`not_ledger_mode`) or when a CI job gates the
+            run (`not_status_gate`). STOP: never reopen without an explicit human yes for this run.
         param_overrides:
             id:
                 description: |

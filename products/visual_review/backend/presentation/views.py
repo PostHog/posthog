@@ -1068,8 +1068,8 @@ class RunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             409: OpenApiResponse(
                 response=DecisionErrorSerializer,
                 description=(
-                    "`not_finalized`, `not_head_run`, `pr_closed`, `in_merge_queue`, `already_landed`, "
-                    "`approvals_closed` or `github_unavailable`. `detail` says what to do instead."
+                    "`not_finalized`, `not_head_run`, `pr_closed`, `already_landed` or `github_unavailable`. "
+                    "`detail` says what to do instead."
                 ),
             ),
         },
@@ -1078,12 +1078,10 @@ class RunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     def reopen(self, request: Request, pk: UUID, **kwargs) -> Response:
         """Reopen a finalized run, so the decisions on its pull request can change without a push.
 
-        Only for the newest run of an open ledger-mode pull request that is not in the merge queue.
-        Takes back the approvals the finalize recorded, and the check waits for a finalize again.
-        The accepts and rejects stay as they are, so finalizing again without changes records the
-        same approvals. A reopened run whose only accepted changes are on quarantined snapshots
-        passes its check without a new finalize, and those accepted pictures do not reach the
-        baseline until the run is finalized again.
+        Only for the newest run of an open ledger-mode pull request. The check fails until the run is
+        finalized again, and the accepts and rejects stay as they are. The approvals the finalize
+        recorded stay until the next finalize replaces them with the changes accepted then, so a
+        merge before that lands the approvals of the last finalize.
         """
         try:
             run = api.reopen_run(pk, user_id=cast(int, request.user.id), team_id=self.team_id, via=_channel(request))

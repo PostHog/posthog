@@ -245,10 +245,10 @@ Finalize call shape (`finalize-create`) — the all-or-nothing ship action:
 If finalize fails with `409 stale_run`, the run has been superseded: the error names `head_run_id`. Ask again before you finalize that run, because a yes covers one run. A successful finalize often kicks off a fresh CI run, which is normal.
 On a `commit_status` run finalize commits nothing and starts no CI run: the status turns green at once, and `metadata.baseline_commit_sha` stays absent.
 
-After finalize the decisions on the pull request are fixed. To change one without a push, `reopen-create` undoes the finalize of the pull request's newest `commit_status` run: its approvals close, the status turns red until the run is finalized again, and the accepts and rejects stay as they are.
+After finalize the decisions on the pull request are fixed. To change one without a push, `reopen-create` undoes the finalize of the pull request's newest `commit_status` run: the status turns red until the run is finalized again, and the accepts and rejects stay as they are.
+The approvals of the last finalize stay until the run is finalized again, which replaces them with the changes accepted then. A merge before that lands the approvals of the last finalize.
 Reopen needs the same explicit human yes for that run as finalize.
-It refuses with `409` once the pull request is merged or closed (`pr_closed`), in the merge queue (`in_merge_queue`), or already in the baseline (`already_landed`); then push a new commit instead.
-A reopened run whose only accepted changes are on quarantined snapshots passes without a new finalize, and those pictures do not reach the baseline until it is finalized again.
+It refuses with `409` once the pull request is merged or closed (`pr_closed`) or already in the baseline (`already_landed`); then push a new commit instead.
 
 ### The finalize gate
 

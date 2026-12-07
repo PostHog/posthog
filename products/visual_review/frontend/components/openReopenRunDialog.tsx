@@ -7,8 +7,8 @@ export function openReopenRunDialog(prNumber: number | null | undefined, onConfi
         description: (
             <p className="m-0">
                 This undoes the finalize{prNumber ? ` of PR #${prNumber}` : ''}, so its decisions can change again. The
-                status check goes back to waiting until someone finalizes the run again. Accepts and rejects stay as
-                they are.
+                status check fails until someone finalizes the run again. Accepts and rejects stay as they are. If the
+                pull request merges before that, the approvals from the last finalize go into the baseline.
             </p>
         ),
         primaryButton: {
