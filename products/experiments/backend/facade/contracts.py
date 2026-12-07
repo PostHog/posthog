@@ -580,6 +580,17 @@ class ExperimentHealthValueKey(LabeledStrEnum):
         "compile failed for a reason other than the metric",
     )
     FLAG_SPLIT = "flag_split", "The feature flag's variants with their rollout percentages, in words"
+    FLAG_KEY = "flag_key", "The feature flag's key"
+    FLAG_KEY_AT_LAUNCH = "flag_key_at_launch", "The feature flag's key when the experiment launched"
+    RULE_SPLIT = (
+        "rule_split",
+        "The variants of the experiment's feature flag rule with their rollout percentages, in words. Null when the "
+        "flag no longer has the rule",
+    )
+    RULE_SPLIT_AT_LAUNCH = (
+        "rule_split_at_launch",
+        "The variants of the experiment's feature flag rule when the experiment launched, like rule_split",
+    )
     BASELINE_VARIANT = (
         "baseline_variant",
         "The key of the variant that the analysis compares the others with, or null when the analysis picks one",

@@ -10,6 +10,7 @@ from products.experiments.backend.facade.contracts import (
     ExperimentHealthFindingActionKind,
     ExperimentHealthFindingCode,
     ExperimentHealthFindingSeverity,
+    ExperimentHealthValueKey,
 )
 from products.experiments.backend.health.context import HealthContext, RuleSinceLaunch
 from products.experiments.backend.health.skips import (
@@ -18,16 +19,31 @@ from products.experiments.backend.health.skips import (
     NOT_ON_ARCHIVED,
     RUNS_AFTER_LAUNCH,
     CheckOutcome,
+    CheckValues,
     not_applicable,
     not_checked,
 )
-from products.experiments.backend.health.split_changes import describe_split
+from products.experiments.backend.health.split_changes import describe_split, split_value
 from products.feature_flags.backend.facade.edits import parse_variants, same_assignment
 
 # pinned: the subcodes are sent as `finding_subcode` on the health finding events, so insights group on them.
 RULE_REMOVED = "rule_removed"
 FLAG_RENAMED = "flag_renamed"
 SPLIT_CHANGED = "split_changed"
+
+
+def rule_changed_since_launch_values(ctx: HealthContext) -> CheckValues:
+    rule = ctx.rule_since_launch
+    if rule is None:
+        return {}
+    return {
+        ExperimentHealthValueKey.FLAG_KEY_AT_LAUNCH: rule.at_launch.flag_key or rule.flag_key,
+        ExperimentHealthValueKey.FLAG_KEY: rule.flag_key,
+        ExperimentHealthValueKey.RULE_SPLIT_AT_LAUNCH: split_value(parse_variants(rule.at_launch.variants)),
+        ExperimentHealthValueKey.RULE_SPLIT: None
+        if rule.now is None
+        else split_value(parse_variants(rule.now.variants)),
+    }
 
 
 def rule_changed_since_launch(ctx: HealthContext) -> CheckOutcome:

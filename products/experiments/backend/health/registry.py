@@ -113,7 +113,10 @@ from products.experiments.backend.health.checks.pre_exposure_difference import (
     pre_exposure_difference_values,
 )
 from products.experiments.backend.health.checks.result_ready import SIGNIFICANT_DAYS, result_ready, result_ready_values
-from products.experiments.backend.health.checks.rule_changed import rule_changed_since_launch
+from products.experiments.backend.health.checks.rule_changed import (
+    rule_changed_since_launch,
+    rule_changed_since_launch_values,
+)
 from products.experiments.backend.health.checks.secondary_significance import (
     secondary_significance,
     secondary_significance_values,
@@ -254,6 +257,7 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
         ),
         run=rule_changed_since_launch,
         skip_on_flag_rule=None,
+        read=rule_changed_since_launch_values,
         only_on_flag_rule=True,
     ),
     HealthCheck(

@@ -101,6 +101,21 @@ describe('healthCheckValues', () => {
             expected: [{ label: 'Feature flag', text: 'On, serves only "test"' }],
         },
         {
+            name: 'a removed rule reads as removed next to its variants at launch',
+            values: {
+                flag_key_at_launch: 'checkout',
+                flag_key: 'checkout',
+                rule_split_at_launch: 'control 50% / test 50%',
+                rule_split: null,
+            },
+            expected: [
+                { label: 'Feature flag key at launch', text: 'checkout' },
+                { label: 'Feature flag key', text: 'checkout' },
+                { label: 'Rule variants at launch', text: 'control 50% / test 50%' },
+                { label: 'Rule variants', text: 'Rule removed' },
+            ],
+        },
+        {
             name: 'a setting that is off still shows',
             values: { only_count_matured_users: false },
             expected: [{ label: 'Require completed conversion or retention window', text: 'Off' }],

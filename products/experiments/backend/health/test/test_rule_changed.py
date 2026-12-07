@@ -5,12 +5,16 @@ from unittest import TestCase
 
 from parameterized import parameterized
 
-from products.experiments.backend.facade.contracts import ExperimentHealthFinding
+from products.experiments.backend.facade.contracts import (
+    ExperimentHealthFinding,
+    ExperimentHealthValueKey as Key,
+)
 from products.experiments.backend.health.checks.rule_changed import (
     FLAG_RENAMED,
     RULE_REMOVED,
     SPLIT_CHANGED,
     rule_changed_since_launch,
+    rule_changed_since_launch_values,
 )
 from products.experiments.backend.health.context import HealthContext, RuleSinceLaunch
 from products.experiments.backend.health.skips import (
@@ -94,3 +98,31 @@ class TestRuleChangedSinceLaunch(TestCase):
             self.assertEqual(outcome.subcode, expected)
         else:
             self.assertEqual(outcome, expected)
+
+    @parameterized.expand(
+        [
+            (
+                "renamed_with_a_new_split",
+                _context(flag_key="renamed", now=_rule([{"key": "control", "rollout_percentage": 100}])),
+                {
+                    Key.FLAG_KEY_AT_LAUNCH: "flag",
+                    Key.FLAG_KEY: "renamed",
+                    Key.RULE_SPLIT_AT_LAUNCH: "control 50% / test 50%",
+                    Key.RULE_SPLIT: "control 100%",
+                },
+            ),
+            (
+                "rule_removed",
+                _context(now=None),
+                {
+                    Key.FLAG_KEY_AT_LAUNCH: "flag",
+                    Key.FLAG_KEY: "flag",
+                    Key.RULE_SPLIT_AT_LAUNCH: "control 50% / test 50%",
+                    Key.RULE_SPLIT: None,
+                },
+            ),
+            ("rule_at_launch_unreadable", _context(readable=False), {}),
+        ]
+    )
+    def test_values(self, _name: str, ctx: HealthContext, expected: dict[Key, str | None]) -> None:
+        self.assertEqual(rule_changed_since_launch_values(ctx), expected)
