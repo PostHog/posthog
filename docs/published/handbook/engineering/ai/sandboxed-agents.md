@@ -383,8 +383,8 @@ for example, a discovery pass followed by per-item research, then assessment and
 ### Mental model
 
 1. **Start** – `MultiTurnSession.start(prompt, context, model=Shape)` launches a sandbox, sends the first prompt, and returns a validated Pydantic model.
-2. **Follow up** – `session.send_followup(prompt, Shape)` sends additional prompts within the same sandbox session. Each response is validated against the provided schema. The session retries once on empty responses.
-3. **End** – `session.end()` signals the sandbox workflow to shut down.
+2. **Follow up** – `session.send_followup(prompt, Shape)` sends additional prompts within the same sandbox session. Each response is validated against the provided schema. The session retries once on empty responses. A turn the agent marks as a content refusal raises `AgentTurnFailed` with category `upstream_request_rejected` and is not resent.
+3. **End** – `session.end()` signals the sandbox workflow to shut down. With `status="failed"` and no `error_type`, it records `upstream_request_rejected` as the run's failure cause when the last turn was refused.
 
 ### Example
 
