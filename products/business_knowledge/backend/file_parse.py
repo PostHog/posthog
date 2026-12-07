@@ -9,7 +9,7 @@ Security notes:
 - Compressed size is checked at the serializer layer before data reaches here.
 - Magic-bytes detection prevents content-type spoofing (renaming a .exe to .pdf).
 - ZIP-based formats (DOCX) are checked for decompressed size before parsing
-  to guard against zip bombs.
+  to guard against zip bombs. The check runs in the child process.
 - Encrypted PDFs are rejected with a clear error.
 - PDF, DOCX, and CSV files are parsed in a child process with CPU, memory,
   and wall-clock limits (see file_extract.py).
@@ -61,9 +61,11 @@ class FileTooLargeError(FileParseError):
     pass
 
 
+DOCX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
 ALLOWED_TYPES: dict[str, str] = {
     "application/pdf": "PDF",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "DOCX",
+    DOCX_CONTENT_TYPE: "DOCX",
     "text/markdown": "Markdown",
     "text/plain": "Plain text",
     "text/csv": "CSV",
@@ -93,25 +95,10 @@ def detect_content_type(data: bytes, filename: str) -> str:
     if data[:5] == b"%PDF-":
         return "application/pdf"
 
-    if data[:2] == b"PK":
-        try:
-            zf = zipfile.ZipFile(io.BytesIO(data))
-        except zipfile.BadZipFile:
-            pass  # Not actually a zip — fall through to extension check
-        else:
-            with zf:
-                _check_zip_bomb(zf)
-                try:
-                    if "[Content_Types].xml" in zf.namelist():
-                        with zf.open("[Content_Types].xml") as ct_file:
-                            ct = ct_file.read(4096).decode("utf-8", errors="replace")
-                        if "wordprocessingml" in ct:
-                            return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                except (KeyError, OSError):
-                    pass
-                raise UnsupportedFileTypeError(
-                    "Unsupported file type. Allowed: PDF, DOCX, Markdown (.md), CSV, plain text (.txt)."
-                )
+    # Only the end-of-archive record is read here. The archive's entries are opened in the child process,
+    # which confirms that the container is a DOCX file, because that work has no bound in this process.
+    if data[:2] == b"PK" and zipfile.is_zipfile(io.BytesIO(data)):
+        return DOCX_CONTENT_TYPE
 
     lower = os.path.basename(filename).lower()
     if lower.endswith((".md", ".markdown")):
@@ -137,31 +124,8 @@ def detect_content_type(data: bytes, filename: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Security guards
+# Filenames
 # ---------------------------------------------------------------------------
-
-
-def _check_zip_bomb(zf: zipfile.ZipFile) -> None:
-    """Stream-check that decompressed size stays within cap.
-
-    Accepts an already-opened ZipFile so the caller controls the
-    BadZipFile boundary (non-zips that start with ``PK`` fall through
-    to the extension check rather than hard-failing).
-    """
-    try:
-        total = 0
-        for info in zf.infolist():
-            with zf.open(info) as f:
-                while chunk := f.read(65536):
-                    total += len(chunk)
-                    if total > MAX_FILE_DECOMPRESSED_BYTES:
-                        raise ZipBombError(
-                            f"Decompressed size exceeds the {MAX_FILE_DECOMPRESSED_BYTES // (1024 * 1024)} MB cap."
-                        )
-    except zipfile.BadZipFile:
-        raise FileParseError("File appears corrupt — cannot read ZIP contents.")
-    except (RuntimeError, NotImplementedError):
-        raise FileParseError("File is encrypted or uses an unsupported compression method.")
 
 
 def sanitize_filename(filename: str) -> str:
@@ -195,10 +159,10 @@ def _text_over_cap_message(label: str) -> str:
     )
 
 
-def _run_extract(kind: str, label: str, data: bytes) -> file_extract.ExtractResult:
+def _run_extract(kind: str, label: str, data: bytes, *limits: int) -> file_extract.ExtractResult:
     try:
         process = subprocess.run(
-            [sys.executable, "-I", file_extract.__file__, kind, str(MAX_PARSED_FILE_TEXT_BYTES)],
+            [sys.executable, "-I", file_extract.__file__, kind, str(MAX_PARSED_FILE_TEXT_BYTES), *map(str, limits)],
             input=data,
             # Drops an allocator preload that can exhaust the child's RLIMIT_AS. It is not a credential boundary.
             env={},
@@ -260,8 +224,19 @@ def _parse_pdf(data: bytes, filename: str) -> ParsedFile:
 
 
 def _parse_docx(data: bytes, filename: str) -> ParsedFile:
-    result = _run_extract(file_extract.KIND_DOCX, "DOCX file", data)
-    if result.get("error") is not None:
+    result = _run_extract(file_extract.KIND_DOCX, "DOCX file", data, MAX_FILE_DECOMPRESSED_BYTES)
+    error = result.get("error")
+    if error == file_extract.ERROR_ZIP_TOO_LARGE:
+        raise ZipBombError(f"Decompressed size exceeds the {MAX_FILE_DECOMPRESSED_BYTES // (1024 * 1024)} MB cap.")
+    if error == file_extract.ERROR_ZIP_CORRUPT:
+        raise FileParseError("File appears corrupt — cannot read ZIP contents.")
+    if error == file_extract.ERROR_ZIP_UNSUPPORTED:
+        raise FileParseError("File is encrypted or uses an unsupported compression method.")
+    if error == file_extract.ERROR_NOT_DOCX:
+        raise UnsupportedFileTypeError(
+            "Unsupported file type. Allowed: PDF, DOCX, Markdown (.md), CSV, plain text (.txt)."
+        )
+    if error is not None:
         logger.warning("docx_extract_unreadable", detail=result.get("detail", ""))
         raise FileParseError(DOCX_UNREADABLE_MESSAGE)
 
@@ -272,7 +247,7 @@ def _parse_docx(data: bytes, filename: str) -> ParsedFile:
     return ParsedFile(
         title=_title_from_filename(filename),
         content=content,
-        content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        content_type=DOCX_CONTENT_TYPE,
         metadata={"source_type": "file", "file_type": "docx"},
     )
 
@@ -330,7 +305,7 @@ def _parse_csv(data: bytes, filename: str) -> ParsedFile:
 
 _PARSERS: dict[str, Callable[[bytes, str], ParsedFile]] = {
     "application/pdf": _parse_pdf,
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": _parse_docx,
+    DOCX_CONTENT_TYPE: _parse_docx,
     "text/markdown": _parse_markdown,
     "text/plain": _parse_txt,
     "text/csv": _parse_csv,

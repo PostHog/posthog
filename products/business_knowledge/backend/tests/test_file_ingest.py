@@ -68,6 +68,14 @@ def _make_minimal_pdf(pages: tuple[str | None, ...] = ("Hello from page 1",), en
     return buf.getvalue()
 
 
+def _make_zip(files: dict[str, str]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, content in files.items():
+            zf.writestr(name, content)
+    return buf.getvalue()
+
+
 def _make_minimal_docx(text: str = "Hello World") -> bytes:
     from docx import Document
 
@@ -166,22 +174,24 @@ class TestDetectContentType:
         data = b"PK stands for something in this context."
         assert detect_content_type(data, "noext") == "text/plain"
 
-    def test_valid_non_docx_zip_rejected(self) -> None:
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w") as zf:
-            zf.writestr("data.txt", "Hello from a zip")
+    @parameterized.expand(
+        [
+            ("plain_zip", _make_zip({"data.txt": "Hello from a zip"}), "archive.csv"),
+            (
+                "xlsx",
+                _make_zip(
+                    {
+                        "[Content_Types].xml": '<Types><Default Extension="xml" ContentType="application/xml"/></Types>',
+                        "xl/workbook.xml": "<workbook/>",
+                    }
+                ),
+                "sheet.xlsx",
+            ),
+        ]
+    )
+    def test_non_docx_zip_rejected(self, _name: str, data: bytes, filename: str) -> None:
         with pytest.raises(UnsupportedFileTypeError):
-            detect_content_type(buf.getvalue(), "archive.csv")
-
-    def test_xlsx_zip_rejected(self) -> None:
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w") as zf:
-            zf.writestr(
-                "[Content_Types].xml", '<Types><Default Extension="xml" ContentType="application/xml"/></Types>'
-            )
-            zf.writestr("xl/workbook.xml", "<workbook/>")
-        with pytest.raises(UnsupportedFileTypeError):
-            detect_content_type(buf.getvalue(), "sheet.xlsx")
+            parse_file(data, filename)
 
     def test_utf8_multibyte_boundary_split(self) -> None:
         prefix = b"A" * 8190
@@ -326,6 +336,7 @@ class TestParseFileSecurity:
         [
             ("pdf", _make_minimal_pdf(), "slow.pdf"),
             ("docx", _make_minimal_docx(), "slow.docx"),
+            ("zip_that_is_not_docx", _make_zip({"data.txt": "Hello from a zip"}), "slow.zip"),
             ("csv", b"name,value\nfoo,1\n", "slow.csv"),
         ]
     )

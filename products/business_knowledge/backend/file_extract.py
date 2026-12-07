@@ -22,8 +22,9 @@ import csv
 import sys
 import json
 import logging
+import zipfile
 import resource
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import TypedDict
 
 from docx import Document
@@ -48,6 +49,10 @@ ERROR_UNREADABLE = "unreadable"
 ERROR_LIMIT_REACHED = "limit_reached"
 ERROR_TEXT_TOO_LARGE = "text_too_large"
 ERROR_NO_HEADER = "no_header"
+ERROR_ZIP_CORRUPT = "zip_corrupt"
+ERROR_ZIP_UNSUPPORTED = "zip_unsupported"
+ERROR_ZIP_TOO_LARGE = "zip_too_large"
+ERROR_NOT_DOCX = "not_docx"
 
 
 class ExtractResult(TypedDict, total=False):
@@ -120,7 +125,34 @@ def _docx_parts(doc: DocxDocument) -> Iterator[str]:
             yield text
 
 
-def extract_docx_text(data: bytes, max_text_bytes: int) -> ExtractResult:
+def _zip_error(data: bytes, max_decompressed_bytes: int) -> str | None:
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            total = 0
+            for info in zf.infolist():
+                with zf.open(info) as f:
+                    while chunk := f.read(65536):
+                        total += len(chunk)
+                        if total > max_decompressed_bytes:
+                            return ERROR_ZIP_TOO_LARGE
+            try:
+                with zf.open("[Content_Types].xml") as content_types:
+                    is_docx = b"wordprocessingml" in content_types.read(4096)
+            except KeyError:
+                is_docx = False
+    except (zipfile.BadZipFile, OSError):
+        return ERROR_ZIP_CORRUPT
+    except (RuntimeError, NotImplementedError):
+        # zipfile raises these for an encrypted entry and for a compression method it does not have.
+        return ERROR_ZIP_UNSUPPORTED
+    return None if is_docx else ERROR_NOT_DOCX
+
+
+def extract_docx_text(data: bytes, max_text_bytes: int, max_decompressed_bytes: int) -> ExtractResult:
+    zip_error = _zip_error(data, max_decompressed_bytes)
+    if zip_error is not None:
+        return {"error": zip_error}
+
     parts: list[str] = []
     text_bytes = 0
     try:
@@ -167,7 +199,11 @@ def extract_csv_text(data: bytes, max_text_bytes: int) -> ExtractResult:
     return {"content": "\n\n".join(rows), "row_count": data_row_count}
 
 
-_EXTRACTORS = {KIND_PDF: extract_pdf_pages, KIND_DOCX: extract_docx_text, KIND_CSV: extract_csv_text}
+_EXTRACTORS: dict[str, Callable[..., ExtractResult]] = {
+    KIND_PDF: extract_pdf_pages,
+    KIND_DOCX: extract_docx_text,
+    KIND_CSV: extract_csv_text,
+}
 
 
 def _limit_own_resources() -> None:
@@ -188,8 +224,8 @@ def main() -> None:
     _limit_own_resources()
     logging.disable(logging.CRITICAL)
     extract = _EXTRACTORS[sys.argv[1]]
-    max_text_bytes = int(sys.argv[2])
-    result = extract(sys.stdin.buffer.read(), max_text_bytes)
+    max_text_bytes, *other_limits = (int(arg) for arg in sys.argv[2:])
+    result = extract(sys.stdin.buffer.read(), max_text_bytes, *other_limits)
     payload = json.dumps(result, ensure_ascii=False).encode("utf-8", "replace")
     if len(payload) > max_text_bytes * MAX_JSON_OVERHEAD:
         payload = json.dumps({"error": ERROR_TEXT_TOO_LARGE}).encode()
