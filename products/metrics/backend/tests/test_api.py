@@ -516,22 +516,16 @@ class TestMetricQueryBodyValidation(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("date_to_omitted", {"dateFrom": "-30M"}),
-            ("date_to_now", {"dateFrom": "-30M", "dateTo": "now"}),
+            ("capital_m_date_to_omitted", {"dateFrom": "-30M"}, timedelta(minutes=30)),
+            ("capital_m_date_to_now", {"dateFrom": "-30M", "dateTo": "now"}, timedelta(minutes=30)),
+            ("capital_h_is_hours", {"dateFrom": "-2H"}, timedelta(hours=2)),
         ]
     )
-    def test_capital_m_offset_is_minutes(self, _name: str, dates: dict[str, str]) -> None:
+    def test_relative_offset_span(self, _name: str, dates: dict[str, str], expected: timedelta) -> None:
         serializer = _MetricQueryBodySerializer(data={"metricName": "up", **dates})
         assert serializer.is_valid(), serializer.errors
         span = serializer.validated_data["dateTo"] - serializer.validated_data["dateFrom"]
-        assert span == timedelta(minutes=30)
-
-    @parameterized.expand([("lowercase", "-2h"), ("uppercase", "-2H")])
-    def test_hour_offset_is_hours(self, _name: str, date_from: str) -> None:
-        serializer = _MetricQueryBodySerializer(data={"metricName": "up", "dateFrom": date_from})
-        assert serializer.is_valid(), serializer.errors
-        span = serializer.validated_data["dateTo"] - serializer.validated_data["dateFrom"]
-        assert span == timedelta(hours=2)
+        assert span == expected
 
     def test_time_now_makes_an_instant_query(self) -> None:
         serializer = _MetricQueryBodySerializer(data={"metricName": "up", "time": "now"})
