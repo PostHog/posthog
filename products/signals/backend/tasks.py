@@ -579,8 +579,10 @@ def sweep_stuck_research_reports() -> None:
     from products.signals.backend.research_recovery import (
         recover_stuck_research_reports,  # noqa: PLC0415 — keeps the temporal deps off the import path
     )
+    from products.signals.backend.spend import close_expired_recovery_spend  # noqa: PLC0415
 
     recover_stuck_research_reports()
+    close_expired_recovery_spend()
 
 
 @shared_task(ignore_result=True, soft_time_limit=270, time_limit=300)
