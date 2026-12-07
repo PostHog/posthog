@@ -157119,7 +157119,7 @@ export namespace Schemas {
 
     export type IntegrationsEmailStatusRetrieveParams = {
     /**
-     * Skip the 10 second status cache and read SES and DNS again. Use it after changing DNS records.
+     * Skip the 10 second status cache and read SES and DNS again. Use it after changing DNS records. When the project has refreshed too often, the cached status comes back instead, and checked_at says when SES and DNS were last read.
      */
     refresh?: boolean;
     };

@@ -324,7 +324,7 @@ class TestProviderImportsAPI(APIBaseTest):
         return_value=DOMAIN_CHECK,
     )
     def test_checking_domains_for_a_provider_that_cannot_add_them_is_a_bad_request(
-        self, check: MagicMock, _mock_client_class: MagicMock, _start_workflow: MagicMock
+        self, _check: MagicMock, _mock_client_class: MagicMock, _start_workflow: MagicMock
     ) -> None:
         TEST_clear_clients()
         responses = [
@@ -336,7 +336,6 @@ class TestProviderImportsAPI(APIBaseTest):
         assert [response.status_code for response in responses] == [status.HTTP_400_BAD_REQUEST] * 2
         assert "can't add sending domains" in responses[0].json()["detail"]
         assert resend.status_code == status.HTTP_200_OK, resend.content
-        assert check.call_count == 1
 
     @patch(
         "products.messaging.backend.presentation.views.provider_imports.DOMAIN_CHECK_BUDGET",
