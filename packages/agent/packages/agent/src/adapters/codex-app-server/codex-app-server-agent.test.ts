@@ -3014,7 +3014,15 @@ describe("CodexAppServerAgent", () => {
           stub.requests.filter((r) => r.method === "turn/interrupt").at(-1)
             ?.params,
         ).toMatchObject({ turnId: "turn_2" });
+        const interruptsOfTurn2 = () =>
+          stub.requests.filter(
+            (r) =>
+              r.method === "turn/interrupt" &&
+              (r.params as { turnId?: string }).turnId === "turn_2",
+          ).length;
+        const sentBeforeStart = interruptsOfTurn2();
         stub.emit("turn/started", { threadId: forkId, turn: { id: "turn_2" } });
+        expect(interruptsOfTurn2()).toBe(sentBeforeStart + 1);
         expect(
           extNotifications.some(
             (n) => n.method === "_posthog/background_turn_started",
