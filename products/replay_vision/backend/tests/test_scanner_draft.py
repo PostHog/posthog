@@ -14,10 +14,12 @@ from rest_framework import status
 
 from posthog.schema import RecordingsQuery
 
-from posthog.models import PersonalAPIKey
+from posthog.constants import AvailableFeature
+from posthog.models import OrganizationMembership, PersonalAPIKey, User
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.rate_limit import AIBurstRateThrottle
 
+from products.access_control.backend.models.access_control import AccessControl
 from products.actions.backend.facade.testing import create_action
 from products.cohorts.backend.models.cohort import Cohort
 from products.event_definitions.backend.models import EventDefinition
@@ -76,8 +78,9 @@ _MODULE = "products.replay_vision.backend.scanner_draft"
 _CORE_MEMORY_FLAG_PATH = "products.replay_vision.backend.scanner_draft.team_context.is_core_memory_disabled"
 
 
-def _access_control(*, allow: bool) -> MagicMock:
+def _access_control(*, allow: bool, user: User) -> MagicMock:
     ac = MagicMock()
+    ac.user = user
     # Callers pass `resource=` for resources that have their own access controls, so accept kwargs.
     ac.filter_queryset_by_access_level.side_effect = (
         (lambda qs, **kwargs: qs) if allow else (lambda qs, **kwargs: qs.none())
@@ -277,7 +280,7 @@ class TestGroundedEventFallback(_VisionAPITestCase):
 
 class TestDraftGrounding(_VisionAPITestCase):
     def test_existing_scanners_respect_object_rbac(self):
-        self._create_scanner(
+        scanner = self._create_scanner(
             name="Checkout drop-off",
             scanner_type=ScannerType.MONITOR,
             description="Flags abandoned checkouts.",
@@ -285,11 +288,12 @@ class TestDraftGrounding(_VisionAPITestCase):
         )
 
         # A readable scanner is summarized for the prompt; an unreadable one must be filtered out entirely.
-        allowed = _existing_scanners(self.team, _access_control(allow=True))
+        allowed = _existing_scanners(self.team, self.user)
         assert allowed == [
             _ExistingScanner(name="Checkout drop-off", scanner_type="monitor", gist="Flags abandoned checkouts.")
         ]
-        assert _existing_scanners(self.team, _access_control(allow=False)) == []
+        self._restrict_scanner(scanner, "none")
+        assert _existing_scanners(self.team, self.user) == []
 
     def test_existing_classifier_carries_its_tag_vocabulary(self):
         self._create_scanner(
@@ -299,7 +303,7 @@ class TestDraftGrounding(_VisionAPITestCase):
             scanner_config={"prompt": "Classify the outcome.", "tags": ["task_completed", "abandoned"]},
         )
 
-        (scanner,) = _existing_scanners(self.team, _access_control(allow=True))
+        (scanner,) = _existing_scanners(self.team, self.user)
         assert scanner.tags == ("task_completed", "abandoned")
         assert "[tags: task_completed, abandoned]" in _build_user_content("goal", [], [], scanners=[scanner])
 
@@ -311,7 +315,7 @@ class TestDraftGrounding(_VisionAPITestCase):
             scanner_config={"prompt": "Did the user rage click anywhere?"},
         )
 
-        (scanner,) = _existing_scanners(self.team, _access_control(allow=True))
+        (scanner,) = _existing_scanners(self.team, self.user)
         assert scanner.gist == "Did the user rage click anywhere?"
 
     @patch(_CORE_MEMORY_FLAG_PATH, return_value=False)
@@ -1011,7 +1015,9 @@ class TestGoalEntityMatches(_VisionAPITestCase):
         experiment_id = _launched_experiment(self.team, self.user, "Onboarding checklist")
 
         matches = _goal_entity_matches(
-            self.team, "summarize sessions in the onboarding checklist experiment", _access_control(allow=True)
+            self.team,
+            "summarize sessions in the onboarding checklist experiment",
+            _access_control(allow=True, user=self.user),
         )
 
         assert [(e.name, e.experiment_id, e.variants) for e in matches.experiments] == [
@@ -1024,7 +1030,9 @@ class TestGoalEntityMatches(_VisionAPITestCase):
         _launched_experiment(self.team, self.user, "Onboarding checklist", launched=False)
 
         matches = _goal_entity_matches(
-            self.team, "summarize sessions in the onboarding checklist experiment", _access_control(allow=True)
+            self.team,
+            "summarize sessions in the onboarding checklist experiment",
+            _access_control(allow=True, user=self.user),
         )
 
         assert matches.experiments == []
@@ -1036,7 +1044,9 @@ class TestGoalEntityMatches(_VisionAPITestCase):
         self._survey("Onboarding NPS")
 
         matches = _goal_entity_matches(
-            self.team, "watch people who answered the pricing feedback survey", _access_control(allow=True)
+            self.team,
+            "watch people who answered the pricing feedback survey",
+            _access_control(allow=True, user=self.user),
         )
 
         assert [(m.name, m.survey_id) for m in matches.surveys] == [("Pricing feedback", str(survey.id))]
@@ -1047,7 +1057,7 @@ class TestGoalEntityMatches(_VisionAPITestCase):
         action = create_action(team=self.team, name="Completed checkout")
 
         matches = _goal_entity_matches(
-            self.team, "sessions where someone completed checkout", _access_control(allow=True)
+            self.team, "sessions where someone completed checkout", _access_control(allow=True, user=self.user)
         )
 
         assert [(a.name, a.action_id) for a in matches.actions] == [("Completed checkout", action.id)]
@@ -1057,7 +1067,9 @@ class TestGoalEntityMatches(_VisionAPITestCase):
         self._survey("Pricing feedback")
         create_action(team=self.team, name="Pricing feedback click")
 
-        matches = _goal_entity_matches(self.team, "the pricing feedback survey", _access_control(allow=False))
+        matches = _goal_entity_matches(
+            self.team, "the pricing feedback survey", _access_control(allow=False, user=self.user)
+        )
         assert (matches.surveys, matches.actions, matches.cohorts) == ([], [], [])
 
     def test_no_resource_access_returns_nothing_even_though_the_queryset_filter_would_pass_it(self):
@@ -1065,9 +1077,15 @@ class TestGoalEntityMatches(_VisionAPITestCase):
         # neither resource access nor object grants, and this helper has no viewset permission check
         # behind it, so the resource check is what stops the leak.
         self._survey("Pricing feedback")
-        denied = _access_control(allow=True)
-        denied.check_access_level_for_resource.return_value = False
-        denied.has_any_specific_access_for_resource.return_value = False
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        for resource in ("survey", "action"):
+            AccessControl.objects.create(team=self.team, resource=resource, access_level="none")
+        denied = _access_control(allow=True, user=self.user)
 
         # Cohorts have no resource gate, so denial affects only surveys and actions; a cohort by the
         # same name still comes back, which is correct: cohorts are not resource-access-controlled.
@@ -1084,7 +1102,7 @@ class TestGoalEntityMatches(_VisionAPITestCase):
         matches = _goal_entity_matches(
             self.team,
             "the pricing feedback survey",
-            _access_control(allow=True),
+            _access_control(allow=True, user=self.user),
             allowed_scopes=["replay_scanner:write", "session_recording:read"],
         )
 
@@ -1103,7 +1121,7 @@ class TestGoalEntityMatches(_VisionAPITestCase):
             matches = _goal_entity_matches(
                 self.team,
                 "the pricing feedback survey",
-                _access_control(allow=True),
+                _access_control(allow=True, user=self.user),
                 allowed_scopes=["replay_scanner:write", "session_recording:read"],
             )
 
@@ -1117,7 +1135,9 @@ class TestGoalEntityMatches(_VisionAPITestCase):
         Cohort.objects.create(team=self.team, name="Power users", deleted=True)
         create_action(team=self.team, name="Power users click", deleted=True)
 
-        matches = _goal_entity_matches(self.team, "what do power users struggle with", _access_control(allow=True))
+        matches = _goal_entity_matches(
+            self.team, "what do power users struggle with", _access_control(allow=True, user=self.user)
+        )
 
         assert matches.cohorts == []
         assert matches.actions == []
@@ -1126,10 +1146,13 @@ class TestGoalEntityMatches(_VisionAPITestCase):
         survey = self._survey("Pricing feedback")
 
         by_write = _goal_entity_matches(
-            self.team, "the pricing feedback survey", _access_control(allow=True), allowed_scopes=["survey:write"]
+            self.team,
+            "the pricing feedback survey",
+            _access_control(allow=True, user=self.user),
+            allowed_scopes=["survey:write"],
         )
         by_star = _goal_entity_matches(
-            self.team, "the pricing feedback survey", _access_control(allow=True), allowed_scopes=["*"]
+            self.team, "the pricing feedback survey", _access_control(allow=True, user=self.user), allowed_scopes=["*"]
         )
 
         assert [s.survey_id for s in by_write.surveys] == [str(survey.id)]
@@ -1970,7 +1993,7 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
                 # 10,000 credits at the default model's 5 credits/observation buys 2,000 recordings,
                 # above the 300 the estimate matches, so the floodgates case stays comprehensive.
                 monthly_credit_budget=10_000,
-                user_access_control=_access_control(allow=True),
+                user_access_control=_access_control(allow=True, user=self.user),
             )
 
     def test_a_costing_failure_does_not_cost_the_draft(self):
@@ -1998,7 +2021,7 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
                 user=self.user,
                 goal="billing",
                 monthly_credit_budget=100,
-                user_access_control=_access_control(allow=True),
+                user_access_control=_access_control(allow=True, user=self.user),
             )
 
         assert gen.called
@@ -2037,7 +2060,7 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
                 user=self.user,
                 goal="find out where people give up in billing",
                 monthly_credit_budget=10_000,
-                user_access_control=_access_control(allow=True),
+                user_access_control=_access_control(allow=True, user=self.user),
                 experiment_id=experiment_id,
                 experiment_variants=experiment_variants,
                 chosen_query=chosen_query,
@@ -2191,7 +2214,7 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
                 user=self.user,
                 goal="find out where people give up in billing",
                 monthly_credit_budget=10_000,
-                user_access_control=_access_control(allow=True),
+                user_access_control=_access_control(allow=True, user=self.user),
             )
 
         assert draft.query is not None
@@ -2230,7 +2253,7 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
                 user=self.user,
                 goal='who answered "Pricing feedback"',
                 monthly_credit_budget=10_000,
-                user_access_control=_access_control(allow=True),
+                user_access_control=_access_control(allow=True, user=self.user),
             )
 
         assert draft.query is not None
@@ -2266,7 +2289,7 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
                 user=self.user,
                 goal='who answered "Pricing feedback"',
                 monthly_credit_budget=10_000,
-                user_access_control=_access_control(allow=True),
+                user_access_control=_access_control(allow=True, user=self.user),
             )
 
         assert [n for n in offered[0] if n.lower() == "survey sent"] == ["Survey Sent"]
@@ -2308,7 +2331,7 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
                 user=self.user,
                 goal='who answered "Pricing feedback"',
                 monthly_credit_budget=10_000,
-                user_access_control=_access_control(allow=True),
+                user_access_control=_access_control(allow=True, user=self.user),
             )
 
         assert draft.query is not None
@@ -2361,7 +2384,7 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
                 user=self.user,
                 goal="track my experiment",
                 monthly_credit_budget=10_000,
-                user_access_control=_access_control(allow=True),
+                user_access_control=_access_control(allow=True, user=self.user),
                 experiment_id=experiment_id,
             )
         generate.assert_not_called()
@@ -2395,7 +2418,7 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
                 user=self.user,
                 goal="find out where people give up in billing",
                 monthly_credit_budget=10_000,
-                user_access_control=_access_control(allow=True),
+                user_access_control=_access_control(allow=True, user=self.user),
                 allowed_scopes=allowed_scopes,
             )
         return volume, generate.call_args.kwargs["user_content"]
