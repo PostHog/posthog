@@ -1973,11 +1973,12 @@ def _assert_user_can_read_view_columns(saved_query: Any, columns: list[str], use
     )
     try:
         resolve_select_as_user(view_read, saved_query.team_id, user, database=database)
+        reads_differently = reads_differently_without_user(view_read, saved_query.team_id, user, database=database)
     except TableAccessDeniedError:
         raise ResourceForbiddenError()
     except (ExposedHogQLError, ResolutionError) as err:
         raise CustomPropertySourceValidationError(f"Saved query can't be read: {err}")
-    if reads_differently_without_user(view_read, saved_query.team_id, user, database=database):
+    if reads_differently:
         raise ResourceForbiddenError()
 
 

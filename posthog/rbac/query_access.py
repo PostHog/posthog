@@ -48,7 +48,7 @@ def resolve_select_as_user(
     """Resolve `node` against `user`'s schema, raising TableAccessDeniedError on anything they can't read."""
     context = HogQLContext(team_id=team_id, user=user, enable_select_queries=True, database=database)
     # Resolution is where access is enforced, so this doesn't need to print.
-    prepare_ast_for_printing(node=node, context=context, dialect="clickhouse")
+    prepare_ast_for_printing(node=clone_expr(node, clear_types=True), context=context, dialect="clickhouse")
 
 
 def reads_differently_without_user(
@@ -66,7 +66,20 @@ def reads_differently_without_user(
         bypass_warehouse_access_control=True,
         database=Database.create_for(team_id=team_id, bypass_warehouse_access_control=True),
     )
-    return _printed_read(node, as_user) != _printed_read(node, without_user)
+    read_as_user = _printed_read(node, as_user)
+    if read_as_user.external_tables:
+        raise QueryTimeTableError(QUERY_TIME_TABLE_MESSAGE)
+    try:
+        return read_as_user != _printed_read(node, without_user)
+    except (ExposedHogQLError, ResolutionError):
+        return True
+
+
+QUERY_TIME_TABLE_MESSAGE = "This view reads tables built when the query runs, such as system.information_schema."
+
+
+class QueryTimeTableError(ExposedHogQLError):
+    pass
 
 
 @frozen

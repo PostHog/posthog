@@ -937,12 +937,43 @@ class TestCustomPropertySourceFacade(TeamScopedTestMixin, BaseTest):
 
         assert not CustomPropertySource.objects.for_team(self.team.id).exists()
 
-    def test_create_account_source_refuses_a_view_whose_catalog_rows_differ_for_the_sync(self):
-        view, access = self._view_with_restricted_table(
-            "select table_name as org_id, column_name as mrr from system.information_schema.columns"
+    def _create_view(self, name: str, sql: str, columns: tuple[str, ...] = ("org_id", "mrr")) -> Any:
+        return apps.get_model("data_modeling", "DataWarehouseSavedQuery").objects.create(
+            team=self.team,
+            name=name,
+            query={"kind": "HogQLQuery", "query": sql},
+            columns=saved_query_columns(list(columns)),
         )
 
-        with patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True), pytest.raises(facade.ResourceForbiddenError):
+    def test_create_account_source_refuses_a_view_that_reads_the_catalog_through_another_view(self):
+        self._create_view(
+            "catalog_view", "select table_name as org_id, column_name as mrr from system.information_schema.columns"
+        )
+        view = self._create_view("via_catalog", "select org_id, mrr from catalog_view")
+        access = contracts.CustomPropertyAccess(subject=Subject(user_id=self.user.pk))
+
+        with pytest.raises(facade.CustomPropertySourceValidationError, match="built when the query runs"):
+            self._create(saved_query_id=view.id, access=access)
+
+    @parameterized.expand(
+        [
+            ("columns_the_table_has", "select 'acme' as body", ("body",), "select body as org_id, body as mrr"),
+            (
+                "columns_the_table_lacks",
+                "select 'acme' as org_id, '10' as mrr",
+                ("org_id", "mrr"),
+                "select org_id, mrr",
+            ),
+        ]
+    )
+    def test_create_account_source_refuses_a_view_reading_a_view_named_like_a_table_the_caller_cannot_read(
+        self, _name, inner_sql, inner_columns, outer_select
+    ):
+        self._create_view("logs", inner_sql, columns=inner_columns)
+        view = self._create_view("via_logs", f"{outer_select} from logs")
+        access = self._access_without_warehouse_view(resource="logs")
+
+        with pytest.raises(facade.ResourceForbiddenError):
             self._create(saved_query_id=view.id, access=access)
 
     def test_create_account_source_refuses_a_view_named_like_a_table_the_caller_cannot_read(self):
