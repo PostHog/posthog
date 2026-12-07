@@ -612,6 +612,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                     sum(toFloat(metrics_cost_micros)) / 1000000, sum(toFloat(metrics_conversions))
                 FROM {table}
                 WHERE toDate(segments_date) >= toDate({date_from}) AND toDate(segments_date) <= toDate({date_to})
+                    AND toString(segments_ad_network_type) IN ('SEARCH', 'SEARCH_PARTNERS', 'CONTENT')
                 GROUP BY campaign_id, segments_ad_network_type
                 """,
             table,
