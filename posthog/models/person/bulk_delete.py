@@ -715,8 +715,8 @@ def _committed_tombstones(
     """Return the tombstones a failed RPC committed, and record every other person as a failure.
 
     When the check itself fails, every person in the batch is recorded, under an error that
-    says the state is unknown rather than still live: a person the RPC did commit is deleted
-    and queued for the weekly sweep, but not counted or logged here.
+    says the state is unknown rather than still live: a person the RPC did commit is deleted,
+    but not counted or logged here.
     """
     try:
         stored = get_person_tombstones(team_id, person_uuids)

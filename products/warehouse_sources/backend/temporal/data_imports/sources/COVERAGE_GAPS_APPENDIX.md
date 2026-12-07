@@ -4945,11 +4945,11 @@ Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/dodopayments/d
 
 - [x] `Invoices (GET /billing/invoices)` — invoice-level status, amounts and due dates for billing-invoice subscriptions; filterable by created_at, customer and subscription (high)
 - [x] `Invoice events (GET /billing/invoices/{invoice_id}/events)` — invoice lifecycle history (sent, paid, voided, retried) for collections analysis (medium)
-- [ ] `Customer credit entitlements (GET /customers/{customer_id}/credit-entitlements)` — credit entitlements attached to each customer on the customers table (low)
+- [ ] `Customer credit entitlements (GET /customers/{customer_id}/credit-entitlements)` — credit entitlements attached to each customer on the customers table (low) Skipped: same customer balance and overage as credit_entitlement_balances, plus name and unit from credit_entitlements, at one request per customer.
 - [x] `Subscription credit usage (GET /subscriptions/{subscription_id}/credit-usage)` — credit consumption per subscription (low)
 - [x] `Blocklisted customers (GET /blocklist/customers)` — fraud blocklist entries to flag customers (low)
-- [ ] `Product short links (GET /products/short_links)` — checkout short links per product (low)
-- [ ] `Product localized prices (GET /products/{product_id}/localized-prices)` — per-currency prices for products we sync (low)
+- [x] `Product short links (GET /products/short_links)` — checkout short links per product (low)
+- [x] `Product localized prices (GET /products/{product_id}/localized-prices)` — per-currency prices for products we sync (low)
 
 Note (2026-11-19): Source is the official Python SDK api.md plus the resource modules, which carry the real paths and list params. Invoices list takes page_number and page_size. Customer entitlement-grants is the same data as entitlement_grants, and payment-methods, invoice PDFs and webhooks were excluded. Invoices appear to be a newer billing feature, so check account availability.
 
@@ -7010,7 +7010,7 @@ Note: Used the current documentation index and parsed version 2026-06-15 OpenAPI
 
 ## Harness — **thin**
 
-Today (11): `approval_instances`, `environments`, `execution_annotations`, `execution_notes`, `executions`, `infrastructures`, `organizations`, `pipelines`, `projects`, `services`, `user_groups`
+Today (12): `approval_instances`, `environments`, `execution_annotations`, `execution_notes`, `executions`, `infrastructures`, `license_usage`, `organizations`, `pipelines`, `projects`, `services`, `user_groups`
 
 Diffed against: <https://apidocs.harness.io/_bundle/index.yaml>
 
@@ -7021,7 +7021,7 @@ Diffed against: <https://apidocs.harness.io/_bundle/index.yaml>
 - [x] `Pipeline execution notes (GET /pipeline/api/pipelines/execution/{planExecutionId}/notes)` — connect execution outcomes with operator comments and explanations (medium) Shipped as `execution_notes`, fanned out over `executions`.
 - [x] `Pipeline execution annotations (GET /pipeline/api/pipelines/execution/{planExecutionId}/annotations)` — join execution outcomes with structured annotations and deployment context (medium) Shipped as `execution_annotations`, fanned out over `executions`.
 - [x] `User groups (GET /ng/api/user-groups)` — analyze project team membership and connect approval responsibilities with named groups (medium) Shipped as `user_groups`.
-- [ ] `Module license usage (GET /ng/api/usage/{module})` — compare module consumption across reporting periods and monitor license usage (medium)
+- [x] `Module license usage (GET /ng/api/usage/{module})` — monitor current license usage (medium) Shipped as `license_usage`: a snapshot of the current CD usage, one row for each `CDLicenseType`, off by default. ng-manager serves this route for CD only; CCM, CV and SRM have their own usage routes. Not verified on a live account, and a Harness user reported HTTP 500 from this route.
 
 Note: Downloaded the official bundled OpenAPI specification and enumerated GET collections and execution sub-resources across its 2,147 paths. The source currently exposes four static tables from one configured project, including POST-based pipeline and execution lists. Approval instances, notes, and annotations need execution fan-out; organization, project, and usage reads require wider scope. Excluded secrets, connectors, input configuration, health checks, and artifact downloads.
 
@@ -8896,7 +8896,7 @@ Re-audited 2026-11-19 against <https://docs.public-api.leexi.ai/llms.txt>: no ne
 
 ## Lemlist — gaps
 
-Today (9): `activities`, `campaign_leads`, `campaign_reports`, `campaign_sequences`, `campaigns`, `contacts`, `team`, `team_senders`, `unsubscribes`
+Today (12): `activities`, `campaign_leads`, `campaign_reports`, `campaign_sequences`, `campaigns`, `companies`, `contacts`, `inbox_conversations`, `tasks`, `team`, `team_senders`, `unsubscribes`
 
 Diffed against: <https://developer.lemlist.com/api-reference/openapi/v2.json>
 
@@ -8904,10 +8904,10 @@ Diffed against: <https://developer.lemlist.com/api-reference/openapi/v2.json>
 - [x] `GET /contacts` — unified contact records with custom variables; the identity table for joining activities to people (high)
 - [x] `GET /campaigns/reports and GET /v2/campaigns/{campaignId}/stats` — headline campaign performance metrics (sends, opens, replies, interested) without re-aggregating raw activities (high)
 - [x] `GET /campaigns/{campaignId}/sequences` — lookup resolving the sequence and step ids carried on every activity row (high)
-- [ ] `GET /campaigns/{campaignId}/statutes` — per-lead campaign state (paused, finished, interested) - the transition status behind funnel reporting (medium)
-- [ ] `GET /companies (and GET /companies/{companyId}/notes)` — company records for account-level outreach reporting (medium)
-- [ ] `GET /inbox and GET /inbox/{contactId}` — conversations and messages, the reply side of outreach that activities only summarize (medium)
-- [ ] `GET /tasks` — manual task queue tied to leads and campaigns (medium)
+- [ ] `GET /campaigns/{campaignId}/statutes` — per-lead campaign state (paused, finished, interested) - the transition status behind funnel reporting (medium) Skipped: returns live launch-validation warnings for one campaign, not per-lead state, and has no row id.
+- [x] `GET /companies (and GET /companies/{companyId}/notes)` — company records for account-level outreach reporting (medium) Company notes not built: one request per company.
+- [x] `GET /inbox and GET /inbox/{contactId}` — conversations and messages, the reply side of outreach that activities only summarize (medium) Per-contact messages not built: one request per conversation, and activities already hold the sent and replied messages.
+- [x] `GET /tasks` — manual task queue tied to leads and campaigns (medium) Built on `GET /v2/tasks`, which also returns done tasks.
 - [ ] `GET /contacts/lists` — lookup resolving the contact lists that contacts are grouped into (medium)
 - [ ] `GET /team/crmUsers` — lookup resolving the user ids stamped on campaigns, activities and senders (medium)
 - [ ] `GET /schedules (and /campaigns/{campaignId}/schedules/)` — sending schedules attached to campaigns, useful for timing analysis (low)
@@ -9170,7 +9170,7 @@ Diffed against: <https://api.cloud.llamaindex.ai/api/openapi.json>
 
 ## Lob — gaps
 
-Today (16): `addresses`, `bank_accounts`, `billing_groups`, `booklets`, `campaigns`, `card_orders`, `cards`, `checks`, `letters`, `postcards`, `qr_code_analytics`, `self_mailers`, `snap_packs`, `template_versions`, `templates`, `uploads`
+Today (20): `addresses`, `bank_accounts`, `billing_groups`, `booklets`, `buckslip_orders`, `buckslips`, `campaigns`, `card_orders`, `cards`, `checks`, `informed_delivery_campaigns`, `letters`, `links`, `postcards`, `qr_code_analytics`, `self_mailers`, `snap_packs`, `template_versions`, `templates`, `uploads`
 
 Diffed against: <https://raw.githubusercontent.com/lob/lob-openapi/main/lob-api-public.yml>
 
@@ -9182,9 +9182,9 @@ Diffed against: <https://raw.githubusercontent.com/lob/lob-openapi/main/lob-api-
 - [x] `GET /booklets` — a first-class mailpiece type missing from the current set (medium). Added as `booklets` (incremental on `date_created`).
 - [x] `GET /cards and /cards/{card_id}/orders` — card inventory plus order line items (spend and quantity) (medium). Added `cards` and `card_orders` (full refresh, fan-out per card).
 - [x] `GET /templates/{tmpl_id}/versions` — template version lookup resolving the version id stamped on each mailpiece (medium). Added as `template_versions` (full refresh, fan-out per template).
-- [ ] `GET /links` — tracked link definitions that resolve click/scan attribution (medium)
-- [ ] `GET /buckslips and /buckslips/{buckslip_id}/orders` — buckslip inserts and their orders, same shape as cards (low)
-- [ ] `GET /informed_delivery_campaigns` — USPS Informed Delivery campaign records tied to mailpieces (low)
+- [x] `GET /links` — tracked link definitions that resolve click/scan attribution (medium). Added as `links` (full refresh: the list only accepts the `before`/`after` cursor).
+- [x] `GET /buckslips and /buckslips/{buckslip_id}/orders` — buckslip inserts and their orders, same shape as cards (low). Added `buckslips` and `buckslip_orders` (full refresh, fan-out per buckslip, off by default).
+- [x] `GET /informed_delivery_campaigns` — USPS Informed Delivery campaign records tied to mailpieces (low). Added as `informed_delivery_campaigns` (full refresh, off by default).
 
 ## Lodgify — adequate
 
@@ -9522,10 +9522,10 @@ Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/AdobeDocs/mark
 - [x] `Segments (GET /rest/asset/v1/segmentation/{id}/segments.json)` — segment names that dynamic content and campaigns target, fan-out over segmentations (medium). Added as `segments` (fan-out over segmentations with offset paging, full refresh, keyed on `segmentationId` + `id`).
 - [x] `Smart lists (GET /rest/asset/v1/smartLists.json)` — smart list definitions with earliestUpdatedAt and latestUpdatedAt filters; we sync static lists only (medium). Added as `smart_lists` (incremental on `updatedAt` through `earliestUpdatedAt`, partitioned on `createdAt`).
 - [x] `Email templates (GET /rest/asset/v1/emailTemplates.json)` — lookup for the template id on emails we already sync (medium). Added as `email_templates` (full refresh).
-- [ ] `Landing page templates (GET /rest/asset/v1/landingPageTemplates.json)` — lookup for the template id on landing pages (low)
-- [ ] `Snippets (GET /rest/asset/v1/snippets.json)` — reusable content blocks used by emails and pages (low)
-- [ ] `Tag types (GET /rest/asset/v1/tagTypes.json)` — program tag types that classify programs (low)
-- [ ] `Custom activity types (GET /rest/v1/activities/external/types.json)` — custom activity type definitions, to resolve custom type ids on activities (medium)
+- [x] `Landing page templates (GET /rest/asset/v1/landingPageTemplates.json)` — lookup for the template id on landing pages (low). Added as `landing_page_templates` (full refresh, keyed on `id` + `status` because a draft and the approved version share an id).
+- [x] `Snippets (GET /rest/asset/v1/snippets.json)` — reusable content blocks used by emails and pages (low). Added as `snippets` (full refresh, keyed on `id` + `status` because a draft and the approved version share an id).
+- [x] `Tag types (GET /rest/asset/v1/tagTypes.json)` — program tag types that classify programs (low). Added as `tag_types` (full refresh, keyed on `tagType` because the records have no id).
+- [x] `Custom activity types (GET /rest/v1/activities/external/types.json)` — custom activity type definitions, to resolve custom type ids on activities (medium). Added as `custom_activity_types` (full refresh, one request).
 - [ ] `Deleted leads (GET /rest/v1/activities/deletedleads.json)` — lead ids deleted over time, to reconcile the leads table; needs a paging token (low)
 - [ ] `Lead partitions (GET /rest/v1/leads/partitions.json)` — workspace and partition names that scope leads (low)
 
@@ -15891,10 +15891,10 @@ Diffed against: <https://docs.virtuoussoftware.com/api/collections/19331481/UVeA
 - [x] `Volunteers (GET /api/Volunteer/Search)` — volunteer sign-ups per opportunity and contact. The search route documents `skip` and `take`; `POST /api/Volunteer/Query` does not. (high)
 - [x] `Volunteer opportunities (POST /api/VolunteerOpportunity/Query)` — opportunities that volunteers sign up for, with dates and volunteer needs. (high)
 - [x] `Communications (GET /api/Communication/ByCampaign/:campaignId)` — campaign communications. This route returns `communicationId` for joins to segments. The documented query response omits it. (high)
-- [ ] `Recurring gift payments (GET /api/RecurringGiftPayment/:recurringGiftId)` — payment history per recurring gift. The reference lists `skip` and `take` but shows one payment object, not a page. Confirm the response format before adding a table. (medium)
-- [ ] `Project expenses (GET /api/ProjectExpense)` — costs booked against projects, to compare against gifts for project ROI (medium)
-- [ ] `Volunteer attendance (GET /api/VolunteerOpportunity/:volunteerOpportunityId/Volunteers/:volunteerId/Attendance)` — hours and attendance per volunteer (low)
-- [ ] `Project notes (GET /api/ProjectNote/ByProject/:projectId)` — notes on synced projects (low)
+- [ ] `Recurring gift payments (GET /api/RecurringGiftPayment/:recurringGiftId)` — payment history per recurring gift. The reference lists `skip` and `take` but shows one payment object, not a page. Confirm the response format before adding a table. (medium) Skipped: the reference shows one payment object, not a page, so the response format cannot be confirmed.
+- [ ] `Project expenses (GET /api/ProjectExpense)` — costs booked against projects, to compare against gifts for project ROI (medium) Skipped: the route documents `take` and `count` but no `skip`, so pages after the first cannot be read reliably.
+- [x] `Volunteer attendance (GET /api/VolunteerOpportunity/:volunteerOpportunityId/Volunteers/:volunteerId/Attendance)` — hours and attendance per volunteer (low)
+- [x] `Project notes (GET /api/ProjectNote/ByProject/:projectId)` — notes on synced projects (low)
 - [ ] `Event contacts (GET /api/Event/:eventId/Contacts)` — contacts linked to synced events, such as hosts and sponsors (low)
 
 Note: The Postman collection lists about 230 requests. Most query endpoints use `skip` and `take`, with a maximum `take` of 1,000. Recurring gift payments, volunteer attendance, project notes, and event contacts need a request per parent record. Excluded: email send and search, deprecated reminders, configuration lookups, webhooks, and imports.
@@ -15909,8 +15909,8 @@ Diffed against: <https://docs.vitally.io/en/collections/10410457-rest-api>
 - [x] `GET /resources/projectTemplates` — lookup resolving the template behind each Project we already sync (high)
 - [x] `GET /resources/meetings (and /resources/accounts/{id}/meetings)` — customer meeting activity records, a core engagement object with no equivalent today (high)
 - [x] `GET /resources/projectCategories` — lookup resolving the category grouping on project templates and projects (medium)
-- [ ] `GET /resources/surveys/{surveyId}/responses` — custom survey responses — analytical feedback data distinct from the NPS responses already synced (medium)
-- [ ] `GET /resources/customFields?model={model}` — custom trait definitions that give names and types to the opaque trait keys on accounts, users and custom objects (medium)
+- [ ] `GET /resources/surveys/{surveyId}/responses` — custom survey responses — analytical feedback data distinct from the NPS responses already synced (medium) Skipped: Vitally has no endpoint that lists surveys; a survey ID comes only from the app URL, so there is no parent to fan out from.
+- [x] `GET /resources/customFields?model={model}` — custom trait definitions that give names and types to the opaque trait keys on accounts, users and custom objects (medium)
 
 Note: The source already discovers per-custom-object instance tables dynamically at sync time (CUSTOM_OBJECT_SCHEMA_PREFIX in source.py calls /resources/customObjects/:id/instances), so the static Custom_Objects table is only the definitions and the real records are covered. Vitally has no OpenAPI spec; the resource list came from the 19-article REST API collection index, cross-checked by fetching each endpoint article for its exact path.
 

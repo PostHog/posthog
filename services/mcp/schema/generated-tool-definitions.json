@@ -2044,6 +2044,22 @@
         },
         "feature_flag": "autoresearch"
     },
+    "autoresearch-limits-partial-update": {
+        "description": "Set or clear the project's monthly training budget in whole US dollars, with max_training_spend_usd_per_month. The budget covers sandbox training runs only, the token and compute cost of every pipeline's runs in the project. When this month's training spend reaches the budget, a new training run is refused, a run in progress finishes, and scoring and validation continue, so live models keep writing predictions. The month is the UTC calendar month: spend resets to 0 at the start of the next month, at training_spend_resets_at. The budget cannot be above training_spend_ceiling_usd_per_month, which only staff can change; a higher value is refused with a 400 that names the ceiling. 0 turns training off. Null clears the project's budget, so the ceiling applies and training can spend up to it. This tool takes only the training budget: the daily run limit, the iteration limit and the live pipeline limit are staff-only, so when the user also asks to change one of those, tell them it needs staff before you change the budget. A request from inside a sandbox, the training agent included, is refused with a 403. Returns every limit with current usage, including training_spend_usd and the effective max_training_spend_usd_per_month. The change is recorded in the activity log.",
+        "category": "Autoresearch",
+        "feature": "autoresearch",
+        "summary": "Change the project training budget",
+        "title": "Change the project training budget",
+        "required_scopes": ["autoresearch:write"],
+        "api_operations": ["PATCH /api/projects/{project_id}/autoresearch/limits/"],
+        "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "autoresearch"
+    },
     "autoresearch-list": {
         "description": "List autoresearch prediction pipelines for the current project. Archived pipelines are excluded. Each pipeline entry includes its status (draft, bootstrapping, running, converged, paused), target event, horizon, research_mode (search, refresh, waiting_for_outcomes or needs_attention: what the next scheduled research run is), and timestamps. A pipeline in needs_attention has no scheduled research until a person looks, and its scores may not be trustworthy. Use autoresearch-retrieve to get full details including population definitions and why the research mode was set.",
         "category": "Autoresearch",
@@ -2692,6 +2708,22 @@
         "title": "List projects with usage",
         "required_scopes": ["billing:read"],
         "api_operations": ["GET /api/organizations/{organization_id}/billing/projects/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "organization-billing-api"
+    },
+    "billing-self-build-cost-get": {
+        "description": "Runs PostHog's build-vs-buy cost model on the organization's own usage, bill and price tiers. Returns the one-off and yearly cost of building (or self-hosting) with a line per cost, the current PostHog cost for the same scope, the cost after each reduction that applies (billing limits, sampling, dropping unused events) with its saving, and a headcount comparison: how many engineers the bill would pay for once infrastructure and the build are covered, next to the typical headcount for the volume. Build time and headcount sit at the middle of the guide's ranges, and each cost and headcount comes at the lowest and highest engineer cost for the location (min_location_salary and max_location_salary). With no location or country it uses US salaries and says so, and engineer_cost_by_location lists every row. Every input is labelled as passed by you, read from the organization, or a default, and the response defines its fields. It gives numbers, not a verdict: read them as the build-vs-buy guide says. The scope defaults to every product with spend on the bill. Pass products_replaced to build one product and keep the others, and events_share_replaced to move only part of the events. Ask whether the build needs person processing and pass person_processing. Left out, it follows the bill: identified events cost twice the compute of anonymous ones and the PostHog side keeps their line. Twice is a planning figure; pass person_processing_compute_factor when the team has its own. The engineering to build person processing has no default, so ask the team and pass person_processing_extra_fte and person_processing_extra_build_months, or tell the user the build cost is too low. Every argument is optional. Pass what the user told you (engineer cost, location or country, their own headcount or build estimate, infrastructure, sampling_rate, drop_events_share) and leave the rest out. Needs full billing access and an API key or OAuth token with organization access. Use it instead of working out a build-vs-buy ledger by hand. PostHog records the inputs and results of each estimate to improve the model. Beta: behind the organization-billing-api flag, and the output shape may change while it is.",
+        "category": "Billing",
+        "feature": "billing",
+        "summary": "Estimate the cost of building or self-hosting instead of PostHog",
+        "title": "Estimate the cost of building or self-hosting instead of PostHog",
+        "required_scopes": ["billing:read"],
+        "api_operations": ["POST /api/organizations/{organization_id}/billing/self_build_cost/"],
         "annotations": {
             "destructiveHint": false,
             "idempotentHint": true,
@@ -4744,7 +4776,7 @@
         }
     },
     "create-feature-flag": {
-        "description": "Create a feature flag in the current project. Call when the user asks to add a flag, gate a feature behind a flag, set up a percentage rollout, or deliver a remote config value. If this flag is for a new version of a page or flow, or for a pricing or onboarding change, an experiment may be in order. Ask the user if they want to run an experiment, and if so create the experiment with `experiment-create`, which will manage its own flag. Release conditions, rollout percentages, multivariate variants, and payloads all go in the structured `filters` param (`filters.groups` for release conditions, `filters.multivariate.variants` for variants, `filters.payloads` for JSON-encoded payloads). To name a release condition, set its `description`. Use `update-feature-flag` to change an existing flag. Check the key first: `feature-flag-get-definition-by-key` when you already have the exact key it will use, `feature-flag-get-all` when you only know part of the key or the name.",
+        "description": "Create a feature flag in the current project. Call when the user asks to add a flag, gate a feature behind a flag, set up a percentage rollout, or deliver a remote config value. If this flag is for a new version of a page or flow, or for a pricing or onboarding change, an experiment may be in order. Ask the user if they want to run an experiment, and if so create the experiment with `experiment-create`, which will manage its own flag. Release conditions, rollout percentages, multivariate variants, and payloads all go in the structured `filters` param (`filters.groups` for release conditions, `filters.multivariate.variants` for variants, `filters.payloads` for JSON-encoded payloads). To name a release condition, set its `description`. Use `update-feature-flag` to change an existing flag. Check the key first: `feature-flag-get-definition-by-key` when you already have the exact key it will use, `feature-flag-get-all` when you only know part of the key or the name.\n\nA new flag needs at least one release condition, so `filters.groups` cannot be empty. To create a flag that serves nobody yet, send one condition with no properties and a 0% rollout: `{\"groups\": [{\"properties\": [], \"rollout_percentage\": 0}]}`.",
         "category": "Feature flags",
         "feature": "flags",
         "summary": "Create feature flag",
@@ -8642,7 +8674,7 @@
         }
     },
     "feature-flag-get-version": {
-        "description": "Rebuild a feature flag as it was at a past version, from its activity log. Returns the key, name, `filters` (release conditions, variants and payloads), enabled state and evaluation options at that version, plus `version_timestamp` and `modified_by` for the edit that produced it. The flag's current `version` is on `feature-flag-get-definition`; every saved edit adds one.\n\nUse it to compare a past version with the current flag before restoring it with `feature-flag-restore-version`. Returns 400 for a flag with encrypted payloads, 404 for a version above the current one, and 422 when the activity log is missing entries needed to rebuild that version.",
+        "description": "Rebuild a feature flag as it was at a past version, from its activity log. Returns the key, name, `filters` (release conditions, variants and payloads), enabled state and evaluation options at that version, plus `version_timestamp` and `modified_by` for the edit that produced it. The flag's current `version` is on `feature-flag-get-definition`; every saved edit adds one.\n\nUse it to compare a past version with the current flag before restoring it with `feature-flag-restore-version`. Returns 400 for a flag with encrypted payloads, 404 for a version above the current one, and 422 when the activity log is missing entries needed to rebuild that version.\n\n`version_number` is required. To read the current version, or to check that nobody changed the flag since you read it, call `feature-flag-get-definition` and compare its `version`. To find out when a change was made, use `feature-flags-activity-retrieve`.",
         "category": "Feature flags",
         "feature": "flags",
         "summary": "Get a past version of a feature flag",
@@ -9302,6 +9334,21 @@
         "title": "List project tree entries",
         "required_scopes": ["file_system:read"],
         "api_operations": ["GET /api/projects/{project_id}/file_system/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        }
+    },
+    "file-system-most-viewed-list": {
+        "description": "List the saved items that people in the project open again and again, over the last `days` days (default 30). Use it to find the dashboards, notebooks, canvases or insights that a team relies on. Pass `type` to rank one kind of item. `viewers` is the number of people who opened the item. `repeat_viewers` is the number of people who opened it on 2 or more days. `view_days` adds the days each person opened it. By default, items with more repeat viewers come first, so a one-off report that many people opened once ranks below a dashboard that a few people open every week. Pass `order_by=viewers` to rank by reach instead. Only lists items the caller can open. An insight counts only when someone opened it on its own page, not as a dashboard tile; use insights-trending-retrieve for tile views.",
+        "category": "Core",
+        "feature": "core",
+        "summary": "List the most viewed items",
+        "title": "List the most viewed items",
+        "required_scopes": ["file_system:read"],
+        "api_operations": ["GET /api/projects/{project_id}/file_system/most_viewed/"],
         "annotations": {
             "destructiveHint": false,
             "idempotentHint": true,
@@ -12425,7 +12472,7 @@
         }
     },
     "logs-alerts-destinations-create": {
-        "description": "Attach a Slack, webhook, Microsoft Teams, or PagerDuty notification destination to a log alert. Without a destination an alert evaluates silently and never notifies. One HogFunction is created per event kind (firing, resolved, broken, errored) atomically. A PagerDuty destination gets the incident opened and incident closed kinds instead. They follow every start and end of a firing, cooldown included, so each incident it opens is resolved. The returned id identifies the destination; pass it to logs-alerts-destinations-delete-create to remove it. When id is null, use hog_function_ids instead.",
+        "description": "Attach a Slack, webhook, Microsoft Teams, or PagerDuty notification destination to a log alert. Without a destination an alert evaluates silently and never notifies. A PagerDuty destination opens an incident when the alert starts firing and resolves it when the firing ends, cooldown included. The returned id identifies the destination; pass it in destination_ids to logs-alerts-destinations-delete-create to remove it. When id is null, pass the returned hog_function_ids instead.",
         "category": "Logs",
         "feature": "logs",
         "summary": "Attach alert destination",
@@ -19301,7 +19348,7 @@
         }
     },
     "visual-review-runs-retrieve": {
-        "description": "Get one run: status, review decision, commit, branch, PR, change summary, `gate` (what blocks the merge: `ci_job` or `commit_status`), `stale_approval_count` (approvals whose baseline another merge changed, which keep a `commit_status` run red until the branch is updated), and the newer run that supersedes it, if any. `progress` counts the run's changes by where they stand (`approved`, `approved_on_earlier_commits`, `approved_via_mcp`, `rejected`, `needs_review`, `tolerated`), `head_run` is the newest run of the pull request, which finalize needs, and `can_finalize` says whether finalize without `approve_all` would pass now. `needs_review` also counts removed snapshots nobody decided on, which finalize accepts by itself. Per-snapshot results come from `visual-review-runs-snapshots-list`.",
+        "description": "Get one run: status, review decision, commit, branch, PR, change summary, `gate` (what blocks the merge: `ci_job` or `commit_status`), `stale_approval_count` (approvals whose baseline another merge changed, which keep a `commit_status` run red until the branch is updated; `stale_approval_identifiers` names them and `stale_approvals_block_finalize` says whether finalize can still clear them), and the newer run that supersedes it, if any. `progress` counts the run's changes by where they stand (`approved`, `approved_on_earlier_commits`, `approved_via_mcp`, `rejected`, `needs_review`, `tolerated`), `head_run` is the newest run of the pull request, which finalize needs, and `can_finalize` says whether finalize without `approve_all` would pass now. `needs_review` also counts removed snapshots nobody decided on, which finalize accepts by itself. Per-snapshot results come from `visual-review-runs-snapshots-list`.",
         "category": "Visual review",
         "feature": "visual_review",
         "summary": "Get visual review run",
@@ -20621,7 +20668,7 @@
         }
     },
     "workflows-test-run": {
-        "description": "Test-invoke a workflow one node at a time; it does NOT traverse the full graph in one call. The result includes nextActionId. To verify a path end to end, chain calls: start at the trigger (omit current_action_id), then pass the returned nextActionId as current_action_id on the next call, and repeat. To test a specific branch, set current_action_id to that node. Skip delay nodes by jumping to the action after them, since delays are not simulated. Pass test data via globals (typically {event, person, groups}), shaped like what the trigger really receives: for event triggers, an event matching the trigger filters; for internal-event triggers, the event MUST be named in the trigger's filters.events (the Slack trigger fires on $slack_message_received with Slack properties like channel, channel_type, user, bot_id, app_id, subtype, text, ts, thread_ts) and carry no person; copy a real payload from workflows-get-invocation when a past run exists. The trigger step evaluates event, internal-event, and warehouse-row trigger filters against globals and returns status=skipped when the event name or filters do not match: fix a fabricated payload to match the trigger, but treat a skip on a real, copied payload as a broken trigger filter instead. Other trigger types are not filtered. Async actions (HTTP/email/SMS/push) are mocked by default; set mock_async_functions=false to fire real side effects. A real test of an email_sandbox step sets up the PostHog test sender for the project first. If the step is skipped with reason sandbox_not_provisioned, the test sender couldn't be set up for this caller or project: ask someone with edit access to all workflows to save the workflow with its steps, then test again. If that save leaves it skipped, the organization may not be able to use the test sender, so suggest verifying a domain. Returns the step's execution trace. Set use_draft=true to test a workflow's staged draft instead of its live config — always do this before workflows-publish. use_draft requires a staged draft to exist (workflows-get shows it in 'draft'); on a workflow with nothing staged, omit it.",
+        "description": "Test-invoke a workflow one node at a time; it does NOT traverse the full graph in one call. The result includes nextActionId. To verify a path end to end, chain calls: start at the trigger (omit current_action_id), then pass the returned nextActionId as current_action_id on the next call, and repeat. To test a specific branch, set current_action_id to that node. Skip delay nodes by jumping to the action after them, since delays are not simulated. Pass test data via globals ({event, person, groups}); globals.event is required for every trigger type, so a call without it is refused. Shape globals like what the trigger really receives: for event triggers, an event matching the trigger filters; for internal-event triggers, the event MUST be named in the trigger's filters.events (the Slack trigger fires on $slack_message_received with Slack properties like channel, channel_type, user, bot_id, app_id, subtype, text, ts, thread_ts) and carry no person; copy a real payload from workflows-get-invocation when a past run exists. The trigger step evaluates event, internal-event, and warehouse-row trigger filters against globals and returns status=skipped when the event name or filters do not match: fix a fabricated payload to match the trigger, but treat a skip on a real, copied payload as a broken trigger filter instead. Other trigger types are not filtered. Async actions (HTTP/email/SMS/push) are mocked by default; set mock_async_functions=false to fire real side effects. A real test of an email_sandbox step sets up the PostHog test sender for the project first. If the step is skipped with reason sandbox_not_provisioned, the test sender couldn't be set up for this caller or project: ask someone with edit access to all workflows to save the workflow with its steps, then test again. If that save leaves it skipped, the organization may not be able to use the test sender, so suggest verifying a domain. Returns the step's execution trace. Set use_draft=true to test a workflow's staged draft instead of its live config — always do this before workflows-publish. use_draft requires a staged draft to exist (workflows-get shows it in 'draft'); on a workflow with nothing staged, omit it.",
         "category": "Workflows",
         "feature": "workflows",
         "summary": "Test-run workflow",
