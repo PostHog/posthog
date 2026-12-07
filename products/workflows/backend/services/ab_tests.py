@@ -5,6 +5,7 @@ import uuid
 import hashlib
 from collections import Counter
 from collections.abc import Callable
+from functools import partial
 from typing import Any, Final
 
 from django.db import transaction
@@ -603,8 +604,8 @@ def launch_ab_tests(
             "control_weight": control["weight"],
         }
         transaction.on_commit(
-            lambda started=started: report_user_action(
-                user, "workflow ab test started", started, team=team, organization=team.organization
+            partial(
+                report_user_action, user, "workflow ab test started", started, team=team, organization=team.organization
             ),
             robust=True,
         )
