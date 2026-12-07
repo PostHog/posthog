@@ -18,10 +18,11 @@ from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentic
 from posthog.exceptions import InsufficientScope
 from posthog.models.user import User
 from posthog.oauth_provenance import is_sandbox_oauth_request
-from posthog.permissions import APIScopePermission, get_authenticator_scopes
+from posthog.permissions import APIScopePermission, get_authenticator_scoped_team_ids, get_authenticator_scopes
 from posthog.scopes.checks import scopes_not_covered
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.signals.backend.facade.notices import SelfDrivingNoticeCode, SelfDrivingStoppedCapability
 from products.signals.backend.facade.onboarding import (
     InboxOnboarding,
     InboxOnboardingPermissionError,
@@ -167,14 +168,51 @@ class FirstReportStateSerializer(serializers.Serializer):
 
 
 class ContinueWithoutGithubSerializer(serializers.Serializer):
-    disconnect_id = serializers.UUIDField()
+    disconnect_id = serializers.UUIDField(help_text="UUID of the pending GitHub disconnect episode to confirm.")
+
+
+class SelfDrivingNoticeActionSerializer(serializers.Serializer):
+    description = serializers.CharField(help_text="One-sentence next step a person can take to clear this blocker.")
+    url = serializers.CharField(help_text="Project-relative URL where the user can take the action.")
+
+
+class SelfDrivingNoticeSerializer(serializers.Serializer):
+    code = serializers.ChoiceField(
+        choices=SelfDrivingNoticeCode.choices,
+        help_text="Stable identifier for the blocker.",
+    )
+    message = serializers.CharField(help_text="Plain one-sentence summary of what stopped and why.")
+    stopped = serializers.ListField(
+        child=serializers.ChoiceField(choices=SelfDrivingStoppedCapability.choices),
+        help_text="Self-driving capabilities paused by this blocker.",
+    )
+    action = SelfDrivingNoticeActionSerializer(help_text="Recommended next step and project-relative link.")
+    can_act = serializers.BooleanField(
+        help_text="Whether the calling user has permission to take the action in the web app."
+    )
 
 
 @extend_schema_serializer(many=False)
 class InboxOnboardingStateSerializer(serializers.Serializer):
-    can_confirm_github_disconnect = serializers.BooleanField(required=False)
+    can_confirm_github_disconnect = serializers.BooleanField(
+        required=False,
+        help_text=(
+            "Whether the calling user has permission to confirm continuing research without GitHub in the web app "
+            "for the pending disconnect."
+        ),
+    )
     github_disconnect_id = serializers.UUIDField(
-        allow_null=True, required=False, help_text="The disconnect awaiting a project decision, if any."
+        allow_null=True,
+        required=False,
+        help_text=(
+            "UUID of the pending GitHub disconnect pausing research and scouts until someone reconnects GitHub "
+            "or confirms continuing without it, or null when no disconnect is pending."
+        ),
+    )
+    notices = SelfDrivingNoticeSerializer(
+        many=True,
+        required=False,
+        help_text="Active blockers stopping Self-driving that require a person to act. Empty when nothing is blocking.",
     )
     github_optional_available = serializers.BooleanField(
         required=False, help_text="Whether this project can activate Self-driving without connecting GitHub."
@@ -245,11 +283,20 @@ class InboxOnboardingViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         if write and not can_create_onboarding_scout(user, canonical_team):
             raise PermissionDenied("Saving scout choices requires editor access to skills.")
 
+    def _can_read_billing_details(self, request: Request) -> bool:
+        scopes = get_authenticator_scopes(request.successful_authenticator)
+        if scopes is None:
+            return True
+        if get_authenticator_scoped_team_ids(request.successful_authenticator):
+            return False
+        return "*" in scopes or bool({"billing:read", "billing:write"} & set(scopes))
+
     def _service(self) -> InboxOnboarding:
         return InboxOnboarding(
             self.team,
             cast(User, self.request.user),
             lambda write: self._check_suggestion_access(self.request, write=write),
+            include_billing_continuation=self._can_read_billing_details(self.request),
         )
 
     @extend_schema(request=ContinueWithoutGithubSerializer, responses=InboxOnboardingStateSerializer)

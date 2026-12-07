@@ -16,10 +16,12 @@ from posthog.models.user import User
 from posthog.transactional_email import is_transactional_email_configured
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
-from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
-from products.authorization.backend.facade.enums import Action, ResourceType
 from products.replay_vision.backend.facade.api import signal_emitting_scanner_ids
+from products.signals.backend.facade.notices import (
+    SelfDrivingNotice,
+    can_confirm_github_disconnect_for_user,
+    self_driving_notices,
+)
 from products.signals.backend.first_report_completion import first_report_completion_notifications_enabled
 from products.signals.backend.first_report_experiment import (
     onboarding_runs_first_report,
@@ -84,16 +86,37 @@ def onboarding_first_report_statuses() -> Sequence[tuple[str, str | Promise]]:
     return FirstReportStatus.choices
 
 
+def _serialize_notice(notice: SelfDrivingNotice) -> dict[str, str | bool | list[str] | dict[str, str]]:
+    return {
+        "code": notice.code.value,
+        "message": notice.message,
+        "stopped": [item.value for item in notice.stopped],
+        "action": {
+            "description": notice.action.description,
+            "url": notice.action.url,
+        },
+        "can_act": notice.can_act,
+    }
+
+
 def can_create_onboarding_scout(user: User, team: Team) -> bool:
     return can_create_scout(user, team)
 
 
 class InboxOnboarding:
-    def __init__(self, team: Team, user: User, authorize_scouts: Callable[[bool], None]) -> None:
+    def __init__(
+        self,
+        team: Team,
+        user: User,
+        authorize_scouts: Callable[[bool], None],
+        *,
+        include_billing_continuation: bool = True,
+    ) -> None:
         self.team = team
         self.team_id = team.id
         self.user = user
         self.authorize_scouts = authorize_scouts
+        self.include_billing_continuation = include_billing_continuation
 
     def _state(self, config: SignalTeamConfig, *, pilot_enabled: bool = False) -> dict[str, Any]:
         state = config.onboarding or {}
@@ -118,10 +141,22 @@ class InboxOnboarding:
             jobs["recommendations"] = "failed"
         disconnect_id = pending_github_disconnect(self.team_id)
         optional = pilot_enabled or ResearchAccessPolicy.enabled(self.team_id)
+        can_confirm_disconnect = bool(disconnect_id and optional and self._can_confirm_disconnect())
+        notices = [
+            _serialize_notice(notice)
+            for notice in self_driving_notices(
+                self.team,
+                self.user,
+                github_disconnected=disconnect_id is not None,
+                can_confirm_github_disconnect=can_confirm_disconnect,
+                include_billing_continuation=self.include_billing_continuation,
+            )
+        ]
         return {
             "github_optional_available": optional,
-            "github_disconnect_id": disconnect_id if optional else None,
-            "can_confirm_github_disconnect": bool(disconnect_id and optional and self._can_confirm_disconnect()),
+            "github_disconnect_id": disconnect_id,
+            "can_confirm_github_disconnect": can_confirm_disconnect,
+            "notices": notices,
             "setup_default_skills": setup_default_skills_for_team(self.team.parent_team_id or self.team_id),
             "draft": state.get("draft"),
             "completed_at": state.get("completed_at"),
@@ -150,18 +185,7 @@ class InboxOnboarding:
         }
 
     def _can_confirm_disconnect(self) -> bool:
-        project_id = self.team.parent_team_id or self.team_id
-        subject = Subject(user_id=self.user.pk)
-        return all(
-            authorization.check(
-                [
-                    CheckRequest(
-                        resource=Resource(type=resource, project_id=project_id), action=Action.EDIT, subject=subject
-                    )
-                    for resource in (ResourceType.INBOX, ResourceType.TASK, ResourceType.SIGNAL_SCOUT)
-                ]
-            )
-        )
+        return can_confirm_github_disconnect_for_user(self.team, self.user)
 
     def continue_without_github(self, disconnect_id: UUID) -> None:
         project = self.team.parent_team or self.team

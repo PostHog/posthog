@@ -871,7 +871,7 @@ export const SignalsOnboardingCompleteCreateBody = /* @__PURE__ */ zod.object({
 })
 
 export const SignalsOnboardingContinueWithoutGithubCreateBody = /* @__PURE__ */ zod.object({
-    disconnect_id: zod.uuid(),
+    disconnect_id: zod.uuid().describe('UUID of the pending GitHub disconnect episode to confirm.'),
 })
 
 export const SignalsOnboardingExposeCreateBody = /* @__PURE__ */ zod.object({

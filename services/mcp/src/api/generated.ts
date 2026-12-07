@@ -34558,6 +34558,7 @@ export namespace Schemas {
     }
 
     export interface ContinueWithoutGithub {
+      /** UUID of the pending GitHub disconnect episode to confirm. */
       disconnect_id: string;
     }
 
@@ -70608,13 +70609,71 @@ export namespace Schemas {
       recommendations: InboxOnboardingJobStatusEnum;
     }
 
+    /**
+     * * `github_disconnected` - GitHub disconnected
+     * * `usage_limit_reached` - Usage limit reached
+     * * `daily_report_limit_reached` - Daily report limit reached
+     * * `ai_consent_off` - AI data processing off
+     */
+    export type SelfDrivingNoticeCodeEnum = typeof SelfDrivingNoticeCodeEnum[keyof typeof SelfDrivingNoticeCodeEnum];
+
+
+    export const SelfDrivingNoticeCodeEnum = {
+      GithubDisconnected: 'github_disconnected',
+      UsageLimitReached: 'usage_limit_reached',
+      DailyReportLimitReached: 'daily_report_limit_reached',
+      AiConsentOff: 'ai_consent_off',
+    } as const;
+
+    /**
+     * * `research` - Research
+     * * `scouts` - Scouts
+     * * `implementation` - Implementation
+     */
+    export type SelfDrivingStoppedCapabilityEnum = typeof SelfDrivingStoppedCapabilityEnum[keyof typeof SelfDrivingStoppedCapabilityEnum];
+
+
+    export const SelfDrivingStoppedCapabilityEnum = {
+      Research: 'research',
+      Scouts: 'scouts',
+      Implementation: 'implementation',
+    } as const;
+
+    export interface SelfDrivingNoticeAction {
+      /** One-sentence next step a person can take to clear this blocker. */
+      description: string;
+      /** Project-relative URL where the user can take the action. */
+      url: string;
+    }
+
+    export interface SelfDrivingNotice {
+      /** Stable identifier for the blocker.
+       *
+       * * `github_disconnected` - GitHub disconnected
+       * * `usage_limit_reached` - Usage limit reached
+       * * `daily_report_limit_reached` - Daily report limit reached
+       * * `ai_consent_off` - AI data processing off */
+      code: SelfDrivingNoticeCodeEnum;
+      /** Plain one-sentence summary of what stopped and why. */
+      message: string;
+      /** Self-driving capabilities paused by this blocker. */
+      stopped: SelfDrivingStoppedCapabilityEnum[];
+      /** Recommended next step and project-relative link. */
+      action: SelfDrivingNoticeAction;
+      /** Whether the calling user has permission to take the action in the web app. */
+      can_act: boolean;
+    }
+
     export interface InboxOnboardingState {
+      /** Whether the calling user has permission to confirm continuing research without GitHub in the web app for the pending disconnect. */
       can_confirm_github_disconnect?: boolean;
       /**
-         * The disconnect awaiting a project decision, if any.
+         * UUID of the pending GitHub disconnect pausing research and scouts until someone reconnects GitHub or confirms continuing without it, or null when no disconnect is pending.
          * @nullable
          */
       github_disconnect_id?: string | null;
+      /** Active blockers stopping Self-driving that require a person to act. Empty when nothing is blocking. */
+      notices?: SelfDrivingNotice[];
       /** Whether this project can activate Self-driving without connecting GitHub. */
       github_optional_available?: boolean;
       /** Canonical scout skill names that quick setup enables for this project, with the general scout first. */
