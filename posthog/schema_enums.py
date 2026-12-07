@@ -2312,6 +2312,7 @@ class MarketingAnalyticsRecommendationRule(StrEnum):
     AD_COPY = "ad_copy"
     AUTO_APPLY = "auto_apply"
     AD_ASSETS = "ad_assets"
+    REVIEW_AD_GROUP = "review_ad_group"
 
 
 class MarketingAnalyticsRecommendationsConversionSourceKind(StrEnum):

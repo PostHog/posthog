@@ -284,6 +284,32 @@ const RESULTS: MarketingAnalyticsRecommendation[] = [
         impactDirection: 'gain',
     }),
     recommendation({
+        rule: 'review_ad_group',
+        level: 'ad_group',
+        subject: 'Integrations',
+        campaign: 'Search - Generic',
+        action: 'Review keywords and bids, or pause',
+        reason: 'Its cost per Google Ads conversion is $480, 2.4x the rest of its campaign ($200).',
+        impactDirection: 'save',
+        impact: 840,
+        impactType: 'estimated',
+        steps: [
+            {
+                text: 'Open Search terms in Google Ads and filter by Ad group for this ad group.',
+                copyValue: 'Integrations',
+                url: 'https://ads.google.com/aw/keywords/searchterms',
+                linkText: 'Search terms',
+            },
+            { text: 'Add negatives for searches that do not match what you sell.' },
+            {
+                text: 'Open Keywords, filter by Ad group for this ad group, and lower the bids of keywords that spend without converting.',
+                url: 'https://ads.google.com/aw/keywords',
+                linkText: 'Keywords',
+            },
+            { text: 'If no keyword in it converts, pause the ad group.' },
+        ],
+    }),
+    recommendation({
         rule: 'ad_assets',
         level: 'campaign',
         subject: 'Search - Generic',

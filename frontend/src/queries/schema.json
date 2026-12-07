@@ -41096,7 +41096,8 @@
                 "search_settings",
                 "ad_copy",
                 "auto_apply",
-                "ad_assets"
+                "ad_assets",
+                "review_ad_group"
             ],
             "type": "string"
         },
