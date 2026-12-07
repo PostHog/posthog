@@ -182,6 +182,10 @@ class TestGithubSource:
             "'[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)')))",
             # A read timeout on the same call.
             "HTTPSConnectionPool(host='api.github.com', port=443): Read timed out. (read timeout=10)",
+            # A dropped proxy connection on the same call.
+            "HTTPSConnectionPool(host='api.github.com', port=443): Max retries exceeded with url: "
+            "/app/installations/123/access_tokens (Caused by ProxyError('Unable to connect to proxy', "
+            "RemoteDisconnected('Remote end closed connection without response')))",
             # An empty/non-JSON body on the same call, e.g. a GitHub-side error page or a truncated
             # response rather than the expected token payload.
             "Non-JSON response when refreshing installation token: ",
