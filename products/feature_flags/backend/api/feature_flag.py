@@ -5865,12 +5865,13 @@ class FeatureFlagViewSet(
         flag_keys = request.validated_query_data.get("flag_keys") or None
 
         flags_qs = (
-            FeatureFlag.objects.filter(team__project_id=self.project_id)
+            FeatureFlag.objects.filter(team__project_id=self.project_id, deleted=False)
             .exclude(Q(id__in=survey_flag_ids))
             .exclude(Q(id__in=product_tour_internal_targeting_flags))
         )
         if flag_keys:
             flags_qs = flags_qs.filter(key__in=flag_keys)
+        flags_qs = self.filter_queryset_as_list(flags_qs)
 
         feature_flags = list(
             flags_qs.annotate(
@@ -6555,7 +6556,17 @@ class FeatureFlagViewSet(
         flags_data = result.get("flags", {})
         flags_with_evaluation_reasons = {}
 
+        visible_flags_qs = self.filter_queryset_as_list(
+            FeatureFlag.objects.filter(team__project_id=self.project_id, deleted=False)
+        )
+        if flag_keys:
+            visible_flags_qs = visible_flags_qs.filter(key__in=flag_keys)
+        visible_flags = list(visible_flags_qs.values_list("key", "active"))
+        visible_keys = {key for key, _ in visible_flags}
+
         for flag_key, flag_data in flags_data.items():
+            if flag_key not in visible_keys:
+                continue
             value = (
                 flag_data.get("variant") if flag_data.get("variant") is not None else flag_data.get("enabled", False)
             )
@@ -6570,10 +6581,7 @@ class FeatureFlagViewSet(
                 },
             }
 
-        disabled_flags_qs = FeatureFlag.objects.filter(team__project_id=self.project_id, active=False)
-        if flag_keys:
-            disabled_flags_qs = disabled_flags_qs.filter(key__in=flag_keys)
-        disabled_flags = disabled_flags_qs.values_list("key", flat=True)
+        disabled_flags = [key for key, active in visible_flags if not active]
 
         for flag_key in disabled_flags:
             flags_with_evaluation_reasons[flag_key] = {

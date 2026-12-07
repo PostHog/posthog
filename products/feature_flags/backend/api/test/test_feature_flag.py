@@ -17705,6 +17705,7 @@ class TestFeatureFlagEvaluationReasons(APIBaseTest, ClickhouseTestMixin):
         # rows appended afterwards, otherwise the response still lists every flag in the project.
         # MCP clients JSON-stringify array query params into a single value, so that encoding
         # must scope the response exactly like repeated query params do.
+        FeatureFlag.objects.create(team=self.team, key="wanted-active")
         FeatureFlag.objects.create(team=self.team, key="wanted-disabled", active=False)
         FeatureFlag.objects.create(team=self.team, key="other-disabled", active=False)
         mock_get_flags.return_value = {
@@ -17773,6 +17774,31 @@ class TestFeatureFlagEvaluationReasons(APIBaseTest, ClickhouseTestMixin):
         self.assertEqual(response.status_code, status.HTTP_502_BAD_GATEWAY)
         self.assertIn("error", response.json())
 
+    @patch("products.feature_flags.backend.api.feature_flag.get_flags_from_service")
+    def test_evaluation_reasons_omits_flags_the_user_cannot_access(self, mock_get_flags):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+            {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
+        ]
+        self.organization.save()
+        FeatureFlag.objects.create(team=self.team, created_by=self.user, key="open")
+        FeatureFlag.objects.create(team=self.team, created_by=self.user, key="open-off", active=False)
+        for key, active in (("denied", True), ("denied-off", False)):
+            flag = FeatureFlag.objects.create(team=self.team, created_by=self.user, key=key, active=active)
+            AccessControl.objects.create(
+                resource="feature_flag", resource_id=flag.id, team=self.team, access_level="none"
+            )
+        mock_get_flags.return_value = {"flags": {key: {"enabled": True} for key in ("open", "denied")}}
+
+        self.client.force_login(self._create_user("caller@posthog.com", level=OrganizationMembership.Level.MEMBER))
+        response = self.client.get(
+            f"/api/projects/{self.team.pk}/feature_flags/evaluation_reasons/",
+            {"distinct_id": "user-1"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(set(response.json()), {"open", "open-off"})
+
 
 class TestFeatureFlagMyFlags(APIBaseTest, ClickhouseTestMixin):
     @parameterized.expand(
@@ -17803,6 +17829,35 @@ class TestFeatureFlagMyFlags(APIBaseTest, ClickhouseTestMixin):
         self.assertEqual(mock_get_flags.call_args.kwargs["evaluation_runtime"], "all")
         returned_keys = {item["feature_flag"]["key"] for item in response.json()}
         self.assertEqual(returned_keys, {"wanted"})
+
+    @parameterized.expand(
+        [
+            ("member", OrganizationMembership.Level.MEMBER, False, {"open"}),
+            ("creator", OrganizationMembership.Level.MEMBER, True, {"open", "denied"}),
+            ("org_admin", OrganizationMembership.Level.ADMIN, False, {"open", "denied"}),
+        ]
+    )
+    @patch("products.feature_flags.backend.api.feature_flag.get_flags_from_service")
+    def test_my_flags_returns_only_flags_the_list_shows(self, _name, level, is_creator, expected_keys, mock_get):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+            {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
+        ]
+        self.organization.save()
+        FeatureFlag.objects.create(team=self.team, created_by=self.user, key="open")
+        denied = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="denied")
+        FeatureFlag.objects.create(team=self.team, created_by=self.user, key="soft-deleted", deleted=True)
+        AccessControl.objects.create(
+            resource="feature_flag", resource_id=denied.id, team=self.team, access_level="none"
+        )
+        mock_get.return_value = {"flags": {key: {"enabled": True} for key in ("open", "denied", "soft-deleted")}}
+
+        user = self.user if is_creator else self._create_user("caller@posthog.com", level=level)
+        self.client.force_login(user)
+        response = self.client.get(f"/api/projects/{self.team.pk}/feature_flags/my_flags/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual({item["feature_flag"]["key"] for item in response.json()}, expected_keys)
 
 
 class TestFeatureFlagFiltersMetrics(APIBaseTest):
