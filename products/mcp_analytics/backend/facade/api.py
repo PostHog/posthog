@@ -12,7 +12,6 @@ from posthog.hogql import ast
 from posthog.hogql.parser import CacheOrigin, parse_expr
 
 from posthog.api.capture import capture_internal
-from posthog.clickhouse.cluster import ClickhouseCluster
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
@@ -341,7 +340,6 @@ def prepare_intent_erasure(
     *,
     source_team_id: int,
     invalidation_id: UUID,
-    cluster: ClickhouseCluster,
     scope_fingerprint: str = "",
     operation_kind: Literal["request", "deletes_job"] = "request",
 ) -> contracts.IntentErasure:
@@ -355,13 +353,12 @@ def prepare_intent_erasure(
     return intent_erasure.prepare(
         source_team_id=source_team_id,
         invalidation_id=invalidation_id,
-        cluster=cluster,
         scope_fingerprint=scope_fingerprint,
         operation_kind=operation_kind,
     )
 
 
-def complete_intent_erasure(*, erasure: contracts.IntentErasure, cluster: ClickhouseCluster) -> None:
+def complete_intent_erasure(*, erasure: contracts.IntentErasure) -> None:
     """Purge and verify every derived copy, then reopen writes under the same token.
 
     Call only after the source rows were deleted. Raises ``IntentErasurePending`` and leaves the project
@@ -369,4 +366,4 @@ def complete_intent_erasure(*, erasure: contracts.IntentErasure, cluster: Clickh
     """
     from products.mcp_analytics.backend import intent_erasure
 
-    intent_erasure.complete(erasure=erasure, cluster=cluster)
+    intent_erasure.complete(erasure=erasure)

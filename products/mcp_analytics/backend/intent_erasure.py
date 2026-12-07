@@ -1,12 +1,11 @@
 """Project-wide erasure of derived MCP intent data.
 
 The coordinator owns the write barrier, the durable erasure record and reopening. Physical drain and
-purge live in provider modules owned by the layers that write the data. A provider that is absent is
-acceptable only while no derived state exists; otherwise erasure stays pending and the project stays frozen.
+purge live in providers owned by the layers that write the data; each registers itself with
+``register_provider`` when its layer loads. A provider that is not registered is acceptable only while no
+derived state exists; otherwise erasure stays pending and the project stays frozen.
 """
 
-import importlib
-import importlib.util
 from collections.abc import Callable
 from typing import Literal
 from uuid import UUID, uuid5
@@ -16,7 +15,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from posthog.clickhouse.cluster import ClickhouseCluster, Query
+from posthog.clickhouse.cluster import ClickhouseCluster, Query, get_cluster
 from posthog.clickhouse.workload import Workload
 from posthog.models.deletion_targets import DeletionTarget, placement_for
 from posthog.models.scoping import team_scope
@@ -47,11 +46,15 @@ ASSIGNMENTS = DeletionTarget(
     optional=True,
 )
 
-_PROVIDER_PACKAGE = "products.mcp_analytics.backend"
-# (module, function): each is owned by the layer that writes the data it covers.
-WRITERS_DRAINED = ("intent_erasure_writers", "assert_writers_drained")
-STORAGE_PURGE = ("intent_erasure_storage", "purge_intent_storage")
-ROLLUPS_PURGE = ("intent_erasure_rollups", "purge_rollups_and_caches")
+ProviderKind = Literal["writers_drained", "storage_purge", "rollups_purge"]
+Provider = Callable[..., None]
+
+# Each kind is owned by the layer that writes the data it covers.
+_PROVIDERS: dict[ProviderKind, Provider] = {}
+
+
+def register_provider(kind: ProviderKind, provider: Provider) -> None:
+    _PROVIDERS[kind] = provider
 
 
 def _handle(operation: MCPIntentErasure) -> IntentErasure:
@@ -64,22 +67,11 @@ def _handle(operation: MCPIntentErasure) -> IntentErasure:
     )
 
 
-def _provider(spec: tuple[str, str]) -> Callable[..., None] | None:
-    module_name, function = spec
-    qualified = f"{_PROVIDER_PACKAGE}.{module_name}"
-    # Only a missing module means "not in this layer". A module that exists but fails to import raises.
-    if importlib.util.find_spec(qualified) is None:
-        return None
-    return getattr(importlib.import_module(qualified), function)
-
-
-def _run_provider(
-    spec: tuple[str, str], *, erasure: IntentErasure, cluster: ClickhouseCluster, has_state: bool
-) -> None:
-    provider = _provider(spec)
+def _run_provider(kind: ProviderKind, *, erasure: IntentErasure, cluster: ClickhouseCluster, has_state: bool) -> None:
+    provider = _PROVIDERS.get(kind)
     if provider is None:
         if has_state:
-            raise IntentErasurePending(f"{spec[1]} is unavailable while derived intent data exists")
+            raise IntentErasurePending(f"The {kind} provider is unavailable while derived intent data exists")
         return
     provider(erasure=erasure, cluster=cluster)
 
@@ -87,7 +79,7 @@ def _run_provider(
 def _assert_writers_drained(*, erasure: IntentErasure, cluster: ClickhouseCluster) -> None:
     # Legacy writers read source intents and write copies later without consulting the barrier, so empty
     # stores prove nothing about them. Drain proof is required even when no derived data exists yet.
-    provider = _provider(WRITERS_DRAINED)
+    provider = _PROVIDERS.get("writers_drained")
     if provider is None:
         raise IntentErasurePending("Intent writer drain cannot be proved in this layer")
     provider(erasure=erasure, cluster=cluster)
@@ -135,10 +127,10 @@ def prepare(
     *,
     source_team_id: int,
     invalidation_id: UUID,
-    cluster: ClickhouseCluster,
     scope_fingerprint: str,
     operation_kind: Literal["request", "deletes_job"],
 ) -> IntentErasure:
+    cluster = get_cluster()
     source = Team.objects.select_related("parent_team").filter(pk=source_team_id).first()
     if source is None:
         # The team row is gone, so no barrier can be taken; the writers provider alone must prove it.
@@ -204,8 +196,8 @@ def _require_source_verification(project: Team, erasure: IntentErasure) -> None:
 def _purge_and_verify(*, erasure: IntentErasure, cluster: ClickhouseCluster) -> None:
     state = has_state(erasure=erasure, cluster=cluster)
     _assert_writers_drained(erasure=erasure, cluster=cluster)
-    _run_provider(STORAGE_PURGE, erasure=erasure, cluster=cluster, has_state=state)
-    _run_provider(ROLLUPS_PURGE, erasure=erasure, cluster=cluster, has_state=state)
+    _run_provider("storage_purge", erasure=erasure, cluster=cluster, has_state=state)
+    _run_provider("rollups_purge", erasure=erasure, cluster=cluster, has_state=state)
     for team_id in erasure.source_team_ids:
         with team_scope(team_id, canonical=True):
             MCPIntentTopic.objects.filter(team_id=team_id).delete()
@@ -215,7 +207,8 @@ def _purge_and_verify(*, erasure: IntentErasure, cluster: ClickhouseCluster) -> 
         raise IntentErasurePending("Derived intent copies survived the purge")
 
 
-def complete(*, erasure: IntentErasure, cluster: ClickhouseCluster) -> None:
+def complete(*, erasure: IntentErasure) -> None:
+    cluster = get_cluster()
     project = Team.objects.filter(pk=erasure.project_id).first()
     if project is None:
         # No barrier row survives the team, but its ClickHouse copies do. Purge and verify them all the same.

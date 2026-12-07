@@ -1,7 +1,3 @@
-import sys
-import types
-import importlib.machinery
-from collections.abc import Callable
 from uuid import UUID, uuid4
 
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin
@@ -14,6 +10,7 @@ from posthog.dags.tests.conftest import isolated_clickhouse_cluster
 from posthog.models.scoping import team_scope
 from posthog.models.team.team import Team
 
+from products.mcp_analytics.backend import intent_erasure
 from products.mcp_analytics.backend.facade.api import complete_intent_erasure, prepare_intent_erasure
 from products.mcp_analytics.backend.facade.clickhouse_schema import MCP_INTENT_ASSIGNMENTS_DATA_TABLE
 from products.mcp_analytics.backend.facade.contracts import (
@@ -36,18 +33,6 @@ from products.mcp_analytics.backend.models import (
 )
 from products.mcp_analytics.backend.tests.test_intent_assignments_table import _insert_assignment
 
-PROVIDER_PACKAGE = "products.mcp_analytics.backend"
-WRITERS_MODULE = f"{PROVIDER_PACKAGE}.intent_erasure_writers"
-STORAGE_MODULE = f"{PROVIDER_PACKAGE}.intent_erasure_storage"
-ROLLUPS_MODULE = f"{PROVIDER_PACKAGE}.intent_erasure_rollups"
-
-
-def _provider_module(module: str, function: str, implementation: Callable[..., None]) -> types.ModuleType:
-    fake = types.ModuleType(f"{PROVIDER_PACKAGE}.{module}")
-    fake.__spec__ = importlib.machinery.ModuleSpec(fake.__name__, None)
-    setattr(fake, function, implementation)
-    return fake
-
 
 class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
     def setUp(self) -> None:
@@ -65,24 +50,15 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
             if self.drain_error is not None:
                 raise self.drain_error
 
-        # Upper stack layers ship real providers. A None entry hides them, so each test sees only what it injects.
-        self.enterContext(
-            patch.dict(
-                sys.modules,
-                {
-                    WRITERS_MODULE: _provider_module("intent_erasure_writers", "assert_writers_drained", drained),
-                    STORAGE_MODULE: None,
-                    ROLLUPS_MODULE: None,
-                },
-            )
-        )
+        self.enterContext(patch.object(intent_erasure, "get_cluster", return_value=self.cluster))
+        # Upper stack layers register real providers. Clearing them means each test sees only what it registers.
+        self.enterContext(patch.dict(intent_erasure._PROVIDERS, {"writers_drained": drained}, clear=True))
 
     def _prepare(self, token: UUID, *, team: Team | None = None, scope: str = "original") -> IntentErasure:
         return prepare_intent_erasure(
             source_team_id=(team or self.sibling).pk,
             invalidation_id=token,
             scope_fingerprint=scope,
-            cluster=self.cluster,
         )
 
     def _delete_assignments(self, *team_ids: int) -> None:
@@ -99,7 +75,9 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
         )
         return {team_id for (team_id,) in rows}
 
-    def _providers(self, calls: list[str], *, purge: bool = True) -> dict[str, types.ModuleType]:
+    def _providers(
+        self, calls: list[str], *, purge: bool = True
+    ) -> dict[intent_erasure.ProviderKind, intent_erasure.Provider]:
         def drained(*, erasure: IntentErasure, cluster: object) -> None:
             calls.append("drain")
 
@@ -111,23 +89,19 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
         def purge_rollups(*, erasure: IntentErasure, cluster: object) -> None:
             calls.append("rollups")
 
-        return {
-            WRITERS_MODULE: _provider_module("intent_erasure_writers", "assert_writers_drained", drained),
-            STORAGE_MODULE: _provider_module("intent_erasure_storage", "purge_intent_storage", purge_storage),
-            ROLLUPS_MODULE: _provider_module("intent_erasure_rollups", "purge_rollups_and_caches", purge_rollups),
-        }
+        return {"writers_drained": drained, "storage_purge": purge_storage, "rollups_purge": purge_rollups}
 
     def test_complete_drains_then_purges_every_environment_and_reopens_with_a_retained_generation(self) -> None:
         for team in (self.team, self.sibling, self.other):
             _insert_assignment(team.pk, "a" * 64, "topic", intent_text="copied text")
         calls: list[str] = []
-        with patch.dict(sys.modules, self._providers(calls)):
+        with patch.dict(intent_erasure._PROVIDERS, self._providers(calls)):
             erasure = self._prepare(uuid4())
             assert erasure.source_team_ids == (self.team.pk, self.sibling.pk)
             for team in (self.team, self.sibling):
                 with self.assertRaises(IntentWritesFrozen), admit_writer(team):
                     self.fail("admitted a writer while the erasure was prepared")
-            complete_intent_erasure(erasure=erasure, cluster=self.cluster)
+            complete_intent_erasure(erasure=erasure)
 
         assert calls == ["drain", "drain", "storage", "rollups"]
         assert self._assignment_teams() == {self.other.pk}
@@ -140,10 +114,10 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
     def test_provider_that_reports_success_cannot_reopen_while_copies_remain(self) -> None:
         _insert_assignment(self.sibling.pk, "a" * 64, "topic")
         calls: list[str] = []
-        with patch.dict(sys.modules, self._providers(calls, purge=False)):
+        with patch.dict(intent_erasure._PROVIDERS, self._providers(calls, purge=False)):
             erasure = self._prepare(uuid4())
             with self.assertRaisesMessage(IntentErasurePending, "survived the purge"):
-                complete_intent_erasure(erasure=erasure, cluster=self.cluster)
+                complete_intent_erasure(erasure=erasure)
         assert self._assignment_teams() == {self.sibling.pk}
         with self.assertRaises(IntentWritesFrozen), admit_writer(self.sibling):
             self.fail("reopened writers with derived copies still present")
@@ -157,16 +131,16 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
         _insert_assignment(gone, "a" * 64, "topic", intent_text="copied text")
         erasure = IntentErasure(project_id=gone, invalidation_id=uuid4(), source_team_ids=(gone,))
         with self.assertRaisesMessage(IntentErasurePending, "derived intent data exists"):
-            complete_intent_erasure(erasure=erasure, cluster=self.cluster)
-        with patch.dict(sys.modules, self._providers([])):
-            complete_intent_erasure(erasure=erasure, cluster=self.cluster)
+            complete_intent_erasure(erasure=erasure)
+        with patch.dict(intent_erasure._PROVIDERS, self._providers([])):
+            complete_intent_erasure(erasure=erasure)
         assert not sync_execute(
             f"SELECT 1 FROM {MCP_INTENT_ASSIGNMENTS_DATA_TABLE} WHERE team_id = %(team_id)s", {"team_id": gone}
         )
 
     def test_missing_writer_drain_proof_keeps_an_empty_project_frozen(self) -> None:
         with (
-            patch.dict(sys.modules, {WRITERS_MODULE: None}),
+            patch.dict(intent_erasure._PROVIDERS, clear=True),
             self.assertRaisesMessage(IntentErasurePending, "drain cannot be proved"),
         ):
             self._prepare(uuid4())
@@ -176,7 +150,7 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
     def test_stale_fill_is_rejected_after_an_erasure_froze_and_reopened_the_project(self) -> None:
         stale = snapshot_barrier(self.sibling)
         erasure = self._prepare(uuid4())
-        complete_intent_erasure(erasure=erasure, cluster=self.cluster)
+        complete_intent_erasure(erasure=erasure)
         with self.assertRaises(IntentWritesFrozen), locked_fill(self.sibling, stale):
             self.fail("published a result computed before the erasure")
         with locked_fill(self.sibling, snapshot_barrier(self.sibling)):
@@ -222,7 +196,7 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
                 )
         erasure = self._prepare(uuid4())
         with self.assertRaisesMessage(IntentErasurePending, "derived intent data exists"):
-            complete_intent_erasure(erasure=erasure, cluster=self.cluster)
+            complete_intent_erasure(erasure=erasure)
         with self.assertRaises(IntentWritesFrozen), admit_writer(self.sibling):
             self.fail("a legacy intent store was treated as an empty project")
 
@@ -231,7 +205,7 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
             MCPSession.objects.create(team=self.team, session_id="example-session", intent=None)
             MCPIntentClusterSnapshot.objects.create(team=self.team)
         erasure = self._prepare(uuid4())
-        complete_intent_erasure(erasure=erasure, cluster=self.cluster)
+        complete_intent_erasure(erasure=erasure)
         with admit_writer(self.sibling):
             pass
 
@@ -241,10 +215,10 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
         assert not erasure.verify_sources
         _insert_assignment(self.team.pk, "a" * 64, "late")
         with self.assertRaises(IntentErasurePending):
-            complete_intent_erasure(erasure=erasure, cluster=self.cluster)
+            complete_intent_erasure(erasure=erasure)
         self._delete_assignments(self.team.pk)
         with self.assertRaisesMessage(IntentInvalidationConflict, "verify source deletion"):
-            complete_intent_erasure(erasure=erasure, cluster=self.cluster)
+            complete_intent_erasure(erasure=erasure)
         assert self._prepare(token).verify_sources
         with self.assertRaises(IntentWritesFrozen), admit_writer(self.sibling):
             self.fail("a late writer cleared the source proof requirement")
@@ -253,10 +227,10 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
         token = uuid4()
         erasure = self._prepare(token)
         assert self._prepare(token, team=self.team) == erasure
-        complete_intent_erasure(erasure=erasure, cluster=self.cluster)
+        complete_intent_erasure(erasure=erasure)
         assert self._prepare(token).completed
         replacement = self._prepare(uuid4())
-        complete_intent_erasure(erasure=erasure, cluster=self.cluster)
+        complete_intent_erasure(erasure=erasure)
         with team_scope(self.team.pk):
             assert MCPIntentWriteBarrier.objects.get(team=self.team).invalidation_id == replacement.invalidation_id
         with self.assertRaises(IntentWritesFrozen), admit_writer(self.sibling):
