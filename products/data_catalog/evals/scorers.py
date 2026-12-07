@@ -1221,6 +1221,11 @@ class QueryTermsUsed(Scorer):
     A string with a space is SQL syntax, such as ``group by plan``. It matches only outside string literals and
     quoted identifiers, and only as a whole expression, so ``group by plan`` does not match ``group by plan_id``
     or ``group by plan.id``.
+
+    By default, each term can come from a different query, because a markdown definition can name sources that
+    the agent reads in separate queries. Set ``one_query`` to ``True`` when the terms together define one measure.
+    Then all terms must be in the same query, and the score is the best fraction that one query reaches. Without
+    it, an early query can supply a term that the adapted query dropped, such as the ``personal/free`` exclusion.
     """
 
     def _name(self) -> str:
@@ -1241,6 +1246,17 @@ class QueryTermsUsed(Scorer):
         phrase = re.compile(rf"(?<!\w){re.escape(option)}(?![^\s,);])")
         return phrase.search(_QUOTED_IDENTIFIER_RE.sub("``", _STRING_LITERAL_RE.sub("''", code))) is not None
 
+    def _found_in(self, terms: list[Any], queries: list[str]) -> list[Any]:
+        return [
+            term
+            for term in terms
+            if any(
+                self._option_in(option, query)
+                for option in ([term] if isinstance(term, str) else term)
+                for query in queries
+            )
+        ]
+
     def _run_eval_sync(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
         spec = expected_spec(expected, self._name())
         if spec is None:
@@ -1252,15 +1268,11 @@ class QueryTermsUsed(Scorer):
         if parser is None:
             return Score(name=self._name(), score=0.0, metadata={"reason": "No raw log"})
         queries = [_query_code(call) for call in _successful_sql(parser) if not _is_discovery(call)]
-        found = [
-            term
-            for term in terms
-            if any(
-                self._option_in(option, query)
-                for option in ([term] if isinstance(term, str) else term)
-                for query in queries
-            )
-        ]
+        if spec.get("one_query") is True:
+            # A tie goes to the later query, so that `missing` reports what the agent's refined query left out.
+            found = max((self._found_in(terms, [query]) for query in reversed(queries)), key=len, default=[])
+        else:
+            found = self._found_in(terms, queries)
         return Score(
             name=self._name(),
             score=len(found) / len(terms),

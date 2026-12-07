@@ -891,6 +891,10 @@ def test_run_override_used_matches_the_overrides(
 
 _BUSINESS_MRR_PLAN_OPTIONS = ["business/", "group by plan", "group by properties.plan"]
 _BUSINESS_MRR_TERMS: list[Any] = ["paid_bill", _BUSINESS_MRR_PLAN_OPTIONS]
+_MRR_SPLIT_QUERIES = [
+    "SELECT count() FROM events WHERE properties.plan != 'personal/free'",
+    "SELECT properties.plan, sum(amount) FROM events WHERE event = 'paid_bill' GROUP BY properties.plan",
+]
 
 
 @parameterized.expand(
@@ -989,14 +993,47 @@ _BUSINESS_MRR_TERMS: list[Any] = ["paid_bill", _BUSINESS_MRR_PLAN_OPTIONS]
             1.0,
             [],
         ),
+        (
+            "terms_split_across_queries",
+            _MRR_SPLIT_QUERIES,
+            ["paid_bill", "personal/free"],
+            1.0,
+            [],
+        ),
+        (
+            "one_query_terms_split_across_queries",
+            _MRR_SPLIT_QUERIES,
+            ["paid_bill", "personal/free"],
+            0.5,
+            ["personal/free"],
+            True,
+        ),
+        (
+            "one_query_complete_query_before_follow_up",
+            [
+                "SELECT $group_0, sum(amount) FROM events WHERE event = 'paid_bill' GROUP BY $group_0",
+                "SELECT count(DISTINCT person_id) FROM events WHERE $group_0 = 'acme'",
+            ],
+            ["paid_bill", "$group_0"],
+            1.0,
+            [],
+            True,
+        ),
     ]
 )
 def test_query_terms_used_scores_terms_in_data_queries(
-    _name: str, queries: list[str], terms: list[Any], expected_score: float, expected_missing: list[Any]
+    _name: str,
+    queries: list[str],
+    terms: list[Any],
+    expected_score: float,
+    expected_missing: list[Any],
+    one_query: bool = False,
 ) -> None:
     calls: list[tuple[str, dict[str, Any], str]] = [("execute-sql", {"query": query}, "completed") for query in queries]
 
-    score = QueryTermsUsed()._run_eval_sync({"raw_log": _tool_log(calls)}, {"query_terms_used": {"terms": terms}})
+    score = QueryTermsUsed()._run_eval_sync(
+        {"raw_log": _tool_log(calls)}, {"query_terms_used": {"terms": terms, "one_query": one_query}}
+    )
 
     assert score.score == expected_score
     assert score.metadata["missing"] == expected_missing
