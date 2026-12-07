@@ -3841,6 +3841,13 @@ async def test_run_stamps_and_exposes_only_the_experiments_that_exposed_it(
 ) -> None:
     await LLMSkill.objects.filter(pk=aerrors_skill.pk).aupdate(allowed_tools=["emit_report"])
     session, result = await database_sync_to_async(_make_fake_session, thread_sensitive=False)(ateam)
+    start = _fake_start_invoking_hook(session, result)
+    sent_prompts: list[str] = []
+
+    async def record_prompt(*, prompt: str, **kwargs: object) -> tuple[MagicMock, object]:
+        sent_prompts.append(prompt)
+        return await start(prompt=prompt, **kwargs)
+
     writing_style = "Use concrete examples in the report."
     experiment = ScoutExperiment(
         flag_key="scout-writing-style",
@@ -3859,8 +3866,8 @@ async def test_run_stamps_and_exposes_only_the_experiments_that_exposed_it(
         ),
         patch(
             "products.signals.backend.scout_harness.runner.MultiTurnSession.start",
-            side_effect=_fake_start_invoking_hook(session, result),
-        ) as start,
+            new=record_prompt,
+        ),
         patch(
             "products.signals.backend.scout_harness.runner.get_or_create_signals_sandbox_env",
             return_value="env-id",
@@ -3873,7 +3880,7 @@ async def test_run_stamps_and_exposes_only_the_experiments_that_exposed_it(
     ):
         run_result = await arun_signals_scout(team_id=ateam.id, skill_name="signals-scout-errors")
 
-    prompt = start.call_args.kwargs["prompt"]
+    (prompt,) = sent_prompts
     if stamped:
         assert "- **Style:** write the title and summary in Simplified Technical English" not in prompt
         assert prompt.index(writing_style) > prompt.index("# Your run identity")
