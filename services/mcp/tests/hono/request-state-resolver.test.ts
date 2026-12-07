@@ -477,6 +477,22 @@ describe('RequestStateResolver MCP client contexts', () => {
             exposures: [],
         },
         {
+            caller: 'Cursor with a read-only credential',
+            variant: 'text',
+            props: { clientUserAgent: 'Cursor/1.0', mcpClientName: 'cursor' },
+            scopes: ['insight:read', 'project:read'],
+            listed: false,
+            exposures: [],
+        },
+        {
+            caller: 'Cursor with one write scope',
+            variant: 'text',
+            props: { clientUserAgent: 'Cursor/1.0', mcpClientName: 'cursor' },
+            scopes: ['insight:write'],
+            listed: true,
+            exposures: ['text'],
+        },
+        {
             caller: 'Cursor in an organization whose MCP access is read-only',
             variant: 'text',
             props: { clientUserAgent: 'Cursor/1.0', mcpClientName: 'cursor' },
@@ -541,6 +557,7 @@ describe('RequestStateResolver MCP client contexts', () => {
             ingestedEvent,
             orgDataFreshness,
             mcpReadOnly,
+            scopes,
             impersonated,
             props,
             listed,
@@ -549,6 +566,7 @@ describe('RequestStateResolver MCP client contexts', () => {
         }) => {
             mockDistinctId.current = `distinct-id for ${caller}`
             mockApiKey.is_impersonated = impersonated
+            mockApiKey.scopes = scopes ?? ['*']
             mockProject.current = { ingested_event: ingestedEvent ?? false }
             mockMcpReadOnly.current = mcpReadOnly === null ? undefined : (mcpReadOnly ?? false)
             mockOrgDataFreshness.current =

@@ -7,7 +7,7 @@ import { isCustomerAgentCaller } from '@/lib/event-source'
 import { buildJsSnippet } from '@/lib/js-snippet'
 import { buildMCPAnalyticsGroups } from '@/lib/posthog/analytics'
 import type { FlagValue } from '@/lib/posthog/flags'
-import { MCP_SCOPE_PRESET, resolveScopePreset } from '@/lib/scope-preset'
+import { MCP_SCOPE_PRESET, canWriteUserData, resolveScopePreset } from '@/lib/scope-preset'
 import { formatPrompt } from '@/lib/utils'
 import { withUiApp } from '@/resources/ui-apps'
 import { GET_STARTED_RESOURCE_URI } from '@/resources/ui-apps.generated'
@@ -93,7 +93,7 @@ type GetStartedCaller = Pick<
 
 // The experiment measures signups through the Claude connector and through coding agents that can run the setup
 // prompt, so every other client stays out of every arm. A connection that narrows its tool list gets no extra tool, and
-// a read-only connection gets no setup steps, because the steps change files and project settings.
+// a read-only connection or credential gets no setup steps, because the steps change files and project settings.
 function isExperimentCaller(caller: GetStartedCaller): boolean {
     const { requestContext } = caller
     return (
@@ -102,6 +102,7 @@ function isExperimentCaller(caller: GetStartedCaller): boolean {
         !caller.isTaskBound &&
         !caller.sandboxTaskId &&
         resolveScopePreset(caller.apiKeyScopes) === MCP_SCOPE_PRESET.USER &&
+        canWriteUserData(caller.apiKeyScopes) &&
         (caller.clientProfile.isAnthropicConnector() || caller.clientProfile.shellAccess() === 'yes') &&
         !caller.clientProfile.isArtifactRuntime() &&
         !requestContext.readOnly &&

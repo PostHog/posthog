@@ -61,6 +61,10 @@ function hasUserFacingWriteScope(scopes: readonly string[]): boolean {
     })
 }
 
+export function canWriteUserData(scopes: readonly string[]): boolean {
+    return scopes.includes('*') || hasUserFacingWriteScope(scopes)
+}
+
 /**
  * Resolve the caller kind behind a token from its scope set.
  *
