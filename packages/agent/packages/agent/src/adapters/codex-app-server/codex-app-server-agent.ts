@@ -143,6 +143,8 @@ const GENERIC_FATAL_ERROR_MESSAGE =
 /** Keeps an excessively long upstream payload out of the chat bubble. */
 const MAX_FATAL_CAUSE_LENGTH = 400;
 
+const REJECTED_REASONING_FORK_DEADLINE_MS = 120_000;
+
 const REJECTED_REASONING_CONTINUATION =
   "The previous request failed because the provider rejected a stored reasoning item. Continue from where you left off. Do not repeat work that already completed.";
 
@@ -166,12 +168,16 @@ async function writeRolloutWithoutReasoning(
             }
             owned = true;
           }
-          const kept = rolloutLineWithoutReasoning(line, threadId);
+          const kept = rolloutLineWithoutReasoning(
+            line,
+            sourceThreadId,
+            threadId,
+          );
           if (kept !== null) yield `${kept}\n`;
         }
         if (!owned) throw new Error("Rollout does not belong to the thread");
       },
-      createWriteStream(target, { mode: 0o600 }),
+      createWriteStream(target, { mode: 0o600, flags: "wx" }),
       { signal },
     );
   } finally {
@@ -190,6 +196,7 @@ function isSessionMetaOf(line: string, threadId: string): boolean {
 
 function rolloutLineWithoutReasoning(
   line: string,
+  sourceThreadId: string,
   threadId: string,
 ): string | null {
   if (!line.trim()) return null;
@@ -215,6 +222,9 @@ function rolloutLineWithoutReasoning(
     return JSON.stringify(entry);
   }
   if (entry.type !== "session_meta" || !entry.payload) return line;
+  if (entry.payload.id !== sourceThreadId) {
+    throw new Error("Rollout does not belong to the thread");
+  }
   entry.payload.id = threadId;
   entry.payload.session_id = threadId;
   return JSON.stringify(entry);
@@ -1213,9 +1223,14 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     });
     const attempt = { cancel: () => abort.abort(), signal: abort.signal };
     this.reasoningFork = attempt;
+    const deadline = setTimeout(
+      () => abort.abort(),
+      REJECTED_REASONING_FORK_DEADLINE_MS,
+    );
     const forked =
       !this.session.cancelled &&
       (await Promise.race([this.forkWithoutReasoning(attempt), cancelled]));
+    clearTimeout(deadline);
     this.reasoningFork = undefined;
     if (this.session.cancelled || this.rejectedReasoningTurn === "cancelled") {
       await this.emitTurnCompleteSignal("cancelled", failedUsage);
@@ -1298,6 +1313,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       this.threadPath = result.thread?.path ?? undefined;
       return true;
     } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "EEXIST") keepCopy = true;
       this.logger.warn("Forking the thread without reasoning items failed", {
         error: String(error),
       });
@@ -1546,7 +1562,15 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     this.deferredTurnComplete = undefined;
     const { completion, turn } = this.turns.begin();
     try {
-      await this.rpc.request(method, params);
+      const started = await this.rpc.request<{ turn?: { id?: string } }>(
+        method,
+        params,
+      );
+      const startedId = started?.turn?.id;
+      if (startedId && this.session.cancelled && !this.turns.isPending) {
+        this.turns.markInterrupted(startedId);
+        await this.interruptTurn(startedId, "late turn/interrupt failed");
+      }
       return await completion;
     } finally {
       this.turns.finishPrompt(turn);
