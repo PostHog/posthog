@@ -411,6 +411,28 @@ class SharingConfigurationSerializer(UserAccessControlSerializerMixin, serialize
         return SharePasswordSerializer(obj.share_passwords.filter(is_active=True), many=True).data
 
 
+def _publish_access_error(
+    user: User, team: Team, config: SharingConfiguration, user_access_control: UserAccessControl
+) -> str | None:
+    """Why the user may not enable this share, or None when they may. The link serves the shared
+    queries and every insight a shared dashboard or notebook shows, so the publisher must be able
+    to run and view all of them."""
+    if denied_resources := denied_resources_in_share(user, team, config):
+        denied_names = ", ".join(f"`{name}`" for name in denied_resources)
+        return (
+            f"Can't enable sharing: you don't have access to {denied_names}, "
+            "which the shared queries use. Ask an admin for access, or remove those queries first."
+        )
+    if hidden_insights := insights_hidden_in_share(user, team, config, user_access_control):
+        shared_kind = "dashboard" if config.dashboard_id else "notebook"
+        hidden_names = ", ".join(f"`{name}`" for name in hidden_insights)
+        return (
+            f"Can't enable sharing: you don't have access to {hidden_names}, "
+            f"which this {shared_kind} shows. Ask an admin for access, or remove those insights first."
+        )
+    return None
+
+
 @extend_schema(extensions={"x-product": "core"})
 class SharingConfigurationViewSet(
     TeamAndOrgViewSetMixin, AccessControlViewSetMixin, mixins.ListModelMixin, viewsets.GenericViewSet
@@ -558,17 +580,13 @@ class SharingConfigurationViewSet(
         # Publishing is the access decision for shared links (queries on the public page execute
         # without warehouse access control), so gate the enable transition: the publisher must have
         # access to everything the artifact queries, or sharing becomes an escalation channel.
-        # The link also serves every insight a shared dashboard or notebook shows, so the publisher
-        # must be able to view each of them.
-        denied_resources: list[str] = []
-        hidden_insights: list[str] = []
+        publish_error: str | None = None
         if (
             request.data.get("enabled")
             and self.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL)
             and not self.user_access_control.is_organization_admin
         ):
-            denied_resources = denied_resources_in_share(cast(User, request.user), self.team, instance)
-            hidden_insights = insights_hidden_in_share(
+            publish_error = _publish_access_error(
                 cast(User, request.user), self.team, instance, self.user_access_control
             )
         serializer = self.get_serializer(instance, data=request.data, partial=True)
@@ -580,19 +598,8 @@ class SharingConfigurationViewSet(
 
             instance.lock_resource()
             instance = self._get_sharing_configuration(context, dedupe=True)
-            if denied_resources and not instance.enabled:
-                denied_names = ", ".join(f"`{name}`" for name in denied_resources)
-                raise ValidationError(
-                    f"Can't enable sharing: you don't have access to {denied_names}, "
-                    "which the shared queries use. Ask an admin for access, or remove those queries first."
-                )
-            if hidden_insights and not instance.enabled:
-                shared_kind = "dashboard" if instance.dashboard_id else "notebook"
-                hidden_names = ", ".join(f"`{name}`" for name in hidden_insights)
-                raise ValidationError(
-                    f"Can't enable sharing: you don't have access to {hidden_names}, "
-                    f"which this {shared_kind} shows. Ask an admin for access, or remove those insights first."
-                )
+            if publish_error and not instance.enabled:
+                raise ValidationError(publish_error)
             serializer.instance = instance
             was_enabled = instance.enabled
             serializer.save(**({"shared_by": request.user} if serializer.validated_data.get("enabled") else {}))
