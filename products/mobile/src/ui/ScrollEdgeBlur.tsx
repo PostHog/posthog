@@ -1,11 +1,11 @@
-import MaskedViewComponent from '@react-native-masked-view/masked-view'
 import { BlurView } from 'expo-blur'
-import { type ComponentType, type ReactElement, type RefObject, useId } from 'react'
-import { Platform, StyleSheet, View, type ViewInstance, type ViewProps, type ViewStyle } from 'react-native'
-import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg'
+import type { ReactElement, RefObject } from 'react'
+import { Platform, StyleSheet, View, type ViewInstance, type ViewStyle } from 'react-native'
 
+import { MaskedView } from './FadeMask'
 import { withAlpha } from './glassMaterial'
 import { useTheme } from './theme'
+import { VerticalGradient } from './VerticalGradient'
 
 interface ScrollEdgeBlurProps {
     /** `up`: strongest at the bottom, for content under a bottom bar. `down`: strongest at the top. */
@@ -28,9 +28,6 @@ const WASH_EDGE = 0.34
 // See GlassSurface for how expo-blur intensity relates to a blur in points.
 const INTENSITY_PER_POINT = 4.5
 const ANDROID_BLUR_REDUCTION = 3
-
-// The upstream declaration extends NativeMethods, which React Native's generated types no longer export.
-const MaskedView = MaskedViewComponent as unknown as ComponentType<ViewProps & { maskElement: ReactElement }>
 
 export function ScrollEdgeBlur({ direction, blurTarget }: ScrollEdgeBlurProps): ReactElement {
     const { colors, scheme } = useTheme()
@@ -84,19 +81,11 @@ function webLayer(blur: number, start: number, end: number, toEdge: 'top' | 'bot
 
 // Only the alpha of a mask element matters: clear before `start`, opaque from `end` to the edge of the screen.
 function RampMask({ start, end, direction }: { start: number; end: number; direction: 'up' | 'down' }): ReactElement {
-    const id = `ramp${useId().replace(/[^a-zA-Z0-9]/g, '')}`
-    const up = direction === 'up'
-    return (
-        <Svg style={styles.fill} width="100%" height="100%" preserveAspectRatio="none">
-            <Defs>
-                <LinearGradient id={id} x1="0" y1={up ? '0' : '1'} x2="0" y2={up ? '1' : '0'}>
-                    <Stop offset={String(start)} stopColor="#000000" stopOpacity={0} />
-                    <Stop offset={String(end)} stopColor="#000000" stopOpacity={1} />
-                </LinearGradient>
-            </Defs>
-            <Rect x="0" y="0" width="100%" height="100%" fill={`url(#${id})`} />
-        </Svg>
-    )
+    const stops = [
+        { key: 'clear', offset: start, color: '#000000', opacity: 0 },
+        { key: 'solid', offset: end, color: '#000000', opacity: 1 },
+    ]
+    return <VerticalGradient from={direction === 'up' ? 'top' : 'bottom'} stops={stops} />
 }
 
 const styles = StyleSheet.create({

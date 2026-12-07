@@ -9,7 +9,7 @@ import { UndoIcon } from '@/ui/icons/UndoIcon'
 import { OverlayPortal } from '@/ui/OverlayPortal'
 import { Pressable44 } from '@/ui/Pressable44'
 import { useScreenBlurTarget } from '@/ui/ScreenBlur'
-import { type ColorScheme, createStyles, useTheme } from '@/ui/theme'
+import { type ColorScheme, createStyles, useColors, useTheme } from '@/ui/theme'
 import { radii } from '@/ui/tokens'
 import { useAppLayout } from '@/ui/useAppLayout'
 import { useOverlayPane } from '@/ui/useOverlayPane'
@@ -68,57 +68,95 @@ interface ViewsToastProps {
     bottom?: number
 }
 
+interface ToastBodyProps {
+    toast: ToastMessage
+    onUndo: () => void
+}
+
+function SolidToastBody({ toast, onUndo }: ToastBodyProps): ReactElement {
+    const colors = useColors()
+    const styles = useStyles()
+    return (
+        <View style={[styles.toast, !toast.undo && styles.solo, styles.solid]}>
+            <Text style={styles.text}>{toast.text}</Text>
+            {toast.undo ? (
+                <Pressable44
+                    onPress={onUndo}
+                    accessibilityLabel="Undo"
+                    pressedBackground={colors.inkHover}
+                    style={styles.undo}
+                    testID="views-toast-undo"
+                >
+                    <Text style={styles.undoText}>Undo</Text>
+                </Pressable44>
+            ) : null}
+        </View>
+    )
+}
+
+function GlassToastBody({ toast, onUndo }: ToastBodyProps): ReactElement {
+    const { colors, scheme } = useTheme()
+    const styles = useStyles()
+    const blurTarget = useScreenBlurTarget()
+    const { Icon, undo } = toast
+    return (
+        <GlassSurface
+            radius={GLASS_HEIGHT / 2}
+            variant="thick"
+            style={[styles.toast, styles.glassToast, !!Icon && styles.withIcon, !!undo && styles.glassWithAction]}
+            blurTarget={blurTarget}
+        >
+            {Icon ? (
+                <View style={styles.icon} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+                    <Icon size={18} color={colors.ink} />
+                </View>
+            ) : null}
+            <Text style={[styles.text, styles.glassText, !!undo && styles.actionText]}>{toast.text}</Text>
+            {undo ? (
+                <Pressable44
+                    onPress={onUndo}
+                    accessibilityLabel="Undo"
+                    pressedBackground={`${colors.accent}40`}
+                    style={[styles.undo, styles.glassUndo]}
+                    testID="views-toast-undo"
+                >
+                    <UndoIcon size={17} color={undoInk(scheme, colors.accent)} />
+                    <Text style={[styles.undoText, styles.glassUndoText]}>Undo</Text>
+                </Pressable44>
+            ) : null}
+        </GlassSurface>
+    )
+}
+
+// On a tab with the glass bar, the toast sits just above the bar instead of at the screen's usual toast height.
+function useToastBottom(glass: boolean, bottom: number | undefined): number {
+    const insets = useScreenInsets()
+    const { rail } = useAppLayout()
+    const tabToasts = useContext(NavToastsContext)
+    if (glass && tabToasts !== null && !rail && bottom === undefined) {
+        return bottomOffset(insets, ABOVE_BAR_BOTTOM)
+    }
+    return bottomOffset(insets, bottom ?? (Platform.OS === 'ios' ? 50 : 114))
+}
+
 /**
  * A confirmation that can undo an action. It draws through the nearest `OverlayHost`, so a toast from
  * a view's header still sits at the bottom of the screen, above the tab bar and any open sheet.
  */
 export function ViewsToast({ toast, onHide, bottom }: ViewsToastProps): ReactElement | null {
-    const { colors, shadows, scheme } = useTheme()
+    const { shadows } = useTheme()
     const styles = useStyles()
-    const insets = useScreenInsets()
     const pane = useOverlayPane()
-    const { rail } = useAppLayout()
-    const tabToasts = useContext(NavToastsContext)
-    const blurTarget = useScreenBlurTarget()
     const glass = useMobileLiquidGlass()
+    const bottomPosition = useToastBottom(glass, bottom)
     if (!toast) {
         return null
     }
-    const { Icon, undo } = toast
-    const aboveBar = glass && tabToasts !== null && !rail && bottom === undefined
-    const bottomPosition = aboveBar
-        ? bottomOffset(insets, ABOVE_BAR_BOTTOM)
-        : bottomOffset(insets, bottom ?? (Platform.OS === 'ios' ? 50 : 114))
-    const contents = (
-        <>
-            {glass && Icon ? (
-                <View style={styles.icon} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-                    <Icon size={18} color={colors.ink} />
-                </View>
-            ) : null}
-            <Text style={[styles.text, glass && styles.glassText, glass && !!undo && styles.actionText]}>
-                {toast.text}
-            </Text>
-            {undo ? (
-                <Pressable44
-                    onPress={() => {
-                        onHide()
-                        undo()
-                    }}
-                    accessibilityLabel="Undo"
-                    pressedBackground={glass ? `${colors.accent}40` : colors.inkHover}
-                    style={[styles.undo, glass && styles.glassUndo]}
-                    testID="views-toast-undo"
-                >
-                    {glass ? <UndoIcon size={17} color={undoInk(scheme, colors.accent)} /> : null}
-                    <Text style={[styles.undoText, glass && styles.glassUndoText]}>Undo</Text>
-                </Pressable44>
-            ) : null}
-        </>
-    )
-    const contentStyle = glass
-        ? [styles.toast, styles.glassToast, !!Icon && styles.withIcon, !!undo && styles.glassWithAction]
-        : [styles.toast, !undo && styles.solo]
+    const onUndo = (): void => {
+        onHide()
+        toast.undo?.()
+    }
+    const width = pane.width - GLASS_INSET * 2
     return (
         <OverlayPortal>
             <View
@@ -131,25 +169,18 @@ export function ViewsToast({ toast, onHide, bottom }: ViewsToastProps): ReactEle
                     exiting={FadeOut.duration(180)}
                     style={[
                         styles.position,
-                        !glass && shadows.card,
                         { bottom: bottomPosition },
-                        glass && { maxWidth: pane.width - GLASS_INSET * 2 },
-                        glass && !!undo && { width: Math.min(pane.width - GLASS_INSET * 2, 480) },
+                        glass
+                            ? { maxWidth: width, width: toast.undo ? Math.min(width, 480) : undefined }
+                            : shadows.card,
                     ]}
                     accessibilityLiveRegion="polite"
                     testID="views-toast"
                 >
                     {glass ? (
-                        <GlassSurface
-                            radius={GLASS_HEIGHT / 2}
-                            variant="thick"
-                            style={contentStyle}
-                            blurTarget={blurTarget}
-                        >
-                            {contents}
-                        </GlassSurface>
+                        <GlassToastBody toast={toast} onUndo={onUndo} />
                     ) : (
-                        <View style={[contentStyle, styles.solid]}>{contents}</View>
+                        <SolidToastBody toast={toast} onUndo={onUndo} />
                     )}
                 </Animated.View>
             </View>

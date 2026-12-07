@@ -54,6 +54,106 @@ interface TabsHeaderProps {
     menuOpen?: boolean
 }
 
+interface CapsuleFilterProps {
+    filter: NonNullable<TabHeaderSlot['filter']>
+    glass: boolean
+    ghost: boolean
+    pressedBackground: string
+}
+
+function CapsuleFilter({ filter, glass, ghost, pressedBackground }: CapsuleFilterProps): ReactElement {
+    const styles = useStyles()
+    if (filter.count === undefined) {
+        return (
+            <Pressable44
+                onPress={filter.onPress}
+                accessibilityLabel="Filter and sort"
+                accessibilityValue={filter.active ? { text: 'Filters on' } : undefined}
+                pressedBackground={pressedBackground}
+                style={[styles.button, ghost && styles.ghost]}
+                testID="inbox-filter"
+            >
+                <View>
+                    <FilterIcon size={22} />
+                    {filter.active ? <View style={styles.filterDot} testID="inbox-filter-active" /> : null}
+                </View>
+            </Pressable44>
+        )
+    }
+    if (!glass) {
+        return <LiveFilterButton count={filter.count} onPress={filter.onPress} />
+    }
+    // The glass capsule holds icons only, so Live shows its filter count as a badge instead of a label.
+    return (
+        <Pressable44
+            onPress={filter.onPress}
+            accessibilityLabel={filter.count ? `Live filters, ${filter.count} active` : 'Live filters'}
+            pressedBackground={pressedBackground}
+            style={[styles.button, ghost && styles.ghost]}
+            testID="live-filter-button"
+        >
+            <View>
+                <FilterIcon size={22} />
+                {filter.count ? (
+                    <View style={styles.filterCount}>
+                        <Text style={styles.filterCountText} numberOfLines={1}>
+                            {filter.count}
+                        </Text>
+                    </View>
+                ) : null}
+            </View>
+        </Pressable44>
+    )
+}
+
+interface HeaderCapsuleProps {
+    glass: boolean
+    menuOpen: boolean
+    filter: TabHeaderSlot['filter']
+    statusUpdate: PostHogStatus['summary']
+    indicatorColor: PostHogStatus['indicatorColor']
+    onMore: () => void
+}
+
+function HeaderCapsule({
+    glass,
+    menuOpen,
+    filter,
+    statusUpdate,
+    indicatorColor,
+    onMore,
+}: HeaderCapsuleProps): ReactElement {
+    const colors = useColors()
+    const styles = useStyles()
+    // The open menu covers the capsule's lower half, so the capsule stays behind it as a dimmed ghost.
+    const ghost = glass && menuOpen
+    // A translucent press fill keeps the glass material visible under the pressed button.
+    const pressedBackground = glass ? colors.pressOverlay : colors.background
+    return (
+        <PillControl height={HEADER_ROW_HEIGHT} glass={glass}>
+            {filter ? (
+                <CapsuleFilter filter={filter} glass={glass} ghost={ghost} pressedBackground={pressedBackground} />
+            ) : null}
+            <Pressable44
+                onPress={onMore}
+                accessibilityLabel="More"
+                accessibilityValue={statusUpdate ? { text: `PostHog status update: ${statusUpdate}` } : undefined}
+                pressedBackground={pressedBackground}
+                accessibilityState={glass ? { expanded: menuOpen } : undefined}
+                style={[styles.button, ghost && [styles.ghost, styles.openMenuButton]]}
+                testID="tabs-more"
+            >
+                <View>
+                    <MoreIcon size={22} />
+                    {statusUpdate && indicatorColor ? (
+                        <View style={[styles.filterDot, { backgroundColor: colors[indicatorColor] }]} />
+                    ) : null}
+                </View>
+            </Pressable44>
+        </PillControl>
+    )
+}
+
 /**
  * The header of the Home, Inbox, Chats and Views tabs and the pinned lists. The tabs layout draws it once, so the logo, the title and the controls
  * keep their place and their state across a tab switch. The status line is absolutely positioned, so it never moves
@@ -72,10 +172,6 @@ export function TabsHeader({
     const styles = useStyles()
     const insets = useScreenInsets()
     const { paired, inboxExtent, paneAxis } = useAppLayout()
-    // The open menu covers the capsule's lower half, so the capsule stays behind it as a dimmed ghost.
-    const ghost = glass && menuOpen
-    // A translucent press fill keeps the glass material visible under the pressed button.
-    const pressedBackground = glass ? colors.pressOverlay : colors.background
     const editing = slot?.editing ?? null
     const status = slot?.status ?? null
     const hint = editing ? null : (slot?.hint ?? null)
@@ -128,62 +224,14 @@ export function TabsHeader({
                     <Text style={styles.doneText}>Done</Text>
                 </Pressable44>
             ) : (
-                <PillControl height={HEADER_ROW_HEIGHT} glass={glass}>
-                    {filter?.count !== undefined && !glass ? (
-                        <LiveFilterButton count={filter.count} onPress={filter.onPress} />
-                    ) : filter?.count !== undefined ? (
-                        <Pressable44
-                            onPress={filter.onPress}
-                            accessibilityLabel={filter.count ? `Live filters, ${filter.count} active` : 'Live filters'}
-                            pressedBackground={pressedBackground}
-                            style={[styles.button, ghost && styles.ghost]}
-                            testID="live-filter-button"
-                        >
-                            <View>
-                                <FilterIcon size={22} />
-                                {filter.count ? (
-                                    <View style={styles.filterCount}>
-                                        <Text style={styles.filterCountText} numberOfLines={1}>
-                                            {filter.count}
-                                        </Text>
-                                    </View>
-                                ) : null}
-                            </View>
-                        </Pressable44>
-                    ) : filter ? (
-                        <Pressable44
-                            onPress={filter.onPress}
-                            accessibilityLabel="Filter and sort"
-                            accessibilityValue={filter.active ? { text: 'Filters on' } : undefined}
-                            pressedBackground={pressedBackground}
-                            style={[styles.button, ghost && styles.ghost]}
-                            testID="inbox-filter"
-                        >
-                            <View>
-                                <FilterIcon size={22} />
-                                {filter.active ? <View style={styles.filterDot} testID="inbox-filter-active" /> : null}
-                            </View>
-                        </Pressable44>
-                    ) : null}
-                    <Pressable44
-                        onPress={onMore}
-                        accessibilityLabel="More"
-                        accessibilityValue={
-                            statusUpdate ? { text: `PostHog status update: ${statusUpdate}` } : undefined
-                        }
-                        pressedBackground={pressedBackground}
-                        accessibilityState={glass ? { expanded: menuOpen } : undefined}
-                        style={[styles.button, ghost && [styles.ghost, styles.openMenuButton]]}
-                        testID="tabs-more"
-                    >
-                        <View>
-                            <MoreIcon size={22} />
-                            {statusUpdate && indicatorColor ? (
-                                <View style={[styles.filterDot, { backgroundColor: colors[indicatorColor] }]} />
-                            ) : null}
-                        </View>
-                    </Pressable44>
-                </PillControl>
+                <HeaderCapsule
+                    glass={glass}
+                    menuOpen={menuOpen}
+                    filter={filter}
+                    statusUpdate={statusUpdate}
+                    indicatorColor={indicatorColor}
+                    onMore={onMore}
+                />
             )}
         </View>
     )

@@ -1,5 +1,5 @@
 import { type ReactElement, type ReactNode, useState } from 'react'
-import { type LayoutChangeEvent, StyleSheet, View } from 'react-native'
+import { type LayoutChangeEvent, type StyleProp, StyleSheet, View, type ViewStyle } from 'react-native'
 import { GestureDetector } from 'react-native-gesture-handler'
 import Animated, { type SharedValue, useAnimatedStyle } from 'react-native-reanimated'
 import type { NativeGesture } from '@/ui/gestureTypes'
@@ -38,6 +38,46 @@ interface BottomSheetProps {
     testID?: string
 }
 
+interface SheetChrome {
+    scrim: string
+    /** Gap below the sheet on a phone. */
+    margin: number
+    /** Design-frame space below the content. */
+    contentBottom: number
+    frame: StyleProp<ViewStyle>
+    surface: ReactNode
+    grabber: StyleProp<ViewStyle>
+}
+
+function useSheetChrome(glass: boolean, paneWidth: number, backgroundColor: string | undefined): SheetChrome {
+    const { colors, shadows, scheme } = useTheme()
+    const styles = useStyles()
+    const blurTarget = useScreenBlurTarget()
+    if (!glass) {
+        return {
+            scrim: colors.scrimDark,
+            margin: 0,
+            contentBottom: 40,
+            frame: [shadows.bottomSheet, { width: '100%', backgroundColor: backgroundColor ?? colors.surface }],
+            surface: null,
+            grabber: styles.grabber,
+        }
+    }
+    // A floating glass sheet already clears the screen edge by its margin, so its content sits lower.
+    return {
+        scrim: GLASS_SCRIM[scheme],
+        margin: 8,
+        contentBottom: 16,
+        frame: [styles.glassSheet, { width: Math.max(0, paneWidth - 16) }],
+        surface: (
+            <View style={StyleSheet.absoluteFill} pointerEvents="none">
+                <GlassSurface radius={42} variant="thick" style={StyleSheet.absoluteFill} blurTarget={blurTarget} />
+            </View>
+        ),
+        grabber: [styles.grabber, styles.glassGrabber],
+    }
+}
+
 export function BottomSheet({
     visible,
     onClose,
@@ -53,18 +93,16 @@ export function BottomSheet({
     accessibilityLabel,
     testID,
 }: BottomSheetProps): ReactElement | null {
-    const { colors, shadows, scheme } = useTheme()
     const styles = useStyles()
     const insets = useScreenInsets()
     const pane = useOverlayPane()
     const frame = useOverlayFrame()
-    const blurTarget = useScreenBlurTarget()
     const sceneHeight = pane.height
     const width = pane.width
+    const chrome = useSheetChrome(glass, width, backgroundColor)
     const topInset = pane.y === 0 ? insets.top : 0
-    const bottomMargin = width >= 600 ? insets.bottom + 16 : glass ? 8 : 0
-    // A floating glass sheet already clears the screen edge by its margin, so its content sits lower.
-    const bottomPadding = bottomOffset(insets, glass ? 16 : 40)
+    const bottomMargin = width >= 600 ? insets.bottom + 16 : chrome.margin
+    const bottomPadding = bottomOffset(insets, chrome.contentBottom)
     const { mounted, progress } = usePresence(visible, motion.sheet)
     const [height, setHeight] = useState(480)
     const { drag, pan } = useSheetDrag(visible, dismissible ? onClose : undefined, scrollGesture, dragResetKey)
@@ -94,11 +132,7 @@ export function BottomSheet({
     return (
         <OverlayPortal>
             <View style={styles.overlay} testID={testID}>
-                <Scrim
-                    color={glass ? GLASS_SCRIM[scheme] : colors.scrimDark}
-                    progress={progress}
-                    onPress={dismissible ? onClose : undefined}
-                />
+                <Scrim color={chrome.scrim} progress={progress} onPress={dismissible ? onClose : undefined} />
                 <View
                     style={{
                         position: 'absolute',
@@ -117,10 +151,9 @@ export function BottomSheet({
                             onLayout={onLayout}
                             style={[
                                 styles.sheet,
-                                glass ? styles.glassSheet : shadows.bottomSheet,
+                                chrome.frame,
                                 {
                                     paddingHorizontal,
-                                    width: glass ? Math.max(0, width - 16) : '100%',
                                     maxWidth: 600,
                                     alignSelf: 'center',
                                     ...(width >= 600
@@ -129,22 +162,12 @@ export function BottomSheet({
                                               borderBottomRightRadius: radii.sheet,
                                           }
                                         : {}),
-                                    backgroundColor: glass ? 'transparent' : (backgroundColor ?? colors.surface),
                                 },
                                 sheetStyle,
                             ]}
                         >
-                            {glass ? (
-                                <View style={StyleSheet.absoluteFill} pointerEvents="none">
-                                    <GlassSurface
-                                        radius={42}
-                                        variant="thick"
-                                        style={StyleSheet.absoluteFill}
-                                        blurTarget={blurTarget}
-                                    />
-                                </View>
-                            ) : null}
-                            <View style={[styles.grabber, glass && styles.glassGrabber]} />
+                            {chrome.surface}
+                            <View style={chrome.grabber} />
                             <SceneDimensionsContext.Provider
                                 value={{ width: Math.min(width, 600), height: sceneHeight }}
                             >
