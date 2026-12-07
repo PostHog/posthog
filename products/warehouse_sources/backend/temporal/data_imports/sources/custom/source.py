@@ -81,6 +81,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.typ
     SourceInputs,
     SourceResponse,
 )
+from products.warehouse_sources.backend.temporal.data_imports.sources.custom.preview_result import PreviewResult
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.custom import CustomSourceConfig
 from products.warehouse_sources.backend.temporal.data_imports.util import NonRetryableException
 from products.warehouse_sources.backend.types import ExternalDataSourceType, IncrementalField, IncrementalFieldType
@@ -1739,16 +1740,6 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
             )
 
         return PreviewResult(rows=rows, row_count=len(rows), columns=_infer_columns(rows), error=None)
-
-
-class PreviewResult(NamedTuple):
-    """Outcome of a single-resource preview read. ``error`` is set only for a
-    live fetch failure — structural problems raise instead."""
-
-    rows: list[dict[str, Any]]
-    row_count: int
-    columns: list[dict[str, str]]
-    error: str | None
 
 
 class PreviewResponseTooLargeError(Exception):

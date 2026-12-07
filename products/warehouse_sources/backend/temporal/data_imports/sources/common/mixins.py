@@ -36,6 +36,9 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.dea
     DeadlineExceededError,
     run_with_deadline,
 )
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.gateway_context import (
+    current_gateway_context,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.integration_accounts import (
     IntegrationAccount,
 )
@@ -483,20 +486,28 @@ def _managed_warehouse_exemption(
     if not _is_managed_warehouse_host(host):
         return None
 
-    from products.managed_warehouse.backend.facade.api import (
-        get_managed_warehouse_target,  # noqa: PLC0415
-        managed_warehouse_ingress_ips,  # noqa: PLC0415
-    )
     from products.warehouse_sources.backend.facade.models import MANAGED_WAREHOUSE_SOURCE_PREFIX  # noqa: PLC0415
 
-    organization_id = _managed_warehouse_organization_id(team_id)
-    if organization_id is None:
-        return None
+    # The connector gateway worker has no database, so Django sends the target and the ingress addresses.
+    gateway_context = current_gateway_context(team_id)
+    if gateway_context is not None:
+        target = gateway_context.managed_warehouse_target
+        ingress_ips = gateway_context.managed_warehouse_ingress_ips
+    else:
+        from products.managed_warehouse.backend.facade.api import (  # noqa: PLC0415
+            get_managed_warehouse_target,
+            managed_warehouse_ingress_ips,
+        )
 
-    target = get_managed_warehouse_target(organization_id, source_type=source_type)
+        organization_id = _managed_warehouse_organization_id(team_id)
+        if organization_id is None:
+            return None
+        target = get_managed_warehouse_target(organization_id, source_type=source_type)
+        ingress_ips = managed_warehouse_ingress_ips()
+
     if target is None:
         return None
-    if not target.accepts(_normalize_host(host), port, addresses, managed_warehouse_ingress_ips()):
+    if not target.accepts(_normalize_host(host), port, addresses, ingress_ips):
         return None
 
     logger.info(

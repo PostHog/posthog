@@ -22,6 +22,7 @@ from products.warehouse_sources.backend.connector_gateway.contract import (
     GatewayErrorKind,
     IntegrationSnapshot,
     MalformedPayload,
+    ManagedWarehouseEndpoint,
     PayloadTooLarge,
     ResolvedConfig,
     TeamContext,
@@ -48,6 +49,7 @@ def _integration(**overrides: Any) -> IntegrationSnapshot:
         "auth_type": "oauth",
         "config": {"account_name": "Example account"},
         "sensitive_config": {"access_token": SECRET_TOKEN, "refresh_token": "fake-refresh-token"},
+        "errors": "",
     }
     return IntegrationSnapshot(**{**values, **overrides})
 
@@ -60,7 +62,9 @@ def _request(**overrides: Any) -> ActionRequest:
             team_id=7,
             organization_id="0190a1b2-0000-0000-0000-000000000001",
             region="us",
-            managed_warehouse_target="duckgres",
+            managed_warehouse_target=ManagedWarehouseEndpoint(
+                host="acme.dw.example.com", ports=[5432, 8443], ingress_ips=["10.0.0.5"]
+            ),
         ),
         "config": ResolvedConfig(
             source_type="Postgres",
@@ -338,6 +342,11 @@ def _with_team(**team: Any) -> dict[str, Any]:
         _bytes(_with_team(team_id="7")),
         _bytes(_with_team(team_id=True)),
         _bytes(_with_team(team_id=7.0)),
+        _bytes(_with_team(managed_warehouse_target="acme.dw.example.com")),
+        _bytes(_with_team(managed_warehouse_target={"host": "acme.dw.example.com", "ports": [5432]})),
+        _bytes(_with_team(managed_warehouse_target={"host": "h", "ports": [True], "ingress_ips": []})),
+        _bytes(_with_team(managed_warehouse_target={"host": "h", "ports": ["5432"], "ingress_ips": []})),
+        _bytes(_with_team(managed_warehouse_target={"host": "h", "ports": [5432], "ingress_ips": [10]})),
         _bytes(_request_payload(args=[])),
         _bytes(_request_payload(deadline_seconds="30")),
         _bytes(_request_payload(deadline_seconds=True)),

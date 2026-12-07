@@ -56,6 +56,7 @@ It reads the keys from the `CONNECTOR_GATEWAY_JWT_SECRETS` environment variable,
 | --------------------------------------- | -------------------------------------------------------------------------- |
 | `worker/server.py`                      | The Flight server and `main()`                                             |
 | `worker/actions/__init__.py`            | The handler registry (`REGISTRY`), the `Deadline` and `ActionFailed` types |
+| `worker/actions/source.py`              | The handler of the `source.*` actions                                      |
 | `worker/dispatch.py`                    | The `Dispatcher` interface and `InlineDispatcher`                          |
 | `worker/probes.py`                      | The HTTP server for `/_liveness`, `/_readiness` and `/metrics`             |
 | `worker/state.py`                       | Readiness, draining and the call slots                                     |
@@ -65,6 +66,33 @@ It reads the keys from the `CONNECTOR_GATEWAY_JWT_SECRETS` environment variable,
 
 The Flight process stays light: it does not set up Django or import sources.
 `InlineDispatcher` runs handlers in the Flight process, for tests and local runs.
+
+## Source actions
+
+`worker/actions/source.py` registers one handler for the nine `source.*` actions.
+It calls `run_source_action` in `products/warehouse_sources/backend/connector_gateway/source_actions.py`, which rebuilds the source from the request, runs one method of it and encodes the result.
+Each action reads these `args` (`connector_gateway/source_args.py`), which are the keyword arguments of the source method:
+
+| Action                           | Args                                                                                               | Result                                  |
+| -------------------------------- | -------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| `source.validate_credentials`    | `schema_name`, `api_version`, `source_id`, `owner_user_id`, `access_method`, `require_ssl`         | `{valid, message}`                      |
+| `source.get_schemas`             | `names`, `force_refresh`, `api_version`                                                            | list of schemas                         |
+| `source.describe_pinned_schema`  | `name`, `schema_metadata`                                                                          | a schema, or `null`                     |
+| `source.get_endpoint_permissions`| `endpoints`, `api_version`                                                                         | `{endpoint: reason or null}`            |
+| `source.get_connection_metadata` | `require_ssl`                                                                                      | an object, or `null`                    |
+| `source.host_checks`             | `host`, `using_ssh_tunnel`, `port`, `source_type`, `check_ssh_tunnel`                              | `{ssh_tunnel, host}`, each `{valid, message}` or `null` |
+| `source.list_oauth_accounts`     | `integration_id`, `search`                                                                         | list of accounts                        |
+| `source.list_credential_accounts`| `api_version`                                                                                      | list of accounts                        |
+| `source.preview_resource`        | `resource_name`, `max_rows`, `owner_user_id`                                                       | `{rows, row_count, columns, error}`     |
+
+The config is `request.config.job_inputs`, parsed with `source.parse_config`, so the web process sends `source.serialize_config(config)`.
+An absent `api_version` arg means the pin in `request.config.api_version`.
+`access_method` runs `validate_credentials_for_access_method`, which only Postgres and MySQL have.
+The decoders in `connector_gateway/codecs.py` turn each result back into the type that the source method returns.
+
+A failure keeps the class path of the exception in `exception_type` and its text in `message`.
+`TokenRefreshRequired` (also when it wraps another exception) is `token_refresh_required`, a host guard rejection is `host_not_allowed`, and a call that reads the database is `internal`.
+Other exceptions are `source_error`, and `expected` is true when the text matches `get_non_retryable_errors()`.
 
 ## Run it locally
 

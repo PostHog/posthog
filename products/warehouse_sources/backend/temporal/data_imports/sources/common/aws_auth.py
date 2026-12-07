@@ -23,6 +23,9 @@ from products.warehouse_sources.backend.facade.source_config import (
     SourceFieldSelectConfig,
     SourceFieldSelectConfigOption,
 )
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.gateway_context import (
+    current_gateway_context,
+)
 
 AWS_AUTH_FIELD_NAME = "aws_auth"
 # AWS sources set this as their `flat_stored_selects`, because their keys sat at the top level before `aws_auth`.
@@ -237,7 +240,12 @@ def _integration_credentials(integration_id: int, team_id: int, session_actions:
 
     # The external ID is derived from the source's organization on every call, never read from
     # config, so one organization cannot use a role that trusts another organization.
-    organization_id = Team.objects.only("organization_id").get(id=team_id).organization_id
+    gateway_context = current_gateway_context(team_id)
+    organization_id = (
+        gateway_context.organization_id
+        if gateway_context is not None
+        else Team.objects.only("organization_id").get(id=team_id).organization_id
+    )
     external_id = f"posthog-{organization_id}"
     session_name = f"PostHog-warehouse-source-{team_id}"
     policy = session_policy(session_actions)
