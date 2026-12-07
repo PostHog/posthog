@@ -1,4 +1,6 @@
 from django.db import models
+from django.db.models.functions import Now
+from django.utils import timezone
 
 from posthog.models.scoping.manager import EnvironmentScopedManager
 from posthog.models.utils import UUIDModel
@@ -56,6 +58,7 @@ class PatternFocusSnapshot(UUIDModel):
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     scope = models.CharField(max_length=38)
     focus = models.CharField(max_length=2000)
+    last_emitted_at = models.DateTimeField(default=timezone.now, db_default=Now())
     objects = EnvironmentScopedManager()
 
     class Meta:

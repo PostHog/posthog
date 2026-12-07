@@ -1,15 +1,19 @@
 import uuid
+from datetime import timedelta
 
-from posthog.test.base import APIBaseTest
+from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
 from unittest.mock import AsyncMock, patch
 
 from django.test import SimpleTestCase
+from django.utils import timezone
 
 from parameterized import parameterized
 from rest_framework import status
 
 from products.ai_observability.backend.api.clustering_job import ClusteringJobSerializer
+from products.ai_observability.backend.logic.clustering.focus_snapshot_queries import purge_unreferenced_focus_snapshots
 from products.ai_observability.backend.models.clustering_job import ClusteringJob, PatternFocusSnapshot
+from products.ai_observability.backend.temporal.clustering_execution import save_pattern_focus_snapshot
 
 
 class TestClusteringJobViewSet(APIBaseTest):
@@ -84,7 +88,11 @@ class TestClusteringJobViewSet(APIBaseTest):
         PatternFocusSnapshot.objects.for_team(self.team.pk).create(
             team=self.team, scope="historical", focus="Original focus"
         )
-        response = self.client.get(self._url("run_focus/"), {"scope": "historical"})
+        with patch(
+            "products.ai_observability.backend.facade.clustering.load_retained_focus_scopes",
+            return_value={"historical"},
+        ):
+            response = self.client.get(self._url("run_focus/"), {"scope": "historical"})
         self.assertEqual(response.status_code, expected_status)
         if expected_status == status.HTTP_200_OK:
             self.assertEqual(response.json(), {"focus": "Original focus"})
@@ -356,6 +364,56 @@ class TestClusteringJobViewSet(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         job.refresh_from_db()
         self.assertEqual(job.event_filters, [])
+
+
+class TestPatternFocusRetention(ClickhouseTestMixin, APIBaseTest):
+    def test_cleanup_preserves_a_snapshot_reused_while_it_checks_for_runs(self):
+        snapshots = PatternFocusSnapshot.objects.for_team(self.team.pk)
+        snapshots.create(
+            team=self.team, scope="intent", focus="User intent", last_emitted_at=timezone.now() - timedelta(days=2)
+        )
+
+        def emit_new_run(*args, **kwargs):
+            save_pattern_focus_snapshot(self.team.pk, "intent", "User intent")
+            return set()
+
+        with patch(
+            "products.ai_observability.backend.logic.clustering.focus_snapshot_queries.load_retained_focus_scopes",
+            side_effect=emit_new_run,
+        ):
+            purge_unreferenced_focus_snapshots(self.team)
+        self.assertTrue(snapshots.filter(scope="intent").exists())
+
+    def test_only_retained_runs_expose_focus_and_orphans_are_purged(self):
+        now = timezone.now()
+        snapshots = PatternFocusSnapshot.objects.for_team(self.team.pk)
+        for scope in ("trace", "generation", "orphan", "expired", "old_run", "pending"):
+            snapshots.create(team=self.team, scope=scope, focus=scope, last_emitted_at=now - timedelta(days=2))
+        snapshots.filter(scope="expired").update(last_emitted_at=now - timedelta(days=91))
+        save_pattern_focus_snapshot(self.team.pk, "pending", "pending")
+        for scope, event, age in [
+            ("trace", "$ai_trace_clusters", 1),
+            ("generation", "$ai_generation_clusters", 1),
+            ("old_run", "$ai_trace_clusters", 91),
+        ]:
+            _create_event(
+                team=self.team,
+                distinct_id="clustering",
+                event=event,
+                timestamp=now - timedelta(days=age),
+                properties={"$ai_clustering_params": {"focus_scope": scope}},
+            )
+        flush_persons_and_events()
+
+        url = f"/api/environments/{self.team.pk}/llm_analytics/clustering_jobs/run_focus/"
+        for scope in ("trace", "generation", "orphan", "expired", "old_run", "pending"):
+            with self.subTest(scope=scope):
+                response = self.client.get(url, {"scope": scope})
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                self.assertEqual(response.json()["focus"], scope if scope in ("trace", "generation") else None)
+
+        purge_unreferenced_focus_snapshots(self.team)
+        self.assertSetEqual(set(snapshots.values_list("scope", flat=True)), {"trace", "generation", "pending"})
 
 
 class TestClusteringJobSerializerValidation(SimpleTestCase):

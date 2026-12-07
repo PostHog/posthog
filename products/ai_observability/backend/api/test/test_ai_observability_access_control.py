@@ -293,6 +293,25 @@ class TestAIObservabilityAccessControl(APIBaseTest):
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
+    def test_configuration_viewer_needs_project_patterns_access_for_run_focus(self):
+        resource = "ai_observability_clusters"
+        self._set_access_level(self.viewer_user, resource=resource, access_level="none")
+        AccessControl.objects.create(
+            team=self.team,
+            resource=resource,
+            resource_id=str(self.clustering_job.id),
+            access_level="viewer",
+            organization_member=OrganizationMembership.objects.get(
+                user=self.viewer_user, organization=self.organization
+            ),
+        )
+        self.client.force_login(self.viewer_user)
+        jobs = f"/api/environments/{self.team.id}/llm_analytics/clustering_jobs/"
+        self.assertEqual(self.client.get(f"{jobs}{self.clustering_job.id}/").status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            self.client.get(f"{jobs}run_focus/", {"scope": "historical"}).status_code, status.HTTP_403_FORBIDDEN
+        )
+
     # -- Viewer cannot create/update/delete --
 
     def test_viewer_cannot_create_dataset(self):

@@ -18,9 +18,10 @@ from products.access_control.backend.presentation.access_control import AccessCo
 from products.cohorts.backend.models.cohort import Cohort
 
 from ..facade.api import validate_clustering_filters
+from ..facade.clustering import get_run_focus
 from ..logic.clustering.constants import MAX_JOBS_PER_TEAM
 from ..models.clustering_config import ClusteringConfig
-from ..models.clustering_job import ClusteringJob, PatternFocusSnapshot
+from ..models.clustering_job import ClusteringJob
 from .metrics import llma_track_latency
 
 _COHORT_FILTER_TYPES = ("cohort", "static-cohort", "precalculated-cohort")
@@ -118,6 +119,10 @@ class ClusteringJobViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
     serializer_class = ClusteringJobSerializer
     queryset = ClusteringJob.objects.supported()
 
+    @property
+    def requires_resource_level_access(self) -> bool:
+        return self.action == "run_focus"
+
     def safely_get_queryset(self, queryset):
         return queryset.filter(team_id=self.team_id).order_by("created_at")
 
@@ -127,12 +132,7 @@ class ClusteringJobViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
     )
     @action(detail=False, methods=["get"], required_scopes=["ai_observability_clusters:read"], pagination_class=None)
     def run_focus(self, request: Request, **kwargs) -> Response:
-        focus = (
-            PatternFocusSnapshot.objects.for_team(self.team_id)
-            .filter(scope=request.query_params.get("scope", ""))
-            .values_list("focus", flat=True)
-            .first()
-        )
+        focus = get_run_focus(self.team, request.user, request.query_params.get("scope", ""))
         return Response({"focus": focus})
 
     @llma_track_latency("llma_clustering_job_list")

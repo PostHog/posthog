@@ -141,7 +141,13 @@ def load_run_clusters(team: Team, user: User | None, *, event_uuid: str, ran_at:
 
 
 def _execute(
-    name: str, query: str, team: Team, user: User | None, placeholders: dict[str, ast.Expr]
+    name: str,
+    query: str,
+    team: Team,
+    user: User | None,
+    placeholders: dict[str, ast.Expr],
+    *,
+    workload: Workload = Workload.ONLINE,
 ) -> Sequence[Sequence[Any]]:
     with tags_context(product=Product.LLM_ANALYTICS):
         tag_queries(name=name)
@@ -150,12 +156,36 @@ def _execute(
             team=team,
             user=user,
             query_type=name,
-            workload=Workload.ONLINE,
+            workload=workload,
             context=HogQLContext(
                 team_id=team.pk, team=team, user=user, database=Database.create_for_posthog_tables(team)
             ),
         )
-    return response.results or []
+    if response.error or response.results is None:
+        raise RuntimeError(f"{name} failed to load clustering events")
+    return response.results
+
+
+def load_retained_focus_scopes(team: Team, user: User | None, scopes: list[str], *, workload: Workload) -> set[str]:
+    rows = _execute(
+        "ai_pattern_focus_references",
+        """
+        SELECT DISTINCT JSONExtractString(properties.$ai_clustering_params, 'focus_scope') AS focus_scope
+        FROM events
+        WHERE event IN ('$ai_trace_clusters', '$ai_generation_clusters')
+            AND timestamp >= {since} AND focus_scope IN {scopes}
+        LIMIT {scope_count}
+        """,
+        team,
+        user,
+        {
+            "since": ast.Constant(value=timezone.now() - timedelta(days=LATEST_RUN_LOOKBACK_DAYS)),
+            "scopes": ast.Tuple(exprs=[ast.Constant(value=scope) for scope in scopes]),
+            "scope_count": ast.Constant(value=len(scopes)),
+        },
+        workload=workload,
+    )
+    return {row[0] for row in rows}
 
 
 def _text(value: Any) -> str | None:

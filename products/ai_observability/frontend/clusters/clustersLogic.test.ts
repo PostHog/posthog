@@ -13,6 +13,37 @@ import { EvaluationItemAttributes } from './traceSummaryLoader'
 import { Cluster, ClusterMetrics, ClusteringLevel, ClusteringRun } from './types'
 
 describe('cluster level navigation', () => {
+    it('corrects a mismatched configuration on a same-level run link, including query-only navigation', async () => {
+        initKeaTests()
+        const owner = '019cb7f3-a126-7809-bffc-7f13bffe1325'
+        const other = '019cb7f3-a126-7809-bffc-7f13bffe1326'
+        const run = `1_trace_20260107_120000_${owner}`
+        const query = jest.spyOn(api, 'queryHogQL').mockImplementation(async (sql) => ({
+            results: String(sql).includes('$ai_clusters')
+                ? [[run, '2026-01-01', '2026-01-07', 0, '[]', '2026-01-07', null, 'trace', owner]]
+                : String(sql).includes(other)
+                  ? []
+                  : [[run, '2026-01-07', '2026-01-07', owner]],
+        }))
+        const logic = clustersLogic()
+        logic.mount()
+        try {
+            const path = urls.aiObservabilityClusters(run)
+            for (const order of ['size', '-size']) {
+                router.actions.push(path, { configuration: other, scope: 'trace', order })
+                await expectLogic(logic).toFinishAllListeners()
+                expect(router.values.searchParams).toEqual({ configuration: owner, scope: 'trace', order })
+                expect(logic.values.configurationId).toBe(owner)
+                expect(logic.values.currentRun?.runId).toBe(run)
+                expect(logic.values.currentRunMatchesLevel).toBe(true)
+                expect(logic.values.visibleRuns.map(({ jobId }) => jobId)).toEqual([owner])
+            }
+        } finally {
+            logic.unmount()
+            query.mockRestore()
+        }
+    })
+
     it('restores the newest run when navigating back to the configuration landing page', async () => {
         initKeaTests()
         const jobId = '019cb7f3-a126-7809-bffc-7f13bffe1325'

@@ -22,8 +22,16 @@ export function PatternConfigurationPicker(): JSX.Element {
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const { jobs } = useValues(clusteringJobsLogic)
     const { openJobsPanel } = useActions(clusteringJobsLogic)
-    const { clusteringLevel, visibleRuns, clusteringRunsLoading, currentRunLoading, effectiveRunId, configurationId } =
-        useValues(clustersLogic)
+    const {
+        clusteringLevel,
+        visibleRuns,
+        clusteringRunsLoading,
+        currentRunLoading,
+        effectiveRunId,
+        configurationId,
+        selectedRunId,
+        currentRunMatchesLevel,
+    } = useValues(clustersLogic)
     const { setClusteringLevel, setSelectedRunId } = useActions(clustersLogic)
     const selectedRun = visibleRuns.find((run) => run.runId === effectiveRunId)
     const activeId = configurationId || selectedRun?.jobId || (effectiveRunId && getJobIdFromRunId(effectiveRunId))
@@ -84,7 +92,7 @@ export function PatternConfigurationPicker(): JSX.Element {
                         data-attr="clusters-run-select"
                     />
                 )}
-                {selectedJob && (
+                {selectedJob && (!selectedRunId || currentRunMatchesLevel) && (
                     <AccessControlAction
                         resourceType={AccessControlResourceType.AiObservabilityClusters}
                         minAccessLevel={AccessControlLevel.Editor}

@@ -10,8 +10,10 @@ def require_current_job(team_id: int, job_id: str, job_scope: str) -> str:
 
 
 def save_pattern_focus_snapshot(team_id: int, scope: str, focus: str) -> None:
+    from django.utils import timezone
+
     from ..models.clustering_job import PatternFocusSnapshot
 
-    PatternFocusSnapshot.objects.for_team(team_id).get_or_create(
-        team_id=team_id, scope=scope, defaults={"focus": focus}
+    PatternFocusSnapshot.objects.for_team(team_id).update_or_create(
+        team_id=team_id, scope=scope, defaults={"last_emitted_at": timezone.now}, create_defaults={"focus": focus}
     )

@@ -1,13 +1,27 @@
+from posthog.clickhouse.workload import Workload
 from posthog.models import Team, User
 
+from ..logic.clustering.focus_snapshot_queries import load_recent_focus
 from ..logic.clustering.latest_run import TOP_TOPICS_LEVEL, latest_cluster_run, preferred_scheduled_run, scheduled_jobs
-from ..logic.clustering.latest_run_queries import load_clustering_setup, load_job_runs, load_run_clusters
+from ..logic.clustering.latest_run_queries import (
+    load_clustering_setup,
+    load_job_runs,
+    load_retained_focus_scopes,
+    load_run_clusters,
+)
 from ..logic.traces.cluster_queries import can_read_clusters
 from .clustering_contracts import LatestClusterRun
 
 
 class ClustersAccessDeniedError(Exception):
     pass
+
+
+def get_run_focus(team: Team, user: User, scope: str) -> str | None:
+    focus = load_recent_focus(team, scope)
+    if focus and scope in load_retained_focus_scopes(team, user, [scope], workload=Workload.ONLINE):
+        return focus
+    return None
 
 
 def get_latest_cluster_run(team: Team, user: User) -> LatestClusterRun:
