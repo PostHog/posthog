@@ -9991,8 +9991,8 @@ Today (13): `comments`, `contact_books`, `contact_groups`, `contacts`, `conversa
 
 Diffed against: <https://missiveapp.com/docs/developers/rest-api/endpoints>
 
-- [ ] `Analytics reports (POST /v1/analytics/reports; GET /v1/analytics/reports/:id)` — Missive's own response-time, volume and workload metrics per team, user or label, which we cannot rebuild from raw messages (medium)
-- [ ] `Conversation drafts (GET /v1/conversations/:id/drafts)` — unsent draft messages per conversation, to measure pending replies (low)
+- [ ] `Analytics reports (POST /v1/analytics/reports; GET /v1/analytics/reports/:id)` — Missive's own response-time, volume and workload metrics per team, user or label, which we cannot rebuild from raw messages (medium) Skipped: an async report job (POST, then poll; expires 60 s after completion) with an undocumented response body, not a list endpoint.
+- [x] `Conversation drafts (GET /v1/conversations/:id/drafts)` — unsent draft messages per conversation, to measure pending replies (low)
 
 Note: Parsed the REST API endpoints page, which lists every route. We already sync all other list routes: conversations, messages, comments, posts, tasks, contacts, contact books and groups, organizations, users, teams, shared labels and responses. Analytics reports are an async job, so a source must create a report then poll the GET route, with a limited date range per report. Drafts are a fan-out under each conversation. Webhooks and write routes were excluded.
 
