@@ -25,22 +25,29 @@ _POSTHOG_SECRET_PREFIXES = (
     OAUTH_REFRESH_TOKEN_PREFIX,
 )
 
-_POSTHOG_SECRET = r"\b(?:" + "|".join(re.escape(prefix) for prefix in _POSTHOG_SECRET_PREFIXES) + r")[A-Za-z0-9]{16,}\b"
+# A key can sit next to an underscore, as in `my_phx_...` or `phx_..._prod`, so these bounds take an underscore as a
+# separator, which `\b` does not.
+_START = r"(?<![A-Za-z0-9])"
+_END = r"(?![A-Za-z0-9])"
+_POSTHOG_SECRET = (
+    _START + "(?:" + "|".join(re.escape(prefix) for prefix in _POSTHOG_SECRET_PREFIXES) + ")[A-Za-z0-9]{16,}" + _END
+)
 # A GitHub installation token can hold a JWT, so its pattern takes dots and dashes too.
-_GITHUB_INSTALLATION_TOKEN = r"\bghs_[A-Za-z0-9._-]{20,}"
-_GITHUB_TOKEN = r"\bgh[pour]_[A-Za-z0-9]{20,}\b"
-_GITHUB_FINE_GRAINED_TOKEN = r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"
-_GITLAB_TOKEN = r"\bglpat-[A-Za-z0-9_-]{20,}"
-_GOOGLE_API_KEY = r"\bAIza[A-Za-z0-9_-]{35}(?![\w-])"
-_AWS_ACCESS_KEY_ID = r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"
-_SLACK_TOKEN = r"\bxox[abeoprs]-[A-Za-z0-9-]{10,}"
+_GITHUB_INSTALLATION_TOKEN = _START + r"ghs_[A-Za-z0-9._-]{20,}"
+_GITHUB_TOKEN = _START + r"gh[pour]_[A-Za-z0-9]{20,}" + _END
+_GITHUB_FINE_GRAINED_TOKEN = _START + r"github_pat_[A-Za-z0-9_]{20,}"
+_GITLAB_TOKEN = _START + r"glpat-[A-Za-z0-9_-]{20,}"
+_GOOGLE_API_KEY = _START + r"AIza[A-Za-z0-9_-]{35}(?![\w-])"
+_AWS_ACCESS_KEY_ID = _START + r"(?:AKIA|ASIA)[A-Z0-9]{16}" + _END
+_SLACK_TOKEN = _START + r"xox[abeoprs]-[A-Za-z0-9-]{10,}"
 # The mode is part of the prefix, because `sk_` also starts the name of a surrogate key column.
-_STRIPE_KEY = r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}\b"
-_OPENAI_KEY = r"\bsk-[A-Za-z0-9_-]{20,}"
+_STRIPE_KEY = _START + r"[sr]k_(?:live|test)_[A-Za-z0-9]{10,}" + _END
+_OPENAI_KEY = _START + r"sk-[A-Za-z0-9_-]{20,}"
 # A private key, up to the end of the string literal that holds it.
 _PRIVATE_KEY = r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[^'\"]*"
-# The lookbehind starts one scan for each run of token characters, so a long run stays cheap.
-_JWT = r"(?<![\w-])eyJ[\w-]+\.eyJ[\w-]+\.[\w-]*"
+# The header of a JWT is JSON that starts with `{"`, but its claims can start with white space. The lookbehind starts
+# one scan for each run of token characters, so a long run stays cheap.
+_JWT = r"(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]*"
 
 _CREDENTIAL = re.compile(
     "|".join(
@@ -61,7 +68,8 @@ _CREDENTIAL = re.compile(
     )
 )
 # The password in a URL, such as `https://user:password@example.com/` or `redis://:password@example.com/`.
-_URL_PASSWORD = re.compile(r"(://[^/\s:@'\"?#]*:)[^/\s'\"?#]+(?=@)")
+# A SQL string escapes a quote as `''` or `\'`, so the password takes those, and an unescaped quote ends it.
+_URL_PASSWORD = re.compile(r"(://[^/\s:@'\"?#]*:)(?:[^/\s'\"?#\\]|\\.|'')+(?=@)")
 
 
 def redact_credentials(text: str) -> str:

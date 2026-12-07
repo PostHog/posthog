@@ -604,6 +604,7 @@ async def draft_proposal(
     heartbeat: Callable[[], None],
     may_continue: Callable[[], Awaitable[bool]] | None = None,
     extra_rule: str = "",
+    rejects_reply: Callable[[str], bool] | None = None,
 ) -> ProposalDraft | None:
     """A draft metric for the group, or None when the drafter calls it noise.
 
@@ -611,6 +612,7 @@ async def draft_proposal(
     unreadable reply, the drafter gets one more call, and ``heartbeat`` runs before it, because two slow calls in a
     row can outlast the activity's heartbeat timeout. ``may_continue`` runs before that call too. When it says no,
     DraftStopped raises and the second call does not start. ``extra_rule`` goes at the end of the system prompt.
+    A reply that ``rejects_reply`` rejects is noise. It reads the raw reply, before the name and the merge key change.
     """
     prompt = (
         f"Measure: {group.measure}\n"
@@ -620,7 +622,7 @@ async def draft_proposal(
     system = f"{_DRAFT_SYSTEM_PROMPT}\n\n{extra_rule}" if extra_rule else _DRAFT_SYSTEM_PROMPT
     return await _ask_with_one_retry(
         lambda: _ask_model(client, system=system, prompt=prompt),
-        parse_draft_reply,
+        lambda text: None if rejects_reply is not None and rejects_reply(text) else parse_draft_reply(text),
         heartbeat=heartbeat,
         may_continue=may_continue,
     )
@@ -884,11 +886,13 @@ async def draft_and_merge(
     heartbeat: Callable[[], None],
     may_continue: Callable[[], Awaitable[bool]] | None = None,
     extra_rule: str = "",
+    rejects_reply: Callable[[str], bool] | None = None,
 ) -> DraftRound:
     """Draft each candidate that has no stored draft, then check the merges across every candidate.
 
     ``may_continue`` runs before each draft call and each merge check. After its first False, the round starts no
-    more model calls. A call that is already in flight finishes. ``extra_rule`` goes to each draft call.
+    more model calls. A call that is already in flight finishes. ``extra_rule`` and ``rejects_reply`` go to each draft
+    call.
     """
     semaphore = asyncio.Semaphore(_DRAFT_CONCURRENCY)
     drafts: dict[str, ProposalDraft | None] = {
@@ -913,7 +917,12 @@ async def draft_and_merge(
                 return
             try:
                 drafts[group.fingerprint_digest] = await draft_proposal(
-                    client, group, heartbeat=heartbeat, may_continue=may_call, extra_rule=extra_rule
+                    client,
+                    group,
+                    heartbeat=heartbeat,
+                    may_continue=may_call,
+                    extra_rule=extra_rule,
+                    rejects_reply=rejects_reply,
                 )
             except DraftStopped:
                 pass

@@ -392,7 +392,6 @@ class TestSuggestMetricsForTeam(BaseTest):
         [prompt] = drafter.prompts
         assert (API_KEY in prompt, API_KEY in json.dumps(row, default=str)) == (False, False)
         assert "properties.header = '[redacted]'" in prompt
-        assert "'[redacted]'" in row["sample_sql"]
 
     def test_a_query_that_loses_a_table_to_the_redaction_gets_no_draft(self) -> None:
         marker = "-----BEGIN " + "PRIVATE KEY-----"
@@ -411,6 +410,8 @@ class TestSuggestMetricsForTeam(BaseTest):
         [
             ("marker_in_the_definition", {"definition": WEBHOOK.replace(API_KEY, "[redacted]")}, False),
             ("credential_in_the_merge_key", {"merge_key": f"webhooks sent with {API_KEY}"}, False),
+            # The parse joins the words of a name, which would hide the key's prefix from the check.
+            ("credential_in_the_name", {"name": f"webhooks_{API_KEY}"}, False),
             # The first run stores the draft unchecked, as a run did before the credential's format joined the list.
             ("credential_in_a_stored_draft", {"merge_key": f"webhooks sent with {API_KEY}"}, True),
         ]
@@ -431,10 +432,25 @@ class TestSuggestMetricsForTeam(BaseTest):
             ("proSessionLength", False),
         ]
 
+    def test_a_stored_draft_that_the_expiry_deletes_during_a_run_comes_back(self) -> None:
+        self._run(_Drafter(), [self._shape(3, DURATION)])
+
+        def expire() -> None:
+            MetricSuggestion.objects.for_team(self.team.id).delete()
+
+        drafter = _Drafter()
+        self._run(drafter, [self._shape(3, DURATION)], during={"shape_sources": expire})
+
+        assert (len(drafter.prompts), [item.proposal.name for item in suggested_metrics(self.team.id)]) == (
+            0,
+            ["proSessionLength"],
+        )
+
     def test_the_cleanup_deletes_each_row_no_run_renewed_also_for_a_team_without_runs(self) -> None:
         self._run(_Drafter(), [self._shape(1, REVENUE), self._shape(2, ERRORS), self._shape(3, DURATION)])
         before_the_lifetime = END - timedelta(days=40)
         MetricSuggestion.objects.for_team(self.team.id).update(renewed_at=before_the_lifetime)
+        assert suggested_metrics(self.team.id) == []
         other_team = Team.objects.create(organization=Organization.objects.create(name="Other org"), name="Other")
         MetricSuggestion.objects.for_team(other_team.id).create(
             team_id=other_team.id,

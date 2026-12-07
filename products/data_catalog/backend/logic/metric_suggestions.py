@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 
 from django.conf import settings
 from django.db import connection, transaction
-from django.db.models import Func, Q, TextField
+from django.db.models import Exists, Func, OuterRef, Q, TextField
 from django.db.models.fields.json import KeyTransform
 from django.utils import timezone
 
@@ -289,23 +289,25 @@ def _listed(team_id: int) -> tuple[list[ListedSuggestion], dict[str, MeasureSamp
     access data of the next one.
     """
     rows = MetricSuggestion.objects.for_team(team_id)
-    listed_digests = (
-        rows.filter(proposal__isnull=False)
-        .annotate(
-            listed_digest=Func(
-                KeyTransform("fingerprint_digests", "proposal"),
-                function="jsonb_array_elements_text",
-                output_field=TextField(),
-            )
+    # The expiry runs once a day, so a read leaves out an expired row that the expiry has not deleted yet.
+    leads = rows.filter(proposal__isnull=False, renewed_at__gte=timezone.now() - SUGGESTION_LIFETIME)
+    listed_digests = leads.annotate(
+        listed_digest=Func(
+            KeyTransform("fingerprint_digests", "proposal"),
+            function="jsonb_array_elements_text",
+            output_field=TextField(),
         )
-        .values("listed_digest")
-    )
+    ).values("listed_digest")
     suggestions: list[ListedSuggestion] = []
     measures: dict[str, MeasureSample] = {}
-    for row_id, digest, payload, tables, insights, definition in rows.filter(
-        Q(proposal__isnull=False) | Q(fingerprint_digest__in=listed_digests)
-    ).values_list("id", "fingerprint_digest", "proposal", "sample_tables", "sample_insights", "definition"):
-        if payload is not None:
+    for row_id, digest, payload, tables, insights, definition, is_lead in (
+        rows.annotate(is_lead=Exists(leads.filter(pk=OuterRef("pk"))))
+        .filter(Q(is_lead=True) | Q(fingerprint_digest__in=listed_digests))
+        .values_list(
+            "id", "fingerprint_digest", "proposal", "sample_tables", "sample_insights", "definition", "is_lead"
+        )
+    ):
+        if is_lead:
             suggestions.append(ListedSuggestion(id=row_id, proposal=_PROPOSAL_ADAPTER.validate_python(payload)))
         measures[digest] = MeasureSample(
             sample_tables=None if tables is None else tuple(tables),
@@ -432,7 +434,10 @@ def _redacted(group: UncoveredGroup) -> UncoveredGroup | None:
     table that the original query names.
     """
     sample_sql = redact_credentials(group.sample_sql)
-    if sample_sql != group.sample_sql and tables_named(sample_sql) != tables_named(group.sample_sql):
+    # The cached reader keeps each query text as its key, and the original text can hold the credential.
+    if sample_sql != group.sample_sql and tables_named.__wrapped__(sample_sql) != tables_named.__wrapped__(
+        group.sample_sql
+    ):
         return None
     return dataclasses.replace(group, sample_sql=sample_sql, measure=redact_credentials(group.measure))
 
@@ -504,6 +509,7 @@ async def _suggest_metrics_for_team(
             heartbeat=heartbeat,
             may_continue=may_continue,
             extra_rule=_CREDENTIAL_RULE,
+            rejects_reply=holds_credential,
         )
     # A round stops when consent goes away. It can also hold no draft, so this check runs first, and the team is
     # skipped instead of raising DraftsUnavailable.
@@ -516,7 +522,6 @@ async def _suggest_metrics_for_team(
 
     # The stored drafts pass the check too, so a format added after a row was drafted applies to that row.
     checked = _without_credentials(drafted.drafts)
-    caught = {digest: None for digest, draft in checked.items() if draft is None and stored.get(digest)}
     new_drafts = await asyncio.to_thread(
         _readable, {digest: draft for digest, draft in checked.items() if digest not in stored}
     )
@@ -546,7 +551,9 @@ async def _suggest_metrics_for_team(
     }
     await database_sync_to_async(store_suggestions, thread_sensitive=False)(
         team_id,
-        {**new_drafts, **caught},
+        # Every draft of the run is written, so a stored row that the check caught becomes noise, and a row that the
+        # daily expiry deleted during the run comes back.
+        drafts,
         proposals,
         samples,
         renewed=[group.fingerprint_digest for group in candidates],

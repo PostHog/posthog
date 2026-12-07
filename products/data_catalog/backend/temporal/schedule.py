@@ -20,7 +20,11 @@ from posthog.temporal.common.schedule import a_create_schedule, a_schedule_exist
 from .effectiveness.types import EffectivenessInput
 from .effectiveness.workflows import EFFECTIVENESS_WORKFLOW_NAME
 from .proposed_metrics.types import ProposedMetricsInput
-from .proposed_metrics.workflows import PROPOSED_METRICS_EXECUTION_TIMEOUT, PROPOSED_METRICS_WORKFLOW_NAME
+from .proposed_metrics.workflows import (
+    PROPOSED_METRICS_EXECUTION_TIMEOUT,
+    PROPOSED_METRICS_EXPIRY_WORKFLOW_NAME,
+    PROPOSED_METRICS_WORKFLOW_NAME,
+)
 from .usage_scan.types import UsageScheduleInput
 from .usage_scan.workflows import SCHEDULE_WORKFLOW_NAME as USAGE_SCHEDULE_WORKFLOW_NAME
 from .weekly_digest.types import DataCatalogWeeklyDigestInput
@@ -30,6 +34,7 @@ SCHEDULE_ID = "data-catalog-weekly-digest-schedule"
 USAGE_SCAN_SCHEDULE_ID = "data-catalog-usage-scan-schedule"
 EFFECTIVENESS_SCHEDULE_ID = "data-catalog-effectiveness-schedule"
 PROPOSED_METRICS_SCHEDULE_ID = "data-catalog-proposed-metrics-schedule"
+PROPOSED_METRICS_EXPIRY_SCHEDULE_ID = "data-catalog-proposed-metrics-expiry-schedule"
 
 
 async def create_data_catalog_weekly_digest_schedule(client: Client) -> None:
@@ -161,3 +166,26 @@ async def create_data_catalog_proposed_metrics_schedule(client: Client) -> None:
         await a_update_schedule(client, PROPOSED_METRICS_SCHEDULE_ID, schedule, keep_paused=True)
     else:
         await a_create_schedule(client, PROPOSED_METRICS_SCHEDULE_ID, schedule, trigger_immediately=False)
+
+
+async def create_data_catalog_proposed_metrics_expiry_schedule(client: Client) -> None:
+    if not (settings.DEBUG or is_cloud()):
+        return
+    schedule = Schedule(
+        action=ScheduleActionStartWorkflow(
+            PROPOSED_METRICS_EXPIRY_WORKFLOW_NAME,
+            id=PROPOSED_METRICS_EXPIRY_SCHEDULE_ID,
+            task_queue=settings.WEEKLY_DIGEST_TASK_QUEUE,
+            retry_policy=common.RetryPolicy(maximum_attempts=1),
+            execution_timeout=timedelta(hours=1),
+        ),
+        spec=ScheduleSpec(
+            calendars=[ScheduleCalendarSpec(comment="Daily at 3 AM UTC", hour=[ScheduleRange(start=3, end=3)])],
+            time_zone_name="UTC",
+        ),
+    )
+
+    if await a_schedule_exists(client, PROPOSED_METRICS_EXPIRY_SCHEDULE_ID):
+        await a_update_schedule(client, PROPOSED_METRICS_EXPIRY_SCHEDULE_ID, schedule)
+    else:
+        await a_create_schedule(client, PROPOSED_METRICS_EXPIRY_SCHEDULE_ID, schedule, trigger_immediately=False)
