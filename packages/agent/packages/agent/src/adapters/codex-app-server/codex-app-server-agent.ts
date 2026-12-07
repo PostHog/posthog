@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { createReadStream, createWriteStream } from "node:fs";
+import { rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { createInterface } from "node:readline";
+import { pipeline } from "node:stream/promises";
 import type {
   AgentSideConnection,
   ForkSessionRequest,
@@ -140,24 +143,66 @@ const GENERIC_FATAL_ERROR_MESSAGE =
 /** Keeps an excessively long upstream payload out of the chat bubble. */
 const MAX_FATAL_CAUSE_LENGTH = 400;
 
+const REJECTED_REASONING_CONTINUATION =
+  "The previous request failed because the provider rejected a stored reasoning item. Continue from where you left off. Do not repeat work that already completed.";
+
+async function writeRolloutWithoutReasoning(
+  source: string,
+  target: string,
+  threadId: string,
+): Promise<void> {
+  await pipeline(
+    createInterface({
+      input: createReadStream(source),
+      crlfDelay: Number.POSITIVE_INFINITY,
+    }),
+    async function* (lines: AsyncIterable<string>) {
+      for await (const line of lines) {
+        const kept = rolloutLineWithoutReasoning(line, threadId);
+        if (kept !== null) yield `${kept}\n`;
+      }
+    },
+    createWriteStream(target),
+  );
+}
+
+function rolloutLineWithoutReasoning(
+  line: string,
+  threadId: string,
+): string | null {
+  if (!line.trim()) return null;
+  let entry: { type?: unknown; payload?: Record<string, unknown> } | null;
+  try {
+    entry = JSON.parse(line);
+  } catch {
+    return line;
+  }
+  if (!entry || typeof entry !== "object") return line;
+  if (entry.type === "response_item" && entry.payload?.type === "reasoning") {
+    return null;
+  }
+  const payload = entry.payload;
+  if (
+    entry.type === "compacted" &&
+    payload &&
+    Array.isArray(payload.replacement_history)
+  ) {
+    payload.replacement_history = payload.replacement_history.filter(
+      (item) => item?.type !== "reasoning",
+    );
+    return JSON.stringify(entry);
+  }
+  if (entry.type !== "session_meta" || !entry.payload) return line;
+  entry.payload.id = threadId;
+  entry.payload.session_id = threadId;
+  return JSON.stringify(entry);
+}
+
 /**
  * Frame an unclassified fatal error for the reader, keeping the upstream cause.
  *
  * Without the cause every unclassified failure looks the same to the user.
  */
-const REJECTED_REASONING_CONTINUATION =
-  "The previous request failed because the provider rejected a stored reasoning item. Continue from where you left off. Do not repeat work that already completed.";
-
-function isRejectedReasoningError(error: unknown): error is RequestError {
-  return (
-    error instanceof RequestError && isRejectedReasoningItemError(error.message)
-  );
-}
-
-function requestErrorUsage(error: RequestError): PromptResponse["usage"] {
-  return (error.data as { usage?: PromptResponse["usage"] } | undefined)?.usage;
-}
-
 function describeFatalError(upstream: string): string {
   const cause = upstream.trim();
   if (!cause) return GENERIC_FATAL_ERROR_MESSAGE;
@@ -403,6 +448,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
   };
   private threadPath?: string;
   private threadConfig?: Record<string, unknown>;
+  private rejectedReasoningTurn?: "armed" | "rejected" | "cancelled";
   /** The in-flight turn's <proposed_plan>, streamed or completed (drives the implement handoff). */
   private planProposal?: { itemId: string; text: string };
   /** Structured plan tool call already emitted while the proposal streams. */
@@ -604,7 +650,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
         "Cannot refresh session before a thread is started",
       );
     }
-    if (this.turns.isPending || this.nativeGoalTurnId) {
+    if (this.turnInFlight || this.nativeGoalTurnId) {
       throw new RequestError(
         -32002,
         "Cannot refresh session while a prompt turn is in flight",
@@ -979,7 +1025,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     const compactCommand = isCompactCommand(params.prompt);
     if (
       compactCommand &&
-      (isSteer || this.turns.isPending || this.nativeGoalTurnId)
+      (isSteer || this.turnInFlight || this.nativeGoalTurnId)
     ) {
       this.broadcastAgentText(COMPACT_BUSY_MESSAGE);
       return isSteer
@@ -1095,10 +1141,10 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     }
     if (isSteer) {
       return steerDeclined(
-        this.turns.isPending ? "turn_not_steerable" : "no_in_flight_turn",
+        this.turnInFlight ? "turn_not_steerable" : "no_in_flight_turn",
       );
     }
-    if (this.turns.isPending) {
+    if (this.turnInFlight) {
       // A turn is pending but has no turnId yet, so we can't steer; fail fast.
       throw new Error("prompt() called while a turn is already in progress");
     }
@@ -1109,36 +1155,67 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     return this.maybeOfferPlanImplementation(response);
   }
 
+  private get rejectedReasoningClaimed(): boolean {
+    return (
+      this.rejectedReasoningTurn === "rejected" ||
+      this.rejectedReasoningTurn === "cancelled"
+    );
+  }
+
+  private get turnInFlight(): boolean {
+    return this.turns.isPending || this.rejectedReasoningClaimed;
+  }
+
   private async runTurnRecoveringRejectedReasoning(
     input: CodexUserInput[],
   ): Promise<PromptResponse> {
-    let failedUsage: PromptResponse["usage"];
+    this.rejectedReasoningTurn = "armed";
     try {
       return await this.runTurn(input);
     } catch (error) {
-      if (!isRejectedReasoningError(error)) throw error;
-      if (this.session.cancelled || !(await this.forkWithoutReasoning())) {
-        await this.emitTurnCompleteSignal("refusal", this.usage.perTurnUsage());
-        throw error;
-      }
-      failedUsage = requestErrorUsage(error);
-      this.logger.warn(
-        "Provider rejected a replayed reasoning item; continuing on a fork without reasoning items",
-        { threadId: this.threadId },
-      );
+      if (!this.rejectedReasoningClaimed) throw error;
+      return await this.continueOnForkWithoutReasoning(error);
+    } finally {
+      if (!this.turns.isPending) this.rejectedReasoningTurn = undefined;
     }
+  }
+
+  private async continueOnForkWithoutReasoning(
+    rejection: unknown,
+  ): Promise<PromptResponse> {
+    const failedUsage = this.usage.perTurnUsage();
+    const forked =
+      !this.session.cancelled && (await this.forkWithoutReasoning());
+    if (this.session.cancelled || this.rejectedReasoningTurn === "cancelled") {
+      await this.emitTurnCompleteSignal("cancelled", failedUsage);
+      return {
+        stopReason: "cancelled",
+        ...(failedUsage ? { usage: failedUsage } : {}),
+      };
+    }
+    if (!forked) {
+      await this.emitTurnCompleteSignal("refusal", failedUsage);
+      throw rejection;
+    }
+    this.logger.warn(
+      "Provider rejected a replayed reasoning item; continuing on a fork without reasoning items",
+      { threadId: this.threadId },
+    );
     try {
       const response = await this.runTurn(
         toCodexInput([{ type: "text", text: REJECTED_REASONING_CONTINUATION }]),
       );
-      const usage = mergeUsage(
-        failedUsage ?? undefined,
-        response.usage ?? undefined,
-      );
+      const usage = mergeUsage(failedUsage, response.usage ?? undefined);
       return { ...response, ...(usage ? { usage } : {}) };
     } catch (error) {
-      if (isRejectedReasoningError(error)) {
-        await this.emitTurnCompleteSignal("refusal", this.usage.perTurnUsage());
+      const data = error instanceof RequestError ? error.data : undefined;
+      if (data && typeof data === "object") {
+        const fields = data as {
+          usage?: NonNullable<PromptResponse["usage"]>;
+          madeProgress?: boolean;
+        };
+        fields.usage = mergeUsage(failedUsage, fields.usage);
+        fields.madeProgress = true;
       }
       throw error;
     }
@@ -1151,45 +1228,19 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     if (!parentId || !parentPath || !parentFile.includes(parentId)) {
       return false;
     }
-    const forkId = randomUUID();
-    const forkPath = join(
+    const copyId = randomUUID();
+    const copyPath = join(
       dirname(parentPath),
-      parentFile.replace(parentId, forkId),
+      parentFile.replace(parentId, copyId),
     );
     try {
-      const entries = (await readFile(parentPath, "utf8"))
-        .split("\n")
-        .filter((line) => line.trim())
-        .map(
-          (line) =>
-            JSON.parse(line) as {
-              type?: string;
-              payload?: Record<string, unknown>;
-            },
-        )
-        .filter(
-          (entry) =>
-            !(
-              entry.type === "response_item" &&
-              entry.payload?.type === "reasoning"
-            ),
-        );
-      for (const entry of entries) {
-        if (entry.type === "session_meta" && entry.payload) {
-          entry.payload.id = forkId;
-          entry.payload.session_id = forkId;
-        }
-      }
-      await writeFile(
-        forkPath,
-        `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`,
-      );
+      await writeRolloutWithoutReasoning(parentPath, copyPath, copyId);
       const developerInstructions = this.threadSetup?.developerInstructions;
       const result = await this.rpc.request<{ thread?: AppServerThread }>(
         APP_SERVER_METHODS.THREAD_FORK,
         {
           threadId: parentId,
-          path: forkPath,
+          path: copyPath,
           model: this.config.model,
           cwd: this.workspaceDirectory,
           ...(this.serviceTier ? { serviceTier: this.serviceTier } : {}),
@@ -1197,9 +1248,10 @@ export class CodexAppServerAgent extends BaseAcpAgent {
           ...(this.threadConfig ? { config: this.threadConfig } : {}),
         },
       );
-      if (!result?.thread?.id) return false;
-      this.threadId = result.thread.id;
-      this.threadPath = result.thread.path ?? undefined;
+      const forkId = result?.thread?.id;
+      if (!forkId) return false;
+      this.threadId = forkId;
+      this.threadPath = result.thread?.path ?? undefined;
       return true;
     } catch (error) {
       this.logger.warn("Forking the thread without reasoning items failed", {
@@ -1207,7 +1259,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       });
       return false;
     } finally {
-      await rm(forkPath, { force: true });
+      await rm(copyPath, { force: true }).catch(() => undefined);
     }
   }
 
@@ -1806,6 +1858,9 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     // Settle a pending plan-approval race first so prompt() returns instead of
     // waiting on approval UI that may never answer after a cancel.
     this.planHandoffCancel?.();
+    if (this.rejectedReasoningTurn === "rejected") {
+      this.rejectedReasoningTurn = "cancelled";
+    }
     // Stop the server, then finalize through the shared path so a cancelled turn still emits
     // the cloud idle signal (finalizeTurn claims idempotently). turn/interrupt requires BOTH
     // threadId and turnId (else -32600); skip the RPC when no turn started.
@@ -2054,9 +2109,14 @@ export class CodexAppServerAgent extends BaseAcpAgent {
           void this.failTurn(RequestError.internalError(undefined, message));
           return;
         }
+        if (this.claimRejectedReasoningTurn(message)) {
+          void this.failTurn(this.classifiedTurnFailure(message).error, false);
+          return;
+        }
         if (
-          message.includes("413") ||
-          message.toLowerCase().includes("request body too large")
+          !isRejectedReasoningItemError(message) &&
+          (message.includes("413") ||
+            message.toLowerCase().includes("request body too large"))
         ) {
           void this.failTurn(
             RequestError.internalError(
@@ -2088,8 +2148,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
         const failure = this.classifiedTurnFailure(message);
         void this.failTurn(
           failure.error,
-          !isRetryableUpstreamErrorClassification(failure.classification) &&
-            !isRejectedReasoningItemError(message),
+          !isRetryableUpstreamErrorClassification(failure.classification),
         );
       }
     }
@@ -2470,15 +2529,27 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       const savedCause = saved && !mismatched ? saved.message : "";
       const cause = terminalCause || savedCause;
       const failure = this.classifiedTurnFailure(cause);
-      if (
-        isRetryableUpstreamErrorClassification(failure.classification) ||
-        isRejectedReasoningItemError(cause)
-      ) {
+      if (this.claimRejectedReasoningTurn(cause)) {
+        void this.failTurn(failure.error, false);
+        return;
+      }
+      if (isRetryableUpstreamErrorClassification(failure.classification)) {
         void this.failTurn(failure.error, false);
         return;
       }
       this.refuseTurnWithMessage(describeFatalError(cause));
     }, 250);
+  }
+
+  private claimRejectedReasoningTurn(cause: string): boolean {
+    if (
+      this.rejectedReasoningTurn !== "armed" ||
+      !isRejectedReasoningItemError(cause)
+    ) {
+      return false;
+    }
+    this.rejectedReasoningTurn = "rejected";
+    return true;
   }
 
   private classifiedTurnFailure(message: string): {

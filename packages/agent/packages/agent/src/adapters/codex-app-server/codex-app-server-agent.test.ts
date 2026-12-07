@@ -2738,13 +2738,64 @@ describe("CodexAppServerAgent", () => {
     );
   });
 
-  it.each([{ forkSucceeds: true }, { forkSucceeds: false }])(
-    "recovers a turn whose replayed reasoning item the provider rejected (fork succeeds: $forkSucceeds)",
-    async ({ forkSucceeds }) => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-rollout-"));
+  const rejectedReasoningError = {
+    willRetry: false,
+    error: {
+      message:
+        '{"error":{"message":"The encrypted content for item rs_example could not be verified.","type":"invalid_request_error","code":"invalid_encrypted_content"}}',
+    },
+  };
+
+  it.each([
+    {
+      scenario: "continues on a fork without reasoning items",
+      fork: "succeeds",
+      continuationRejected: false,
+      outcome: "end_turn",
+      turnStarts: 2,
+      turnCompletes: ["end_turn"],
+    },
+    {
+      scenario: "fails the turn when the fork fails",
+      fork: "fails",
+      continuationRejected: false,
+      outcome: "rejects",
+      turnStarts: 1,
+      turnCompletes: ["refusal"],
+    },
+    {
+      scenario: "fails the turn when the continuation is rejected again",
+      fork: "succeeds",
+      continuationRejected: true,
+      outcome: "rejects",
+      turnStarts: 2,
+      turnCompletes: ["refusal"],
+    },
+    {
+      scenario: "stops when the run is cancelled during the fork",
+      fork: "cancelled",
+      continuationRejected: false,
+      outcome: "cancelled",
+      turnStarts: 1,
+      turnCompletes: ["cancelled"],
+    },
+  ])(
+    "on a rejected replayed reasoning item, $scenario",
+    async ({
+      fork,
+      continuationRejected,
+      outcome,
+      turnStarts,
+      turnCompletes,
+    }) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-home-"));
+      vi.stubEnv("CODEX_HOME", dir);
       const threadId = "0190a000-0000-7000-8000-000000000001";
+      const forkId = "0190a000-0000-7000-8000-000000000002";
+      const sessionsDir = path.join(dir, "sessions");
+      fs.mkdirSync(sessionsDir);
       const rolloutPath = path.join(
-        dir,
+        sessionsDir,
         `rollout-2026-01-01T00-00-00-${threadId}.jsonl`,
       );
       const entry = (type: string, payload: Record<string, unknown>) =>
@@ -2757,6 +2808,22 @@ describe("CodexAppServerAgent", () => {
         rolloutPath,
         `${[
           entry("session_meta", { id: threadId, session_id: threadId }),
+          entry("compacted", {
+            message: "",
+            replacement_history: [
+              {
+                type: "message",
+                role: "user",
+                content: [{ type: "input_text", text: "compacted question" }],
+              },
+              {
+                type: "reasoning",
+                id: "rs_compacted",
+                summary: [],
+                encrypted_content: "opaque",
+              },
+            ],
+          }),
           entry("response_item", {
             type: "message",
             role: "user",
@@ -2769,6 +2836,12 @@ describe("CodexAppServerAgent", () => {
             encrypted_content: "opaque",
           }),
           entry("response_item", {
+            type: "function_call",
+            name: "shell",
+            call_id: "call_1",
+            arguments: "{}",
+          }),
+          entry("response_item", {
             type: "message",
             role: "assistant",
             content: [{ type: "output_text", text: "first answer" }],
@@ -2777,18 +2850,29 @@ describe("CodexAppServerAgent", () => {
       );
       let forkedRollout = "";
       let turns = 0;
+      let agent: CodexAppServerAgent | undefined;
       const stub = makeStubRpc({
         "thread/start": { thread: { id: threadId, path: rolloutPath } },
         "turn/start": () => ({ turn: { id: `turn_${++turns}` } }),
-        "thread/fork": forkSucceeds
-          ? (params: { path: string }) => {
-              forkedRollout = fs.readFileSync(params.path, "utf8");
-              return { thread: { id: "t2", path: params.path } };
-            }
-          : new Error("fork failed"),
+        "thread/fork": async (params: { path: string }) => {
+          if (fork === "fails") throw new Error("fork failed");
+          forkedRollout = fs.readFileSync(params.path, "utf8");
+          if (fork === "cancelled") {
+            await agent?.cancel({ sessionId: threadId });
+          }
+          return {
+            thread: {
+              id: forkId,
+              path: path.join(
+                sessionsDir,
+                `rollout-2026-01-01T00-00-01-${forkId}.jsonl`,
+              ),
+            },
+          };
+        },
       });
       const { client, extNotifications } = makeFakeClient();
-      const agent = new CodexAppServerAgent(client, {
+      agent = new CodexAppServerAgent(client, {
         processOptions: { binaryPath: "/x/codex" },
         rpcFactory: stub.factory,
       });
@@ -2802,33 +2886,38 @@ describe("CodexAppServerAgent", () => {
         prompt: [{ type: "text", text: "second question" }],
       } as unknown as PromptRequest);
       await vi.waitFor(() => expect(turns).toBe(1));
-      stub.emit("error", {
-        willRetry: false,
-        error: {
-          message:
-            '{"error":{"message":"The encrypted content for item rs_example could not be verified.","type":"invalid_request_error","code":"invalid_encrypted_content"}}',
-        },
-      });
-
-      if (forkSucceeds) {
+      stub.emit("error", rejectedReasoningError);
+      if (fork === "succeeds") {
         await vi.waitFor(() => expect(turns).toBe(2));
-        stub.emit("turn/completed", {
-          turn: { id: "turn_2", status: "completed" },
-        });
-        await expect(done).resolves.toMatchObject({ stopReason: "end_turn" });
-        expect(forkedRollout).toContain("first answer");
-        expect(forkedRollout).not.toContain("rs_example");
-        expect(
-          stub.requests.filter((r) => r.method === "turn/start").at(-1)?.params,
-        ).toMatchObject({ threadId: "t2" });
-      } else {
-        await expect(done).rejects.toThrow("could not be verified");
+        if (continuationRejected) {
+          stub.emit("error", rejectedReasoningError);
+        } else {
+          stub.emit("turn/completed", {
+            turn: { id: "turn_2", status: "completed" },
+          });
+        }
       }
+
+      if (outcome === "rejects") {
+        await expect(done).rejects.toThrow("could not be verified");
+      } else {
+        await expect(done).resolves.toMatchObject({ stopReason: outcome });
+      }
+      expect(turns).toBe(turnStarts);
       expect(
         extNotifications
           .filter((n) => n.method === "_posthog/turn_complete")
           .map((n) => (n.params as { stopReason: string }).stopReason),
-      ).toEqual([forkSucceeds ? "end_turn" : "refusal"]);
+      ).toEqual(turnCompletes);
+      if (fork === "succeeds") {
+        expect(forkedRollout).toContain("compacted question");
+        expect(forkedRollout).toContain("first answer");
+        expect(forkedRollout).toContain("call_1");
+        expect(forkedRollout).not.toMatch(/rs_example|rs_compacted/);
+        expect(
+          stub.requests.filter((r) => r.method === "turn/start").at(-1)?.params,
+        ).toMatchObject({ threadId: forkId });
+      }
     },
   );
 
