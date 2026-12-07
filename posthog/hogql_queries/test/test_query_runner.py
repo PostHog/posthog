@@ -2336,6 +2336,12 @@ class TestQueryRunnerAccessControlFingerprint(BaseTest):
         assert stored["results"] == ([] if legacy else ["renamed"])
         assert (CACHE_ENTRY_READ_SCOPES_KEY not in stored) == legacy
 
+    def test_entry_keeps_product_scopes_under_the_old_key_for_older_workers(self) -> None:
+        stored = QueryRunner._with_read_scopes({"results": []}, ["tracing", "system.notebooks"])
+        assert stored[CACHE_ENTRY_READ_SCOPES_KEY] == ["system.notebooks", "tracing"]
+        # A worker from before the rename reads only this key, and only knows product scopes.
+        assert stored["_read_scopes"] == ["tracing"]
+
     @parameterized.expand([("marked_entry", False), ("legacy_entry", True)])
     def test_a_served_trace_hit_labels_whatever_publishes_it(self, _name, legacy: bool) -> None:
         query = HogQLQuery(query="select name from posthog.trace_spans")

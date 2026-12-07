@@ -142,6 +142,7 @@ from posthog.hogql.database.database import (
     PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX,
     PRODUCT_RESOURCE_TABLES,
     SHARED_LINK_QUERY_STATUS_LABEL_PREFIX,
+    SYSTEM_TABLE_READ_PREFIX,
     Database,
     access_controlled_posthog_tables,
     current_credential_denied_scopes,
@@ -3849,7 +3850,14 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
 
     @staticmethod
     def _with_read_scopes(response: dict[str, Any], read_scopes: Collection[str]) -> dict[str, Any]:
-        return {**response, CACHE_ENTRY_READ_SCOPES_KEY: sorted(read_scopes)}
+        # The old key keeps the product scopes, so a worker from before the rename still enforces them
+        # during a rolling deploy or a rollback.
+        product_scopes = sorted(scope for scope in read_scopes if not scope.startswith(SYSTEM_TABLE_READ_PREFIX))
+        return {
+            **response,
+            CACHE_ENTRY_READ_SCOPES_KEY: sorted(read_scopes),
+            LEGACY_CACHE_ENTRY_READ_SCOPES_KEY: product_scopes,
+        }
 
     def _legacy_cache_entry_read_scopes(self, recorded: Collection[str] = ()) -> list[str]:
         """What an entry stored before system reads were recorded was computed from, judged from this query.
