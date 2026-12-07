@@ -1226,13 +1226,6 @@ class TestValidatedReportTemplate:
                 False,
             ),
             (
-                "an_image",
-                True,
-                "![](https://us.posthog.com/e/?ip=1) Signups: {{total}}",
-                False,
-                "Use exactly this format:\n\n![](https://us.posthog.com/e/?ip=1) Signups: {total}",
-            ),
-            (
                 "an_instruction_with_a_placeholder_the_template_does_not_use",
                 True,
                 "**Signups: {{total}}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}",

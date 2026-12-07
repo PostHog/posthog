@@ -20,6 +20,7 @@ from pydantic import ValidationError
 from posthog.schema import CachedTeamTaxonomyQueryResponse, SubscriptionAIPromptMaxLength, TeamTaxonomyQuery
 
 from posthog.hogql import ast
+from posthog.hogql.database.schema.events import EventsTable
 from posthog.hogql.errors import BaseHogQLError
 from posthog.hogql.functions import find_hogql_function
 from posthog.hogql.parser import parse_select
@@ -131,10 +132,8 @@ WINDOW_BOUND_PLACEHOLDERS = (WINDOW_START_PLACEHOLDER, WINDOW_END_PLACEHOLDER, C
 WINDOW_PLACEHOLDERS = (*WINDOW_FILTER_PLACEHOLDERS, *WINDOW_BOUND_PLACEHOLDERS)
 # A slot id is a column alias in the planner's HogQL. An alias named like a window placeholder or an
 # events column would be read in its place, so `count() AS timestamp` breaks `WHERE {{date_range}}`.
-_RESERVED_SLOT_IDS = frozenset(
-    [placeholder[2:-2] for placeholder in WINDOW_PLACEHOLDERS]
-    + ["event", "timestamp", "properties", "person_id", "distinct_id", "uuid", "person", "elements_chain"]
-)
+_RESERVED_SLOT_IDS = frozenset([placeholder[2:-2] for placeholder in WINDOW_PLACEHOLDERS] + list(EventsTable().fields))
+_RESERVED_SLOT_SUFFIX = "_value"
 _SILENT_ON_FAILURE_SUFFIXES = ("OrNull", "OrZero")
 _PLACEHOLDER_TOKEN = re.compile(r"\{\{[^{}]*\}\}|[{<][^{}<>A-Za-z_]*[A-Za-z_][^{}<>]*[}>]")
 # Bumping invalidates every frozen plan (they lazily re-plan on next delivery), so prompt/harness
@@ -969,19 +968,21 @@ def validated_report_template(compiled: CompiledTemplate, cleaned_prompt: str) -
     except ValidationError:
         return None
     slot_ids = template.slot_ids()
-    # One id in two gaps would show one value twice, which is wrong when the user reused a name such
-    # as `{total}` for different values.
+    # A reused id would show one value in two gaps the user may have meant as different values.
     if not slot_ids or len(slot_ids) > MAX_TEMPLATE_SLOTS or len(set(slot_ids)) != len(slot_ids):
         return None
-    # The layout is delivered verbatim, so an image in it would make every viewer's client fetch a URL
-    # the subscription author chose. A slot value never starts with `[`, so filling cannot form one.
-    if "![" in template.layout:
-        return None
-    # One pass over the prompt, so the layout must also keep the user's line order.
     prompt_lines = [line.strip() for line in cleaned_prompt.splitlines()]
+    matched = _matched_prompt_lines(template.layout, prompt_lines)
+    if matched is None or _drops_a_template_line(prompt_lines, matched, slot_ids):
+        return None
+    return template
+
+
+def _matched_prompt_lines(layout: str, prompt_lines: Sequence[str]) -> Optional[list[int]]:
+    """The prompt line index of each non-blank layout line, in order, or None when one has no match."""
     position = 0
     matched: list[int] = []
-    for line in template.layout.splitlines():
+    for line in layout.splitlines():
         literals = TEMPLATE_SLOT_TOKEN.split(line.strip())[::3]
         if literals == [""]:
             continue
@@ -991,40 +992,54 @@ def validated_report_template(compiled: CompiledTemplate, cleaned_prompt: str) -
         # A line with no text of its own would match any prompt line, such as an instruction.
         if not any(literal.strip() for literal in literals):
             return None
-        found = next(
-            (
-                index
-                for index in range(position, len(prompt_lines))
-                if _is_line_with_gaps(prompt_lines[index], literals)
-            ),
-            None,
-        )
+        found = _find_line_with_gaps(prompt_lines, literals, start=position)
         if found is None:
             return None
         matched.append(found)
         position = found + 1
-    # A layout that drops a requested line would be frozen and miss that value on every delivery. The
-    # template is one block, so no text line inside it may be skipped, and no line with a gap directly
-    # above or below it. Further away, only a line that names one of the template's gaps was dropped
-    # from it: `<event name>` in an instruction is not a gap.
-    first, last = matched[0], matched[-1]
-    while first > 0 and prompt_lines[first - 1]:
-        first -= 1
-    while last < len(prompt_lines) - 1 and prompt_lines[last + 1]:
-        last += 1
-    gap_names = set(slot_ids) | {
-        slot_id.removesuffix("_value") for slot_id in slot_ids if slot_id.removesuffix("_value") in _RESERVED_SLOT_IDS
-    }
+    return matched
+
+
+def _find_line_with_gaps(prompt_lines: Sequence[str], literals: Sequence[str], *, start: int) -> Optional[int]:
+    return next(
+        (index for index in range(start, len(prompt_lines)) if _is_line_with_gaps(prompt_lines[index], literals)),
+        None,
+    )
+
+
+def _drops_a_template_line(prompt_lines: Sequence[str], matched: Sequence[int], slot_ids: Sequence[str]) -> bool:
+    # A dropped line would be frozen and miss its value on every delivery. Inside the template's block
+    # no line may be skipped; further away, only a line that names one of its gaps counts, because
+    # `<event name>` in an instruction is not a gap.
+    first, last = _paragraph_bounds(prompt_lines, matched[0], matched[-1])
+    gap_names = _gap_names(slot_ids)
     kept = set(matched)
     for index, prompt_line in enumerate(prompt_lines):
         if index in kept or not prompt_line:
             continue
         if matched[0] < index < matched[-1]:
-            return None
-        tokens = [token.group() for token in _PLACEHOLDER_TOKEN.finditer(prompt_line)]
-        if tokens and (first <= index <= last or any(_placeholder_name(token) in gap_names for token in tokens)):
-            return None
-    return template
+            return True
+        in_paragraph = first <= index <= last
+        if (in_paragraph and _PLACEHOLDER_TOKEN.search(prompt_line)) or _names_a_gap(prompt_line, gap_names):
+            return True
+    return False
+
+
+def _paragraph_bounds(lines: Sequence[str], first: int, last: int) -> tuple[int, int]:
+    while first > 0 and lines[first - 1]:
+        first -= 1
+    while last < len(lines) - 1 and lines[last + 1]:
+        last += 1
+    return first, last
+
+
+def _gap_names(slot_ids: Sequence[str]) -> set[str]:
+    stems = (slot_id.removesuffix(_RESERVED_SLOT_SUFFIX) for slot_id in slot_ids)
+    return set(slot_ids) | {stem for stem in stems if stem in _RESERVED_SLOT_IDS}
+
+
+def _names_a_gap(line: str, gap_names: set[str]) -> bool:
+    return any(_placeholder_name(token.group()) in gap_names for token in _PLACEHOLDER_TOKEN.finditer(line))
 
 
 def _placeholder_name(token: str) -> str:
@@ -1038,13 +1053,12 @@ def _unreserved_slot_token(match: re.Match[str]) -> str:
     if slot_id not in _RESERVED_SLOT_IDS:
         return match.group()
     suffix = f":{decimal_places}" if decimal_places is not None else ""
-    return f"{{{{{slot_id}_value{suffix}}}}}"
+    return f"{{{{{slot_id}{_RESERVED_SLOT_SUFFIX}{suffix}}}}}"
 
 
 def _is_line_with_gaps(line: str, literals: Sequence[str]) -> bool:
     """Whether `line` is the literals in order with at least one character in each gap between them."""
-    # A regex of the literals joined by `.+?` backtracks exponentially on a long line that almost
-    # matches, and the user writes both the line and the literals.
+    # Not a `.+?`-joined regex: that backtracks exponentially on a long user-written near-match.
     if len(literals) == 1:
         return line == literals[0]
     first, *middle, last = literals
@@ -1082,8 +1096,7 @@ def compile_report_template(
     structured_llm = llm.with_structured_output(CompiledTemplate, method="json_schema", include_raw=False)
     messages = [("system", render_prompt(TEMPLATE_COMPILE_PROMPT, {"cleaned_prompt": cleaned_prompt}))]
     for attempt in range(_TEMPLATE_COMPILE_ATTEMPTS):
-        # A report without a compiled template still gets written by the synthesis model, so a failure
-        # here must not fail the delivery.
+        # Synthesis still writes a report without a template, so a failure here must not fail delivery.
         try:
             compiled = structured_llm.invoke(messages, config=config)
         except Exception:

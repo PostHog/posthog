@@ -36,6 +36,7 @@ from products.subscriptions.backend.temporal.ai_subscription.report_pipeline imp
     AiReportStageError,
     PlanExecution,
     QueryStepDiagnostic,
+    StepValues,
     _all_queries_failed_notice,
     _arequest_hogql_fix,
     _fill_report_template,
@@ -1183,6 +1184,8 @@ async def test_unfrozen_run_returns_plan_to_persist(
 def _templated_spec() -> EnrichedPromptSpec:
     spec = _spec_with_window_placeholder()
     spec.template = ReportTemplate(layout="**Signups: {{signups_total}}**\n🆓 Free: {{signups_free}}")
+    # The planner may set a chart anyway; one naming a missing column would block freezing if it were built.
+    spec.plan.steps[0].chart = StepChart(display="ActionsBar", x_column="day", y_columns=["signups_total"])
     return spec
 
 
@@ -1273,7 +1276,8 @@ def test_slot_text(value: object, expected: str, decimal_places: Optional[int]) 
 def test_fill_report_template(layout: str, step_rows: list, expected: str) -> None:
     template = ReportTemplate(layout=layout)
     bindings = {slot_id: SlotBinding(step_index=0, column=slot_id) for slot_id in template.slot_ids()}
-    assert _fill_report_template(template.model_copy(update={"bindings": bindings}), step_rows) == expected
+    step_values = [StepValues(single_row=row) for row in step_rows]
+    assert _fill_report_template(template.model_copy(update={"bindings": bindings}), step_values) == expected
 
 
 @pytest.mark.parametrize(

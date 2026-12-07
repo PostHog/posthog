@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import contextlib
 import dataclasses
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -35,7 +35,7 @@ from posthog.slo.types import SloArea, SloOperation
 from posthog.sync import database_sync_to_async
 
 from products.subscriptions.backend.facade.contracts import PromptRejectedError
-from products.subscriptions.backend.logic.report_text import REPORT_TEXT_INSTRUCTIONS, ReportDocument
+from products.subscriptions.backend.logic.report_text import REPORT_TEXT_INSTRUCTIONS, ReportDocument, inline_code
 from products.subscriptions.backend.models.subscription import AIQueryPlanStatus
 from products.subscriptions.backend.temporal.ai_subscription.charts import (
     SPEC_INVALID_DROP_REASONS,
@@ -274,15 +274,22 @@ class QueryStepDiagnostic:
 
 
 @dataclass(frozen=True)
+class StepValues:
+    """What a template slot can read from one step. A failed step has no columns."""
+
+    columns: tuple[str, ...] = ()
+    # Column values by alias when the step returned at most one row; no rows reads as NULLs.
+    single_row: Optional[dict[str, Any]] = None
+
+
+@dataclass(frozen=True)
 class StepOutcome:
     rendered: str
     diagnostic: QueryStepDiagnostic
     has_rows: bool
     chart: Optional[ValidatedChart] = None
     source_urls: tuple[str, ...] = ()
-    columns: tuple[str, ...] = ()
-    # Column values by alias when the step returned at most one row; no rows reads as NULLs.
-    single_row: Optional[dict[str, Any]] = None
+    values: StepValues = dataclasses.field(default_factory=StepValues)
 
 
 @dataclass(frozen=True)
@@ -293,9 +300,7 @@ class PlanExecution:
     charts: list[ValidatedChart]
     source_urls: tuple[str, ...] = ()
     no_rows_count: int = 0
-    # Per step, in plan order. A failed step has no columns.
-    step_columns: list[tuple[str, ...]] = dataclasses.field(default_factory=list)
-    step_single_rows: list[Optional[dict[str, Any]]] = dataclasses.field(default_factory=list)
+    step_values: list[StepValues] = dataclasses.field(default_factory=list)
 
 
 @frozen
@@ -362,10 +367,13 @@ async def generate_ai_report(
                 spec = await _plan(team=team, user=user, prompt=prompt, window=window, trace_id=trace_correlation_id)
                 freshly_planned = True
             # A report that will not show its charts must not build or render them: each render is a
-            # headless PNG export holding a slot in a pool every concurrent report shares.
-            charts_enabled_for_team = include_charts and await database_sync_to_async(
-                charts_enabled, thread_sensitive=False
-            )(team, user)
+            # headless PNG export holding a slot in a pool every concurrent report shares. A template is
+            # the whole report, so it shows no charts.
+            charts_enabled_for_team = (
+                spec.template is None
+                and include_charts
+                and await database_sync_to_async(charts_enabled, thread_sensitive=False)(team, user)
+            )
             execution = await _execute_plan(
                 spec, team, user, window, trace_correlation_id, charts_enabled_for_team=charts_enabled_for_team
             )
@@ -374,9 +382,6 @@ async def generate_ai_report(
                 1 for diagnostic in diagnostics if diagnostic.chart_dropped_reason in SPEC_INVALID_DROP_REASONS
             )
             template = _bound_template(spec, execution, freshly_planned=freshly_planned)
-            if template is not None:
-                # The template is the whole report, so a chart the planner set anyway is not rendered.
-                charts = []
             ranked = sorted(charts, key=lambda chart: chart.spec.importance, reverse=True)
             selected, dropped = ranked[:MAX_CHARTS_PER_REPORT], ranked[MAX_CHARTS_PER_REPORT:]
             if dropped:
@@ -392,7 +397,7 @@ async def generate_ai_report(
             render_task = asyncio.ensure_future(render_charts(selected, team=team, user=user))
             try:
                 if template is not None:
-                    report = _fill_report_template(template, execution.step_single_rows)
+                    report = _fill_report_template(template, execution.step_values)
                 elif no_step_has_rows:
                     report = await _no_rows_report(execution.rendered, include_manage_link=include_manage_link)
                 else:
@@ -457,7 +462,7 @@ async def generate_ai_report(
             coverage_complete=spec.coverage_complete,
             prompt_sets_own_date_bounds=_prompt_sets_own_date_bounds(prompt),
             template=template,
-            template_fell_back=spec.template_rejected or (spec.template is not None and template is None),
+            expects_template=spec.expects_template,
         )
         query_plan_status = resolve_ai_query_plan_status(
             initial_status=initial_query_plan_status,
@@ -504,7 +509,7 @@ def _plan_to_freeze(
     coverage_complete: bool = True,
     prompt_sets_own_date_bounds: bool = False,
     template: Optional[ReportTemplate] = None,
-    template_fell_back: bool = False,
+    expects_template: bool = False,
 ) -> Optional[dict]:
     # Steps already carry their final HogQL by this point — see the write-back in `run_step`.
     # Never freeze a plan the next delivery is better off re-planning: a plan with any failed step would
@@ -540,7 +545,7 @@ def _plan_to_freeze(
         logger.warning("ai_report.plan_coverage_incomplete_not_frozen", trace_correlation_id=trace_correlation_id)
         return None
     # A frozen plan without its template would send every later report through the synthesis model.
-    if template_fell_back:
+    if expects_template and template is None:
         logger.warning("ai_report.template_fell_back_not_frozen", trace_correlation_id=trace_correlation_id)
         return None
     if chart_failure_count:
@@ -623,13 +628,11 @@ async def _execute_plan(
 SLOT_NOT_COMPUTED = "could not be computed"
 SLOT_NO_DATA = "no data"
 _SLOT_TEXT_MAX_LENGTH = 200
-# Numbers, dates and ids that a query returned as strings, which need no protection from markdown.
-# Underscores are left out because `_x_` renders as italics.
+# Numbers, dates and ids returned as strings. No `_`, because `_x_` renders as italics.
 _PLAIN_SLOT_TEXT = re.compile(r"(?:[^\W_]|[.,:/%\- ])*")
 _LIST_MARKER = re.compile(r"[-+*]|\d+[.)]")
 _URL_START = re.compile(r"https?://|www\.", re.IGNORECASE)
-# Slack links a bare domain such as `example.com/login` or `123.com`, so text with a dotted word goes in
-# a code span. Every top-level domain starts with a letter, so a decimal such as `1.5` stays plain.
+# Slack autolinks a bare domain such as `123.com`. A top-level domain starts with a letter, so `1.5` stays plain.
 _DOTTED_WORD = re.compile(r"[^\W_]\.[^\W\d_]")
 
 
@@ -646,62 +649,63 @@ def _slot_text(
         return ""
     if isinstance(value, bool):
         return str(value).lower()
+    if isinstance(value, int | float | Decimal):
+        return _number_slot_text(value, decimal_places)
+    text = _untrusted_slot_text(value)
+    if in_table:
+        # The table parser splits cells on every unescaped pipe, even inside a code span.
+        text = text.replace("|", "\\|")
+    if not text or in_code_span or _is_plain_slot_text(text, beside_dot=beside_dot):
+        return text
+    # A code span, as the synthesis path uses for names, shows `#`, `*` and `[link](url)` as typed.
+    return inline_code(text)
+
+
+def _number_slot_text(value: int | float | Decimal, decimal_places: Optional[int]) -> str:
     if isinstance(value, Decimal):
-        # ClickHouse Decimal columns, such as a sum of revenue, arrive as Decimal.
         value = float(value)
-    if isinstance(value, int | float) and decimal_places is not None:
+    if decimal_places is not None:
         # ClickHouse drops trailing zeros, so a query cannot return "1,234.50" itself.
         return f"{value:,.{decimal_places}f}" if math.isfinite(value) else ""
     if isinstance(value, int):
         return f"{value:,}"
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            return ""
-        # The query rounds, so keep its digits: a CLS of 0.012 must not show as 0.01. Rounding to
-        # ten places hides float noise such as 0.30000000000000004, and Decimal keeps a large sum
-        # such as 1e12 out of scientific notation.
-        text = format(Decimal(repr(round(value, 10))), ",f")
-        return text.rstrip("0").rstrip(".") if "." in text else text
-    # Anyone with the public project token can write event values, and a slot delivers its value
-    # to every recipient with no model in between. Keep it to one short line. Drop angle brackets
-    # because Slack reads `<!channel>` and `<@U123>` as mentions. Put other text in a code span, as the
-    # synthesis path does for names, so `#`, `*` and `[link](url)` show as typed. A backtick would
-    # end the span early.
-    # Drop the scheme too: delivery wraps each URL in its own backticks to defang it, which closes
-    # this code span early and leaves the URL clickable. Strip after sanitizing, because removing an
-    # invisible character can join `h​ttps://` into a scheme, and repeat because removing one
-    # scheme can join the text around it into another.
+    if not math.isfinite(value):
+        return ""
+    # Keep the query's digits (0.012 must not become 0.01). Rounding hides float noise such as
+    # 0.30000000000000004, and Decimal keeps 1e12 out of scientific notation.
+    text = format(Decimal(repr(round(value, 10))), ",f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def _untrusted_slot_text(value: Any) -> str:
+    # Anyone with the public project token can write event values, and no model sits between a slot and
+    # its recipients. Slack reads `<!channel>` as a mention. Delivery defangs a URL by wrapping it in
+    # backticks, which would close this slot's code span, so drop the scheme; strip it after sanitizing,
+    # and repeatedly, because removing a character can join the text around it into a new scheme.
     text = sanitize_user_text(re.sub(r"[<>`]", "", str(value)), _SLOT_TEXT_MAX_LENGTH)
     while (stripped := _URL_START.sub("", text)) != text:
         text = stripped
-    text = text.strip()
-    if in_table:
-        # The table parser splits cells on every unescaped pipe, even inside a code span.
-        text = text.replace("|", "\\|")
-    first_word = text.split(" ", 1)[0]
-    if (
-        not text
-        or in_code_span
-        or (
-            _PLAIN_SLOT_TEXT.fullmatch(text)
-            and not _LIST_MARKER.fullmatch(first_word)
-            and not _DOTTED_WORD.search(text)
-            # The text beside a slot can complete a domain, such as `evil` + `.com/login`.
-            and not (beside_dot or text.startswith(".") or text.endswith("."))
-        )
-    ):
-        return text
-    return f"`{text}`"
+    return text.strip()
 
 
-def _fill_report_template(template: ReportTemplate, step_single_rows: Sequence[Optional[Mapping[str, Any]]]) -> str:
+def _is_plain_slot_text(text: str, *, beside_dot: bool) -> bool:
+    return (
+        bool(_PLAIN_SLOT_TEXT.fullmatch(text))
+        and not _LIST_MARKER.fullmatch(text.split(" ", 1)[0])
+        and not _DOTTED_WORD.search(text)
+        # The text beside a slot can complete a domain, such as `evil` + `.com/login`.
+        and not (beside_dot or text.startswith(".") or text.endswith("."))
+    )
+
+
+def _fill_report_template(template: ReportTemplate, step_values: Sequence[StepValues]) -> str:
     layout = template.layout
 
     def slot(match: re.Match[str]) -> str:
         slot_id, decimal_places = parse_slot_token(match)
         binding = template.bindings.get(slot_id)
         # Only the bound step counts: another step's column with the same name measures something else.
-        row = step_single_rows[binding.step_index] if binding else None
+        row = step_values[binding.step_index].single_row if binding else None
         if binding is None or row is None or binding.column not in row:
             return SLOT_NOT_COMPUTED
         line_start = layout.rfind("\n", 0, match.start()) + 1
@@ -734,19 +738,16 @@ def _bound_template(
 ) -> Optional[ReportTemplate]:
     if spec.template is None:
         return None
-    # A frozen template keeps its bindings and stays in use when a query fails, so the layout does not
-    # change between deliveries.
+    # A frozen template stays in use when a query fails, so the layout does not change between deliveries.
     if not freshly_planned:
         return spec.template
-    # A fresh plan binds each slot to the one step that returns its column, in a single row. A slot with
-    # no source would show a placeholder on every delivery, and a slot with two sources could switch
-    # metrics when one fails, so either way the synthesis model writes this report.
-    # Unbound means no column, not a NULL value: an average over a quiet week is NULL and still right.
+    # Each slot needs exactly one single-row source step: with none it would show a placeholder forever,
+    # and with two it could switch metrics when one fails. A NULL value still binds.
     bindings: dict[str, SlotBinding] = {}
     unbound: list[str] = []
     for slot_id in spec.template.slot_ids():
-        sources = [index for index, columns in enumerate(execution.step_columns) if slot_id in columns]
-        if len(sources) == 1 and execution.step_single_rows[sources[0]] is not None:
+        sources = [index for index, values in enumerate(execution.step_values) if slot_id in values.columns]
+        if len(sources) == 1 and execution.step_values[sources[0]].single_row is not None:
             bindings[slot_id] = SlotBinding(step_index=sources[0], column=slot_id)
         else:
             unbound.append(slot_id)
@@ -1028,13 +1029,15 @@ async def _run_steps(
                     ),
                     chart=chart,
                     has_rows=has_rows,
-                    columns=tuple(columns),
-                    single_row=(
-                        dict(zip(columns, results[0]))
-                        if len(results) == 1
-                        else dict.fromkeys(columns)
-                        if not results
-                        else None
+                    values=StepValues(
+                        columns=tuple(columns),
+                        single_row=(
+                            dict(zip(columns, results[0]))
+                            if len(results) == 1
+                            else dict.fromkeys(columns)
+                            if not results
+                            else None
+                        ),
                     ),
                     source_urls=tuple(
                         dict.fromkeys(
@@ -1116,8 +1119,7 @@ async def _run_steps(
         charts=[outcome.chart for outcome in step_results if outcome.chart is not None],
         source_urls=tuple(dict.fromkeys(url for outcome in step_results for url in outcome.source_urls))[:100],
         no_rows_count=sum(1 for outcome in step_results if outcome.diagnostic.ok and not outcome.has_rows),
-        step_columns=[outcome.columns for outcome in step_results],
-        step_single_rows=[outcome.single_row for outcome in step_results],
+        step_values=[outcome.values for outcome in step_results],
     )
 
 

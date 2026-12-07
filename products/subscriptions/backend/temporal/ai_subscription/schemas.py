@@ -108,8 +108,7 @@ class ReportTemplate(BaseModel):
         max_length=TEMPLATE_LAYOUT_MAX_LENGTH,
         description="The user's template lines, with each gap written as `{{slot_id}}`.",
     )
-    # Set on the first run that fills every slot, and frozen with the plan, so a later run reads each
-    # slot from the same query even when another step returns a column with the same name.
+    # Frozen with the plan, so a slot keeps reading one step even if another returns a same-named column.
     bindings: dict[str, SlotBinding] = Field(default_factory=dict)
 
     def slot_ids(self) -> list[str]:
@@ -126,8 +125,6 @@ class EnrichedPromptSpec(BaseModel):
     context_blob: str
     plan: QueryPlan
     template: Optional[ReportTemplate] = None
-    # True when the prompt may have a template that did not compile. Such a plan must not be frozen, so
-    # the next delivery compiles again.
     template_rejected: bool = False
     # Raw event names whose per-event property schema is folded into context_blob. Persisted in the
     # frozen envelope so the reuse path can rebuild the same property-aware blob the fixer needs.
@@ -135,6 +132,11 @@ class EnrichedPromptSpec(BaseModel):
     # False when a freshly generated plan still misses a coverage item after repair. Such a plan must
     # not be frozen, so the next delivery plans again.
     coverage_complete: bool = True
+
+    @property
+    def expects_template(self) -> bool:
+        """A run that expects a template but does not fill one must not be frozen, so the next delivery compiles again."""
+        return self.template is not None or self.template_rejected
 
 
 class HogQLFix(BaseModel):
