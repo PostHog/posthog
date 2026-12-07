@@ -252,6 +252,60 @@ class TestEtsyTransport:
         assert _get_requests(result)[0].query == {}
         assert result.final_state is None
 
+    @parameterized.expand(
+        [
+            (
+                "economic_operators_take_no_paging",
+                "economic_operators",
+                "/v3/application/shops/1/economic-operators",
+                [_scripted_page(_rows(2, key="economic_operator_id"), 2)],
+                [{}],
+                2,
+            ),
+            (
+                "featured_listings_page_to_the_end_without_a_state_filter",
+                "featured_listings",
+                "/v3/application/shops/1/listings/featured",
+                [
+                    _scripted_page(_rows(PAGE_SIZE, key="listing_id"), PAGE_SIZE + 3),
+                    _scripted_page(_rows(3, start=PAGE_SIZE, key="listing_id"), PAGE_SIZE + 3),
+                ],
+                [
+                    {"limit": (str(PAGE_SIZE),), "offset": ("0",)},
+                    {"limit": (str(PAGE_SIZE),), "offset": (str(PAGE_SIZE),)},
+                ],
+                PAGE_SIZE + 3,
+            ),
+            (
+                "featured_listings_stop_on_an_empty_shop",
+                "featured_listings",
+                "/v3/application/shops/1/listings/featured",
+                [_scripted_page([], 0)],
+                [{"limit": (str(PAGE_SIZE),), "offset": ("0",)}],
+                0,
+            ),
+        ]
+    )
+    def test_shop_list_endpoint_requests(
+        self,
+        _name: str,
+        endpoint: str,
+        path: str,
+        pages: list[ScriptedResponse],
+        expected_queries: list[dict[str, tuple[str, ...]]],
+        expected_rows: int,
+    ) -> None:
+        # Etsy rejects a query parameter an endpoint does not declare, so the economic operators list
+        # must get no limit/offset and featured listings must not inherit the listings state fan-out.
+        result = _run(endpoint, pages)
+
+        assert result.raised is None
+        requests = _get_requests(result)
+        assert [request.path for request in requests] == [path] * len(expected_queries)
+        assert [dict(request.query) for request in requests] == expected_queries
+        assert len(result.rows) == expected_rows
+        assert result.final_state is None
+
     def test_offset_pagination_stops_at_the_offset_ceiling(self) -> None:
         # Etsy rejects an offset above 12,000, so a state with more rows than that must terminate
         # rather than request an offset the API refuses.

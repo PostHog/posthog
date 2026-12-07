@@ -264,6 +264,17 @@ ETSY_ENDPOINTS: dict[str, EtsyEndpointConfig] = {
         primary_keys=["production_partner_id"],
         paginated=False,
     ),
+    "economic_operators": EtsyEndpointConfig(
+        name="economic_operators",
+        path="/economic-operators",
+        primary_keys=["economic_operator_id"],
+        paginated=False,
+    ),
+    "featured_listings": EtsyEndpointConfig(
+        name="featured_listings",
+        path="/listings/featured",
+        primary_keys=["listing_id"],
+    ),
 }
 
 ENDPOINTS: tuple[str, ...] = tuple(ETSY_ENDPOINTS.keys())
