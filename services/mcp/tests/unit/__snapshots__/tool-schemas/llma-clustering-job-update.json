@@ -20,6 +20,10 @@
             },
             "type": "array"
         },
+        "focus": {
+            "maxLength": 2000,
+            "type": "string"
+        },
         "id": {
             "description": "A UUID string identifying this clustering job.",
             "type": "string"
