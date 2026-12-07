@@ -1268,7 +1268,7 @@ Reduced motion shows the finished highlight at once.
 </ResizablePanelGroup>
 ```
 
-`ResizableHandle` forwards its ref, so it can be a `TooltipTrigger` render target. While a drag is in progress it keeps its hover look, even when the pointer leaves it. Double-clicking it resets the panels on either side to their default sizes.
+`ResizableHandle` forwards its ref, so it can be a `TooltipTrigger` render target. It shows `col-resize` or `row-resize` on hover. While a drag is in progress it keeps its hover look, and every element shows `grabbing`, even when the pointer leaves it. `ResizablePanelGroup` turns off the library's own drag cursors for this, so don't pass `disableCursor={false}`. Double-clicking it resets the panels on either side to their default sizes.
 
 For an edge that resizes something outside a panel group, such as a popup, use `ResizeGrip`. `size="sm"` is a shorter, thinner handle for a tight edge. It has the handle's look and no behavior: the caller runs the drag. It forwards its ref, so it can be a `TooltipTrigger` render target. Set `--quill-resizable-hit-size` to widen the hit area, and pass `className="bg-transparent"` when a border already draws the line.
 
