@@ -121,8 +121,14 @@ def _lift_team_member_user_id(row: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+def _lift_site_space_space_id(row: dict[str, Any]) -> dict[str, Any]:
+    row["space_id"] = (row.get("space") or {}).get("id")
+    return row
+
+
 _ROW_MAPS: dict[str, Callable[[dict[str, Any]], dict[str, Any] | list[dict[str, Any]]]] = {
     "pages": _flatten_pages,
+    "site_spaces": _lift_site_space_space_id,
     "team_members": _lift_team_member_user_id,
 }
 

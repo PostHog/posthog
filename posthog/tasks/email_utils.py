@@ -1,37 +1,88 @@
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Callable, Collection
+from typing import TYPE_CHECKING, Any
+
+from django.db import transaction
+
+if TYPE_CHECKING:
+    from _typeshed import SupportsRichComparison
+
+
+def _needs_selection(stored_settings: dict | None, setting_key: str, org_team_ids: Collection[int] | None) -> bool:
+    stored_settings = stored_settings or {}
+    if org_team_ids is None:
+        return setting_key not in stored_settings
+    selection = stored_settings.get(setting_key)
+    if selection is None:
+        return True
+    if not selection:
+        return False
+    return not any(str(team_id) in selection for team_id in org_team_ids)
+
+
+def _with_selection(stored_settings: dict | None, setting_key: str, team_id: str) -> dict:
+    stored_settings = stored_settings or {}
+    return {**stored_settings, setting_key: {**(stored_settings.get(setting_key) or {}), team_id: True}}
+
+
+def needs_digest_selection(user: Any, setting_key: str, org_team_ids: Collection[int] | None = None) -> bool:
+    return _needs_selection(user.partial_notification_settings, setting_key, org_team_ids)
+
+
+def pick_digest_project(
+    user: Any,
+    team_data: dict[int, Any],
+    setting_key: str,
+    sort_key: Callable[[Any], "SupportsRichComparison"],
+    org_team_ids: Collection[int] | None = None,
+) -> int | None:
+    if not team_data or not needs_digest_selection(user, setting_key, org_team_ids):
+        return None
+    return max(team_data, key=lambda tid: sort_key(team_data[tid]))
+
+
+def apply_digest_selection(user: Any, setting_key: str, team_id: int) -> None:
+    user.partial_notification_settings = _with_selection(user.partial_notification_settings, setting_key, str(team_id))
+
+
+def save_digest_selection(
+    user: Any, setting_key: str, team_id: int, org_team_ids: Collection[int] | None = None
+) -> bool:
+    from posthog.models.user import User
+
+    with transaction.atomic():
+        stored = (
+            User.objects.select_for_update().values_list("partial_notification_settings", flat=True).get(pk=user.pk)
+        )
+        if not _needs_selection(stored, setting_key, org_team_ids):
+            user.partial_notification_settings = stored
+            return False
+        updated = _with_selection(stored, setting_key, str(team_id))
+        User.objects.filter(pk=user.pk).update(partial_notification_settings=updated)
+    user.partial_notification_settings = updated
+    return True
 
 
 def auto_select_digest_project(
     user: Any,
     team_data: dict[int, Any],
     setting_key: str,
-    sort_key: Callable[[Any], float],
+    sort_key: Callable[[Any], "SupportsRichComparison"],
     persist: bool = True,
+    org_team_ids: Collection[int] | None = None,
 ) -> bool:
     """Auto-select the busiest project for first-time digest users.
 
-    Returns True if settings were written to the database (caller should refresh_from_db).
+    Returns True if settings were written to the database. The loaded user is updated in place.
     ``persist=False`` applies the selection to the in-memory user only, so a simulated run does
     not consume the one-shot enrollment.
     """
-    from posthog.models.user import User
-
-    current_settings = user.partial_notification_settings or {}
-    if setting_key in current_settings:
+    team_id = pick_digest_project(user, team_data, setting_key, sort_key, org_team_ids)
+    if team_id is None:
         return False
-
-    if not team_data:
-        return False
-
-    busiest_team_id = max(team_data, key=lambda tid: sort_key(team_data[tid]))
-    current_settings[setting_key] = {str(busiest_team_id): True}
     if not persist:
-        user.partial_notification_settings = current_settings
+        apply_digest_selection(user, setting_key, team_id)
         return False
-
-    User.objects.filter(pk=user.pk).update(partial_notification_settings=current_settings)
-    return True
+    return save_digest_selection(user, setting_key, team_id, org_team_ids)
 
 
 def compute_week_over_week_change(current: float, previous: float | None, higher_is_better: bool) -> dict | None:
