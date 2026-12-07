@@ -1955,6 +1955,7 @@ class HogFlowActionConfigField(serializers.JSONField):
 
 
 MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE = 20
+MAX_RENDERED_EMAIL_BYTES_PER_SAVE = 5_000_000
 _DOCUMENT_EMAIL_ACTION_TYPES = ("function_email", SANDBOX_EMAIL_ACTION_TYPE)
 
 
@@ -1977,9 +1978,7 @@ def _stored_action_email_value(workflow: Any, action_id: Any, *, from_draft: boo
     actions = draft.get("actions") if from_draft and isinstance(draft, dict) else getattr(workflow, "actions", None)
     for stored in actions if isinstance(actions, list) else []:
         if isinstance(stored, dict) and stored.get("id") == action_id:
-            email = ((stored.get("config") or {}).get("inputs") or {}).get("email")
-            value = email.get("value") if isinstance(email, dict) else None
-            return value if isinstance(value, dict) else None
+            return _document_email_value({**stored, "type": _DOCUMENT_EMAIL_ACTION_TYPES[0]})
     return None
 
 
@@ -2022,6 +2021,18 @@ def _prerender_email_documents(workflow: Any, actions: list[dict], *, from_draft
         except serializers.ValidationError as error:
             prerendered[key] = error
     return prerendered
+
+
+def _charge_rendered_email(context: dict, email: dict) -> None:
+    """Every step stores its own copy of a render, so a save's rendered emails share one size budget."""
+    size = sum(len(json.dumps(email.get(key), default=str)) for key in ("html", "text", "design"))
+    context["_rendered_email_bytes"] = context.get("_rendered_email_bytes", 0) + size
+    if context["_rendered_email_bytes"] > MAX_RENDERED_EMAIL_BYTES_PER_SAVE:
+        raise serializers.ValidationError(
+            {
+                "inputs": f"The emails one save renders can be at most {MAX_RENDERED_EMAIL_BYTES_PER_SAVE // 1_000_000} MB."
+            }
+        )
 
 
 def _document_render_count(actions: Any) -> int:
@@ -2631,6 +2642,7 @@ class HogFlowActionSerializer(serializers.Serializer):
                     raise StaleWorkflowUpdateError()
                 if isinstance(rendered, serializers.ValidationError):
                     raise serializers.ValidationError(rendered.detail)
+                _charge_rendered_email(self.context, rendered)
                 email.clear()
                 email.update(deepcopy(rendered))
             else:
@@ -2651,6 +2663,7 @@ class HogFlowActionSerializer(serializers.Serializer):
                         _refuse_too_many_document_renders(len(rendered_documents) + 1)
                         try:
                             render_document_email(email, previous_email, error_key="inputs")
+                            _charge_rendered_email(self.context, email)
                             rendered_documents[key] = deepcopy(email)
                         except serializers.ValidationError as error:
                             rendered_documents[key] = error
@@ -2659,6 +2672,7 @@ class HogFlowActionSerializer(serializers.Serializer):
                         cached = rendered_documents[key]
                         if isinstance(cached, serializers.ValidationError):
                             raise serializers.ValidationError(cached.detail)
+                        _charge_rendered_email(self.context, cached)
                         email.clear()
                         email.update(deepcopy(cached))
 
