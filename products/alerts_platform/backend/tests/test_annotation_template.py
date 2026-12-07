@@ -177,8 +177,8 @@ def test_a_template_outside_the_subset_does_not_parse(_name: str, template: str)
         ),
         (
             "replacement_reused_for_many_calls",
-            '{{ with reReplaceAll "." "$$9" (printf "%1000s%1000s" "" "") }}'
-            + '{{ reReplaceAll "^" . "" }}' * 100
+            '{{ with reReplaceAll "." "$$9" (printf "%1000s" "") }}'
+            + '{{ reReplaceAll "^" . "" }}' * 200
             + "{{ end }}",
         ),
         (
