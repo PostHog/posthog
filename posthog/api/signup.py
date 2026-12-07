@@ -865,7 +865,8 @@ class InviteSignupSerializer(serializers.Serializer):
             if is_delegation:
                 self.context["delegated_onboarding"] = True
 
-            if passkey_credential:
+            # A signed-in user adds a passkey only through the settings flow, which needs a recent sign-in.
+            if passkey_credential and is_new_user:
                 WebauthnCredential.objects.create(
                     user=user,
                     credential_id=base64url_to_bytes(passkey_credential["credential_id"]),
