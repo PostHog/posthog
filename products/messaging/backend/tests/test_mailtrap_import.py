@@ -10,6 +10,7 @@ from django.test import SimpleTestCase
 from parameterized import parameterized
 
 from posthog.egress.mailtrap import transport as mailtrap_transport
+from posthog.models.integration import Integration
 
 from products.cohorts.backend.models.cohort import Cohort
 from products.messaging.backend.models.message_preferences import MessageRecipientPreference
@@ -79,6 +80,13 @@ class TestMailtrapImport(_MailtrapTestCase):
         self.state.grow("suppressions", 1200)
         self.state.account["suppressions"].insert(0, suppression(9000, "manual import", "cross-page@example.com"))
         self.state.account["suppressions"].append(suppression(9001, "hard bounce", "cross-page@example.com"))
+        self.state.account["suppressions"].append(
+            suppression(9002, "unsubscription", "transactional-leaver@example.com", "transactional")
+        )
+        self.state.account["suppressions"].append(suppression(9003, "spam complaint", "known@example.com", "any"))
+        MessageSuppression.objects.for_team(self.team.id).create(
+            team=self.team, identifier="known@example.com", source=SuppressionSource.COMPLAINT, suppressed=True
+        )
 
         run = self._run(["suppressions"])
 
@@ -94,8 +102,25 @@ class TestMailtrapImport(_MailtrapTestCase):
         # An unsubscribe blocks marketing email only, so it's an opt-out, not a suppression.
         assert "leaver@example.com" not in rows
         assert self._preferences()["leaver@example.com"] == {"$all": "OPTED_OUT"}
+        # Mailtrap blocks transactional email on the "any" and "transactional" streams, so PostHog does too.
+        blocks_transactional = {
+            identifier: (rows[identifier].source, rows[identifier].hard_bounced_at is not None)
+            for identifier in (
+                "complainer@example.com",
+                "manual@example.com",
+                "transactional-leaver@example.com",
+                "known@example.com",
+            )
+        }
+        assert blocks_transactional == {
+            "complainer@example.com": (SuppressionSource.COMPLAINT, False),
+            "manual@example.com": (SuppressionSource.MANUAL, True),
+            "transactional-leaver@example.com": (SuppressionSource.MANUAL, True),
+            "known@example.com": (SuppressionSource.COMPLAINT, True),
+        }
+        assert self._preferences()["transactional-leaver@example.com"] == {"$all": "OPTED_OUT"}
         counts = run.progress["suppressions"]["counts"]
-        assert (counts["bounced"], counts["opted_out"], counts["invalid"], counts["unknown_type"]) == (1203, 1, 1, 1)
+        assert (counts["bounced"], counts["opted_out"], counts["invalid"], counts["unknown_type"]) == (1203, 2, 1, 1)
         assert "unknown-kind@example.com" not in rows
         last_ids = [request["query"].get("last_id") for request in self._requests("/api/suppressions")]
         assert last_ids[-2:] == [None, self.state.account["suppressions"][999]["id"]]
@@ -133,6 +158,12 @@ class TestMailtrapImport(_MailtrapTestCase):
             "plan": "pro",
         }
         assert properties["emile@example.com"]["vip"] == "true"
+        # The everyone list sends each contact's fields, so a list stores only the addresses it needs for its cohort.
+        assert all(
+            set(person.get("properties", {})) <= {"email"}
+            for list_plan in run.progress["contacts"]["people_imports"][1:]
+            for person in people.people(list_plan)
+        )
         assert (counts := run.progress["contacts"]["counts"])["invalid_skipped"] == 1 and counts["unsendable"] == 1
         assert self._preferences()["dan@example.com"] == {"$all": "OPTED_OUT"}
 
@@ -171,6 +202,7 @@ class TestMailtrapImport(_MailtrapTestCase):
         welcome = MessageTemplate.objects.get(team_id=self.team.id, key="2f45b0aa-bbed-432f-95e4-e145e1965ba2")
         email = welcome.content["email"]
         assert welcome.name == "Welcome 👋"
+        assert welcome.sensitive
         assert email["subject"] == 'Welcome, {{ variables.user_name | join: "," }}!'
         assert "{% for " in email["html"] and "{% if " in email["html"]
         assert "Mailtrap category: Onboarding." in welcome.description
@@ -194,8 +226,14 @@ class TestMailtrapImport(_MailtrapTestCase):
         assert run.progress["templates"]["counts"]["already_present"] == 1
 
     def test_domains_list_demo_domains_and_the_records_that_clash_with_posthog(self) -> None:
+        sender = Integration.objects.create(
+            team=self.team, kind="email", integration_id="hi@mail.example.com", config={"domain": "mail.example.com"}
+        )
+
         run = self._run(["domains"])
 
+        # Anyone who can read the run reads its results, so they name no sender the sender list might hide.
+        assert str(sender.id) not in json.dumps(run.progress["domains"])
         items = {item["label"]: item for item in run.progress["domains"]["items"]}
         notes = " ".join(items["mail.example.com"]["notes"])
         assert "already uses the feedback subdomain" in notes
@@ -214,6 +252,8 @@ class TestMailtrapImport(_MailtrapTestCase):
                 "can't read suppressions",
             ),
             ("mailtrap_down", FULL_TOKEN, ["templates"], ImportProviderUnavailable, "HTTP 503"),
+            ("mailtrap_rate_limited", FULL_TOKEN, ["templates"], ImportProviderUnavailable, "slow down"),
+            ("several_accounts", FULL_TOKEN, ["templates"], ImportCredentialsInvalid, "reads more than one account"),
         ]
     )
     def test_a_token_that_cant_read_the_steps_is_refused_before_the_run_starts(
@@ -221,9 +261,15 @@ class TestMailtrapImport(_MailtrapTestCase):
     ) -> None:
         if name == "mailtrap_down":
             self.state.failures["/api/accounts"] = [503]
+        if name == "mailtrap_rate_limited":
+            self.state.failures["/api/accounts"] = [429] * 20
+        if name == "several_accounts":
+            self.state.account["accounts"].append({"id": 5150, "name": "Second Co", "access_levels": [1000]})
         with self.assertRaisesMessage(error, message):
             runs.start_run(self.team.id, "mailtrap", steps, token, self.user.id)
         assert not ProviderImportRun.objects.for_team(self.team.id).exists()
+        # The check runs inside a web request, so it never waits out a limit or retries.
+        assert len(self._requests("/api/accounts")) == 1
 
     def test_a_template_step_the_token_cant_read_names_templates(self) -> None:
         run = runs.start_run(self.team.id, "mailtrap", ["templates"], DOMAIN_ONLY_TOKEN, self.user.id)
@@ -306,10 +352,34 @@ class TestMailtrapTemplates(SimpleTestCase):
         assert all(any(tag in note for note in converted.notes) for tag in flagged)
         assert any("can't convert" in note for note in converted.notes) == bool(flagged)
 
-    def test_invalid_handlebars_stays_as_text_and_says_so(self) -> None:
-        converted = convert_template({"subject": "s", "body_html": "<p>{{#each items}}never closed</p>"})
+    @parameterized.expand(
+        [
+            ("invalid", "<p>{{#each items}}never closed</p>", "isn't valid Handlebars"),
+            ("too_many_tags", "<p>{{a}}</p>" * 20_001, "too large to convert"),
+            ("too_long", "<p>" + "x" * 1_000_001 + "{{a}}</p>", "too large to convert"),
+        ]
+    )
+    def test_a_template_that_cant_convert_stays_as_text_and_says_so(self, _name: str, html: str, note: str) -> None:
+        converted = convert_template({"subject": "s", "body_html": html})
         assert "{%" not in converted.html.replace('{{ "{{" }}', "")
-        assert any("isn't valid Handlebars" in note for note in converted.notes)
+        assert any(note in text for text in converted.notes)
+
+    @parameterized.expand(
+        [
+            ("unsubscribe", "__unsubscribe_url__", "{{ unsubscribe_url }}", "unsubscribe link now opens"),
+            ("manage", "__manage_subscriptions_url__", "{{ unsubscribe_url }}", "subscription topics don't carry"),
+            ("unknown", "__view_online_url__", "__view_online_url__", "doesn't fill __view_online_url__"),
+        ]
+    )
+    def test_mailtrap_links(self, _name: str, link: str, expected: str, note: str) -> None:
+        converted = convert_template(
+            {"subject": "s", "body_html": f'<a href="{link}">x</a> {{{{{link}}}}}', "body_text": f"Leave: {link}"}
+        )
+        assert f'<a href="{expected}">x</a>' in converted.html
+        # A value the app passes under the same name stays the app's.
+        assert f"variables.{link}" in converted.html
+        assert converted.text == f"Leave: {expected}"
+        assert any(note in text for text in converted.notes)
 
     def test_triple_braces_print_html_unescaped(self) -> None:
         converted = convert_template({"subject": "s", "body_html": "<div>{{{footer_html}}}</div>"})

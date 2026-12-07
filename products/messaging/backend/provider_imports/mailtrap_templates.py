@@ -3,6 +3,9 @@
 Mailtrap renders templates with plain Handlebars: values, `if`, `unless`, `each` and `with`, and no helpers of its own
 (https://docs.mailtrap.io/general/email-templates/handlebars). The app passes every value as `template_variables` when
 it sends, so each value becomes `variables.<name>`. A tag that doesn't convert stays as written, and a note names it.
+Mailtrap fills `__unsubscribe_url__` and `__manage_subscriptions_url__` when it sends
+(https://docs.mailtrap.io/email-live-sending/advanced/unsubscribe-settings-footers-and-links), and both become PostHog's
+`{{ unsubscribe_url }}`, which opens the preferences page.
 """
 
 import re
@@ -19,6 +22,12 @@ from products.messaging.backend.provider_imports.sendgrid_handlebars import _Mal
 _MAX_NOTED = 5
 # Liquid can't parse a longer template.
 _MAX_OUTPUT_CHARS = 5_000_000
+# Checked before tokenizing, because the tokens and syntax tree of a template take many times its size in memory.
+_MAX_SOURCE_CHARS = 1_000_000
+_MAX_SOURCE_TAGS = 20_000
+# Not after a `.` or a word character, so a value the app passes under the same name stays the app's.
+_MAILTRAP_LINK = re.compile(r"(?<![\w.])__([a-z_]+_url)__(?!\w)")
+_UNSUBSCRIBE_LINKS = frozenset({"unsubscribe_url", "manage_subscriptions_url"})
 _LIQUID_TAG = re.compile(r"\{[{%].{0,2000}?[%}]\}", re.DOTALL)
 _APP_VALUE = re.compile(r"\bvariables\.([\w-]+)")
 
@@ -28,6 +37,7 @@ class ConvertedText:
     text: str
     unsupported: tuple[str, ...] = ()
     app_values: tuple[str, ...] = ()
+    links: tuple[str, ...] = ()
     malformed: bool = False
     too_large: bool = False
 
@@ -45,6 +55,8 @@ def convert_text(source: str | None, *, is_html: bool) -> ConvertedText:
     if not source:
         return ConvertedText(text="")
     source = source.replace("\x00", "")
+    if len(source) > _MAX_SOURCE_CHARS or source.count("{{") > _MAX_SOURCE_TAGS:
+        return ConvertedText(text=_as_text(source, is_html), too_large=True)
     converter = HandlebarsToLiquid(is_html=is_html, dialect="mailtrap")
     try:
         converted = converter.convert(_parse_nodes(_tokenize(source, is_html)))
@@ -53,10 +65,15 @@ def convert_text(source: str | None, *, is_html: bool) -> ConvertedText:
     except OutputTooLarge:
         return ConvertedText(text=_as_text(source, is_html), too_large=True)
     return ConvertedText(
-        text=converted,
+        text=_MAILTRAP_LINK.sub(_unsubscribe_link, converted),
         unsupported=tuple(dict.fromkeys(converter.unsupported)),
         app_values=tuple(dict.fromkeys(_APP_VALUE.findall("".join(_LIQUID_TAG.findall(converted))))),
+        links=tuple(dict.fromkeys(_MAILTRAP_LINK.findall(converted))),
     )
+
+
+def _unsubscribe_link(match: re.Match[str]) -> str:
+    return "{{ unsubscribe_url }}" if match.group(1) in _UNSUBSCRIBE_LINKS else match.group(0)
 
 
 def convert_template(template: Mapping[str, Any]) -> ConvertedTemplate:
@@ -89,6 +106,7 @@ def convert_template(template: Mapping[str, Any]) -> ConvertedTemplate:
             "variables when it sends through PostHog. A broadcast or workflow doesn't pass them, so they print empty "
             "there."
         )
+    notes.extend(_link_notes({link for part in parts for link in part.links}))
     return ConvertedTemplate(
         subject=subject.text,
         html=body_html.text,
@@ -96,6 +114,24 @@ def convert_template(template: Mapping[str, Any]) -> ConvertedTemplate:
         notes=tuple(notes),
         has_content=bool(html_source.strip() or text_source.strip()),
     )
+
+
+def _link_notes(links: set[str]) -> list[str]:
+    notes: list[str] = []
+    if "unsubscribe_url" in links:
+        notes.append(
+            "Mailtrap's unsubscribe link now opens PostHog's preferences page, where people can leave all marketing "
+            "email."
+        )
+    if "manage_subscriptions_url" in links:
+        notes.append(
+            "Mailtrap's manage subscriptions link now opens PostHog's preferences page. Mailtrap's subscription topics "
+            "don't carry over, so add a message category for each and put this template in one."
+        )
+    if unknown := sorted(f"__{link}__" for link in links - _UNSUBSCRIBE_LINKS):
+        them = "it" if len(unknown) == 1 else "them"
+        notes.append(f"PostHog doesn't fill {_listed(unknown)}, so the email shows {them} as written. Remove {them}.")
+    return notes
 
 
 def _text(value: Any) -> str:

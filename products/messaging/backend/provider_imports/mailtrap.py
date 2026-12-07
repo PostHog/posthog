@@ -8,16 +8,15 @@ Contacts become people only in the contacts step, matched by email.
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import field
+from dataclasses import field, replace
 from datetime import datetime
 from functools import partial
-from typing import Any
+from typing import Any, Literal
 
 from django.db import transaction
 from django.utils.dateparse import parse_datetime
 
 from posthog.dataclasses import frozen
-from posthog.integrations import IntegrationManager, IntegrationRecord
 
 from products.messaging.backend.models.message_preferences import ALL_MESSAGE_PREFERENCE_CATEGORY_ID
 from products.messaging.backend.models.message_suppression import SuppressionSource
@@ -60,6 +59,7 @@ from products.messaging.backend.services.mailtrap_client import (
     MailtrapAPIError,
     MailtrapClient,
     MailtrapRateLimited,
+    MailtrapSeveralAccounts,
     MailtrapTokenRejected,
 )
 from products.messaging.backend.services.message_templates import create_template, with_editor_design
@@ -123,6 +123,12 @@ _SUPPRESSION_TYPES: Mapping[str, tuple[SuppressionSource, str]] = {
     "manual import": (SuppressionSource.MANUAL, "Imported from Mailtrap (added by your team)"),
 }
 _UNSUBSCRIBED = "unsubscription"
+# Mailtrap blocks transactional email to an address suppressed on these sending streams, so PostHog does too.
+_TRANSACTIONAL_STREAMS = frozenset({"transactional", "any"})
+_TRANSACTIONAL_UNSUBSCRIBE = (
+    SuppressionSource.MANUAL,
+    "Imported from Mailtrap (unsubscribed from transactional email)",
+)
 _CODE_EMAIL_NOTE = "Your app already sends email under the key {key}, so this template wasn't imported."
 _RANK = {SuppressionSource.BOUNCE: 3, SuppressionSource.COMPLAINT: 2, SuppressionSource.MANUAL: 1}
 
@@ -140,7 +146,9 @@ class MailtrapImportProvider(ImportProvider):
     api_key_url = "https://mailtrap.io/api-tokens"
     not_imported = (
         "Campaigns, automations, sandbox inboxes, webhooks, send history and stats stay in Mailtrap, because its API "
-        "doesn't share them. Rebuild what you need."
+        "doesn't share them. Rebuild what you need. Tracking opt-outs stay too, because PostHog can't turn off open "
+        "and click tracking for one person. Subscription topics don't carry over, so someone who left one topic is "
+        "opted out of all marketing email."
     )
     next_steps = (
         "Add each sending domain in PostHog and publish its DNS records. PostHog signs mail with its own keys, so this "
@@ -160,12 +168,17 @@ class MailtrapImportProvider(ImportProvider):
             label="Suppressions",
             description=(
                 "Adds bounced, complained and manually added addresses to your PostHog suppression list, and opts "
-                "people who unsubscribed out of all marketing email."
+                "people who unsubscribed out of all marketing email. An address Mailtrap blocks from transactional "
+                "email stays blocked from it in PostHog."
             ),
             count_labels=(
                 ("bounced", "Hard bounces, which block all email"),
-                ("complained", "Spam complaints, which block marketing email only. Mailtrap blocks all email to them."),
-                ("manual", "Added by your team, which block marketing email only. Mailtrap blocks all email to them."),
+                ("complained", "Spam complaints, which block marketing email, and transactional email if Mailtrap did"),
+                (
+                    "manual",
+                    "Added by your team or unsubscribed from transactional email, which block marketing email, and "
+                    "transactional email if Mailtrap did",
+                ),
                 ("opted_out", "Unsubscribed, now opted out of marketing email"),
                 ("already_present", "Already in PostHog, left as they are"),
                 ("invalid", "Skipped because the address isn't valid"),
@@ -221,11 +234,10 @@ class MailtrapImportProvider(ImportProvider):
             key="domains",
             label="Sending domains",
             description=(
-                "Lists your Mailtrap sending domains, their DNS records, and which of them can already send from "
-                "PostHog. Domains can't be copied, because PostHog signs mail with its own keys."
+                "Lists your Mailtrap sending domains and their DNS records. Domains can't be copied, because "
+                "PostHog signs mail with its own keys."
             ),
             count_labels=(
-                ("ready", "Ready to send from PostHog"),
                 ("needs_setup", "Need new DNS records"),
                 ("demo", "Mailtrap demo domains, not for PostHog"),
             ),
@@ -247,7 +259,7 @@ class MailtrapImportProvider(ImportProvider):
             token_check=True,
         )
         with _translated_errors(INVALID_TOKEN_MESSAGE):
-            client.rows("/api/accounts")
+            client.account_id()
         probes = dict.fromkeys((*_PROBES[step], _READS[step]) for step in steps if step in _PROBES)
         for path, params, what in probes:
             with _translated_errors(INVALID_TOKEN_MESSAGE, CANNOT_READ_MESSAGE.format(what=what)):
@@ -274,7 +286,7 @@ class MailtrapImportProvider(ImportProvider):
                 case "templates":
                     yield from _fetch_templates(client, context)
                 case "domains":
-                    yield from _fetch_domains(client, context)
+                    yield from _fetch_domains(client)
                 case _:
                     raise UnknownImportStep(f"Mailtrap has no import step named {step}.")
 
@@ -283,6 +295,8 @@ class MailtrapImportProvider(ImportProvider):
 def _translated_errors(rejected_message: str, denied_message: str | None = None) -> Iterator[None]:
     try:
         yield
+    except MailtrapSeveralAccounts as e:
+        raise ImportCredentialsInvalid(str(e)) from e
     except MailtrapAccessDenied as e:
         raise ImportCredentialsInvalid(denied_message or rejected_message) from e
     except MailtrapTokenRejected as e:
@@ -306,6 +320,7 @@ def _next_checkpoint(next_after: str | None) -> StepCheckpoint | None:
 class _SuppressedAddress:
     suppression: ImportedSuppression | None = None
     unsubscribed: set[str] = field(default_factory=set)
+    blocks_transactional: bool = False
 
 
 @frozen
@@ -326,31 +341,43 @@ def _read_suppressions(client: MailtrapClient) -> _SuppressionList:
         if read > MAX_SUPPRESSION_ENTRIES or held_bytes > MAX_SUPPRESSION_BYTES:
             raise ImportTooLarge(TOO_MANY_SUPPRESSIONS_MESSAGE)
         for entry in page.data:
-            kind = str(entry.get("type") or "").strip().lower()
-            origin = _SUPPRESSION_TYPES.get(kind)
-            if kind != _UNSUBSCRIBED and origin is None:
-                unknown += 1
-                continue
-            email = normalized_email(entry.get("email"))
-            if email is None:
-                invalid += 1
-                continue
-            suppressed = by_address.setdefault(email, _SuppressedAddress())
-            if origin is None:
-                if exact := exact_email(entry.get("email")):
-                    suppressed.unsubscribed.add(exact)
-                continue
-            source, reason = origin
-            current = suppressed.suppression
-            if current is None or _RANK[source] > _RANK[current.source]:
-                suppressed.suppression = ImportedSuppression(
-                    identifier=email,
-                    source=source,
-                    reason=reason,
-                    suppressed_at=_timestamp(entry.get("created_at")),
-                    diagnostic=_diagnostic(entry) if source == SuppressionSource.BOUNCE else None,
-                )
+            outcome = _add_suppression(by_address, entry)
+            invalid += outcome == "invalid"
+            unknown += outcome == "unknown"
     return _SuppressionList(by_address=by_address, invalid=invalid, unknown=unknown)
+
+
+def _add_suppression(
+    by_address: dict[str, _SuppressedAddress], entry: dict[str, Any]
+) -> Literal["added", "invalid", "unknown"]:
+    kind = str(entry.get("type") or "").strip().lower()
+    origin = _SUPPRESSION_TYPES.get(kind)
+    if kind != _UNSUBSCRIBED and origin is None:
+        return "unknown"
+    email = normalized_email(entry.get("email"))
+    if email is None:
+        return "invalid"
+    suppressed = by_address.setdefault(email, _SuppressedAddress())
+    blocks_transactional = str(entry.get("sending_stream") or "").strip().lower() in _TRANSACTIONAL_STREAMS
+    suppressed.blocks_transactional |= blocks_transactional
+    if origin is None:
+        if exact := exact_email(entry.get("email")):
+            suppressed.unsubscribed.add(exact)
+        if not blocks_transactional:
+            return "added"
+        # An opt-out only stops marketing email, so a transactional unsubscribe also needs a suppression.
+        origin = _TRANSACTIONAL_UNSUBSCRIBE
+    source, reason = origin
+    current = suppressed.suppression
+    if current is None or _RANK[source] > _RANK[current.source]:
+        suppressed.suppression = ImportedSuppression(
+            identifier=email,
+            source=source,
+            reason=reason,
+            suppressed_at=_timestamp(entry.get("created_at")),
+            diagnostic=_diagnostic(entry) if source == SuppressionSource.BOUNCE else None,
+        )
+    return "added"
 
 
 def _fetch_suppressions(
@@ -377,9 +404,12 @@ def _save_suppressions(
     context: ImportContext, entries: list[_SuppressedAddress], invalid: int, unknown: int
 ) -> SavedPage:
     unsubscribed = {email: [ALL_MESSAGE_PREFERENCE_CATEGORY_ID] for entry in entries for email in entry.unsubscribed}
-    result = import_suppressions(
-        context.team_id, [entry.suppression for entry in entries if entry.suppression], context.created_by_id
-    )
+    suppressions = [
+        replace(entry.suppression, blocks_transactional=entry.blocks_transactional)
+        for entry in entries
+        if entry.suppression
+    ]
+    result = import_suppressions(context.team_id, suppressions, context.created_by_id)
     opted_out = import_opt_outs(context.team_id, unsubscribed, context.created_by_id)
     return SavedPage(
         imported=result.total_added + opted_out,
@@ -453,6 +483,8 @@ def _fetch_contacts(client: MailtrapClient, context: ImportContext) -> Iterator[
         raise ImportTooLarge(TOO_MANY_LISTS_MESSAGE)
     contacts = ContactCollector()
     members: dict[str, list[dict[str, str]]] = {list_id: [] for list_id in lists}
+    # A list's cohort only needs each member's address, because the everyone list sends their fields.
+    addresses: dict[str, dict[str, str]] = {}
     unsubscribed: set[str] = set()
     # Someone can unsubscribe after the opt-out steps read the list, so this save opts them out too.
     opt_outs: dict[str, list[str]] = {}
@@ -476,10 +508,11 @@ def _fetch_contacts(client: MailtrapClient, context: ImportContext) -> Iterator[
             ]
             # Each list's cohort holds its own copy of the contact, so the step's limit counts every membership.
             contacts.add_memberships(len(on_lists))
+            address = addresses.setdefault(row["email"].lower(), {"email": row["email"]})
             for list_id in on_lists:
-                members[list_id].append(row)
+                members[list_id].append(address)
     non_members = frozenset(unsubscribed)
-    account = _account_label(client.account_ids())
+    account = f"account {client.account_id()}"
     everyone = ContactList(
         cohort_name="Mailtrap contacts",
         cohort_description=f"Imported from Mailtrap contacts of {account}.",
@@ -503,10 +536,6 @@ def _fetch_contacts(client: MailtrapClient, context: ImportContext) -> Iterator[
         processed=read,
         save=partial(save_contact_lists, context, everyone, contact_lists, contacts.other_spellings, opt_outs=opt_outs),
     )
-
-
-def _account_label(account_ids: Sequence[str]) -> str:
-    return f"account {account_ids[0]}" if len(account_ids) == 1 else f"accounts {', '.join(account_ids) or 'unknown'}"
 
 
 def _fetch_templates(client: MailtrapClient, context: ImportContext) -> Iterator[ImportPage]:
@@ -577,6 +606,9 @@ def _save_templates(context: ImportContext, templates: list[dict[str, Any]]) -> 
             "description": " ".join((*description, *notes)),
             "type": "email",
             "content": {"templating": "liquid", "email": email},
+            # Mailtrap templates are sent from an app, and nothing says which carry reset links or login codes, so
+            # each keeps its sent content out of the message history until someone turns this off.
+            "sensitive": True,
             "tags": [IMPORT_TAG],
         }
         pending.append(_PendingTemplate(position=len(items), label=name, key=key, fields=fields, notes=notes))
@@ -605,50 +637,29 @@ def _save_templates(context: ImportContext, templates: list[dict[str, Any]]) -> 
     return SavedPage(imported=counts["created"] + counts["needs_review"], counts=dict(counts), items=tuple(items))
 
 
-def _fetch_domains(client: MailtrapClient, context: ImportContext) -> Iterator[ImportPage]:
+def _fetch_domains(client: MailtrapClient) -> Iterator[ImportPage]:
     domains = client.rows("/api/domains")
-    yield ImportPage(processed=len(domains), save=partial(_save_domains, context, domains))
+    yield ImportPage(processed=len(domains), save=partial(_save_domains, domains))
 
 
-def _senders_by_domain(team_id: int) -> dict[str, list[IntegrationRecord]]:
-    senders_by_domain: dict[str, list[IntegrationRecord]] = {}
-    for sender in IntegrationManager.email.credentials.list(team_id):
-        senders_by_domain.setdefault(str(sender.config.get("domain", "")).lower(), []).append(sender)
-    return senders_by_domain
-
-
-def _save_domains(context: ImportContext, domains: list[dict[str, Any]]) -> SavedPage:
-    senders_by_domain = _senders_by_domain(context.team_id)
+def _save_domains(domains: list[dict[str, Any]]) -> SavedPage:
+    # Anyone who can read the run reads these results, and the sender list checks access, so they name no sender.
     items: list[ImportItem] = []
     counts: Counter[str] = Counter()
     for domain in sorted(domains, key=lambda row: str(row.get("domain_name") or "").lower()):
         name = str(domain.get("domain_name") or "").strip().lower()
         if not name:
             continue
-        senders = senders_by_domain.get(name, [])
-        url = f"/workflows/channels/email/{senders[0].id}" if senders else "/workflows/channels"
         if domain.get("demo") is True or domain.get("compliance_status") in ("demo", "demo_exhausted"):
             counts["demo"] += 1
-            items.append(
-                ImportItem(
-                    label=name,
-                    status="listed",
-                    url=url,
-                    notes=("This is a Mailtrap demo domain. It can't send from PostHog.",),
-                )
+            notes = ("This is a Mailtrap demo domain. It can't send from PostHog.",)
+        else:
+            counts["needs_setup"] += 1
+            notes = (
+                "Add this domain in PostHog to get its DNS records, or check them there if you already have.",
+                *_mailtrap_notes(domain),
             )
-            continue
-        ready = any(sender.config.get("verified") for sender in senders)
-        notes: list[str] = []
-        if not ready:
-            notes.append(
-                "Waiting for DNS. Check the records on this domain's page."
-                if senders
-                else "Add this domain in PostHog to get its DNS records."
-            )
-        notes.extend(_mailtrap_notes(domain))
-        counts["ready" if ready else "needs_setup"] += 1
-        items.append(ImportItem(label=name, status="listed", url=url, notes=tuple(notes)))
+        items.append(ImportItem(label=name, status="listed", url="/workflows/channels", notes=notes))
     return SavedPage(imported=0, counts=dict(counts), items=tuple(items))
 
 

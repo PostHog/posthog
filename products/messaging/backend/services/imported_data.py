@@ -34,6 +34,12 @@ class ImportedSuppression:
     # When the other tool suppressed the address, or None when it doesn't say.
     suppressed_at: datetime | None = None
     diagnostic: str | None = None
+    # The other tool blocked transactional email to the address too. A bounce always does.
+    blocks_transactional: bool = False
+
+    @property
+    def blocks_all_email(self) -> bool:
+        return self.source == SuppressionSource.BOUNCE or self.blocks_transactional
 
 
 @frozen
@@ -73,9 +79,9 @@ def import_suppressions(
     """Suppress the addresses that have no row yet, or only a row counting soft bounces.
 
     A bounce blocks every email, because the other tool lists one only for an address that can't receive mail, so it
-    also marks a row that soft bounces suppressed without blocking transactional email. Nothing here writes to the global
-    hard-bounce list: one team's list must not block addresses for every other team. A row someone removed stays
-    removed.
+    also marks a row that soft bounces suppressed without blocking transactional email. A record the other tool blocked
+    transactional email to blocks it here too. Nothing here writes to the global hard-bounce list: one team's list must
+    not block addresses for every other team. A row someone removed stays removed.
     """
     # bulk_create skips the save() that moves a child environment's rows to its parent project.
     effective_team_id = resolve_effective_team_id(team_id)
@@ -100,7 +106,7 @@ def import_suppressions(
                 suppressed_at=record.suppressed_at or now,
                 last_bounce_at=record.suppressed_at if record.source == SuppressionSource.BOUNCE else None,
                 last_bounce_diagnostic=record.diagnostic,
-                hard_bounced_at=(record.suppressed_at or now) if record.source == SuppressionSource.BOUNCE else None,
+                hard_bounced_at=(record.suppressed_at or now) if record.blocks_all_email else None,
                 created_by_id=created_by_id,
             )
             # Sorted so concurrent imports take the unique-index locks in the same order and can't deadlock.
@@ -129,10 +135,11 @@ def import_suppressions(
                 row.suppressed_at = record.suppressed_at
             # A complaint row keeps its source and reason, but a bounce still stops transactional email to it, as it does
             # when PostHog sees the bounce itself.
-            elif not (record.source == SuppressionSource.BOUNCE and row.hard_bounced_at is None):
+            elif not (record.blocks_all_email and row.hard_bounced_at is None):
                 continue
             if record.source == SuppressionSource.BOUNCE:
                 row.last_bounce_at = record.suppressed_at or row.last_bounce_at
+            if record.blocks_all_email:
                 row.hard_bounced_at = row.hard_bounced_at or bounced_at
             row.last_bounce_diagnostic = row.last_bounce_diagnostic or record.diagnostic
             changed.append(row)
