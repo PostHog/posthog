@@ -6,7 +6,7 @@ How scouts get discovered, scheduled, and dispatched; the two distribution paths
 
 - **Discovery.** A scout is a skill that holds a `SignalScoutConfig`, and the coordinator dispatches from those config rows.
   The `signals-scout-` name prefix is optional; it controls only auto-registration, below.
-- **Config.** Each scout has one `SignalScoutConfig` per `(project, skill_name)` carrying its schedule (`run_interval_minutes`, default 1440, or a project-local `run_cron_schedule` that takes precedence when set), `enabled`, `emit`, `network_access` (`trusted` default, `full` for scouts that read arbitrary external sites), the rest of the run posture (`output_destinations`, `structured_output_schema`, `write_scopes`, `mcp_gateway_server_ids`, `model`, `tags`, `auto_pause_exempt`, `display_name`), and a `last_run_at` stamp.
+- **Config.** Each scout has one `SignalScoutConfig` per `(project, skill_name)` carrying its schedule (`run_interval_minutes`, default 1440, or a project-local `run_cron_schedule` that takes precedence when set), `enabled`, `emit`, `network_access` (`trusted` default, `full` for scouts that read arbitrary external sites), the rest of the run posture (`output_destinations`, `structured_output_schema`, `write_scopes`, `mcp_gateway_server_ids`, `model`, `tags`, `auto_pause_exempt`, `display_name`), an optional scout spend limit (`spend_limit_usd` with a rolling `spend_limit_window`), and a `last_run_at` stamp.
   A config is **auto-registered** the first time the coordinator sees a `signals-scout-*` skill without one, so authoring a prefixed skill is enough to get a scout.
   A skill named anything else needs its config created with it.
   Create a fresh per-team scout and its config together with `posthog:scout-create`; the nested `config` object sets its schedule, emit posture, and destinations before it can run, and `files` bundles reference files in the same call.
@@ -16,7 +16,7 @@ How scouts get discovered, scheduled, and dispatched; the two distribution paths
   Each tick it bounds candidates to projects enrolled via the `signals-scout` feature-flag allowlist, then dispatches every **enabled** scout whose schedule is **due**, most-overdue first, capped per tick.
   On a rolling interval, due means `last_run_at is None` (a never-dispatched scout is maximally overdue; manual runs do not set the stamp) or `now - last_run_at ≥ run_interval_minutes`.
   On a cron schedule, due means the first slot after the latest of `last_run_at`, the last schedule edit, and the config's creation has passed, so a fresh or re-scheduled cron scout waits for its next slot instead of firing at once.
-  There is no sampling — every due scout runs.
+  There is no sampling. Every due scout runs, except a scout at its spend limit, which the coordinator leaves out until earlier spend leaves its window.
   `last_run_at` advances for everything dispatched.
 - **Run.** Each dispatched scout becomes one sandboxed agent run with a hard budget of 15 minutes; a run still going at the wall is killed and its row marked failed.
   The body is the system prompt; the agent orients, explores, files reports or remembers, and writes a one-paragraph summary to the run row.
@@ -27,6 +27,8 @@ That records `status=paused_by_user`, which automatic lifecycle sweeps never res
 Config responses expose `status` and `pause_reason` read-only; writes flow through `enabled`.
 Slowing it = a larger `run_interval_minutes` (or, on a cron scout, a sparser `run_cron_schedule`; the cron wins while it is set).
 Dry-running it = `emit=false`.
+Capping what it spends = `spend_limit_usd` with `spend_limit_window` (`day`, `week`, or `month`, each a rolling window), set together or both null.
+The limit is checked before a run starts, so one run can take the scout over it. At the limit the scout keeps `enabled` and `status`, and no run starts from any trigger until earlier spend leaves the window. It needs the `scouts-spend-limit` feature flag on the project.
 Letting it reach sites outside the trusted-domain allowlist = `network_access="full"`.
 All of these via `posthog:scout-config-update` (get the `id` from `-config-list`), or set at creation time in the nested `config` object passed to `posthog:scout-create`.
 

@@ -139,6 +139,8 @@ export type CdpConfig = ClickhouseConfig & {
     // Check the cdp_valkey_mirror_operations_total mismatch/failed counts for a feature before
     // flipping it: hog-watcher reads a missing key as healthy with a full token bucket.
     CDP_VALKEY_READ_FEATURES: string
+    CDP_DEACTIVATED_ORGANIZATIONS_MODE: string
+    CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS: string
     // Counts crashed attempts of each Kafka cyclotron batch in CDP Valkey.
     //   "off"     - no counting.
     //   "shadow"  - a batch that crashed the worker MAX_ATTEMPTS times is logged and counted, then processed.
@@ -229,6 +231,7 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_INTAKE_WORKFLOW_WEBHOOK_TOPIC: string
     CDP_INTAKE_DLQ_TOPIC: string
     CDP_INTAKE_DLQ_DRAIN: boolean
+    CDP_INTAKE_PREFER_LEADER_READS: boolean
     // An intake consumer's dead letters, on the cluster it reads from.
     CDP_INTAKE_DLQ_PRODUCER: CdpProducerName
     // Per pod: batch email requests in flight. A batch over the cap gets 503 over_capacity.
@@ -477,6 +480,8 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_VALKEY_READER_PORT: 6379,
         CDP_VALKEY_TLS: false,
         CDP_VALKEY_READ_FEATURES: '',
+        CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'off',
+        CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS: '5000',
         CDP_BATCH_QUARANTINE_MODE: 'off',
         CDP_BATCH_QUARANTINE_MAX_ATTEMPTS: 3,
         CDP_BATCH_QUARANTINE_KEY_TTL_SECONDS: 60 * 60,
@@ -554,6 +559,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_INTAKE_WORKFLOW_WEBHOOK_TOPIC: KAFKA_CDP_INTAKE_WORKFLOW_WEBHOOK,
         CDP_INTAKE_DLQ_TOPIC: KAFKA_CDP_INTAKE_DLQ,
         CDP_INTAKE_DLQ_DRAIN: false,
+        CDP_INTAKE_PREFER_LEADER_READS: false,
         CDP_INTAKE_DLQ_PRODUCER: MSK_CDP_INTAKE_PRODUCER,
         CDP_TRANSACTIONAL_EMAIL_BATCH_MAX_REQUESTS: 8,
         CDP_INTAKE_MSK_PRODUCER: MSK_CDP_INTAKE_PRODUCER,

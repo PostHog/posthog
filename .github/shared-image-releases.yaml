@@ -63,7 +63,6 @@ filters:
         - products/feature_flags/backend/sdk_cache_provider.py
         - products/feature_flags/backend/local_evaluation.py
         - 'products/*/backend/facade/temporal.py'
-        - products/batch_exports/backend/temporal/registration.py
         - products/batch_exports/backend/temporal/metrics.py
         - products/data_modeling/backend/facade/temporal_metrics.py
         - products/data_modeling/backend/temporal/metrics.py
@@ -136,6 +135,7 @@ filters:
         - 'posthog/migration_helpers/**'
         - common/migration_utils/__init__.py
         - 'posthog/clickhouse/migrations/**'
+        - 'products/session_replay/backend/sql/**'
         - posthog/management/commands/migrate_clickhouse.py
         - posthog/clickhouse/client/__init__.py
         - posthog/clickhouse/client/execute.py
@@ -697,7 +697,8 @@ filters:
         - posthog/taxonomy/taxonomy.py
         - posthog/taxonomy/__init__.py
         - posthog/taxonomy/dynamic_properties.py
-        - posthog/session_recordings/__init__.py
+        - products/session_replay/backend/facade/clickhouse.py
+        - 'products/session_replay/backend/sql/**'
         - products/session_replay/backend/utils.py
         - products/session_replay/backend/facade/contracts.py
         - 'products/session_replay/backend/queries/**'
@@ -1701,7 +1702,8 @@ filters:
         - 'products/{mcp_analytics,posthog_ai,replay_vision,session_replay,stamphog,subscriptions}/backend/{*.py,{facade,models,logic,tasks,api,queries,recordings,ai_data}/**}'
         - 'posthog/*.py'
         - 'posthog/{api/{element,id_jag,person,utils},tasks/{alerts/utils,usage_report}}.py'
-        - 'posthog/{helpers,session_recordings,temporal/entitlement_reactions}/**'
+        - 'posthog/{helpers,temporal/entitlement_reactions}/**'
+        - 'products/session_replay/backend/sql/**'
         - 'posthog/api/{capture,embedding_worker}.py'
         - 'posthog/api/services/query.py'
         - 'posthog/temporal/oauth.py'
@@ -1878,8 +1880,6 @@ filters:
         - ee/billing/billing_types.py
         - ee/billing/billing_manager.py
         - ee/models/license.py
-        - ee/models/property_definition.py
-        - ee/models/event_definition.py
         - posthog/api/services/query.py
         - posthog/api/search.py
         - posthog/api/sharing_publish_gate.py
@@ -1969,7 +1969,6 @@ filters:
         - products/session_replay/backend/data_retention.py
         - products/session_replay/backend/playlist_filters.py
         - products/session_replay/backend/api/session_recording_api.py
-        - products/session_replay/backend/api/session_recording_playlist_api.py
         - products/session_replay/backend/utils.py
         - products/session_replay/backend/models/metadata.py
         - products/session_replay/backend/models/__init__.py
@@ -1981,7 +1980,7 @@ filters:
         - products/session_replay/backend/recordings/recording_api_jwt.py
         - products/session_replay/backend/recordings/replay_blocks_jwt.py
         - products/session_replay/backend/recordings/replay_proxy_jwt.py
-        - posthog/helpers/session_recording_playlist_templates.py
+        - products/session_replay/backend/playlist_templates.py
         - products/exports/backend/analytics.py
         - products/exports/backend/source_authentication.py
         - products/exports/backend/tasks/failure_handler.py
@@ -2115,7 +2114,6 @@ filters:
         - ee/billing/quota_limiting.py
         - ee/models/license.py
         - ee/hogai/utils/untrusted.py
-        - ee/models/event_definition.py
         - posthog/api/capture.py
         - posthog/api/embedding_worker.py
         - posthog/api/statement_timeout.py
@@ -2347,9 +2345,10 @@ filters:
         - 'products/warehouse_sources/backend/models/**'
         - 'products/session_replay/backend/queries/**'
         - '!products/session_replay/backend/queries/test/**'
-        - products/session_replay/backend/api/session_recording_playlist_api.py
+        - products/session_replay/backend/logic/playlists.py
+        - products/session_replay/backend/logic/playlist_counts.py
         - products/session_replay/backend/models/session_recording_playlist.py
-        - posthog/helpers/session_recording_playlist_templates.py
+        - products/session_replay/backend/playlist_templates.py
         - posthog/email.py
         - posthog/helpers/email_utils.py
         - posthog/celery_queues.py
@@ -2843,7 +2842,6 @@ filters:
         - 'products/warehouse_suggestions/backend/logic/**'
         - '!products/warehouse_suggestions/backend/logic/accept.py'
         - '!products/warehouse_suggestions/backend/logic/query_notes.py'
-        - '!products/warehouse_suggestions/backend/logic/rules_diff.py'
         - products/warehouse_suggestions/backend/models.py
         - products/warehouse_suggestions/backend/facade/contracts.py
         - products/warehouse_suggestions/backend/facade/enums.py

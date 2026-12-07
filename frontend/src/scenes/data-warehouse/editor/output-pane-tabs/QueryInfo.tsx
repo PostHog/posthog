@@ -305,7 +305,7 @@ export function QueryInfo({ tabId, view, tabbed = false }: QueryInfoProps): JSX.
                                                 type="secondary"
                                                 size="small"
                                                 to={
-                                                    combineUrl(urls.models('lineage'), {
+                                                    combineUrl(urls.dataCatalog('lineage'), {
                                                         search: `+${targetView.name}+`,
                                                         node_id: currentNodeId,
                                                     }).url

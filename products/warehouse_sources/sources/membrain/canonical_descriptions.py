@@ -100,9 +100,9 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "CompanyName": "Name of the company the person belongs to.",
             "RoleId": "GUID of the contact's role on the project. Matches Id on roles.",
             "RoleName": "Name of the contact's role on the project.",
-            "AttitudeId": "GUID of the contact's attitude.",
+            "AttitudeId": "GUID of the contact's attitude. Matches Id on attitudes.",
             "AttitudeName": "Name of the contact's attitude.",
-            "InfluenceId": "GUID of the contact's influence.",
+            "InfluenceId": "GUID of the contact's influence. Matches Id on influences.",
             "InfluenceName": "Name of the contact's influence.",
             "Notes": "Notes about the contact on this project.",
         },
@@ -173,6 +173,19 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "Discount": "Discount, as a percentage or an absolute amount in PriceCurrency.",
             "DiscountType": "Discount type: Absolute or Percentage.",
             "Cost": "Cost of the quote row, in PriceCurrency.",
+        },
+    },
+    "documents": {
+        "description": "Document metadata (files, links, quotes and orders) attached to companies and projects. The binary file contents are not included.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            **_AUDIT_COLUMNS,
+            "Name": "Document name.",
+            "FileName": "File name of the document, with its extension.",
+            "AttachedToId": "GUID of the company, prospect, sales project, account growth project, ticket or flow the document is attached to.",
+            "DocumentTypeId": "GUID of the document category. Matches Id on document_types.",
+            "DocumentTypeName": "Name of the document category.",
+            "Type": "Type of document: File, Link, Quote or Order.",
         },
     },
     "account_growth_items": {
@@ -319,6 +332,52 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "Id": "Unique identifier (GUID) of the label.",
             "Name": "Label name.",
             "UseFor": "Entity the label applies to: Company or Contact.",
+        },
+    },
+    "document_types": {
+        "description": "Document categories used to group documents and quotes.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "Id": "Unique identifier (GUID). Matches DocumentTypeId on documents and quotes.",
+            "Name": "Document category name.",
+        },
+    },
+    "attitudes": {
+        "description": "Attitudes a stakeholder can have in a process, from least favorable to most favorable. Only shown in processes that enable them.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "Id": "Unique identifier (GUID) of the attitude.",
+            "Name": "Attitude name (for example Hostile or Convinced).",
+        },
+    },
+    "influences": {
+        "description": "Influence levels a stakeholder can have in a process, from least to most significant. Only shown in processes that enable them.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "Id": "Unique identifier (GUID) of the influence.",
+            "Name": "Influence name (for example Minor or Decisive).",
+        },
+    },
+    "custom_metrics": {
+        "description": "User-defined custom metric (KPI) definitions.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "Id": "Unique identifier (GUID). Matches CustomMetricId on custom_metric_datas.",
+            "Name": "Custom metric name.",
+            "Resolution": "How often the metric is recorded: Daily, Weekly or Monthly.",
+            "Directionality": "Whether a higher or lower value is better: HigherIsBetter or LowerIsBetter.",
+            "Type": "Value type of the metric. Only Number is supported.",
+            "Category": "Category of the metric (for example Outcomes, Effectiveness or Activities).",
+        },
+    },
+    "custom_metric_datas": {
+        "description": "Recorded custom metric values, one row per custom metric and user.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "Id": "Unique identifier (GUID) of the custom metric data.",
+            "CustomMetricId": "GUID of the custom metric. Matches Id on custom_metrics.",
+            "ForId": "GUID of the user the values are for. Matches Id on users.",
+            "Data": "Recorded values, as a list of {Date, Value} objects with dates in YYYY-MM-DD format.",
         },
     },
     "sales_processes": {
