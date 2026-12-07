@@ -426,6 +426,7 @@ def test_persisted_research_reviewers_require_confirmation(organization, team, c
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("in_trial", [False, True], ids=["outside_trial", "in_trial"])
+@pytest.mark.usefixtures("reachable_implementation_repository")
 def test_reviewer_selection_trial_never_runs_as_an_unlabeled_scout_pick(organization, team, in_trial):
     picked = _create_org_member_with_github("picked@example.com", organization, "pickedcat")
     fallback = _create_org_member_with_github("fallback@example.com", organization, "fallback")
