@@ -251,7 +251,7 @@ class BillingRoleDenied(PermissionDenied):
 
 
 def _billing_access(user: User, organization: Organization) -> bool:
-    """Raises `BillingFlagUnavailable` when the owner-only billing flag lookup fails."""
+    """Raises `BillingFlagUnavailable` when the owner-only billing flag lookup raises."""
     membership = OrganizationMembership.objects.filter(user=user, organization=organization).only("level").first()
     if not membership:
         return False
@@ -303,7 +303,7 @@ def _todays_usage_by_usage_key(organization: Organization) -> dict[str, int]:
 
 
 def _billing_usage_spend_read_access(user: User, organization: Organization) -> bool:
-    """Raises `BillingFlagUnavailable` when a billing flag lookup fails."""
+    """Raises `BillingFlagUnavailable` when a billing flag lookup raises."""
     membership = OrganizationMembership.objects.filter(user=user, organization=organization).only("level").first()
     if not membership:
         return False
@@ -334,8 +334,8 @@ def require_billing_role(user: User, organization: Organization, reason: Billing
     """Raise a 403 unless the user's organization role gives the billing access that `reason` names.
 
     A role without that access gets `BillingRoleDenied`, whose reason tells clients to stop asking. A
-    failed flag lookup gets a plain 403 without a reason, because the same request can pass once the
-    lookup works again."""
+    flag lookup that raises gets a plain 403 without a reason, because the same request can pass once
+    the lookup works again."""
     try:
         allowed = _BILLING_ROLE_CHECKS[reason](user, organization)
     except BillingFlagUnavailable:

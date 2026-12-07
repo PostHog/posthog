@@ -37,7 +37,7 @@ BILLING_LIMIT_TODAYS_USAGE_KEYS = ("posthog_code_credits",)
 
 
 class BillingFlagUnavailable(Exception):
-    """A billing access flag could not be evaluated, so a denial that depends on it is not confirmed."""
+    """The lookup of a billing access flag raised, so a denial that depends on it is not confirmed."""
 
 
 def _evaluate_billing_flag(flag: str, user: User, organization: Organization) -> Optional[bool]:
@@ -49,15 +49,16 @@ def _evaluate_billing_flag(flag: str, user: User, organization: Organization) ->
 
 
 def owner_only_billing_confirmed_off(user: User, organization: Organization) -> bool:
-    """Whether owner-only billing is confirmed off. A user without a distinct id or an unknown flag
-    value counts as on. Raises `BillingFlagUnavailable` when the flag lookup fails."""
+    """Whether owner-only billing is off. A user without a distinct id counts as on. A flag service that
+    does not answer counts as off, because `posthog_feature_flag_enabled` turns its None into False.
+    Raises `BillingFlagUnavailable` when the flag lookup raises."""
     if not user.distinct_id:
         return False
     return _evaluate_billing_flag(OWNER_ONLY_BILLING_FLAG, user, organization) is False
 
 
 def member_billing_usage_spend_read_access_on(user: User, organization: Organization) -> bool:
-    """Raises `BillingFlagUnavailable` when the flag lookup fails."""
+    """Raises `BillingFlagUnavailable` when the flag lookup raises."""
     if not user.distinct_id:
         return False
     return _evaluate_billing_flag(MEMBER_BILLING_USAGE_SPEND_READ_ACCESS_FLAG, user, organization) is True
