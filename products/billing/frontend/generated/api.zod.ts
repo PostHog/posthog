@@ -487,6 +487,7 @@ export const billingSelfBuildCostCreateBodyFeatureFlagRequestsPerMonthMin = 0
 
 export const billingSelfBuildCostCreateBodyRetentionMonthsMax = 120
 
+export const billingSelfBuildCostCreateBodyEngineerCountryRegExp = new RegExp('^[A-Za-z]{2}$')
 export const billingSelfBuildCostCreateBodyBuildEngineerMonthsMin = 0
 
 export const billingSelfBuildCostCreateBodyMaintenanceFteMin = 0
@@ -515,7 +516,9 @@ export const BillingSelfBuildCostCreateBody = /* @__PURE__ */ zod
                     )
             )
             .optional()
-            .describe('The PostHog products the build or self-host would replace. Defaults to product_analytics.'),
+            .describe(
+                "The PostHog products the build or self-host would replace. Omit to use every product with spend on the organization's current bill. Pass it when the user asks about fewer products."
+            ),
         option: zod
             .enum(['build', 'self_host'])
             .describe('\* `build` - Build their own\n\* `self_host` - Self-host PostHog')
@@ -569,6 +572,13 @@ export const BillingSelfBuildCostCreateBody = /* @__PURE__ */ zod
             .optional()
             .describe(
                 'Where the engineers are based, or would be hired. Picks the engineer cost default.\n\n\* `united_states` - United States\n\* `canada_uk_australia` - Canada, UK, Australia\n\* `western_northern_europe` - Western and Northern Europe\n\* `eastern_europe_latin_america` - Eastern Europe, Latin America\n\* `india_southeast_asia` - India, Southeast Asia'
+            ),
+        engineer_country: zod
+            .string()
+            .regex(billingSelfBuildCostCreateBodyEngineerCountryRegExp)
+            .optional()
+            .describe(
+                "ISO 3166-1 alpha-2 code of the country where the engineers are based or would be hired, for example DE. Picks engineer_location when the country sits in one row of the guide's table. A country in no row is treated as unknown, and the response says so: then pass engineer_location with the closest match. Ignored when engineer_location or engineer_cost_per_year_usd is given."
             ),
         build_engineer_months: zod
             .number()

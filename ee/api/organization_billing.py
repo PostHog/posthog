@@ -536,7 +536,8 @@ class SelfBuildCostRequestSerializer(serializers.Serializer):
         child=serializers.ChoiceField(choices=SelfBuildCostProduct.choices),
         required=False,
         allow_empty=False,
-        help_text="The PostHog products the build or self-host would replace. Defaults to product_analytics.",
+        help_text="The PostHog products the build or self-host would replace. Omit to use every product with spend "
+        "on the organization's current bill. Pass it when the user asks about fewer products.",
     )
     option = serializers.ChoiceField(
         choices=SelfBuildCostOption.choices,
@@ -576,6 +577,14 @@ class SelfBuildCostRequestSerializer(serializers.Serializer):
         choices=SelfBuildCostEngineerLocation.choices,
         required=False,
         help_text="Where the engineers are based, or would be hired. Picks the engineer cost default.",
+    )
+    engineer_country = serializers.RegexField(
+        regex=r"^[A-Za-z]{2}$",
+        required=False,
+        help_text="ISO 3166-1 alpha-2 code of the country where the engineers are based or would be hired, for "
+        "example DE. Picks engineer_location when the country sits in one row of the guide's table. A country in "
+        "no row is treated as unknown, and the response says so: then pass engineer_location with the closest "
+        "match. Ignored when engineer_location or engineer_cost_per_year_usd is given.",
     )
     build_engineer_months = serializers.FloatField(
         min_value=0,
@@ -673,6 +682,15 @@ class SelfBuildCostReductionSerializer(serializers.Serializer):
     note = serializers.CharField()
 
 
+class SelfBuildCostVerdictRangeSerializer(serializers.Serializer):
+    low = serializers.ChoiceField(
+        choices=SelfBuildCostVerdict.choices, help_text="At the lowest break-even: the most expensive build."
+    )
+    high = serializers.ChoiceField(
+        choices=SelfBuildCostVerdict.choices, help_text="At the highest break-even: the cheapest build."
+    )
+
+
 class SelfBuildCostBreakEvenSerializer(serializers.Serializer):
     fte_vs_current_bill = SelfBuildCostRangeSerializer(
         help_text="How few engineers the alternative must need before it saves money against the current bill."
@@ -682,7 +700,17 @@ class SelfBuildCostBreakEvenSerializer(serializers.Serializer):
     staffing_compared_with_fte = serializers.FloatField()
     staffing_compared_with_source = serializers.ChoiceField(choices=SelfBuildCostStaffingSource.choices)
     ownership_floor_fte = serializers.FloatField()
-    verdict = serializers.ChoiceField(choices=SelfBuildCostVerdict.choices)
+    monthly_shortfall_vs_current_bill_usd = serializers.FloatField(
+        help_text="How far the current bill falls short of the alternative's infrastructure and spread one-off "
+        "cost, a month. Above 0, the break-even is 0 FTE and the alternative cannot win on cost."
+    )
+    monthly_shortfall_vs_reduced_bill_usd = serializers.FloatField()
+    verdict = serializers.ChoiceField(
+        choices=SelfBuildCostVerdict.choices, help_text="The verdict at the middle of the break-even range."
+    )
+    verdict_range = SelfBuildCostVerdictRangeSerializer(
+        help_text="The verdict at each end of the break-even range. When an end differs from verdict, report both."
+    )
     verdict_after_reductions = serializers.ChoiceField(choices=SelfBuildCostVerdict.choices)
 
 
@@ -1455,6 +1483,7 @@ class OrganizationBillingViewSet(BillingReadViewSet):
                 retention_months=data.get("retention_months"),
                 engineer_cost_per_year_usd=data.get("engineer_cost_per_year_usd"),
                 engineer_location=data.get("engineer_location"),
+                engineer_country=data.get("engineer_country"),
                 build_engineer_months=data.get("build_engineer_months"),
                 maintenance_fte=data.get("maintenance_fte"),
                 infra_monthly_usd=data.get("infra_monthly_usd"),

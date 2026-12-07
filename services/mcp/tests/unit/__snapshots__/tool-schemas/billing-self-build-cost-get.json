@@ -18,6 +18,11 @@
             "minimum": 1,
             "type": "number"
         },
+        "engineer_country": {
+            "description": "ISO 3166-1 alpha-2 code of the country where the engineers are based or would be hired, for example DE. Picks engineer_location when the country sits in one row of the guide's table. A country in no row is treated as unknown, and the response says so: then pass engineer_location with the closest match. Ignored when engineer_location or engineer_cost_per_year_usd is given.",
+            "pattern": "^[A-Za-z]{2}$",
+            "type": "string"
+        },
         "engineer_location": {
             "description": "Where the engineers are based, or would be hired. Picks the engineer cost default.\n\n* `united_states` - United States\n* `canada_uk_australia` - Canada, UK, Australia\n* `western_northern_europe` - Western and Northern Europe\n* `eastern_europe_latin_america` - Eastern Europe, Latin America\n* `india_southeast_asia` - India, Southeast Asia",
             "enum": [
@@ -70,7 +75,7 @@
             "type": "string"
         },
         "products_replaced": {
-            "description": "The PostHog products the build or self-host would replace. Defaults to product_analytics.",
+            "description": "The PostHog products the build or self-host would replace. Omit to use every product with spend on the organization's current bill. Pass it when the user asks about fewer products.",
             "items": {
                 "description": "* `product_analytics` - Product analytics\n* `session_replay` - Session replay\n* `feature_flags` - Feature flags",
                 "enum": ["product_analytics", "session_replay", "feature_flags"],

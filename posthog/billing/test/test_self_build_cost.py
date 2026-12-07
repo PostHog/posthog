@@ -158,10 +158,10 @@ def test_missing_inputs_are_filled_and_labelled_by_where_they_came_from() -> Non
     assert sources["engineer_location"] == "agent"
     assert sources["retention_months"] == "agent"
     assert _input(result, "engineer_cost_per_year_usd").value == 155_000
-    for name in ("products_replaced", "option", "engineer_cost_per_year_usd", "maintenance_fte", "infra_monthly_usd"):
+    for name in ("option", "engineer_cost_per_year_usd", "maintenance_fte", "infra_monthly_usd"):
         assert sources[name] == "default", name
     assert set(result.defaulted_inputs).isdisjoint(result.agent_supplied_inputs)
-    assert result.org_sourced_inputs == ["events_per_month"]
+    assert result.org_sourced_inputs == ["products_replaced", "events_per_month"]
     assert "maintenance_fte" in result.summary
 
 
@@ -178,6 +178,10 @@ def test_no_usage_on_the_bill_falls_back_to_the_floor_and_says_so() -> None:
     assert _input(result, "events_per_month").source == "default"
     assert _input(result, "maintenance_fte").value == 0.2
     assert result.break_even.verdict == "cannot_win_on_cost"
+    assert result.break_even.fte_vs_current_bill == Span.exact(0)
+    # Default infra at the 10M row plus 7.5 engineer-months at $250k spread over 36 months.
+    assert result.break_even.monthly_shortfall_vs_current_bill_usd == pytest.approx(5_808.33)
+    assert "$5,808 a month below" in result.summary
 
 
 def test_analytics_estimates_always_carry_the_person_processing_caveat() -> None:
@@ -211,3 +215,58 @@ def test_replay_and_flags_count_people_only_and_add_up_for_a_build() -> None:
     assert _input(result, "infra_monthly_usd").value == 0
     assert result.posthog_current.monthly_usd == 5_000
     assert PERSON_PROCESSING_CAVEAT not in result.caveats
+
+
+def test_the_default_scope_is_every_product_with_spend_on_the_bill() -> None:
+    billing = org_billing_from_payloads(
+        {
+            "products": [
+                {"key": "product_analytics", "projected_usage": 100_000_000, "projected_amount_usd": "5000"},
+                {"key": "session_replay", "projected_usage": 50_000, "projected_amount_usd": "0"},
+                {"key": "mobile_replay", "projected_usage": 100_000, "projected_amount_usd": "300"},
+                {"key": "feature_flags", "projected_usage": 500_000, "projected_amount_usd": "0"},
+            ]
+        },
+        [],
+        [],
+    )
+    result = estimate(EstimateRequest(), billing)
+
+    assert result.products_replaced == ("product_analytics", "session_replay")
+    assert _input(result, "products_replaced").source == "organization"
+
+
+@pytest.mark.parametrize(
+    "request_kwargs,location,location_source,cost_mid",
+    [
+        ({"engineer_country": "de"}, "western_northern_europe", "default", 155_000),
+        ({"engineer_country": "ZA"}, None, "default", 250_000),
+        (
+            {"engineer_country": "DE", "engineer_location": "india_southeast_asia"},
+            "india_southeast_asia",
+            "agent",
+            60_000,
+        ),
+    ],
+)
+def test_engineer_country_picks_the_doc_row_and_never_guesses_one(
+    request_kwargs: dict[str, Any], location: str | None, location_source: str, cost_mid: float
+) -> None:
+    result = estimate(EstimateRequest(**request_kwargs), _billing())
+
+    assert (_input(result, "engineer_location").value, _input(result, "engineer_location").source) == (
+        location,
+        location_source,
+    )
+    assert _input(result, "engineer_cost_per_year_usd").value == cost_mid
+
+
+def test_the_verdict_is_given_at_both_ends_of_the_range_when_they_differ() -> None:
+    result = estimate(EstimateRequest(), _billing())
+    be = result.break_even
+
+    assert be.verdict == "cannot_win_in_practice"
+    assert (be.verdict_range.low, be.verdict_range.high) == ("cannot_win_in_practice", "can_win_on_cost")
+    assert "At the cheapest end of the ranges the break-even is 1.55 FTE, and the alternative can win on cost" in (
+        result.summary
+    )

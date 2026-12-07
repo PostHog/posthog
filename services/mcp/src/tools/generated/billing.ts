@@ -360,6 +360,9 @@ const billingSelfBuildCostGet = (): ToolBase<
         if (params.engineer_location !== undefined) {
             body['engineer_location'] = params.engineer_location
         }
+        if (params.engineer_country !== undefined) {
+            body['engineer_country'] = params.engineer_country
+        }
         if (params.build_engineer_months !== undefined) {
             body['build_engineer_months'] = params.build_engineer_months
         }

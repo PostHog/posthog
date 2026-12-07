@@ -119,6 +119,23 @@ ENGINEER_COST_BY_LOCATION: dict[EngineerLocation, Span] = {
     "eastern_europe_latin_america": Span.between(85_000, 130_000),
     "india_southeast_asia": Span.between(40_000, 80_000),
 }
+# Countries that sit plainly inside one row of the doc's "Engineer cost" table. A country outside every row
+# is not guessed: the doc asks for the closest match, which the agent picks with the user.
+ENGINEER_LOCATION_BY_COUNTRY: dict[str, EngineerLocation] = {
+    "US": "united_states",
+    **dict.fromkeys(("CA", "GB", "AU"), "canada_uk_australia"),
+    **dict.fromkeys(
+        ("AT", "BE", "DE", "DK", "FI", "FR", "IE", "IS", "LI", "LU", "NL", "NO", "SE"), "western_northern_europe"
+    ),
+    **dict.fromkeys(
+        (
+            *("BG", "CZ", "HU", "MD", "PL", "RO", "RS", "SK", "UA"),
+            *("AR", "BO", "BR", "CL", "CO", "CR", "DO", "EC", "GT", "MX", "PA", "PE", "PY", "UY"),
+        ),
+        "eastern_europe_latin_america",
+    ),
+    **dict.fromkeys(("IN", "ID", "KH", "LA", "MM", "MY", "PH", "TH", "VN"), "india_southeast_asia"),
+}
 # With no location, the doc shows the US default and the middle of the lowest-cost row.
 ENGINEER_COST_NO_LOCATION = Span(low=ENGINEER_COST_BY_LOCATION["india_southeast_asia"].mid, mid=250_000, high=250_000)
 
@@ -200,6 +217,7 @@ class EstimateRequest:
     retention_months: Optional[int] = None
     engineer_cost_per_year_usd: Optional[float] = None
     engineer_location: Optional[EngineerLocation] = None
+    engineer_country: Optional[str] = None
     build_engineer_months: Optional[float] = None
     maintenance_fte: Optional[float] = None
     infra_monthly_usd: Optional[float] = None
@@ -261,6 +279,14 @@ class PostHogCost:
 
 
 @frozen
+class VerdictRange:
+    """The verdict at each end of the break-even range, which the doc asks for when an input is a range."""
+
+    low: Verdict
+    high: Verdict
+
+
+@frozen
 class BreakEven:
     fte_vs_current_bill: Span
     fte_vs_reduced_bill: Span
@@ -270,7 +296,10 @@ class BreakEven:
     staffing_compared_with_fte: float
     staffing_compared_with_source: Literal["agent", "default"]
     ownership_floor_fte: float
+    monthly_shortfall_vs_current_bill_usd: float
+    monthly_shortfall_vs_reduced_bill_usd: float
     verdict: Verdict
+    verdict_range: VerdictRange
     verdict_after_reductions: Verdict
 
 
@@ -524,6 +553,27 @@ def _resolve_volume(log: _InputLog, request: EstimateRequest, billing: OrgBillin
     return float(log.resolve(name, None, billed, "organization", "Projected usage for the current billing period."))
 
 
+def _resolve_products(log: _InputLog, request: EstimateRequest, billing: OrgBilling) -> tuple[ProductKey, ...]:
+    if request.products_replaced is not None:
+        return tuple(dict.fromkeys(log.resolve("products_replaced", request.products_replaced, None, "agent")))
+    billed = tuple(
+        product
+        for product in PRODUCT_KEYS
+        if any(billing.lines[k].projected_amount_usd > 0 for k in SCOPE_LINES[product] if k in billing.lines)
+    )
+    if billed:
+        return tuple(
+            log.resolve(
+                "products_replaced",
+                None,
+                billed,
+                "organization",
+                "The products with spend on the current bill. Pass products_replaced to narrow the scope.",
+            )
+        )
+    return tuple(log.resolve("products_replaced", None, ("product_analytics",), "default", "No spend on the bill."))
+
+
 def _resolve_engineer_cost(log: _InputLog, request: EstimateRequest) -> Span:
     if request.engineer_cost_per_year_usd is not None:
         cost = Span.exact(log.resolve("engineer_cost_per_year_usd", request.engineer_cost_per_year_usd, None, "agent"))
@@ -534,7 +584,25 @@ def _resolve_engineer_cost(log: _InputLog, request: EstimateRequest) -> Span:
         cost = ENGINEER_COST_BY_LOCATION[location]
         log.resolve("engineer_cost_per_year_usd", None, cost.mid, "default", "The doc's default for the location.")
         return cost
-    log.resolve("engineer_location", None, None, "default", "Unknown, so the US default is the middle estimate.")
+    country = request.engineer_country.upper() if request.engineer_country else None
+    if country is not None:
+        log.resolve("engineer_country", country, None, "agent")
+        mapped = ENGINEER_LOCATION_BY_COUNTRY.get(country)
+        if mapped is not None:
+            location = log.resolve("engineer_location", None, mapped, "default", f"The doc's row for {country}.")
+            cost = ENGINEER_COST_BY_LOCATION[location]
+            log.resolve("engineer_cost_per_year_usd", None, cost.mid, "default", "The doc's default for the location.")
+            return cost
+        log.resolve(
+            "engineer_location",
+            None,
+            None,
+            "default",
+            f"{country} is in no row of the doc's table, so it is treated as unknown. "
+            "Pass engineer_location with the closest match, and tell the user which row you used.",
+        )
+    else:
+        log.resolve("engineer_location", None, None, "default", "Unknown, so the US default is the middle estimate.")
     log.resolve(
         "engineer_cost_per_year_usd",
         None,
@@ -838,7 +906,13 @@ def _break_even(
     values = sorted(
         (at(engineer_cost.low, one_off.low), at(engineer_cost.mid, one_off.mid), at(engineer_cost.high, one_off.high))
     )
-    return Span(low=round(values[0], 2), mid=round(at(engineer_cost.mid, one_off.mid), 2), high=round(values[2], 2))
+    low, mid, high = (round(max(v, 0.0), 2) for v in (values[0], at(engineer_cost.mid, one_off.mid), values[2]))
+    return Span(low=low, mid=mid, high=high)
+
+
+def _shortfall(monthly_spend: float, staffing: _Staffing, engineer_cost: Span, running_monthly_usd: float) -> float:
+    one_off_monthly = staffing.one_off_engineer_months.mid * engineer_cost.mid / 12 / HORIZON_MONTHS
+    return _round(max(running_monthly_usd + one_off_monthly - monthly_spend, 0.0))
 
 
 def _caveats(
@@ -869,9 +943,7 @@ def _caveats(
 
 def estimate(request: EstimateRequest, billing: OrgBilling) -> Estimate:
     log = _InputLog()
-    products: tuple[ProductKey, ...] = tuple(
-        dict.fromkeys(log.resolve("products_replaced", request.products_replaced, ("product_analytics",), "default"))
-    )
+    products = _resolve_products(log, request, billing)
     option: Option = log.resolve("option", request.option, "build", "default")
     volumes = {product: _resolve_volume(log, request, billing, product) for product in products}
     log.resolve(
@@ -906,7 +978,13 @@ def estimate(request: EstimateRequest, billing: OrgBilling) -> Estimate:
         staffing_compared_with_fte=_round(staffing_fte),
         staffing_compared_with_source="agent" if agent_staffing else "default",
         ownership_floor_fte=_round(staffing.floor_fte),
+        monthly_shortfall_vs_current_bill_usd=_shortfall(current.monthly_usd, staffing, engineer_cost, running),
+        monthly_shortfall_vs_reduced_bill_usd=_shortfall(after.monthly_usd, staffing, engineer_cost, running),
         verdict=_verdict(be_current.mid, staffing_fte, staffing.floor_fte, agent_staffing),
+        verdict_range=VerdictRange(
+            low=_verdict(be_current.low, staffing_fte, staffing.floor_fte, agent_staffing),
+            high=_verdict(be_current.high, staffing_fte, staffing.floor_fte, agent_staffing),
+        ),
         verdict_after_reductions=_verdict(be_after.mid, staffing_fte, staffing.floor_fte, agent_staffing),
     )
     return _with_summary(
@@ -959,6 +1037,21 @@ def _with_summary(result: Estimate) -> Estimate:
         f"{be.fte_vs_reduced_bill.mid:.2f} FTE after reductions, compared with {staffing_label} of "
         f"{be.staffing_compared_with_fte:.2f} FTE. On these numbers the alternative {_VERDICT_TEXT[be.verdict]}.",
     ]
+    if be.monthly_shortfall_vs_current_bill_usd > 0:
+        lines.append(
+            f"The bill is ${be.monthly_shortfall_vs_current_bill_usd:,.0f} a month below the alternative's "
+            "infrastructure and spread one-off cost, before any engineer runs it."
+        )
+    if be.verdict_range.high != be.verdict:
+        lines.append(
+            f"At the cheapest end of the ranges the break-even is {be.fte_vs_current_bill.high:.2f} FTE, "
+            f"and the alternative {_VERDICT_TEXT[be.verdict_range.high]}."
+        )
+    if be.verdict_range.low != be.verdict:
+        lines.append(
+            f"At the most expensive end of the ranges the break-even is {be.fte_vs_current_bill.low:.2f} "
+            f"FTE, and the alternative {_VERDICT_TEXT[be.verdict_range.low]}."
+        )
     if be.verdict != be.verdict_after_reductions:
         lines.append(f"After reductions it {_VERDICT_TEXT[be.verdict_after_reductions]}.")
     defaulted = [name for name in result.defaulted_inputs if name in _COST_DRIVING_INPUTS]

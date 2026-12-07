@@ -1336,7 +1336,7 @@ export const SelfBuildCostFlagNeedEnumApi = {
  * defaults in PostHog's build-vs-buy guide, and the response labels which.
  */
 export interface SelfBuildCostRequestApi {
-    /** The PostHog products the build or self-host would replace. Defaults to product_analytics. */
+    /** The PostHog products the build or self-host would replace. Omit to use every product with spend on the organization's current bill. Pass it when the user asks about fewer products. */
     products_replaced?: SelfBuildCostProductEnumApi[]
     /** build: replace PostHog with their own system. self_host: run PostHog on their own infrastructure. Defaults to build. Use self_host only when the user asks about self-hosting.
      *
@@ -1377,6 +1377,11 @@ export interface SelfBuildCostRequestApi {
      * * `eastern_europe_latin_america` - Eastern Europe, Latin America
      * * `india_southeast_asia` - India, Southeast Asia */
     engineer_location?: SelfBuildCostEngineerLocationEnumApi
+    /**
+     * ISO 3166-1 alpha-2 code of the country where the engineers are based or would be hired, for example DE. Picks engineer_location when the country sits in one row of the guide's table. A country in no row is treated as unknown, and the response says so: then pass engineer_location with the closest match. Ignored when engineer_location or engineer_cost_per_year_usd is given.
+     * @pattern ^[A-Za-z]{2}$
+     */
+    engineer_country?: string
     /**
      * Engineer-months to build or set up the alternative. Omit to use the guide's default. Pass 0 to check the result when the user expects a very fast build.
      * @minimum 0
@@ -1516,6 +1521,23 @@ export const SelfBuildCostVerdictEnumApi = {
     CanWinOnCost: 'can_win_on_cost',
 } as const
 
+export interface SelfBuildCostVerdictRangeApi {
+    /** At the lowest break-even: the most expensive build.
+     *
+     * * `cannot_win_on_cost` - Cannot win on cost
+     * * `cannot_win_in_practice` - Cannot win on cost in practice
+     * * `depends_on_team` - Depends on the team
+     * * `can_win_on_cost` - Can win on cost */
+    low: SelfBuildCostVerdictEnumApi
+    /** At the highest break-even: the cheapest build.
+     *
+     * * `cannot_win_on_cost` - Cannot win on cost
+     * * `cannot_win_in_practice` - Cannot win on cost in practice
+     * * `depends_on_team` - Depends on the team
+     * * `can_win_on_cost` - Can win on cost */
+    high: SelfBuildCostVerdictEnumApi
+}
+
 export interface SelfBuildCostBreakEvenApi {
     /** How few engineers the alternative must need before it saves money against the current bill. */
     fte_vs_current_bill: SelfBuildCostRangeApi
@@ -1524,7 +1546,18 @@ export interface SelfBuildCostBreakEvenApi {
     staffing_compared_with_fte: number
     staffing_compared_with_source: SelfBuildCostStaffingSourceEnumApi
     ownership_floor_fte: number
+    /** How far the current bill falls short of the alternative's infrastructure and spread one-off cost, a month. Above 0, the break-even is 0 FTE and the alternative cannot win on cost. */
+    monthly_shortfall_vs_current_bill_usd: number
+    monthly_shortfall_vs_reduced_bill_usd: number
+    /** The verdict at the middle of the break-even range.
+     *
+     * * `cannot_win_on_cost` - Cannot win on cost
+     * * `cannot_win_in_practice` - Cannot win on cost in practice
+     * * `depends_on_team` - Depends on the team
+     * * `can_win_on_cost` - Can win on cost */
     verdict: SelfBuildCostVerdictEnumApi
+    /** The verdict at each end of the break-even range. When an end differs from verdict, report both. */
+    verdict_range: SelfBuildCostVerdictRangeApi
     verdict_after_reductions: SelfBuildCostVerdictEnumApi
 }
 
