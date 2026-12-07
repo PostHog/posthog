@@ -100,12 +100,10 @@ describe('CodeEmailTabs', () => {
     }
 
     const renderTabs = ({
-        sendLinks = true,
         quillFilters = false,
         impact = false,
         trendRows: rows,
     }: {
-        sendLinks?: boolean
         quillFilters?: boolean
         impact?: boolean
         trendRows?: [string[], string, number[]][]
@@ -126,7 +124,6 @@ describe('CodeEmailTabs', () => {
         initKeaTests(true, TAGGING_OFF_TEAM)
         featureFlagLogic.mount()
         const flags = {
-            [FEATURE_FLAGS.WORKFLOWS_EMAIL_SEND_LINKS]: sendLinks,
             [FEATURE_FLAGS.TODAY_RAIL_NAV]: quillFilters,
             [FEATURE_FLAGS.WORKFLOWS_EMAIL_IMPACT]: impact,
         }
@@ -145,9 +142,16 @@ describe('CodeEmailTabs', () => {
         mountTabs()
     }
 
+    const browserClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+
     afterEach(() => {
         cleanup()
         logic.unmount()
+        if (browserClipboard) {
+            Object.defineProperty(navigator, 'clipboard', browserClipboard)
+        } else {
+            delete (navigator as { clipboard?: Clipboard }).clipboard
+        }
     })
 
     it('shows a retry on metrics and run logs while the workflow fails to load, and the content once it loads', async () => {
@@ -206,6 +210,29 @@ describe('CodeEmailTabs', () => {
         expect(await screen.findByText('vs. 5 prior')).toBeInTheDocument()
         expect(screen.getByText('5')).toBeInTheDocument()
         expect(screen.queryByText('Workflows in progress')).not.toBeInTheDocument()
+    })
+
+    it('copies a prompt that sends this email from the API tab, and shows the code only once asked', async () => {
+        useMocks(mocks(() => [200, { id: 'flow-id', actions: [] }]))
+        const clipboard = {
+            text: '',
+            writeText: async (text: string): Promise<void> => {
+                clipboard.text = text
+            },
+        }
+        Object.defineProperty(navigator, 'clipboard', { value: clipboard, configurable: true })
+        renderTabs()
+
+        fireEvent.click(screen.getByText('API'))
+        expect(document.querySelector('[data-attr=send-from-code-snippet]')).not.toBeInTheDocument()
+
+        fireEvent.click(screen.getByText('Copy prompt to send this email'))
+        await waitFor(() => expect(clipboard.text).toContain('the template key "password-reset"'))
+
+        fireEvent.click(screen.getByText('Write the code yourself'))
+        expect(document.querySelector('[data-attr=send-from-code-snippet]')).toHaveTextContent(
+            'templateKey: "password-reset"'
+        )
     })
 
     it("lists this email's sends, each linked to its page with the filters to come back to", async () => {
@@ -290,30 +317,6 @@ describe('CodeEmailTabs', () => {
 
         router.actions.push(page, { tab: 'sends', inv_search: 'Transient bounce' })
         expect(await screen.findByText('Re-run…')).toBeInTheDocument()
-    })
-
-    it('keeps the run logs on the Sends tab without the send links flag, for a clicked email metric and a saved Sends link', async () => {
-        useMocks(
-            mocks(() => [
-                200,
-                {
-                    id: 'flow-id',
-                    actions: [{ id: 'email-step', name: 'Password reset email', type: 'function_email', config: {} }],
-                },
-            ])
-        )
-        renderTabs({ sendLinks: false })
-        router.actions.push(urls.transactionalCodeEmail('email-id'))
-
-        fireEvent.click(await screen.findByText(/^3 soft bounced/))
-
-        expect(await screen.findByText('Re-run…')).toBeInTheDocument()
-        expect(router.values.searchParams).toMatchObject({ inv_search: 'Transient bounce' })
-
-        router.actions.push(urls.transactionalCodeEmail('email-id'), { tab: 'sends' })
-        expect(await screen.findByText('Re-run…')).toBeInTheDocument()
-        expect(screen.queryByText('Run logs')).not.toBeInTheDocument()
-        expect(screen.queryByText('ada@example.com')).not.toBeInTheDocument()
     })
 
     it('offers to turn on link tracking on the Impact tab of a sensitive code email, since a send can turn sensitivity off', async () => {

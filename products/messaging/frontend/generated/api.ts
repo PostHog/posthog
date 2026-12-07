@@ -19,8 +19,10 @@ import type {
     BulkAddSuppressionsResultApi,
     BulkRemoveSuppressionsRequestApi,
     BulkRemoveSuppressionsResponseApi,
+    CheckDomainSetupApi,
     CodeEmailApi,
     CodeEmailSourceCandidatesApi,
+    DomainSetupCheckApi,
     EmailStatusApi,
     GenerateLinkRequestApi,
     ImportProviderOptionApi,
@@ -57,14 +59,17 @@ import type {
     TopicPreferencesApi,
     TransactionalEmailActivityApi,
     TransactionalEmailImpactApi,
+    TransactionalEmailImpactSessionsApi,
     TransactionalEmailLogDetailApi,
     TransactionalEmailLogImpactRetrieveParams,
+    TransactionalEmailLogImpactSessionsRetrieveParams,
     TransactionalEmailLogListApi,
     TransactionalEmailLogListParams,
     TransactionalEmailLogResultsRetrieveParams,
     TransactionalEmailLogStatsOverTimeRetrieveParams,
     TransactionalEmailLogStatsRetrieveParams,
     TransactionalEmailResultsApi,
+    TransactionalEmailSendActivityApi,
     TransactionalEmailStatsApi,
     TransactionalEmailStatsOverTimeApi,
     WebhookUrlApi,
@@ -152,7 +157,7 @@ export const getMessagingEmailsStatusRetrieveUrl = (
 }
 
 /**
- * Get the status of one transactional email by its `message_id`, or by the `idempotency_key` it was sent with when the send's response was lost. Name exactly one of them. A key gives the latest send with it that PostHog has a status for. Compare the response's `created_at` with when you sent: an earlier time means an earlier send with the same key, not the one whose response was lost. It answers like the read by `message_id`, for 30 days after the send, and needs the same `transactional_email:read` scope. A 404 doesn't mean the email wasn't sent: its first status can take a few seconds to arrive. To make sure it goes out, send it again with the same key within 24 hours.
+ * Get the status of one transactional email by its `message_id`, or by the `idempotency_key` it was sent with when the send's response was lost. Name exactly one of them. A key gives the latest send with it that PostHog has a status for. Compare the response's `created_at` with when you sent: an earlier time means an earlier send with the same key, not the one whose response was lost. It answers like the read by `message_id`, for 30 days after the send, and needs the same `transactional_email:read` scope. A 404 doesn't mean the email wasn't sent: its first status can take a few seconds to arrive. To make sure it goes out, send it again with the same key within 7 days.
  * @summary Find a transactional email's status
  */
 export const messagingEmailsStatusRetrieve = async (
@@ -735,6 +740,30 @@ export const messagingProviderImportsRetrieve = async (
     })
 }
 
+export const getMessagingProviderImportsDomainSetupCheckCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/messaging_provider_imports/domain_setup_check/`
+}
+
+/**
+ * Background imports from other messaging tools, such as Customer.io, Resend, SendGrid, Mailgun and Mailchimp
+ * suppressions and unsubscribes.
+ *
+ * A run executes outside the request, so a long provider list does not time out. Poll a run to show its progress.
+ * @summary Check which sending domains an import would add
+ */
+export const messagingProviderImportsDomainSetupCheckCreate = async (
+    projectId: string,
+    checkDomainSetupApi: CheckDomainSetupApi,
+    options?: RequestInit
+): Promise<DomainSetupCheckApi> => {
+    return apiMutator<DomainSetupCheckApi>(getMessagingProviderImportsDomainSetupCheckCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(checkDomainSetupApi),
+    })
+}
+
 export const getMessagingProviderImportsProvidersListUrl = (projectId: string) => {
     return `/api/projects/${projectId}/messaging_provider_imports/providers/`
 }
@@ -1268,15 +1297,15 @@ export const getTransactionalEmailLogActivityRetrieveUrl = (projectId: string, i
 }
 
 /**
- * The recipient's events in the 7 days before and after one send, with the sessions they belong to.
+ * The recipient's events in the 7 days before and after one send, with the sessions they belong to, and the newest 200 clicks on the email's links.
  * @summary Get what a transactional email's recipient did around the send
  */
 export const transactionalEmailLogActivityRetrieve = async (
     projectId: string,
     id: string,
     options?: RequestInit
-): Promise<TransactionalEmailActivityApi> => {
-    return apiMutator<TransactionalEmailActivityApi>(getTransactionalEmailLogActivityRetrieveUrl(projectId, id), {
+): Promise<TransactionalEmailSendActivityApi> => {
+    return apiMutator<TransactionalEmailSendActivityApi>(getTransactionalEmailLogActivityRetrieveUrl(projectId, id), {
         ...options,
         method: 'GET',
     })
@@ -1314,6 +1343,43 @@ export const transactionalEmailLogImpactRetrieve = async (
         ...options,
         method: 'GET',
     })
+}
+
+export const getTransactionalEmailLogImpactSessionsRetrieveUrl = (
+    projectId: string,
+    params: TransactionalEmailLogImpactSessionsRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/transactional_email_log/impact_sessions/?${stringifiedParams}`
+        : `/api/projects/${projectId}/transactional_email_log/impact_sessions/`
+}
+
+/**
+ * List the newest sessions with a pageview from a link in one email, the sessions `impact` counts.
+ * @summary List the sessions with a pageview from a transactional email
+ */
+export const transactionalEmailLogImpactSessionsRetrieve = async (
+    projectId: string,
+    params: TransactionalEmailLogImpactSessionsRetrieveParams,
+    options?: RequestInit
+): Promise<TransactionalEmailImpactSessionsApi> => {
+    return apiMutator<TransactionalEmailImpactSessionsApi>(
+        getTransactionalEmailLogImpactSessionsRetrieveUrl(projectId, params),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
 }
 
 export const getTransactionalEmailLogResultsRetrieveUrl = (

@@ -13,6 +13,7 @@ const check = (
     values: {},
     rule: null,
     rows,
+    as_of: '2026-11-03T10:00:00Z',
 })
 
 const PRO = { properties: [{ key: 'plan', value: ['pro'], operator: 'exact', type: 'person' }] }
@@ -153,6 +154,31 @@ describe('healthCheckRows', () => {
         expect(table?.rows.map(({ cells }) => [cells.difference, cells.significant])).toEqual([
             [{ text: '+14.2%' }, { text: 'Yes' }],
             [{ text: '-3.1%' }, { text: 'No' }],
+        ])
+    })
+
+    it('healthCheckRowsTable: the pre-exposure difference shows what CUPED moved', () => {
+        const table = healthCheckRowsTable(
+            check('pre_exposure_difference', [
+                {
+                    variant: 'test',
+                    pre_exposure_difference_percentage: 30,
+                    pre_exposure_p_value: 2.1e-11,
+                    cuped_shift_percentage: -12.3,
+                },
+                {
+                    variant: 'test-2',
+                    pre_exposure_difference_percentage: -0.4,
+                    pre_exposure_p_value: 0.62,
+                    cuped_shift_percentage: null,
+                },
+            ]),
+            'users'
+        )
+
+        expect(table?.rows.map(({ cells }) => [cells.difference, cells.p_value, cells.cuped_shift])).toEqual([
+            [{ text: '+30%' }, { text: '2.1e-11' }, { text: '-12.3 points' }],
+            [{ text: '-0.4%' }, { text: '0.62' }, { text: '' }],
         ])
     })
 

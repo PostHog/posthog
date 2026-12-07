@@ -173,44 +173,61 @@ const FILE_SYSTEM = [
     },
 ]
 
+const LONG_COLLECTION = 'Quarterly business review metrics for the enterprise customer success organisation'
+const LONG_FOLDER = `${LONG_COLLECTION}/Platform_reliability_and_observability_dashboards_for_every_region`
+const LONG_NAMES_FILE_SYSTEM = [
+    ...FILE_SYSTEM,
+    { id: 'fs-folder-long', path: LONG_COLLECTION, type: 'folder', depth: 1 },
+    { id: 'fs-folder-long-nested', path: LONG_FOLDER, type: 'folder', depth: 2 },
+    {
+        id: 'fs-folder-long-deepest',
+        path: `${LONG_FOLDER}/Weekly executive summaries and board meeting preparation material`,
+        type: 'folder',
+        depth: 3,
+    },
+]
+
 // Answers the file system like the API does for the params the Analyses pages send.
-const fileSystemHandler = ({ request }: { request: Request }): [number, unknown] => {
-    const params = new URL(request.url).searchParams
-    const parent = params.get('parent')
-    const depth = params.get('depth')
-    const type = params.get('type')
-    const typePrefix = params.get('type__startswith')
-    const rawSearch = params.get('search')?.toLowerCase() ?? ''
-    const createdByMe = rawSearch.includes('user:me')
-    const search = rawSearch.replace('user:me', '').trim()
-    const ref = params.get('ref')
-    const results = FILE_SYSTEM.filter(
-        (entry) =>
-            (parent === null || entry.path.startsWith(`${parent}/`)) &&
-            (depth === null || entry.depth === Number(depth)) &&
-            (type === null || entry.type === type) &&
-            (typePrefix === null || entry.type.startsWith(typePrefix)) &&
-            (ref === null || entry.ref === ref) &&
-            (!search || entry.path.toLowerCase().includes(search)) &&
-            (!createdByMe || entry.meta?.created_by === ADA.id) &&
-            (parent !== null || depth !== null || type !== null || typePrefix !== null || entry.type !== 'folder')
-    )
-    const orderBy = params.get('order_by')
-    results.sort((first, second) => {
-        if (orderBy === '-last_viewed_at' || orderBy === 'last_viewed_at') {
-            if (!first.last_viewed_at) {
-                return second.last_viewed_at ? 1 : 0
+const fileSystemHandlerFor =
+    (fileSystem: typeof FILE_SYSTEM) =>
+    ({ request }: { request: Request }): [number, unknown] => {
+        const params = new URL(request.url).searchParams
+        const parent = params.get('parent')
+        const depth = params.get('depth')
+        const type = params.get('type')
+        const typePrefix = params.get('type__startswith')
+        const rawSearch = params.get('search')?.toLowerCase() ?? ''
+        const createdByMe = rawSearch.includes('user:me')
+        const search = rawSearch.replace('user:me', '').trim()
+        const ref = params.get('ref')
+        const results = fileSystem.filter(
+            (entry) =>
+                (parent === null || entry.path.startsWith(`${parent}/`)) &&
+                (depth === null || entry.depth === Number(depth)) &&
+                (type === null || entry.type === type) &&
+                (typePrefix === null || entry.type.startsWith(typePrefix)) &&
+                (ref === null || entry.ref === ref) &&
+                (!search || entry.path.toLowerCase().includes(search)) &&
+                (!createdByMe || entry.meta?.created_by === ADA.id) &&
+                (parent !== null || depth !== null || type !== null || typePrefix !== null || entry.type !== 'folder')
+        )
+        const orderBy = params.get('order_by')
+        results.sort((first, second) => {
+            if (orderBy === '-last_viewed_at' || orderBy === 'last_viewed_at') {
+                if (!first.last_viewed_at) {
+                    return second.last_viewed_at ? 1 : 0
+                }
+                if (!second.last_viewed_at) {
+                    return -1
+                }
+                const difference = first.last_viewed_at.localeCompare(second.last_viewed_at)
+                return orderBy === '-last_viewed_at' ? -difference : difference
             }
-            if (!second.last_viewed_at) {
-                return -1
-            }
-            const difference = first.last_viewed_at.localeCompare(second.last_viewed_at)
-            return orderBy === '-last_viewed_at' ? -difference : difference
-        }
-        return (second.created_at ?? '').localeCompare(first.created_at ?? '')
-    })
-    return [200, { results, count: results.length, next: null, users: [ADA, GRACE] }]
-}
+            return (second.created_at ?? '').localeCompare(first.created_at ?? '')
+        })
+        return [200, { results, count: results.length, next: null, users: [ADA, GRACE] }]
+    }
+const fileSystemHandler = fileSystemHandlerFor(FILE_SYSTEM)
 
 const meta: Meta = {
     component: App,
@@ -396,6 +413,42 @@ export const ListShareDialog: Story = {
         )
         await clickWhenRendered('analytics-list-row-share')
         await within(document.body).findAllByText('Finance', {}, { timeout: 15000 })
+    },
+}
+
+// Long names must truncate inside the dialog instead of pushing the footer buttons past its edge.
+export const ListShareDialogLongNames: Story = {
+    decorators: [
+        mswDecorator({
+            get: {
+                '/api/environments/:team_id/file_system/': fileSystemHandlerFor(LONG_NAMES_FILE_SYSTEM),
+                '/api/projects/:team_id/file_system/': fileSystemHandlerFor(LONG_NAMES_FILE_SYSTEM),
+            },
+        }),
+    ],
+    parameters: { pageUrl: urls.analyticsList() },
+    play: async () => {
+        await userEvent.click(
+            await within(document.body).findByRole(
+                'button',
+                { name: 'Actions for Q4 experiment plan' },
+                { timeout: 15000 }
+            )
+        )
+        await clickWhenRendered('analytics-list-row-share')
+        await userEvent.click(await within(document.body).findByText(LONG_COLLECTION, {}, { timeout: 15000 }))
+        await userEvent.click(
+            await within(document.body).findByText(
+                'Platform_reliability_and_observability_dashboards_for_every_region',
+                {},
+                { timeout: 15000 }
+            )
+        )
+        await within(document.body).findByText(
+            'Weekly executive summaries and board meeting preparation material',
+            {},
+            { timeout: 15000 }
+        )
     },
 }
 

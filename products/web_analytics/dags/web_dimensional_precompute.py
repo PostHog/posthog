@@ -73,7 +73,9 @@ PRECOMPUTE_WINDOW_DAYS = int(os.getenv("WEB_DIMENSIONAL_PRECOMPUTE_WINDOW_DAYS",
 # trade more bytes/INSERT for fewer INSERTs on lower-volume teams.
 PRECOMPUTE_CHUNK_DAYS = int(os.getenv("WEB_DIMENSIONAL_PRECOMPUTE_CHUNK_DAYS", "1"))
 
-SCHEDULE_INTERVAL_MINUTES = 20
+# Hourly, because the current day's job expires after DIMENSIONAL_TTL_SECONDS["0d"], which is under
+# an hour, so every run rebuilds it. Older windows only rebuild when their longer TTL runs out.
+SCHEDULE_INTERVAL_MINUTES = 60
 
 # A day counts as covered while its newest READY job is at most two runs past its expiry. The check
 # runs after the writers, so a job that expires between the write and the check must not fail it.
@@ -351,8 +353,7 @@ def _ensure_for_team(
     return failures
 
 
-@dagster.op
-def ensure_web_dimensional_precompute_op(context: dagster.OpExecutionContext) -> DimensionalPrecomputeRun:
+def ensure_web_dimensional_precompute(context: dagster.OpExecutionContext) -> DimensionalPrecomputeRun:
     """Drive `ensure_*_dimensional_precomputed` over the rolling window for each selected team."""
     started_at = datetime.now(UTC)
     window = precompute_window(started_at)
@@ -365,7 +366,6 @@ def ensure_web_dimensional_precompute_op(context: dagster.OpExecutionContext) ->
     )
     if not team_ids:
         context.log.info(f"web_dimensional_precompute_noop ({SELECTED_TEAM_IDS_ENV_VAR} is empty)")
-        context.add_output_metadata({"teams": 0, "failures": 0})
         return DimensionalPrecomputeRun(
             teams=0, failures=0, team_ids=(), sample_job_ids={}, window=window, current_day=current_day
         )
@@ -384,7 +384,6 @@ def ensure_web_dimensional_precompute_op(context: dagster.OpExecutionContext) ->
         processed.append(team_id)
 
     context.log.info(f"web_dimensional_precompute_complete teams={len(processed)} failures={failures}")
-    context.add_output_metadata({"teams": len(processed), "failures": failures})
     return DimensionalPrecomputeRun(
         teams=len(processed),
         failures=failures,
@@ -395,10 +394,9 @@ def ensure_web_dimensional_precompute_op(context: dagster.OpExecutionContext) ->
     )
 
 
-@dagster.op
-def check_web_dimensional_precompute_coverage_op(
+def check_web_dimensional_precompute_coverage(
     context: dagster.OpExecutionContext, run: DimensionalPrecomputeRun
-) -> None:
+) -> dict[str, dagster.MetadataValue]:
     """Fail the run when a processed team has a missing day or a stale current day in either table."""
     now = datetime.now(UTC)
     query_hash_by_job_id = {
@@ -434,6 +432,8 @@ def check_web_dimensional_precompute_coverage_op(
     _push_coverage_gauges(coverages)
     unhealthy = [coverage for coverage in coverages if not coverage.healthy]
     metadata: dict[str, dagster.MetadataValue] = {
+        "teams": dagster.MetadataValue.int(run.teams),
+        "failures": dagster.MetadataValue.int(run.failures),
         "checked": dagster.MetadataValue.int(len(coverages)),
         "unhealthy": dagster.MetadataValue.int(len(unhealthy)),
         "details": dagster.MetadataValue.md("\n".join(f"- {c.describe()}" for c in coverages) or "none"),
@@ -447,7 +447,18 @@ def check_web_dimensional_precompute_coverage_op(
             metadata=metadata,
         )
     context.log.info(f"web_dimensional_precompute_coverage_ok checked={len(coverages)}")
-    context.add_output_metadata(metadata)
+    return metadata
+
+
+@dagster.op
+def web_dimensional_precompute_op(context: dagster.OpExecutionContext) -> None:
+    """Ensure the window for every selected team, then fail the run when a team lacks coverage.
+
+    The coverage check only reads what the writers stored, so it runs in this op. Dagster+ bills
+    every op execution, and a separate check op doubled the cost of each run.
+    """
+    run = ensure_web_dimensional_precompute(context)
+    context.add_output_metadata(check_web_dimensional_precompute_coverage(context, run))
 
 
 @dagster.job(
@@ -465,16 +476,15 @@ def check_web_dimensional_precompute_coverage_op(
     },
 )
 def web_dimensional_precompute_job():
-    check_web_dimensional_precompute_coverage_op(ensure_web_dimensional_precompute_op())
+    web_dimensional_precompute_op()
 
 
 @dagster.schedule(
-    # The current day's job expires after an hour (see DIMENSIONAL_TTL_SECONDS), and a run rebuilds
-    # it only once it has expired. A 20-minute cadence bounds that gap to one interval; older
-    # windows are computed once and skipped. The minute offsets keep clear of the sibling web
-    # analytics schedules. check_for_concurrent_runs skips a tick while a run is still active, so a
-    # slow run does not stack up behind it.
-    cron_schedule="7,27,47 * * * *",
+    # The current day's job expires before the next run (see SCHEDULE_INTERVAL_MINUTES), so each run
+    # rebuilds it; older windows are computed once and skipped. The minute offset keeps clear of the
+    # sibling web analytics schedules. check_for_concurrent_runs skips a tick while a run is still
+    # active, so a slow run does not stack up behind it.
+    cron_schedule="7 * * * *",
     job=web_dimensional_precompute_job,
     execution_timezone="UTC",
     tags={"owner": JobOwners.TEAM_ANALYTICS.value},

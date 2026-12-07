@@ -1,20 +1,30 @@
 """PostHog Admin for agent transcripts: the review queue, and a panel on each organization's page."""
 
-import math
 from datetime import datetime
 from uuid import UUID
 
 from django import forms
+from django.conf import settings
 from django.contrib import messages
 from django.db.models import Model
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.template.defaultfilters import filesizeformat
 from django.urls import reverse
 
-from posthog.admin.console.panels import Fact, Operation, Owner, Panel, ReasonForm, Tone
+from posthog.admin.console.panels import Fact, Handoff, Operation, Owner, Panel, ReasonForm, Tone
 from posthog.admin.console.records import RECORD_TYPES
 from posthog.admin.console.registry import console
-from posthog.admin.console.tools import Cell, ConsoleTool, FieldGroup, Filters, Notice, Page, Paging, Row, Table
+from posthog.admin.console.tools import (
+    Cell,
+    ConsoleTool,
+    FieldGroup,
+    Filters,
+    Notice,
+    Page,
+    Row,
+    Table,
+    paginate_facade,
+)
 
 from products.agent_transcripts.backend.facade import api
 from products.agent_transcripts.backend.facade.contracts import (
@@ -33,6 +43,11 @@ from products.agent_transcripts.backend.facade.enums import SubmissionStatus
 
 GROWTH = Owner(name="Growth", crest="growth")
 
+# Hoglog viewer (github.com/PostHog/hoglog-viewer) reads agent logs in the browser. It accepts a handoff only from
+# these origins, so a new region or domain needs adding to both lists.
+HOGLOG_VIEWER = Handoff(url="https://hoglog-viewer.hosthog.dev/#handoff", tool="Hoglog viewer")
+HOGLOG_VIEWER_OPENERS = frozenset({"https://us.posthog.com", "https://eu.posthog.com", "http://localhost:8010"})
+
 QUEUE_TOOL_KEY = "agent-transcripts"
 PANEL_KEY = "agent-transcript"
 SUBMISSIONS_PER_PAGE = 50
@@ -40,6 +55,7 @@ DEFAULT_QUEUE_STATUS = SubmissionStatus.SUBMITTED
 ANY_STATUS = "any"
 
 DOWNLOAD_OPERATION = "download"
+OPEN_IN_VIEWER_OPERATION = "open-in-viewer"
 APPROVE_OPERATION = "approve"
 REQUEST_CHANGES_OPERATION = "request-changes"
 DECLINE_OPERATION = "decline"
@@ -109,13 +125,6 @@ def _selected_status(form: QueueFilterForm) -> SubmissionStatus | None:
     return None if value == ANY_STATUS else SubmissionStatus(value)
 
 
-def _page_number(request: HttpRequest) -> int:
-    try:
-        return max(1, int(request.GET.get("page", "1")))
-    except ValueError:
-        return 1
-
-
 def _queue_row(item: SubmissionForReview) -> Row:
     submission = item.submission
     status = submission.status
@@ -148,18 +157,12 @@ class AgentTranscriptsTool(ConsoleTool):
         form = QueueFilterForm(request.GET if "status" in request.GET else None)
         status = _selected_status(form)
 
-        requested_page = _page_number(request)
-        submissions = api.list_submissions_for_review(
-            status=status, limit=SUBMISSIONS_PER_PAGE, offset=(requested_page - 1) * SUBMISSIONS_PER_PAGE
+        submissions = paginate_facade(
+            request,
+            lambda page: api.list_submissions_for_review(status=status, limit=page.limit, offset=page.offset),
+            noun="transcript",
+            per_page=SUBMISSIONS_PER_PAGE,
         )
-        num_pages = max(1, math.ceil(submissions.count / SUBMISSIONS_PER_PAGE))
-        page_number = min(requested_page, num_pages)
-
-        query = request.GET.copy()
-
-        def page_url(number: int) -> str:
-            query["page"] = str(number)
-            return f"?{query.urlencode()}"
 
         return Page(
             blocks=(
@@ -177,22 +180,10 @@ class AgentTranscriptsTool(ConsoleTool):
                 ),
                 Table(
                     columns=("Organization", "Agent", "Status", "Submitted", "File"),
-                    rows=tuple(_queue_row(item) for item in submissions.results),
+                    rows=tuple(_queue_row(item) for item in submissions.rows),
                     empty_text="No transcripts match.",
                 ),
-                *(
-                    (
-                        Paging(
-                            number=page_number,
-                            num_pages=num_pages,
-                            summary=f"{submissions.count} transcripts",
-                            previous_url=page_url(page_number - 1) if page_number > 1 else None,
-                            next_url=page_url(page_number + 1) if page_number < num_pages else None,
-                        ),
-                    )
-                    if submissions.count
-                    else ()
-                ),
+                *((submissions.paging,) if submissions.paging else ()),
             )
         )
 
@@ -265,6 +256,21 @@ def download_transcript(request: HttpRequest, obj: Model, form: forms.Form | Non
         return HttpResponse(status=410)
 
     return HttpResponseRedirect(url)
+
+
+def open_in_viewer(request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpResponse:
+    try:
+        transcript = api.get_transcript_file(obj.pk)
+    except TranscriptStorageUnavailable:
+        messages.error(request, "Couldn't read the file from object storage. Try again.")
+        return HttpResponse(status=502)
+    if transcript is None:
+        messages.error(request, FILE_GONE_MESSAGE)
+        return HttpResponse(status=410)
+
+    response = HttpResponse(transcript.content, content_type=transcript.content_type)
+    response["Content-Disposition"] = f'attachment; filename="{transcript.filename}"'
+    return response
 
 
 def approve(request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpResponse | None:
@@ -348,6 +354,7 @@ class AgentTranscriptPanel(Panel):
     operation_keys = frozenset(
         {
             DOWNLOAD_OPERATION,
+            OPEN_IN_VIEWER_OPERATION,
             APPROVE_OPERATION,
             REQUEST_CHANGES_OPERATION,
             DECLINE_OPERATION,
@@ -406,6 +413,17 @@ class AgentTranscriptPanel(Panel):
                     description="Downloads the file through a link that works for one minute.",
                 )
             )
+            if settings.SITE_URL in HOGLOG_VIEWER_OPENERS:
+                operations.append(
+                    Operation(
+                        key=OPEN_IN_VIEWER_OPERATION,
+                        label="Open in Hoglog viewer",
+                        handler=open_in_viewer,
+                        description="Opens the transcript in Hoglog viewer in a new tab. The file goes from this page "
+                        "to that tab and is not stored anywhere else.",
+                        handoff=HOGLOG_VIEWER,
+                    )
+                )
 
         if submission.status == SubmissionStatus.SUBMITTED:
             operations.append(

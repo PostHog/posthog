@@ -150,4 +150,36 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "winnerThreshold": "Probability of best that a variant needs to be declared the winner.",
         },
     },
+    "tags": {
+        "description": "Tags that can be attached to gates, experiments, dynamic configs, and other entities.",
+        "docs_url": API_SPEC_URL,
+        "columns": {
+            "id": "Unique tag identifier.",
+            "name": "Tag name.",
+            "description": "Tag description.",
+            "isCore": "Whether the tag is a core tag.",
+        },
+    },
+    "release_pipelines": {
+        "description": "Release pipelines that roll out gate changes in ordered phases.",
+        "docs_url": API_SPEC_URL,
+        "columns": {
+            "id": "Unique release pipeline identifier.",
+            "name": "Release pipeline name.",
+            "creatorID": "Identifier of the user who created the release pipeline.",
+            "createdTime": "Timestamp when the release pipeline was created.",
+            "lastModifierID": "Identifier of the user who last changed the release pipeline.",
+            "lastModifiedTime": "Timestamp of the last release pipeline change.",
+            "phases": "Phases of the release pipeline, in the order they run.",
+            "triggerNotice": "Notice shown on the config page when the release pipeline is triggered.",
+        },
+    },
+    "unit_id_types": {
+        "description": "Unit ID types that gates, experiments, and layers use to identify the unit of randomization.",
+        "docs_url": API_SPEC_URL,
+        "columns": {
+            "name": "Unit ID type name.",
+            "description": "Unit ID type description.",
+        },
+    },
 }

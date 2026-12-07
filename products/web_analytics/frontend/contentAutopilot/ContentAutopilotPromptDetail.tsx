@@ -118,7 +118,7 @@ export const ContentAutopilotPromptDetail = (): JSX.Element | null => {
                     onBack={backToPrompts}
                 />
                 <Text size="xs" className="m-0">
-                    This prompt isn't in the project's prompt set anymore, or the link is wrong.
+                    This prompt isn't tracked in this project anymore, or the link is wrong.
                 </Text>
             </div>
         )
@@ -263,7 +263,7 @@ export const ContentAutopilotPromptDetail = (): JSX.Element | null => {
                                     data-attr="content-autopilot-prompt-kpi-cited"
                                 />
                                 <ContentAutopilotKpiStat
-                                    label="Average position"
+                                    label="Citation position"
                                     description={POSITION_DESCRIPTION}
                                     {...positionKpiCard(reportKpis.position)}
                                     data-attr="content-autopilot-prompt-kpi-position"

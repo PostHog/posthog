@@ -14,7 +14,8 @@ from dataclasses import replace
 from typing import Any
 
 from posthog.dataclasses import frozen
-from posthog.temporal.session_replay.rasterize_recording.types import InactivityPeriod
+
+from products.session_replay.backend.facade.contracts import InactivityPeriod
 
 
 @frozen

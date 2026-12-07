@@ -82,13 +82,15 @@ Use your account's **read-only API key**, created under [Integrations & API](htt
             # raises with this stable prefix when the API rejects the key. Retrying can never fix a
             # credential problem, so stop the sync.
             AUTH_ERROR_PREFIX: "Your UptimeRobot API key is invalid or has been revoked. Create a new read-only API key under Integrations & API in your UptimeRobot dashboard, then reconnect.",
-            # A monitor-specific API key is only scoped to one monitor, so getAlertContacts/getMWindows/
-            # getPSPs and the v3 endpoints come back as a raw HTTP 403 (not an in-body {"stat": "fail"}
-            # error, so it bypasses AUTH_ERROR_PREFIX above and instead raises via
-            # response.raise_for_status()). Match the
-            # stable domain, not the per-request method in the URL path. Retrying can't grant a scoped
-            # key access it was never issued.
+            # A monitor-specific API key is only scoped to one monitor. The v3 endpoints come back as
+            # a raw HTTP 403, because bearer auth signals errors via real statuses, unlike v2 (see
+            # _get_v3's docstring); v2's getAlertContacts/getMWindows/getPSPs come back as an in-body
+            # {"stat": "fail", "error": {"type": "not_authorized", ...}} instead, since v2 always
+            # answers 200 even on failure (see _post's docstring), bypassing AUTH_ERROR_PREFIX above.
+            # Match the stable domain/type, not the per-request method in the URL path. Retrying
+            # can't grant a scoped key access it was never issued.
             "403 Client Error: Forbidden for url: https://api.uptimerobot.com": "Your UptimeRobot API key doesn't have permission to sync this table. Monitor-specific API keys only grant access to a single monitor, so only the monitors, monitor logs, and response times tables sync with one. Monitor groups also need an UptimeRobot plan that includes them. Reconnect with a full-account read-only API key under Integrations & API in your UptimeRobot dashboard.",
+            "UptimeRobot API error (not_authorized)": "Your UptimeRobot API key doesn't have permission to sync this table. Monitor-specific API keys only grant access to a single monitor, so only the monitors, monitor logs, and response times tables sync with one. Reconnect with a full-account read-only API key under Integrations & API in your UptimeRobot dashboard.",
         }
 
     def get_retryable_errors(self) -> set[str]:

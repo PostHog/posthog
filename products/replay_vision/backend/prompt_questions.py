@@ -12,7 +12,6 @@ from django.core.cache import cache
 from django.utils import timezone
 
 import structlog
-from google.genai.types import GenerateContentConfig
 from pydantic import BaseModel, Field
 
 from posthog.dataclasses import frozen
@@ -20,7 +19,12 @@ from posthog.dataclasses import frozen
 from products.replay_vision.backend.built_in_scans import built_in_scan_for
 from products.replay_vision.backend.consent import is_ai_data_processing_approved
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
-from products.replay_vision.backend.gemini_client import gemini_text_models
+from products.replay_vision.backend.gemini_client import (
+    FAST_TEXT_MODEL,
+    gemini_text_models,
+    json_output_config,
+    parse_json_output,
+)
 from products.replay_vision.backend.models.replay_scanner import (
     PromptValence,
     ReplayScanner,
@@ -30,7 +34,6 @@ from products.replay_vision.backend.models.replay_scanner import (
 
 logger = structlog.get_logger(__name__)
 
-_QUESTION_MODEL = "gemini-3.5-flash-lite"
 # Runs inline in the save request, so a slow provider call falls back rather than hold the save up.
 _MODEL_CALL_TIMEOUT_MS = 10_000
 MAX_QUESTION_CHARS = 160
@@ -131,15 +134,11 @@ def _source_of(scanner_config: object) -> str:
 def _generate(
     *, prompt: str, scale_line: str, scanner_type: str, team_id: int, question: str = ""
 ) -> _LlmQuestion | None:
-    config = GenerateContentConfig(
-        system_instruction=_SYSTEM_PROMPT,
-        response_mime_type="application/json",
-        response_json_schema=_LlmQuestion.model_json_schema(),
-    )
+    config = json_output_config(_LlmQuestion, system_instruction=_SYSTEM_PROMPT)
     # Client setup is inside the guard too: a missing gateway config must fall back, not fail the save.
     try:
         response = gemini_text_models(timeout_ms=_MODEL_CALL_TIMEOUT_MS).generate_content(
-            model=_QUESTION_MODEL,
+            model=FAST_TEXT_MODEL,
             contents=f"Scanner type: {scanner_type}{scale_line}\n\nInstructions:\n{prompt}"
             + (f"\n\nQuestion already written:\n{question}" if question else ""),
             config=config,
@@ -147,7 +146,7 @@ def _generate(
             posthog_trace_id=str(uuid.uuid4()),
             posthog_properties={"ai_product": "replay_vision", "feature": "prompt_question", "team_id": team_id},
         )
-        return _LlmQuestion.model_validate_json(response.text or "")
+        return parse_json_output(response, _LlmQuestion)
     except Exception:
         logger.exception("replay_vision.prompt_question.generate_failed", team_id=team_id)
         return None

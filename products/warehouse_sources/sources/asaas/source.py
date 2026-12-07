@@ -121,9 +121,9 @@ class AsaasSource(ResumableSource[AsaasSourceConfig, AsaasResumeConfig]):
             label="Asaas",
             caption=(
                 "Connect your Asaas account using an API key to sync customers, payments, "
-                "subscriptions, transfers, installments, invoices, received splits, Pix "
-                "transactions, payment links, dunnings, bill payments, and your account "
-                "statement. Find your key in Asaas under "
+                "subscriptions, transfers, installments, invoices, received and paid splits, "
+                "Pix transactions, payment links, dunnings, bill payments, anticipations, and "
+                "your account statement. Find your key in Asaas under "
                 "**Integrações** > **API**."
             ),
             keywords=["billing", "payments", "brazil"],

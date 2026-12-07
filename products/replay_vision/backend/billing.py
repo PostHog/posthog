@@ -5,9 +5,11 @@ model-dependent number of credits, frozen onto its receipt at success time so la
 price changes never reprice history.
 """
 
+import json
 import math
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Literal, cast
 
 from django.db.models import Count, IntegerField, Sum
@@ -16,11 +18,12 @@ from django.db.models.functions import Coalesce
 import structlog
 
 from products.replay_vision.backend.models.replay_observation_usage import ReplayObservationUsage
-from products.replay_vision.backend.models.replay_scanner import ScannerModel
 
 logger = structlog.get_logger(__name__)
 
-CREDITS_PER_DOLLAR = 100  # 1 credit = $0.01, matching ai_credits
+_PRICING = json.loads((Path(__file__).parents[1] / "shared" / "model_pricing.json").read_text())
+
+CREDITS_PER_DOLLAR: int = _PRICING["credits_per_dollar"]  # 1 credit = $0.01, matching ai_credits
 
 # Google's list prices, tracked from https://ai.google.dev/gemini-api/docs/pricing (standard tier, prompts <= 200k tokens).
 GeminiTier = Literal["flash lite", "flash", "pro"]
@@ -35,7 +38,8 @@ class GeminiModelPricing:
     retired: bool = False  # unselectable, but frozen snapshots/receipts still need its price
 
 
-# Per-model source of truth. Non-retired rows are the selectable lineup and must mirror `ScannerModel`.
+# The per-model table lives in `shared/model_pricing.json`, which the frontend also reads for its price labels.
+# Non-retired rows are the selectable lineup and must mirror `ScannerModel`.
 # The flash tier has two options: the cheaper `gemini-3-flash-preview` (the default) and the stable
 # `gemini-3.8-flash`. `gemini-3-flash-preview` is a preview id, so watch for Google retiring it and
 # remap it like migration 0052 did if that happens. No pro option: Google's only pro model is a preview id.
@@ -43,44 +47,10 @@ class GeminiModelPricing:
 # Prices are Google's standard rates; 3.8 Flash bills at half these rates until 2027-01-01
 # (launch promo), which we keep as extra headroom rather than repricing credits.
 #
-# | model                        | tier       | $/1M in | $/1M out | credits/observation |
-# |------------------------------|------------|---------|----------|---------------------|
-# | gemini-3.5-flash-lite        | flash lite |    0.30 |     2.50 |                   2 |
-# | gemini-3-flash-preview       | flash      |    0.50 |     3.00 |                   5 |
-# | gemini-3.8-flash             | flash      |    1.50 |     7.50 |                  15 |
-# | gemini-3.7-flash             | (retired)  |    1.50 |     7.50 |                  15 |
-# | gemini-3.6-flash             | (retired)  |    1.50 |     7.50 |                  15 |
-# | gemini-2.5-flash             | (retired)  |    0.30 |     2.50 |                   2 |
-# | gemini-3.5-flash             | (retired)  |    1.50 |     9.00 |                  15 |
-# | gemini-3.1-flash-lite-preview| (retired)  |    0.25 |     1.50 |                   2 |
-#
 # Credit prices are hand-set. The two flash prices (5 and 15) reproduce via `suggested_observation_credits`
 # at TARGET_MARGIN; the budget tier is pinned below its suggestion to keep the 2-credit price users know.
 GEMINI_MODELS: dict[str, GeminiModelPricing] = {
-    ScannerModel.GEMINI_3_5_FLASH_LITE: GeminiModelPricing(
-        tier="flash lite", input_usd_per_1m=0.30, output_usd_per_1m=2.50, credits_per_observation=2
-    ),
-    ScannerModel.GEMINI_3_FLASH_PREVIEW: GeminiModelPricing(
-        tier="flash", input_usd_per_1m=0.50, output_usd_per_1m=3.00, credits_per_observation=5
-    ),
-    ScannerModel.GEMINI_3_8_FLASH: GeminiModelPricing(
-        tier="flash", input_usd_per_1m=1.50, output_usd_per_1m=7.50, credits_per_observation=15
-    ),
-    "gemini-3.7-flash": GeminiModelPricing(
-        tier="flash", input_usd_per_1m=1.50, output_usd_per_1m=7.50, credits_per_observation=15, retired=True
-    ),
-    "gemini-3.6-flash": GeminiModelPricing(
-        tier="flash", input_usd_per_1m=1.50, output_usd_per_1m=7.50, credits_per_observation=15, retired=True
-    ),
-    "gemini-2.5-flash": GeminiModelPricing(
-        tier="flash", input_usd_per_1m=0.30, output_usd_per_1m=2.50, credits_per_observation=2, retired=True
-    ),
-    "gemini-3.5-flash": GeminiModelPricing(
-        tier="flash", input_usd_per_1m=1.50, output_usd_per_1m=9.00, credits_per_observation=15, retired=True
-    ),
-    "gemini-3.1-flash-lite-preview": GeminiModelPricing(
-        tier="flash lite", input_usd_per_1m=0.25, output_usd_per_1m=1.50, credits_per_observation=2, retired=True
-    ),
+    model: GeminiModelPricing(**row) for model, row in _PRICING["models"].items()
 }
 
 # Typical observation shape, measured from production LLM analytics; the rasterized video dominates input.

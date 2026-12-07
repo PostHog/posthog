@@ -30,6 +30,7 @@ import type {
     KnowledgeGapSuggestionApi,
     KnowledgeKeyApi,
     KnowledgeKeyCreateApi,
+    KnowledgeLibraryAddSourcesApi,
     KnowledgeLibraryApi,
     KnowledgeLibraryCreateApi,
     KnowledgeSearchRequestApi,
@@ -463,6 +464,28 @@ export const businessKnowledgeLibrariesDestroy = async (
     return apiMutator<void>(getBusinessKnowledgeLibrariesDestroyUrl(projectId, id), {
         ...options,
         method: 'DELETE',
+    })
+}
+
+export const getBusinessKnowledgeLibrariesAddSourcesUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/business_knowledge/libraries/${id}/add_sources/`
+}
+
+/**
+ * Adds the sources and keeps every source already in the library.
+ * @summary Add sources to a business knowledge library
+ */
+export const businessKnowledgeLibrariesAddSources = async (
+    projectId: string,
+    id: string,
+    knowledgeLibraryAddSourcesApi: KnowledgeLibraryAddSourcesApi,
+    options?: RequestInit
+): Promise<KnowledgeLibraryApi> => {
+    return apiMutator<KnowledgeLibraryApi>(getBusinessKnowledgeLibrariesAddSourcesUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(knowledgeLibraryAddSourcesApi),
     })
 }
 

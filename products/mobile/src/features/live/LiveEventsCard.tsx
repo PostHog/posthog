@@ -19,6 +19,7 @@ const HIGHLIGHT_MS = 1500
 const SLIDE_PX = 10
 
 interface LiveEventsCardProps {
+    selectedId?: string
     audience?: 'web' | 'mobile' | 'mixed'
     events: LiveEventRow[] | null
     screenActive: boolean
@@ -26,7 +27,13 @@ interface LiveEventsCardProps {
 }
 
 /** The newest 50 events, newest first. Events that arrive after the first read slide in with a short highlight. */
-export function LiveEventsCard({ events, onOpen, screenActive, audience = 'web' }: LiveEventsCardProps): ReactElement {
+export function LiveEventsCard({
+    events,
+    onOpen,
+    screenActive,
+    selectedId,
+    audience = 'web',
+}: LiveEventsCardProps): ReactElement {
     const now = useNow(screenActive ? 10_000 : null).getTime()
     const seen = useRef<Set<string> | null>(null)
     const previous = seen.current
@@ -48,6 +55,8 @@ export function LiveEventsCard({ events, onOpen, screenActive, audience = 'web' 
                         key={event.id}
                         event={event}
                         now={now}
+                        compact={selectedId !== undefined}
+                        selected={selectedId === event.id}
                         fresh={previous !== null && !previous.has(event.id)}
                         onOpen={onOpen}
                         testID={`live-event-${index}`}
@@ -59,7 +68,7 @@ export function LiveEventsCard({ events, onOpen, screenActive, audience = 'web' 
     return (
         <LiveCard
             title={audience === 'mobile' ? 'Live mobile events' : 'Live events'}
-            meta={audience === 'mixed' ? 'Web + mobile · newest first' : 'Newest first'}
+            meta={selectedId ? undefined : audience === 'mixed' ? 'Web + mobile · newest first' : 'Newest first'}
             flush
             testID="live-events"
         >
@@ -83,11 +92,15 @@ function EventRow({
     event,
     now,
     fresh,
+    selected,
+    compact,
     onOpen,
     testID,
 }: {
     event: LiveEventRow
     now: number
+    compact: boolean
+    selected: boolean
     fresh: boolean
     onOpen: (event: LiveEventRow) => void
     testID: string
@@ -114,7 +127,8 @@ function EventRow({
                 accessibilityLabel={`${event.label}${event.place ? `, ${event.place}` : ''}${when ? `, ${when}` : ''}`}
                 accessibilityHint="Opens the event details"
                 pressedBackground={colors.pressed}
-                style={styles.row}
+                accessibilityState={{ selected }}
+                style={[styles.row, selected && { backgroundColor: colors.blueHighlight }]}
                 testID={testID}
             >
                 <Animated.View
@@ -138,9 +152,11 @@ function EventRow({
                     <Text style={styles.when} numberOfLines={1}>
                         {when}
                     </Text>
-                    <MonoText size={12} color={colors.tertiary} numberOfLines={1} style={styles.person}>
-                        {event.distinctId}
-                    </MonoText>
+                    {!compact && (
+                        <MonoText size={12} color={colors.tertiary} numberOfLines={1} style={styles.person}>
+                            {event.distinctId}
+                        </MonoText>
+                    )}
                 </View>
             </Pressable44>
         </Animated.View>

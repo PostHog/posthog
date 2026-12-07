@@ -1,4 +1,4 @@
-import { CELL_HEIGHT } from '~/scenes/experiments/MetricsView/new/constants'
+import { CELL_HEIGHT } from 'products/experiments/frontend/components/MetricsView/new/constants'
 
 export const FIXED_HEIGHT_STYLE: React.CSSProperties = {
     height: `${CELL_HEIGHT}px`,

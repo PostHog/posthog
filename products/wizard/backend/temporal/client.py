@@ -9,7 +9,11 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from posthog.temporal.common.client import async_connect
 
-from products.wizard.backend.temporal.constants import EXECUTE_WIZARD_RUN_WORKFLOW, wizard_run_workflow_id
+from products.wizard.backend.temporal.constants import (
+    APP_PICKED_SIGNAL,
+    EXECUTE_WIZARD_RUN_WORKFLOW,
+    wizard_run_workflow_id,
+)
 from products.wizard.backend.temporal.contracts import WizardRunActivityInput
 from products.wizard.backend.temporal.errors import WizardTemporalError
 
@@ -45,4 +49,13 @@ async def cancel_wizard_run_workflow(run_id: UUID) -> None:
             return
         raise WizardTemporalError from error
     except RuntimeError as error:
+        raise WizardTemporalError from error
+
+
+@async_to_sync
+async def signal_app_picked(run_id: UUID) -> None:
+    try:
+        client = await async_connect()
+        await client.get_workflow_handle(wizard_run_workflow_id(run_id)).signal(APP_PICKED_SIGNAL)
+    except (RPCError, RuntimeError) as error:
         raise WizardTemporalError from error

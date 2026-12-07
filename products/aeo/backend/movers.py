@@ -7,6 +7,7 @@ for a page.
 from __future__ import annotations
 
 import uuid
+import datetime as dt
 
 from django.db import connection
 from django.db.models import Count, Q
@@ -14,6 +15,7 @@ from django.db.models import Count, Q
 from posthog.dataclasses import frozen
 from posthog.models.scoping.manager import resolve_effective_team_id
 
+from products.aeo.backend import run_stats
 from products.aeo.backend.brand import mention_filter
 from products.aeo.backend.facade.contracts import (
     MAX_MOVERS,
@@ -24,14 +26,15 @@ from products.aeo.backend.facade.contracts import (
     PromptSetMovers,
 )
 from products.aeo.backend.models import AEOCitationCheck, AEOPrompt
+from products.aeo.backend.page_urls import page_url_sql
 from products.aeo.backend.rankings import registrable_domain
 from products.aeo.backend.scope import NAMED_SCOPE_SQL, CheckScope, named_scope_sql_params, scope_filter
 from products.aeo.backend.window import CheckWindow
 
-# Answered checks that cite each URL on an own domain, in the current window and in the one before.
+# Answered checks that cite each page on an own domain, by its URL without tracking parameters, in the current window and in the one before.
 # Both tables are narrowed by team and time, so each side is read from its own window index.
 _OWN_PAGES_SQL = f"""
-    SELECT citation.url,
+    SELECT {page_url_sql("citation.url")},
         count(DISTINCT citation.citation_check_id) FILTER (WHERE citation.created_at >= %(window_start)s),
         count(DISTINCT citation.citation_check_id) FILTER (WHERE citation.created_at < %(window_start)s)
     FROM posthog_aeo_check_citation AS citation
@@ -43,7 +46,7 @@ _OWN_PAGES_SQL = f"""
         AND check_row.check_failed = false AND check_row.mode = 'web_search'
         AND {NAMED_SCOPE_SQL}
         AND citation.domain = ANY(%(own_domains)s) AND citation.url <> ''
-    GROUP BY citation.url
+    GROUP BY 1
 """
 
 
@@ -114,7 +117,9 @@ def _page_movers(movers: list[tuple[str, _Change]]) -> tuple[PageMover, ...]:
     )
 
 
-def get_movers(team_id: int, *, target_domains: list[str], window: CheckWindow, scope: CheckScope) -> PromptSetMovers:
+def get_movers(
+    team_id: int, *, target_domains: list[str], timezone_name: str, window: CheckWindow, scope: CheckScope
+) -> PromptSetMovers:
     window_start = window.start
     previous_start = window.previous_start
     until = window.until
@@ -128,9 +133,17 @@ def get_movers(team_id: int, *, target_domains: list[str], window: CheckWindow, 
         check_failed=False,
         mode=CheckMode.WEB_SEARCH,
     )
-    totals = answered.aggregate(
-        answers=Count("id", filter=in_current), previous_answers=Count("id", filter=in_previous)
-    )
+    if run_stats.ready(team_id, timezone_name=timezone_name):
+        totals = {"answers": 0, "previous_answers": 0}
+        previous_from = window.window_from - dt.timedelta(days=window.days)
+        for row in run_stats.check_slices(team_id, scope=scope, since=previous_from, until=window.window_to):
+            totals["answers" if row["day"] >= window.window_from else "previous_answers"] += (
+                row["checks"] - row["failed"]
+            )
+    else:
+        totals = answered.aggregate(
+            answers=Count("id", filter=in_current), previous_answers=Count("id", filter=in_previous)
+        )
 
     prompt_changes: dict[uuid.UUID, _Change] = {
         row["prompt_id"]: _Change(

@@ -34,6 +34,8 @@ from products.cohorts.backend.models.backfill import (
 )
 from products.cohorts.backend.models.cohort import Cohort, CohortType
 
+_BYTECODE = ["_H", 1, 32, "matched", 32, "event", 1, 1, 11]
+
 STALLED_AFTER = timedelta(hours=6)
 
 
@@ -145,7 +147,8 @@ class TestCollectRunInventory(BaseTest):
                             "key": "$pageview",
                             "event_type": "events",
                             "value": "performed_event_multiple",
-                            "conditionHash": "hash",
+                            "conditionHash": "hash000000000000",
+                            "bytecode": _BYTECODE,
                             "time_value": 7,
                             "time_interval": "day",
                             "operator": "gte",

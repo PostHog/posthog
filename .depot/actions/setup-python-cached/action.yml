@@ -45,22 +45,23 @@ runs:
           if: steps.python-version.outputs.version != ''
           timeout-minutes: 2
           continue-on-error: true
-          uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+          uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
           with:
               path: ${{ runner.tool_cache }}/Python/${{ steps.python-version.outputs.version }}
               key: python-toolcache-${{ runner.os }}-${{ runner.arch }}-${{ steps.python-version.outputs.version }}
 
         - name: Set up Python
-          uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+          uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
           with:
               python-version: ${{ inputs.python-version }}
               token: ${{ inputs.token }}
 
-        # Save only on the default branch, for the same reasons as the pnpm
-        # store save in pnpm-install.
+        # Save only on the default branch, for the same reasons as the Node tool
+        # cache save in setup-pnpm. `depot ci run` (event `api`) runs a local patch
+        # on the master ref, so it must not save.
         - name: Save Python tool cache
           if: github.ref == 'refs/heads/master' && github.event_name != 'api' && steps.python-version.outputs.version != '' && steps.python-toolcache.outputs.cache-hit != 'true'
-          uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+          uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
           with:
               path: ${{ runner.tool_cache }}/Python/${{ steps.python-version.outputs.version }}
               key: python-toolcache-${{ runner.os }}-${{ runner.arch }}-${{ steps.python-version.outputs.version }}

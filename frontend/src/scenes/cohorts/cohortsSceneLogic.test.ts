@@ -53,8 +53,8 @@ const MOCK_COHORTS = {
         },
     ],
 }
-const REFUSAL_DETAIL = "Realtime can't be turned on for cohort 'Realtime off', because it is a static cohort."
-const TURNED_ON = "Realtime is on for 'Realtime off'. PostHog is preparing it, so feature flags can't target it yet."
+const REFUSAL_DETAIL = "Real-time can't be turned on for cohort 'Realtime off', because it is a static cohort."
+const TURNED_ON = "Real-time is on for 'Realtime off'. PostHog is preparing it, so feature flags can't target it yet."
 const PREPARING = { realtime: { state: 'building' } }
 const blankScene = (): any => ({ scene: { component: () => null, logic: null } })
 const scenes: any = { [Scene.Dashboards]: blankScene }

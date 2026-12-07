@@ -578,22 +578,25 @@ def _fanout_source(
     )
 
 
-def _sprints_source(subdomain: str, email: str, api_token: str, team_id: int, job_id: str) -> SourceResponse:
-    config = JIRA_ENDPOINTS["sprints"]
-    resource = _fanout_resource("sprints", subdomain, email, api_token, team_id, job_id)
+def _board_fanout_source(
+    endpoint: str, subdomain: str, email: str, api_token: str, team_id: int, job_id: str
+) -> SourceResponse:
+    """A fan-out over boards whose rows repeat on every board that lists them (sprints, epics)."""
+    config = JIRA_ENDPOINTS[endpoint]
+    resource = _fanout_resource(endpoint, subdomain, email, api_token, team_id, job_id)
 
     seen: set[Any] = set()
 
-    def first_listing(sprint: dict[str, Any]) -> bool:
-        if sprint.get("id") in seen:
+    def first_listing(row: dict[str, Any]) -> bool:
+        if row.get("id") in seen:
             return False
-        seen.add(sprint.get("id"))
+        seen.add(row.get("id"))
         return True
 
     resource.add_filter(first_listing)
 
     return SourceResponse(
-        name="sprints",
+        name=endpoint,
         items=lambda: resource,
         primary_keys=config.primary_key,
         partition_count=1,
@@ -641,9 +644,9 @@ def jira_source(
         )
     if endpoint == "sprint_issues":
         return _sprint_issues_source(subdomain, email, api_token, logger, resumable_source_manager)
-    if endpoint == "sprints":
-        return _sprints_source(subdomain, email, api_token, team_id, job_id)
-    if endpoint in ("group_members", "versions"):
+    if endpoint in ("sprints", "epics"):
+        return _board_fanout_source(endpoint, subdomain, email, api_token, team_id, job_id)
+    if endpoint in ("group_members", "versions", "components"):
         return _fanout_source(endpoint, subdomain, email, api_token, team_id, job_id)
     if endpoint == "issue_changelogs":
         return _issue_changelogs_source(
@@ -704,6 +707,7 @@ def jira_source(
                     # ``None`` (bare-array endpoints) means the whole body is the row list.
                     "data_selector": config.data_key,
                     "paginator": paginator,
+                    **({"response_actions": config.response_actions} if config.response_actions else {}),
                 },
                 # Issues nest the partition/cursor timestamps inside ``fields``; lift them to the root.
                 **({"data_map": _normalize_issue} if endpoint == "issues" else {}),

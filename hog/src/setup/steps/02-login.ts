@@ -1,5 +1,6 @@
 import {
     pendingResult,
+    POLL_TIMEOUT_MS,
     refuseInCi,
     resumeApproval,
     reusablePending,
@@ -11,6 +12,7 @@ import {
 import type { Context } from '@/core/context'
 import { EXIT_NEEDS_PERSON, EXIT_USAGE, HogError } from '@/core/errors'
 import type { AccessKey } from '@/posthog/access-key'
+import { KEYCHAIN_TIMEOUT_MS } from '@/posthog/credential-store/keychain'
 import { CI_CREDENTIALS_HINT } from '@/posthog/credentials'
 import { LOGIN_SCOPES, type PendingLogin } from '@/posthog/device-auth'
 import { REGION_CHOICES, REGIONS, regionOf, sameHost, type Host } from '@/posthog/host'
@@ -54,6 +56,11 @@ const AGENT_WAIT_MS = 90_000
 // How long an agent keeps calling `hog setup` for one link before it hands the turn back to the person.
 const KEEP_WAITING_MINUTES = 10
 
+const AGENT_WAIT_SECONDS = AGENT_WAIT_MS / 1000
+const AGENT_MAX_RUNS = Math.ceil((KEEP_WAITING_MINUTES * 60) / AGENT_WAIT_SECONDS)
+// Stopping a run before it stores the tokens of its last poll loses a login PostHog already issued.
+const AGENT_RUN_SECONDS = (AGENT_WAIT_MS + POLL_TIMEOUT_MS + KEYCHAIN_TIMEOUT_MS) / 1000
+
 function waitingStop(pending: PendingResult, projectId: ProjectId | undefined, region: string): Stop {
     const { url, code, expiresAt, next } = pending
     const project = projectId === undefined ? '' : `Pick project ${projectId} on that page.`
@@ -69,8 +76,12 @@ function waitingStop(pending: PendingResult, projectId: ProjectId | undefined, r
             url,
             code,
             expiresAt,
+            waitSeconds: AGENT_WAIT_SECONDS,
+            maxRunSeconds: AGENT_RUN_SECONDS,
+            pollAfterSeconds: 0,
+            maxRuns: AGENT_MAX_RUNS,
             message: userMessage(url, code, project, region),
-            instructions: `Send the user \`next.message\` as it is, with the full link, in a message they see now. Then run \`${SETUP_COMMAND}\` without waiting for a reply: it waits for the approval. While it returns this same link, run it again, for up to ${KEEP_WAITING_MINUTES} minutes. If they still haven't approved by then, end your turn and ask them to tell you once they have.${switchTo}`,
+            instructions: `Send the user \`next.message\` as it is, with the full link, in a message they see now. Send it once. Don't send it again when a later run returns the same link. Then run \`${SETUP_COMMAND}\` at once, without waiting for the user to reply. Each run waits up to ${AGENT_WAIT_SECONDS} seconds for the approval, and goes on with setup as soon as the user approves. Its last request to PostHog and saving the login can take longer, so give each run ${AGENT_RUN_SECONDS} seconds before you stop it. If a run returns this same link, the user hasn't approved yet. Run \`${SETUP_COMMAND}\` again right away. Don't sleep between runs. After ${AGENT_MAX_RUNS} runs in a row that return this link, about ${KEEP_WAITING_MINUTES} minutes, end your turn with a message that asks the user to tell you once they have approved. When they tell you, run \`${SETUP_COMMAND}\` again.${switchTo}`,
         },
     }
 }

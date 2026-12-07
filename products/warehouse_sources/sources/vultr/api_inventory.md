@@ -15,33 +15,43 @@ Source: Vultr API v2 (<https://www.vultr.com/api/>), cross-checked against the o
 
 ## Endpoints
 
-| Schema name           | Path                      | Response array key | Primary key | Stable date field |
-| --------------------- | ------------------------- | ------------------ | ----------- | ----------------- |
-| `instances`           | `/v2/instances`           | `instances`        | `id`        | `date_created`    |
-| `bare_metals`         | `/v2/bare-metals`         | `bare_metals`      | `id`        | `date_created`    |
-| `kubernetes_clusters` | `/v2/kubernetes/clusters` | `vke_clusters`     | `id`        | `date_created`    |
-| `block_storage`       | `/v2/blocks`              | `blocks`           | `id`        | `date_created`    |
-| `snapshots`           | `/v2/snapshots`           | `snapshots`        | `id`        | `date_created`    |
-| `load_balancers`      | `/v2/load-balancers`      | `load_balancers`   | `id`        | `date_created`    |
-| `managed_databases`   | `/v2/databases`           | `databases`        | `id`        | `date_created`    |
-| `users`               | `/v2/users`               | `users`            | `id`        | (none)            |
-| `billing_history`     | `/v2/billing/history`     | `billing_history`  | `id`        | `date`            |
-| `invoices`            | `/v2/billing/invoices`    | `billing_invoices` | `id`        | `date`            |
-| `regions`             | `/v2/regions`             | `regions`          | `id`        | (none)            |
-| `plans`               | `/v2/plans?type=all`      | `plans`            | `id`        | (none)            |
-| `bare_metal_plans`    | `/v2/plans-metal`         | `plans_metal`      | `id`        | (none)            |
+| Schema name           | Path                        | Response key       | Primary key | Stable date field |
+| --------------------- | --------------------------- | ------------------ | ----------- | ----------------- |
+| `instances`           | `/v2/instances`             | `instances`        | `id`        | `date_created`    |
+| `bare_metals`         | `/v2/bare-metals`           | `bare_metals`      | `id`        | `date_created`    |
+| `kubernetes_clusters` | `/v2/kubernetes/clusters`   | `vke_clusters`     | `id`        | `date_created`    |
+| `block_storage`       | `/v2/blocks`                | `blocks`           | `id`        | `date_created`    |
+| `snapshots`           | `/v2/snapshots`             | `snapshots`        | `id`        | `date_created`    |
+| `load_balancers`      | `/v2/load-balancers`        | `load_balancers`   | `id`        | `date_created`    |
+| `managed_databases`   | `/v2/databases`             | `databases`        | `id`        | `date_created`    |
+| `users`               | `/v2/users`                 | `users`            | `id`        | (none)            |
+| `billing_history`     | `/v2/billing/history`       | `billing_history`  | `id`        | `date`            |
+| `invoices`            | `/v2/billing/invoices`      | `billing_invoices` | `id`        | `date`            |
+| `regions`             | `/v2/regions`               | `regions`          | `id`        | (none)            |
+| `plans`               | `/v2/plans?type=all`        | `plans`            | `id`        | (none)            |
+| `bare_metal_plans`    | `/v2/plans-metal`           | `plans_metal`      | `id`        | (none)            |
+| `account`             | `/v2/account`               | `account`          | `email`     | (none)            |
+| `operating_systems`   | `/v2/os`                    | `os`               | `id`        | (none)            |
+| `applications`        | `/v2/applications?type=all` | `applications`     | `id`        | (none)            |
 
-All `id` values are unique per account, so `["id"]` is a table-wide unique primary key on every
-top-level endpoint. `id` is an integer on the billing endpoints and a string elsewhere.
+All top-level tables except `account` use `id` as their primary key.
+Billing, operating system and application endpoints use integer IDs.
+Other endpoints that return an `id` use string IDs.
 Region and plan ids are global Vultr catalog ids (`ewr`, `vc2-1c-1gb`, `vbm-4c-32gb`), the values the `region` and `plan` columns of the resource tables hold.
+`/v2/account` returns one object with no id, not a list, and no `meta` cursor.
+The `account` table holds that one row, keyed by `email`.
+A sub-user key that cannot read `/v2/account` gets a 403 on this table only.
+The schema picker marks the table as not reachable for that key, and a sync shows an account-specific error.
+Operating system and application ids are integers from the global Vultr catalog, the values the `os_id` and `app_id` columns of instances hold.
 The OpenAPI schema names the bare metal plan array `plans`, but its own example and the govultr client use `plans_metal`.
 
 ## Fan-out endpoints
 
-| Schema name          | Path                                      | Parent      | Response key    | Primary key                 |
-| -------------------- | ----------------------------------------- | ----------- | --------------- | --------------------------- |
-| `invoice_items`      | `/v2/billing/invoices/{invoice-id}/items` | `invoices`  | `invoice_items` | `invoice_id`, `line_number` |
-| `instance_bandwidth` | `/v2/instances/{instance-id}/bandwidth`   | `instances` | `bandwidth`     | `instance_id`, `date`       |
+| Schema name            | Path                                       | Parent        | Response key    | Primary key                 |
+| ---------------------- | ------------------------------------------ | ------------- | --------------- | --------------------------- |
+| `invoice_items`        | `/v2/billing/invoices/{invoice-id}/items`  | `invoices`    | `invoice_items` | `invoice_id`, `line_number` |
+| `instance_bandwidth`   | `/v2/instances/{instance-id}/bandwidth`    | `instances`   | `bandwidth`     | `instance_id`, `date`       |
+| `bare_metal_bandwidth` | `/v2/bare-metals/{baremetal-id}/bandwidth` | `bare_metals` | `bandwidth`     | `bare_metal_id`, `date`     |
 
 - `invoice_items` uses the same `meta.links.next` cursor as the list endpoints. Line items have no id,
   so `vultr.py` adds `line_number`, the item's position on its invoice in response order. Both tables are
@@ -51,6 +61,7 @@ The OpenAPI schema names the bare metal plan array `plans`, but its own example 
   one row. The API returns a rolling window of recent days, so days older than the window drop out on the
   next full refresh. An instance destroyed between the instance listing and its bandwidth fetch returns
   404, which the child request ignores.
+- `bare_metal_bandwidth` has the same response shape and handling as `instance_bandwidth`, keyed by `bare_metal_id`.
 
 ## Sensitive fields
 

@@ -104,7 +104,7 @@ export async function injectPairs(
     warnMissingRelease = true
 ): Promise<InjectedPairs> {
     const worker = commandWorker(ctx)
-    const skipped: Skip[] = []
+    const skipped: Skip[] = [...selection.skipped]
     const warnings: string[] = []
     const pairs = await readPairs(ctx, selection, options, skipped)
     if (pairs.length === 0) {
@@ -128,7 +128,7 @@ export async function injectPairs(
             options.releaseMode === 'event'
                 ? js.length > 0
                 : releaseRequested(fields) || pairs.some(({ pair }) => pair.mapReleaseId === null)
-        const resolved = needed ? resolveJsRelease(fields, ctx.runtime.env, selection.cwd, warnings) : undefined
+        const resolved = needed ? resolveJsRelease(fields, ctx.runtime, selection.cwd, warnings) : undefined
         if (resolved) {
             reported = { name: resolved.name, version: resolved.version, id: null }
             if (options.dryRun) {

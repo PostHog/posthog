@@ -10,12 +10,14 @@ import type { ProviderImportRunApi } from 'products/messaging/frontend/generated
 import { suppressionListLogic } from '../Suppression/suppressionListLogic'
 import { messageTemplatesLogic } from '../TemplateLibrary/messageTemplatesLogic'
 import { customerIOImportLogic } from './customerIOImportLogic'
+import { providerImportBannerLogic } from './providerImportBannerLogic'
 import { providerImportLogic } from './providerImportLogic'
 
 const STEP_OPTIONS = [
     { key: 'categories', label: 'Subscription topics', description: '' },
     { key: 'suppressions', label: 'Suppressed addresses', description: '' },
     { key: 'opt_outs', label: 'Global unsubscribes', description: '' },
+    { key: 'domain_setup', label: 'Add sending domains', description: '', opt_in: true },
 ]
 
 const PROVIDER_OPTION = {
@@ -65,6 +67,8 @@ const importRun = (status: ProviderImportRunApi['status']): ProviderImportRunApi
             items: [],
             warnings_omitted: 0,
             items_omitted: 0,
+            total: null,
+            seconds_left: null,
             skipped: false,
         },
     ],
@@ -123,6 +127,7 @@ describe('providerImportLogic', () => {
         customerIOLogic.unmount()
         logic.unmount()
         jest.useRealTimers()
+        jest.restoreAllMocks()
     })
 
     it('holds the start until a setting with no default is chosen, then sends it with the defaults', async () => {
@@ -157,6 +162,7 @@ describe('providerImportLogic', () => {
         let retrieveCalls = 0
         useMocks({
             get: {
+                '/api/projects/:team_id/messaging_provider_imports/providers/': () => [200, [PROVIDER_OPTION]],
                 '/api/projects/:team_id/messaging_provider_imports/:id/': () => {
                     retrieveCalls += 1
                     if (retrieveCalls === 1) {
@@ -169,7 +175,7 @@ describe('providerImportLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
         jest.useFakeTimers()
 
-        await expectLogic(logic, () => logic.actions.loadImportRuns()).toDispatchActions(['loadImportRunsSuccess'])
+        await expectLogic(logic, () => logic.actions.openImportModal()).toDispatchActions(['loadImportRunsSuccess'])
         expect(logic.values.importRuns?.[0].steps[0].items).toEqual([])
 
         await jest.advanceTimersByTimeAsync(2000)
@@ -189,6 +195,7 @@ describe('providerImportLogic', () => {
         let retrieveCalls = 0
         useMocks({
             get: {
+                '/api/projects/:team_id/messaging_provider_imports/providers/': () => [200, [PROVIDER_OPTION]],
                 '/api/projects/:team_id/messaging_provider_imports/:id/': () => {
                     retrieveCalls += 1
                     return [500, { detail: 'boom' }]
@@ -198,14 +205,22 @@ describe('providerImportLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
         jest.useFakeTimers()
 
-        logic.actions.loadImportRuns()
+        logic.actions.openImportModal()
         await jest.advanceTimersByTimeAsync(30000)
 
         expect(retrieveCalls).toBe(6)
         expect(toastError).toHaveBeenCalledTimes(1)
 
-        await expectLogic(logic, () => logic.actions.openImportModal()).toDispatchActions(['loadImportRunsSuccess'])
-        expect(retrieveCalls).toBe(7)
+        logic.actions.closeImportModal()
+        const listCallsBeforeClosedLoad = listCalls
+        logic.actions.loadImportRuns()
+        await jest.advanceTimersByTimeAsync(100)
+        expect(listCalls).toBe(listCallsBeforeClosedLoad + 1)
+        expect(retrieveCalls).toBe(6)
+
+        logic.actions.openImportModal()
+        await jest.advanceTimersByTimeAsync(100)
+        expect(retrieveCalls).toBeGreaterThan(6)
         toastError.mockRestore()
     })
 
@@ -326,6 +341,81 @@ describe('providerImportLogic', () => {
         expect(listCalls).toBe(callsWhenFinished)
     })
 
+    it('shows a background run on the banner until it ends, then how it ended until dismissed', async () => {
+        runResponses = [
+            [200, [importRun('running')]],
+            [200, [importRun('completed')]],
+        ]
+        retrieved = importRun('running')
+        const toastSuccess = jest.spyOn(lemonToast, 'success')
+        const banner = providerImportBannerLogic()
+
+        await expectLogic(logic, () => {
+            banner.mount()
+        }).toDispatchActions(['loadImportRunsSuccess'])
+        jest.useFakeTimers()
+        expect(banner.values.activeImportRuns.map((run) => run.id)).toEqual(['run-1'])
+        expect(banner.values.finishedImportRuns).toEqual([])
+
+        retrieved = importRun('completed')
+        await jest.advanceTimersByTimeAsync(2000)
+        await expectLogic(logic).toDispatchActions(['loadImportRunsSuccess', 'importRunFinished'])
+        expect(banner.values.activeImportRuns).toEqual([])
+        expect(banner.values.finishedImportRuns.map((run) => run.status)).toEqual(['completed'])
+        expect(toastSuccess).not.toHaveBeenCalled()
+
+        logic.actions.selectProvider('customerio')
+        expect(banner.values.finishedImportRuns).toEqual([])
+        banner.unmount()
+    })
+
+    it("keeps trying to find runs when the banner's first load fails", async () => {
+        runResponses = [
+            [500, { detail: 'boom' }],
+            [200, [importRun('running')]],
+        ]
+        const banner = providerImportBannerLogic()
+        await expectLogic(logic, () => {
+            banner.mount()
+        }).toDispatchActions(['loadImportRunsFailure'])
+        jest.useFakeTimers()
+        expect(banner.values.activeImportRuns).toEqual([])
+
+        await jest.advanceTimersByTimeAsync(2000)
+        await expectLogic(logic).toDispatchActions(['loadImportRunsSuccess'])
+
+        expect(banner.values.activeImportRuns.map((run) => run.id)).toEqual(['run-1'])
+        banner.unmount()
+    })
+
+    it('reports a run that ends in the open window with a toast, not the banner', async () => {
+        runResponses = [
+            [200, [importRun('running')]],
+            [200, [importRun('running')]],
+            [200, [importRun('completed')]],
+        ]
+        retrieved = importRun('running')
+        const toastSuccess = jest.spyOn(lemonToast, 'success')
+        const banner = providerImportBannerLogic()
+        await expectLogic(logic, () => {
+            banner.mount()
+        }).toDispatchActions(['loadImportRunsSuccess'])
+        await expectLogic(logic, () => logic.actions.openImportModal('customerio')).toDispatchActions([
+            'loadImportRunsSuccess',
+        ])
+        jest.useFakeTimers()
+
+        retrieved = importRun('completed')
+        await jest.advanceTimersByTimeAsync(2000)
+        await expectLogic(logic).toDispatchActions(['loadImportRunsSuccess'])
+
+        expect(logic.values.latestImportRun?.status).toBe('completed')
+        expect(toastSuccess).toHaveBeenCalledWith('Customer.io import finished.')
+        logic.actions.closeImportModal()
+        expect(banner.values.finishedImportRuns).toEqual([])
+        banner.unmount()
+    })
+
     it('follows a running import that dropped out of the recent list until it ends', async () => {
         runResponses = [[200, []]]
         await expectLogic(logic, () => logic.actions.openImportModal()).toFinishAllListeners()
@@ -411,6 +501,113 @@ describe('providerImportLogic', () => {
         expect(logic.values.trackedImportRunIds).toEqual(['run-2'])
     })
 
+    it('shows the DNS records of added domains until they verify, and asks again on check again', async () => {
+        const verified: number[] = []
+        const statusRefreshes: string[] = []
+        const status = (id: number, isVerified: boolean): Record<string, unknown> => ({
+            status: isVerified ? 'verified' : 'pending',
+            verified: isVerified,
+            checked_at: '2026-01-01T00:00:00Z',
+            steps: [],
+            records: [
+                {
+                    kind: 'verification',
+                    hostname: `_amazonses.domain-${id}.example.com`,
+                    type: 'TXT',
+                    value: 'token',
+                    priority: null,
+                    status: 'pending',
+                },
+            ],
+        })
+        const run = importRun('completed')
+        run.steps = [
+            {
+                ...run.steps[0],
+                key: 'domain_setup',
+                items: [
+                    { label: 'domain-1.example.com', status: 'created', url: '/workflows/channels/email/1', notes: [] },
+                    { label: 'domain-2.example.com', status: 'skipped', url: '/workflows/channels/email/2', notes: [] },
+                    { label: 'example.net', status: 'listed', url: '/workflows/channels', notes: [] },
+                ],
+            },
+        ]
+        useMocks({
+            get: {
+                '/api/projects/:team_id/messaging_provider_imports/': () => [200, [run]],
+                '/api/projects/:team_id/messaging_provider_imports/providers/': () => [
+                    200,
+                    [PROVIDER_OPTION, { ...PROVIDER_OPTION, key: 'resend', label: 'Resend' }],
+                ],
+                '/api/projects/:team_id/messaging_provider_imports/:id/': () => [200, run],
+                '/api/environments/:team_id/integrations/:id/email/status/': ({ params, request }) => {
+                    statusRefreshes.push(new URL(request.url).searchParams.get('refresh') ?? 'false')
+                    return [200, status(Number(params.id), Number(params.id) === 2)]
+                },
+            },
+            post: {
+                '/api/environments/:team_id/integrations/:id/email/verify/': ({ params }) => {
+                    verified.push(Number(params.id))
+                    return [200, { status: 'pending', dnsRecords: [] }]
+                },
+            },
+        })
+
+        // With two tools, the runs load before one is picked, so picking it must load the statuses.
+        await expectLogic(logic).toFinishAllListeners()
+        logic.actions.loadImportProvidersSuccess([PROVIDER_OPTION, { ...PROVIDER_OPTION, key: 'resend' }] as any)
+        await expectLogic(logic, () => logic.actions.openImportModal()).toFinishAllListeners()
+        expect(statusRefreshes).toEqual([])
+        await expectLogic(logic, () => logic.actions.selectProvider('customerio')).toDispatchActions([
+            'loadImportedDomainStatusesSuccess',
+        ])
+
+        expect(logic.values.importedDomainRecords.map((record) => record.domain)).toEqual(['domain-1.example.com'])
+        expect(verified).toEqual([])
+
+        await expectLogic(logic, () => logic.actions.loadImportedDomainStatuses(true)).toDispatchActions([
+            'loadImportedDomainStatusesSuccess',
+        ])
+
+        expect(verified).toEqual([1])
+        expect(statusRefreshes.slice(-2)).toEqual(['true', 'true'])
+    })
+
+    it('checks which sending domains fit only while that step is picked and a key is typed', async () => {
+        const checkBodies: Record<string, unknown>[] = []
+        const check = {
+            fits: ['a.example.com'],
+            wont_fit: ['b.example.com'],
+            unverified_slots_left: 1,
+            unverified_limit: 3,
+        }
+        useMocks({
+            post: {
+                '/api/projects/:team_id/messaging_provider_imports/domain_setup_check/': async ({ request }) => {
+                    checkBodies.push((await request.json()) as Record<string, unknown>)
+                    return [200, check]
+                },
+            },
+        })
+        await expectLogic(logic, () => logic.actions.openImportModal()).toFinishAllListeners()
+        jest.useFakeTimers()
+
+        logic.actions.setImportFormValue('api_key', 're_example_key')
+        await jest.advanceTimersByTimeAsync(1000)
+        expect(checkBodies).toEqual([])
+
+        logic.actions.toggleImportStep('domain_setup')
+        await jest.advanceTimersByTimeAsync(1000)
+        await expectLogic(logic).toFinishAllListeners()
+        expect(checkBodies).toEqual([{ provider: 'customerio', api_key: 're_example_key' }])
+        expect(logic.values.domainSetupCheck).toEqual(check)
+
+        logic.actions.toggleImportStep('domain_setup')
+        await jest.advanceTimersByTimeAsync(1000)
+        expect(logic.values.domainSetupCheck).toBeNull()
+        expect(checkBodies).toHaveLength(1)
+    })
+
     it('asks which tool to import from only when there is more than one', async () => {
         expect(logic.values.importButtonLabel).toBe('Import from another tool')
         await expectLogic(logic).toFinishAllListeners()
@@ -444,6 +641,24 @@ describe('providerImportLogic', () => {
             expect(logic.values.selectedProvider?.key).toBe('customerio')
         }
     )
+
+    it.each([
+        ['a second passes', () => jest.advanceTimersByTime(1000)],
+        ['the window closes', () => logic.actions.closeImportModal()],
+    ])('ignores requests to close the window once an import starts, until %s', (_, release) => {
+        jest.useFakeTimers()
+        try {
+            logic.actions.openImportModal()
+            logic.actions.startImportSuccess(importRun('queued'))
+            jest.advanceTimersByTime(999)
+            expect(logic.values.ignoreCloseRequests).toBe(true)
+
+            release()
+            expect(logic.values.ignoreCloseRequests).toBe(false)
+        } finally {
+            jest.useRealTimers()
+        }
+    })
 
     it('lists the tools by name, whatever order the API sends', () => {
         const tool = (key: string, label: string): typeof PROVIDER_OPTION => ({ ...PROVIDER_OPTION, key, label })

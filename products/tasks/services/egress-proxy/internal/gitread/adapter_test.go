@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand"
 	"net"
@@ -28,6 +29,14 @@ import (
 func registration() identity.Registration {
 	return identity.Registration{TeamID: 1, ActorID: 2, ActorEpoch: 1, RunID: "run-example", ExecutionID: "execution-example",
 		Authority: "run-example.egress.example.com", RelayKeySHA256: "example-relay-key", LeaseExpiresAt: time.Now().Add(time.Minute)}
+}
+
+func authorization(reg identity.Registration) identity.Authorization {
+	return identity.Authorization{Registration: reg, ExpiresAt: time.Now().Add(time.Minute)}
+}
+
+func authorize(reg identity.Registration) Authorize {
+	return func(*http.Request) (identity.Authorization, error) { return authorization(reg), nil }
 }
 
 func readGrant(reg identity.Registration) ReadGrant {
@@ -59,7 +68,7 @@ func transport(t *testing.T, upstream *httptest.Server) *http.Transport {
 
 func adapterServer(t *testing.T, reg identity.Registration, upstream *httptest.Server, lookup Lookup, observers ...func(*http.Request)) *httptest.Server {
 	t.Helper()
-	adapter, err := New(Config{Lookup: lookup, Transport: transport(t, upstream), LookupTimeout: time.Second, RequestTimeout: time.Minute})
+	adapter, err := New(Config{Authorize: authorize(reg), Lookup: lookup, Transport: transport(t, upstream), LookupTimeout: time.Second, RequestTimeout: time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +76,7 @@ func adapterServer(t *testing.T, reg identity.Registration, upstream *httptest.S
 		for _, observe := range observers {
 			observe(r)
 		}
-		op, err := adapter.Prepare(r, reg)
+		op, err := adapter.Prepare(r, authorization(reg))
 		if err == nil {
 			err = op.Forward(w)
 		}
@@ -203,12 +212,12 @@ func TestRejectBeforeDispatch(t *testing.T) {
 			grant := readGrant(reg)
 			r := httptest.NewRequest(http.MethodGet, "/v1/git/example/repo.git/info/refs?service=git-upload-pack", nil)
 			tc.mutate(r, &grant)
-			adapter, err := New(Config{Lookup: func(context.Context, LookupRequest) (ReadGrant, error) { return grant, tc.lookup },
+			adapter, err := New(Config{Authorize: authorize(reg), Lookup: func(context.Context, LookupRequest) (ReadGrant, error) { return grant, tc.lookup },
 				Transport: transport(t, upstream), LookupTimeout: time.Second, RequestTimeout: time.Minute})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := adapter.Prepare(r, reg); !errors.Is(err, tc.want) {
+			if _, err := adapter.Prepare(r, authorization(reg)); !errors.Is(err, tc.want) {
 				t.Fatalf("got %v, want %v", err, tc.want)
 			}
 		})
@@ -239,23 +248,26 @@ func TestRequestBodyLimits(t *testing.T) {
 	if len(oversizedCompressed) <= maxRequestBytes {
 		t.Fatal("fixture did not exceed the compressed size limit")
 	}
+	maximumBody := bytes.Repeat([]byte("x"), maxRequestBytes)
 	for _, tc := range []struct {
 		name, encoding string
-		body           []byte
+		body, decoded  []byte
 		want           int
 	}{
-		{"gzip", "gzip", compressed([]byte("0000")), 200},
-		{"invalid_gzip", "gzip", []byte("invalid"), 400},
-		{"expanded_body", "gzip", compressed(bytes.Repeat([]byte("x"), maxRequestBytes+1)), 400},
-		{"wire_body", "gzip", oversizedCompressed, 400},
-		{"plain_body", "", bytes.Repeat([]byte("x"), maxRequestBytes+1), 400},
+		{"gzip", "gzip", compressed([]byte("0000")), []byte("0000"), 200},
+		{"maximum_plain", "", maximumBody, maximumBody, 200},
+		{"maximum_gzip", "gzip", compressed(maximumBody), maximumBody, 200},
+		{"invalid_gzip", "gzip", []byte("invalid"), nil, 400},
+		{"expanded_body", "gzip", compressed(bytes.Repeat([]byte("x"), maxRequestBytes+1)), nil, 400},
+		{"wire_body", "gzip", oversizedCompressed, nil, 400},
+		{"plain_body", "", bytes.Repeat([]byte("x"), maxRequestBytes+1), nil, 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
 			upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				payload, err := io.ReadAll(r.Body)
-				if err != nil || string(payload) != "0000" || r.ContentLength != 4 || r.Header.Get("Content-Encoding") != "" {
+				if err != nil || !bytes.Equal(payload, tc.decoded) || r.ContentLength != int64(len(tc.decoded)) || r.Header.Get("Content-Encoding") != "" {
 					t.Error("upstream did not receive decoded Git request")
 				}
 				w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
@@ -327,7 +339,7 @@ func TestLookupAndTransferCancellation(t *testing.T) {
 	defer close(release)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	adapter, err := New(Config{Lookup: func(context.Context, LookupRequest) (ReadGrant, error) {
+	adapter, err := New(Config{Authorize: authorize(reg), Lookup: func(context.Context, LookupRequest) (ReadGrant, error) {
 		cancel()
 		return grant, nil
 	}, Transport: transport(t, upstream), LookupTimeout: time.Second, RequestTimeout: time.Minute})
@@ -335,7 +347,7 @@ func TestLookupAndTransferCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := httptest.NewRequest(http.MethodGet, "/v1/git/example/repo.git/info/refs?service=git-upload-pack", nil).WithContext(ctx)
-	if _, err := adapter.Prepare(r, reg); !errors.Is(err, ErrUnavailable) {
+	if _, err := adapter.Prepare(r, authorization(reg)); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("late grant accepted: %v", err)
 	}
 	server := adapterServer(t, reg, upstream, func(context.Context, LookupRequest) (ReadGrant, error) { return grant, nil })
@@ -492,5 +504,61 @@ func TestCloneFetchAndRotation(t *testing.T) {
 			}
 
 		})
+	}
+}
+
+func TestPartialCloneCheckout(t *testing.T) {
+	root := t.TempDir()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitEnv := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + root, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0"}
+	run := func(input string, args ...string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		command := exec.CommandContext(ctx, git, args...)
+		command.Env = gitEnv
+		command.Stdin = strings.NewReader(input)
+		output, err := command.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, output)
+		}
+		return strings.TrimSpace(string(output))
+	}
+	bare, clone := filepath.Join(root, "example", "repo.git"), filepath.Join(root, "clone")
+	run("", "init", "--bare", "--initial-branch=main", bare)
+	run("", "-C", bare, "config", "uploadpack.allowFilter", "true")
+	run("", "-C", bare, "config", "uploadpack.allowAnySHA1InWant", "true")
+	var input strings.Builder
+	input.WriteString("commit refs/heads/main\ncommitter Example <example@example.com> 1700000000 +0000\ndata 7\nfixture\n")
+	const files = 24000
+	for i := range files {
+		content := fmt.Sprintf("synthetic blob %d\n", i)
+		fmt.Fprintf(&input, "M 100644 inline file-%d.txt\ndata %d\n%s\n", i, len(content), content)
+	}
+	input.WriteString("\ndone\n")
+	run(input.String(), "-C", bare, "fast-import", "--quiet")
+	backend := &cgi.Handler{Path: git, Args: []string{"http-backend"}, Env: append(gitEnv, "GIT_PROJECT_ROOT="+root, "GIT_HTTP_EXPORT_ALL=1")}
+	var largest atomic.Int64
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength > largest.Load() {
+			largest.Store(r.ContentLength)
+		}
+		backend.ServeHTTP(w, r)
+	}))
+	defer upstream.Close()
+	reg := registration()
+	server := adapterServer(t, reg, upstream, func(context.Context, LookupRequest) (ReadGrant, error) { return readGrant(reg), nil })
+	run("", "clone", "--filter=blob:none", "--no-checkout", "--single-branch", server.URL+"/v1/git/example/repo.git", clone)
+	run("", "-C", clone, "checkout", "-q", "-f")
+	entries, err := os.ReadDir(clone)
+	if err != nil || len(entries) != files+1 {
+		t.Fatalf("incomplete checkout: entries=%d err=%v", len(entries), err)
+	}
+	content, err := os.ReadFile(filepath.Join(clone, "file-23999.txt"))
+	if err != nil || string(content) != "synthetic blob 23999\n" || largest.Load() <= 1<<20 {
+		t.Fatalf("large negotiation did not complete: request_bytes=%d err=%v", largest.Load(), err)
 	}
 }

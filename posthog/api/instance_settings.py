@@ -2,12 +2,16 @@ import re
 import json
 from typing import Any, Optional, Union, cast, get_args, get_origin
 
-import structlog
-from rest_framework import exceptions, mixins, permissions, serializers, viewsets
-from rest_framework.request import Request
+from django.conf import settings
+from django.db import models
 
-from posthog.cloud_utils import is_cloud
-from posthog.email import is_email_available
+import structlog
+from drf_spectacular.utils import extend_schema
+from rest_framework import exceptions, mixins, permissions, serializers, viewsets
+from rest_framework.decorators import action
+from rest_framework.request import Request
+from rest_framework.response import Response
+
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models import User
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
@@ -19,26 +23,15 @@ from posthog.models.instance_setting import (
 from posthog.permissions import IsStaffUser
 from posthog.settings import (
     CONSTANCE_CONFIG,
-    SECRET_SETTINGS,
+    CONSTANCE_DATABASE_PREFIX,
     SETTINGS_ALLOWING_API_OVERRIDE,
-    SKIP_ASYNC_MIGRATIONS_SETUP,
+    SETTINGS_MOVED_TO_ENV,
 )
-from posthog.tasks.email import send_canary_email
 from posthog.utils import str_to_bool
 
 logger = structlog.get_logger(__name__)
 
-REDACTED = "<redacted>"
 RAW_VALUE_MAX_LENGTH = cast(int, InstanceSetting._meta.get_field("raw_value").max_length)
-UNSET = "<unset>"
-
-
-def _redact_if_secret(key: str, value: Any) -> Any:
-    if key not in SECRET_SETTINGS:
-        return value
-    if value is None or value == "":
-        return UNSET
-    return REDACTED
 
 
 def cast_str_to_desired_type(value: Any, target_type: type) -> Any:
@@ -96,7 +89,6 @@ class InstanceSettingHelper:
     value_type: str = ""
     description: str = ""
     editable: bool = False
-    is_secret: bool = False
 
     def __init__(self, **kwargs):
         for field in (
@@ -105,33 +97,29 @@ class InstanceSettingHelper:
             "value_type",
             "description",
             "editable",
-            "is_secret",
         ):
             setattr(self, field, kwargs.get(field, None))
 
 
 def get_instance_setting(key: str, setting_config: Optional[tuple] = None) -> InstanceSettingHelper:
     setting_config = setting_config or CONSTANCE_CONFIG[key]
-    is_secret = key in SECRET_SETTINGS
     value = get_instance_setting_raw(key)
 
     return InstanceSettingHelper(
         key=key,
-        value=value if not is_secret or not value else "*****",
+        value=value,
         value_type=re.sub(r"<class '(\w+)'>", r"\1", str(setting_config[2])),
         description=setting_config[1],
         editable=key in SETTINGS_ALLOWING_API_OVERRIDE,
-        is_secret=is_secret,
     )
 
 
 class InstanceSettingsSerializer(serializers.Serializer):
-    key = serializers.CharField(read_only=True)
-    value = serializers.JSONField()  # value can be bool, int, or str
-    value_type = serializers.CharField(read_only=True)
-    description = serializers.CharField(read_only=True)
-    editable = serializers.BooleanField(read_only=True)
-    is_secret = serializers.BooleanField(read_only=True)
+    key = serializers.CharField(read_only=True, help_text="Name of the setting.")
+    value = serializers.JSONField(help_text="Current value: a bool, int, string or list of ints.")
+    value_type = serializers.CharField(read_only=True, help_text="Python type of the value.")
+    description = serializers.CharField(read_only=True, help_text="What the setting controls.")
+    editable = serializers.BooleanField(read_only=True, help_text="Whether staff can change it from PostHog.")
 
     def validate_value(self, value: Any) -> Any:
         if self.instance is not None and self.instance.key == "CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS":
@@ -173,34 +161,11 @@ class InstanceSettingsSerializer(serializers.Serializer):
         except (ValueError, TypeError) as e:
             raise serializers.ValidationError({"value": str(e)})
 
-        if instance.key == "RECORDINGS_PERFORMANCE_EVENTS_TTL_WEEKS":
-            if is_cloud():
-                # On cloud the TTL is set on the performance_events_sharded table,
-                # so this command should never be run
-                raise serializers.ValidationError("This setting cannot be updated on cloud.")
-
-            # TODO: Move to top-level imports once CH is moved out of `ee`
-            from posthog.clickhouse.client import sync_execute
-            from posthog.models.performance.sql import UPDATE_PERFORMANCE_EVENTS_TABLE_TTL_SQL
-
-            sync_execute(UPDATE_PERFORMANCE_EVENTS_TABLE_TTL_SQL(), {"weeks": new_value_parsed})
-
         set_instance_setting_raw(instance.key, new_value_parsed)
         instance.value = new_value_parsed
 
         if request is not None:
             self._log_setting_change(request, instance.key, before_value, new_value_parsed)
-
-            if instance.key.startswith("EMAIL_"):
-                # Partial EMAIL_* updates (e.g. setting EMAIL_HOST_PASSWORD before EMAIL_HOST)
-                # would otherwise raise ImproperlyConfigured and fail the request with a 500.
-                if is_email_available(with_absolute_urls=True):
-                    send_canary_email.apply_async(kwargs={"user_email": request.user.email})
-
-        if instance.key.startswith("ASYNC_MIGRATION") and not SKIP_ASYNC_MIGRATIONS_SETUP:
-            from posthog.async_migrations.setup import setup_async_migrations
-
-            setup_async_migrations()
 
         return instance
 
@@ -234,12 +199,50 @@ class InstanceSettingsSerializer(serializers.Serializer):
                         type="InstanceSetting",
                         field=key,
                         action="changed",
-                        before=_redact_if_secret(key, before_value),
-                        after=_redact_if_secret(key, new_value),
+                        before=before_value,
+                        after=new_value,
                     )
                 ],
             ),
         )
+
+
+class MovedSettingStatus(models.TextChoices):
+    ENV_VAR_NOT_SET = "env_var_not_set", "Env var not set"
+    ENV_VAR_DIFFERS = "env_var_differs", "Env var differs"
+
+
+class MovedInstanceSettingSerializer(serializers.Serializer):
+    key = serializers.CharField(help_text="Name of the setting and of the env var to set.")
+    status = serializers.ChoiceField(
+        choices=MovedSettingStatus.choices,
+        help_text="Whether the env var is missing, or set to a value other than the one stored in the database.",
+    )
+
+
+def _same_value(current: Any, stored: Any) -> bool:
+    if isinstance(current, bool):
+        return str(current).lower() == str(stored).lower()
+    return str(current) == str(stored)
+
+
+def moved_settings_needing_env_vars() -> list[dict[str, str]]:
+    rows = InstanceSetting.objects.filter(key__in=[CONSTANCE_DATABASE_PREFIX + key for key in SETTINGS_MOVED_TO_ENV])
+    results = []
+    for row in rows:
+        stored = row.value
+        if stored is None or stored == "":
+            continue
+        key = row.key.removeprefix(CONSTANCE_DATABASE_PREFIX)
+        current = getattr(settings, key, None)
+        if current is None or current == "":
+            status = MovedSettingStatus.ENV_VAR_NOT_SET
+        elif not _same_value(current, stored):
+            status = MovedSettingStatus.ENV_VAR_DIFFERS
+        else:
+            continue
+        results.append({"key": key, "status": status})
+    return sorted(results, key=lambda result: result["key"])
 
 
 class InstanceSettingsViewset(
@@ -267,3 +270,8 @@ class InstanceSettingsViewset(
             raise exceptions.NotFound(f"Setting with key `{key}` does not exist.")
 
         return get_instance_setting(key)
+
+    @extend_schema(responses=MovedInstanceSettingSerializer(many=True))
+    @action(methods=["GET"], detail=False, pagination_class=None)
+    def moved(self, request: Request) -> Response:
+        return Response(MovedInstanceSettingSerializer(moved_settings_needing_env_vars(), many=True).data)

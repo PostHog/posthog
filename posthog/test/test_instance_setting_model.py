@@ -61,23 +61,23 @@ def test_override_constance_config(db):
 
 def test_can_retrieve_multiple_settings(db):
     set_instance_setting("MATERIALIZED_COLUMNS_ENABLED", True)
-    set_instance_setting("ASYNC_MIGRATIONS_ROLLBACK_TIMEOUT", 20000)
+    set_instance_setting("WEB_ANALYTICS_WARMING_DAYS", 20000)
 
     assert get_instance_setting("MATERIALIZED_COLUMNS_ENABLED") is True
-    assert get_instance_setting("ASYNC_MIGRATIONS_ROLLBACK_TIMEOUT") == 20000
+    assert get_instance_setting("WEB_ANALYTICS_WARMING_DAYS") == 20000
 
     returned = get_instance_settings(
         [
             "MATERIALIZED_COLUMNS_ENABLED",
-            "ASYNC_MIGRATIONS_ROLLBACK_TIMEOUT",
-            "ASYNC_MIGRATIONS_AUTO_CONTINUE",
+            "WEB_ANALYTICS_WARMING_DAYS",
+            "STATIC_COHORT_RECONCILIATION_ENABLED",
         ]
     )
 
     assert returned == {
-        "ASYNC_MIGRATIONS_ROLLBACK_TIMEOUT": 20000,
+        "WEB_ANALYTICS_WARMING_DAYS": 20000,
         "MATERIALIZED_COLUMNS_ENABLED": True,
-        "ASYNC_MIGRATIONS_AUTO_CONTINUE": True,
+        "STATIC_COHORT_RECONCILIATION_ENABLED": True,
     }
 
 
@@ -151,10 +151,12 @@ def test_admin_save_model_wraps_bare_strings(db):
 def test_db_change_propagates_after_ttl(db, monkeypatch):
     # A direct DB change (no cache_clear) stays stale while cached, then propagates once the TTL
     # elapses — guards against reverting to a permanent cache (the stale-credential bug).
-    initial = get_instance_setting("EMAIL_HOST")
+    initial = get_instance_setting("TRENDS_RANKED_BREAKDOWN_QUERY_SIGNATURES")
 
-    InstanceSetting.objects.create(key="constance:posthog:EMAIL_HOST", raw_value='"smtp.changed.test"')
-    assert get_instance_setting("EMAIL_HOST") == initial
+    InstanceSetting.objects.create(
+        key="constance:posthog:TRENDS_RANKED_BREAKDOWN_QUERY_SIGNATURES", raw_value='"0123456789abcdef"'
+    )
+    assert get_instance_setting("TRENDS_RANKED_BREAKDOWN_QUERY_SIGNATURES") == initial
 
     monkeypatch.setattr("posthog.models.instance_setting._INSTANCE_SETTING_CACHE_TTL_SECONDS", 0)
-    assert get_instance_setting("EMAIL_HOST") == "smtp.changed.test"
+    assert get_instance_setting("TRENDS_RANKED_BREAKDOWN_QUERY_SIGNATURES") == "0123456789abcdef"

@@ -51,7 +51,7 @@ jobs:
         steps:
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   ref: ${{ github.sha }}
                   persist-credentials: false
@@ -60,7 +60,7 @@ jobs:
 
             - name: Setup pnpm
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: pnpm/action-setup@v6.0.9
+              uses: pnpm/action-setup@v6.1.1
               with:
                   package_json_file: products/mobile/package.json
               env:
@@ -72,7 +72,7 @@ jobs:
 
             - name: Setup Node.js
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-node@v6.4.0
+              uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: products/mobile/.node-version
                   token: ${{ github.token }}
@@ -84,7 +84,7 @@ jobs:
             # Same key as mobile-ci.yml, which writes it on master. Restore only.
             - name: Restore pnpm store
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/cache/restore@v5.0.3
+              uses: actions/cache/restore@v5.1.0
               with:
                   path: ${{ steps.pnpm-store.outputs.path }}
                   key: mobile-pnpm-${{ runner.os }}-${{ hashFiles('products/mobile/pnpm-lock.yaml') }}
@@ -97,7 +97,7 @@ jobs:
 
             - name: Setup EAS
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: expo/expo-github-action@9.0.0
+              uses: expo/expo-github-action@9.0.2
               with:
                   # Pinned so a new eas-cli release cannot change a release build unannounced.
                   eas-version: 24.8.0

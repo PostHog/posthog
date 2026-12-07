@@ -1,8 +1,7 @@
 {
     "name": "@posthog/products-error-tracking",
     "scripts": {
-        "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/ -v --tb=short",
-        "backend:contract-check": "echo 'Contract files unchanged'"
+        "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/ -v --tb=short"
     },
     "dependencies": {
         "@posthog/quill": "workspace:*",
@@ -16,6 +15,7 @@
         "posthog-js": "catalog:"
     },
     "devDependencies": {
+        "@testing-library/dom": ">=9.3.4",
         "kea-test-utils": "catalog:"
     },
     "peerDependencies": {

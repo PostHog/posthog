@@ -14,6 +14,7 @@ gateway-key owner's project, not the checked team's, and carries the
 
 from __future__ import annotations
 
+import time
 import uuid
 import hashlib
 import datetime as dt
@@ -36,11 +37,13 @@ from posthog.models.team import Team
 from products.aeo.backend import prompt_limit
 from products.aeo.backend.catalog import own_domains
 from products.aeo.backend.check_brands import BrandMatcher, catalog_identities, write_check_brands
-from products.aeo.backend.engine_settings import engine_schedule
-from products.aeo.backend.engines import AICreditsExhausted, CitationEngine, build_check_fields
+from products.aeo.backend.check_keywords import write_check_keywords
+from products.aeo.backend.engine_settings import engine_schedule, list_engine_settings
+from products.aeo.backend.engines import AICreditsExhausted, CitationEngine, RevocableEngine, build_check_fields
 from products.aeo.backend.facade.contracts import CitationRunSummary
 from products.aeo.backend.facts import write_facts
 from products.aeo.backend.models import AEOCitationCheck, AEOPrompt
+from products.aeo.backend.run_stats import register_run, rollup_run
 from products.aeo.backend.stored_results import bump_data_version_on_commit
 from products.aeo.backend.temporal.brand_sentiment import start_brand_sentiment_workflow
 
@@ -69,6 +72,10 @@ def run_citation_checks(
     `period_day`), inside the same per-prompt claim: `periods` gives each one's days between checks, 7 when left
     out. All default to the project's engine settings.
     """
+    # Checked here, not only by the scheduler, so a run started by hand obeys the organization too.
+    if not ai_processing_allowed(team):
+        logger.warning("aeo_citation_run_ai_processing_not_allowed", team_id=team.id)
+        return _empty_summary(team, "AI data processing is not approved for this organization"), []
     if engines is None and weekly_engines is None:
         schedule = engine_schedule(team.id)
         engines, weekly_engines, periods = list(schedule.daily), list(schedule.weekly), schedule.periods
@@ -76,7 +83,7 @@ def run_citation_checks(
     weekly_engines = weekly_engines or []
     if not engines and not weekly_engines:
         logger.warning("aeo_citation_run_no_engines", team_id=team.id)
-        return _empty_summary(team, "no engines configured (AI_GATEWAY_URL/AI_GATEWAY_API_KEY, EXA_API_KEY)"), []
+        return _empty_summary(team, "no engines configured (AI_GATEWAY_URL/AI_GATEWAY_API_KEY)"), []
 
     # Without an own brand no answer can cite or mention the team, so the paid engine calls would record nothing useful.
     target_domains = own_domains(team.id)
@@ -103,6 +110,7 @@ def run_citation_checks(
     run_id = str(uuid.uuid4())
     # bulk_create skips RootTeamMixin.save(), so map a child environment to its parent here, as reads do.
     canonical_team_id = team.parent_team_id or team.id
+    _enter_run_stats(canonical_team_id, run_id, record=record)
     weekly_due = _weekly_due(team, prompts, checked_before, weekly_engines, periods or {}) if weekly_engines else {}
     engines_per_prompt = {prompt.id: [*engines, *weekly_due.get(prompt.id, [])] for prompt in prompts}
     idle = [prompt.id for prompt in prompts if not engines_per_prompt[prompt.id]]
@@ -130,9 +138,20 @@ def run_citation_checks(
     done = 0
     superseded = 0
     pending: set[Future[PromptCheckResult]] = set(futures)
+    revocable: list[RevocableEngine] = [
+        engine for engine in (*engines, *weekly_engines) if isinstance(engine, RevocableEngine)
+    ]
+    gate_checked_at = time.monotonic()
     try:
         while pending:
-            finished, pending = wait(pending, return_when=FIRST_COMPLETED)
+            finished, pending = wait(
+                pending,
+                timeout=seconds_until_gate_check(gate_checked_at) if revocable else None,
+                return_when=FIRST_COMPLETED,
+            )
+            if revocable and seconds_until_gate_check(gate_checked_at) == 0:
+                revoke_closed_engines(team, revocable)
+                gate_checked_at = time.monotonic()
             for future in finished:
                 done += 1
                 try:
@@ -183,6 +202,9 @@ def run_citation_checks(
                     out_of_credits=out_of_credits,
                 )
                 pending = _drop_queued(pool, pending)
+                # A worker still running may be waiting to send. Revoking its engines makes that send not happen.
+                for engine in revocable:
+                    engine.revoke()
     except BaseException:
         # A Celery time limit or a worker shutdown lands here. Drop the queued prompts so they
         # make no more paid calls whose results nobody records.
@@ -214,9 +236,49 @@ def run_citation_checks(
         rows_written=summary.rows_written,
         write_failures=summary.write_failures,
     )
+    _write_run_stats(canonical_team_id, run_id, record=record)
     if record and rows_written:
         start_brand_sentiment_workflow(canonical_team_id, run_id)
     return summary, checks
+
+
+# How stale the gate an engine checks before each paid call may be. The workers must not touch the database, so the
+# run reads the flag and the settings on its own thread this often and revokes what they no longer allow.
+GATE_RECHECK_SECONDS = 30
+
+
+def seconds_until_gate_check(gate_checked_at: float) -> float:
+    """How long the run may wait for a prompt before it reads the gate again, so no wait runs past the interval."""
+    return max(0.0, GATE_RECHECK_SECONDS - (time.monotonic() - gate_checked_at))
+
+
+def ai_processing_allowed(team: Team) -> bool:
+    """The organization approves AI processing, is active and is not being deleted."""
+    return Team.objects.filter(
+        id=team.id,
+        organization__is_active=True,
+        organization__is_pending_deletion=False,
+        organization__is_ai_data_processing_approved=True,
+    ).exists()
+
+
+def revoke_closed_engines(team: Team, engines: list[RevocableEngine]) -> None:
+    """Revoke the engines the project's flag, settings or organization no longer allow, so a run in progress stops
+    paying for them. An engine that can be revoked makes no call once it is. When the gate cannot be read, every
+    engine is revoked: the run keeps draining the checks already paid for, and the next dispatch picks up the rest."""
+    try:
+        allowed = (
+            {setting.engine for setting in list_engine_settings(team.id) if setting.enabled and setting.available}
+            if ai_processing_allowed(team)
+            else set()
+        )
+    except Exception:
+        logger.exception("aeo_citation_engine_gate_unreadable", team_id=team.id)
+        allowed = set()
+    for engine in engines:
+        if engine.name not in allowed:
+            logger.info("aeo_citation_engine_revoked", team_id=team.id, engine=engine.name)
+            engine.revoke()
 
 
 @frozen
@@ -329,8 +391,8 @@ def _weekly_due(
             prompt_id__in=candidates,
             engine__in=[engine.name for engine in weekly_engines],
             created_at__gte=checked_before,
-            check_failed=False,
         )
+        .filter(_COUNTS_AS_CHECKED)
         .values_list("prompt_id", "engine")
     )
     due = {
@@ -338,6 +400,15 @@ def _weekly_due(
         for prompt_id in candidates
     }
     return {prompt_id: engines for prompt_id, engines in due.items() if engines}
+
+
+# A failed check the engine billed for, such as a DataForSEO result without an answer, still counts as the day's
+# check: a retry would bill again, and every dispatch of the day would retry it. A free failure is retried.
+_COUNTS_AS_CHECKED = Q(check_failed=False) | Q(cost_usd__gt=0)
+
+
+def _counts_as_checked(fields: dict[str, Any]) -> bool:
+    return not fields["check_failed"] or (fields["cost_usd"] or 0) > 0
 
 
 def _drop_queued(pool: ThreadPoolExecutor, pending: set[Future[_T]]) -> set[Future[_T]]:
@@ -372,7 +443,7 @@ def _record_prompt_checks(
     # A prompt every daily engine failed on was not really checked, so leave it first in line for the
     # next run. Weekly answers count only when no daily engine runs, because the next run skips their engines.
     answered = any(
-        not fields["check_failed"] and (fields["engine"] in daily_names or not daily_names)
+        _counts_as_checked(fields) and (fields["engine"] in daily_names or not daily_names)
         for fields in fields_per_engine
     )
     try:
@@ -381,7 +452,18 @@ def _record_prompt_checks(
         with transaction.atomic(), team_scope(canonical_team_id):
             # Two runs recording the same prompt serialize on its row, so the checks below see each
             # other's writes. The prompt row is a quiet child row, never a hot parent.
-            locked = AEOPrompt.objects.for_team(team.id).select_for_update().filter(id=prompt.id).exists()
+            topic = (
+                AEOPrompt.objects.for_team(team.id)
+                .select_for_update()
+                .filter(id=prompt.id)
+                .values_list("topic", flat=True)
+                .first()
+            )
+            locked = topic is not None
+            if locked:
+                # A topic edit locks this row too, so the topic read here is the one after any rename, merge or
+                # removal that committed while the engines answered. The run's snapshot of the prompt is older.
+                fields_per_engine = [{**fields, "prompt_topic": topic} for fields in fields_per_engine]
             if answered:
                 still_due = Q(last_checked_at__isnull=True) | Q(last_checked_at__lt=checked_before)
                 claimed = locked and (
@@ -414,8 +496,8 @@ def _record_prompt_checks(
                         prompt_id=prompt.id,
                         engine__in=weekly_names,
                         created_at__gte=checked_before,
-                        check_failed=False,
                     )
+                    .filter(_COUNTS_AS_CHECKED)
                     .values_list("engine", flat=True)
                 )
                 fields_per_engine = [fields for fields in fields_per_engine if fields["engine"] not in recorded]
@@ -430,11 +512,34 @@ def _record_prompt_checks(
                     write_check_brands(written, BrandMatcher(catalog_identities(canonical_team_id)))
             except Exception as e:
                 logger.exception("aeo_check_brands_write_failed", team_id=team.id, run_id=run_id, error=str(e)[:300])
+            try:
+                # Also a savepoint: the checks keep a null `keywords_matched_at`, so the keyword pass writes what this left out.
+                with transaction.atomic():
+                    write_check_keywords(canonical_team_id, [check.id for check in written])
+            except Exception as e:
+                logger.exception("aeo_check_keywords_write_failed", team_id=team.id, run_id=run_id, error=str(e)[:300])
             bump_data_version_on_commit(canonical_team_id)
     except Exception as e:
         logger.exception("aeo_citation_write_failed", team_id=team.id, run_id=run_id, error=str(e)[:300])
         return "failed"
     return "written"
+
+
+def _enter_run_stats(team_id: int, run_id: str, *, record: bool) -> None:
+    if record:
+        with team_scope(team_id):
+            register_run(team_id, run_id)
+
+
+def _write_run_stats(team_id: int, run_id: str, *, record: bool) -> None:
+    if not record:
+        return
+    try:
+        with team_scope(team_id):
+            rollup_run(team_id, run_id)
+    except Exception as e:
+        # The run stays in the queue, so the pending-pass sweep writes its stats.
+        logger.exception("aeo_run_stats_write_failed", team_id=team_id, run_id=run_id, error=str(e)[:300])
 
 
 def run_day_start(now: dt.datetime) -> dt.datetime:

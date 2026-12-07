@@ -466,6 +466,22 @@ class TestCourierFanout:
         assert [(row["template_id"], row["version"]) for row in result.rows] == [("nt_1", "v002"), ("nt_1", "v001")]
         assert result.rows[0]["created"] == datetime.fromtimestamp(1_700_000_000_000 / 1000, tz=UTC)
 
+    def test_notification_template_versions_skips_a_legacy_template(self) -> None:
+        # The /notifications listing mixes in pre-CDS templates alongside "nt_"-prefixed ones, and
+        # this endpoint 422s rather than 404s on one of those; that template is skipped rather than
+        # failing the whole fan-out.
+        result = _drive(
+            "NotificationTemplateVersions",
+            [
+                _page("NotificationTemplates", [{"id": "legacy-1"}, {"id": "nt_1"}], cursor=None),
+                ScriptedResponse(status=422, json={"type": "validation_error"}),
+                _page("NotificationTemplateVersions", [{"version": "v001", "created": 1_700_000_000_000}], None),
+            ],
+        )
+
+        assert result.raised is None
+        assert [(row["template_id"], row["version"]) for row in result.rows] == [("nt_1", "v001")]
+
     def test_preference_topics_are_fetched_per_section_without_params(self) -> None:
         # Neither listing documents a page-size param, and the topic carries no reference back to
         # its section, so the section id has to be projected in from the parent.

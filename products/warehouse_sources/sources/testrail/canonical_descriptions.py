@@ -267,4 +267,52 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "configs": "The configurations in the group, each with its id, name and group_id.",
         },
     },
+    "case_statuses": {
+        "description": "A test case approval status, such as Draft or Approved (TestRail Enterprise 7.3 or later). Separate from the test result statuses in the statuses table.",
+        "docs_url": "https://support.testrail.com/hc/en-us/articles/7077935129364-Statuses",
+        "columns": {
+            "case_status_id": "The unique ID of the case status.",
+            "name": "The system name of the case status.",
+            "abbreviation": "An alternate label for the case status.",
+            "is_default": "Whether this is the default status for new test cases.",
+            "is_approved": "Whether this status marks a test case as approved.",
+        },
+    },
+    "labels": {
+        "description": "A label of a project, applied to test cases and tests.",
+        "docs_url": "https://support.testrail.com/hc/en-us/articles/38961149782036-Labels",
+        "columns": {
+            "id": "The unique ID of the label.",
+            "title": "The title of the label.",
+            "created_by": "The ID of the user who created the label.",
+            "created_on": "When the label was created.",
+        },
+    },
+    "shared_steps": {
+        "description": "A set of shared test steps of a project, reused by test cases.",
+        "docs_url": "https://support.testrail.com/hc/en-us/articles/7077919815572-Shared-Steps",
+        "columns": {
+            "id": "The unique ID of the set of shared steps.",
+            "title": "The title of the set of steps.",
+            "project_id": "The ID of the project in which the steps reside.",
+            "created_by": "The ID of the user who created the set of steps.",
+            "created_on": "When the steps were created (UNIX timestamp).",
+            "updated_by": "The ID of the user who last updated the set of steps.",
+            "updated_on": "When the steps were last updated (UNIX timestamp).",
+            "custom_steps_separated": "The individual steps, each with its content, additional info, expected result and references.",
+            "case_ids": "The IDs of the test cases that use the set of shared steps.",
+        },
+    },
+    "case_history": {
+        "description": "A change made to a test case, with the old and new value of each changed field.",
+        "docs_url": "https://support.testrail.com/hc/en-us/articles/7077292642580-Cases",
+        "columns": {
+            "id": "The ID of the test case change.",
+            "case_id": "The ID of the test case that was changed.",
+            "created_on": "When the change was made (UNIX timestamp).",
+            "type_id": "The change type, typically 6 (update).",
+            "user_id": "The ID of the user who made the change.",
+            "changes": "The changed fields, each with its system name, label, field type, and old and new value or text.",
+        },
+    },
 }

@@ -1,11 +1,7 @@
-import { useValues } from 'kea'
-
 import { LemonTabs } from '@posthog/lemon-ui'
 
 import { CodeSnippet, Language } from 'lib/components/CodeSnippet'
 import { JSONViewer } from 'lib/components/JSONViewer'
-import { FEATURE_FLAGS } from 'lib/constants'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
 import { canViewMetrics } from 'products/metrics/frontend/metricsAccess'
 
@@ -67,11 +63,9 @@ export function SpanInspector({
     showFilterActions = true,
     operations,
 }: SpanInspectorProps): JSX.Element {
-    const { featureFlags } = useValues(featureFlagLogic)
-
     // Metrics correlate to a trace via exemplars, so the tab only exists where the metrics
-    // product does: the metrics feature and view access.
-    const showMetricsTab = !!featureFlags[FEATURE_FLAGS.METRICS] && canViewMetrics()
+    // product does: metrics view access.
+    const showMetricsTab = canViewMetrics()
 
     // Only DB spans carry a query; the Query tab appears only when one is present.
     const queryText = getQueryText(span)
@@ -161,7 +155,7 @@ export function SpanInspector({
                               content: <TraceOperationsTab key={span.trace_id} span={span} {...operations} />,
                           }
                         : null,
-                    // Conditional: needs the metrics product (flag + access).
+                    // Conditional: needs metrics view access.
                     showMetricsTab
                         ? {
                               key: 'metrics',

@@ -9,20 +9,20 @@ GitHub repositories, and code execution.
 Use them when your feature needs an autonomous agent that reads PostHog data, writes code, and produces artifacts like PRs or reports.
 
 For simpler LLM calls (summarization, translation, classification),
-skip this page and use the LLM gateway (`get_llm_client(product=..., team_id=...)`) directly —
-it's simpler and doesn't need a sandbox.
+skip this page and call the AI gateway directly with a client builder from `posthog/llm/gateway_client.py`, such as `build_openai_client(ai_product=...)`.
+It's simpler and doesn't need a sandbox.
 
 ## When to use what
 
-| Example                                                                                         | Solution                                                   |
-| ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| Signals team building an enrichment pipeline that generates reports from PostHog analytics data | Sandboxed agent (this page)                                |
-| Conversations team building a support agent that queries PostHog and customer documentation     | Sandboxed agent (this page)                                |
-| AI observability summarizing a funnel, generating a natural-language insight title              | LLM gateway via `get_llm_client(product=..., team_id=...)` |
-| Not sure                                                                                        | Ask in `#team-posthog-ai`                                  |
+| Example                                                                                         | Solution                                             |
+| ----------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| Signals team building an enrichment pipeline that generates reports from PostHog analytics data | Sandboxed agent (this page)                          |
+| Conversations team building a support agent that queries PostHog and customer documentation     | Sandboxed agent (this page)                          |
+| AI observability summarizing a funnel, generating a natural-language insight title              | AI gateway via `build_openai_client(ai_product=...)` |
+| Not sure                                                                                        | Ask in `#team-posthog-ai`                            |
 
 **Rule of thumb**: if the LLM needs to _do things_ (query data, read files, create branches, open PRs), use a sandboxed agent.
-If it just needs to _answer a question_ given some context you already have, use the LLM gateway.
+If it just needs to _answer a question_ given some context you already have, use the AI gateway.
 
 ## How it works
 
@@ -222,7 +222,16 @@ Import it from your module, or look it up by key with `get_task_profile("your_pr
 In the new PostHog AI view, `/ai?ask=...` hands the prompt to the task composer once.
 The handoff removes `ask` from the current browser history entry while preserving other query parameters and the hash.
 Changing the panel state or remounting the view therefore does not submit the prompt again.
-Without organization-level AI data-processing consent, the prompt only prefills the composer.
+Prompts from `/ai?ask=...` and AI side-panel links only fill the composer, including links with a leading `!`.
+The user must review the prompt and press Send to start a run.
+Organization-level AI data-processing consent does not send the prompt automatically.
+In the legacy AI view, query links preserve recent attached context until Send and initialize the selected mode.
+
+In-app actions use `openAiPrompt` instead of placing a prompt in the URL.
+They retain one-click submission, attached context, and the selected legacy mode, with the existing AI consent check.
+The request is consumed once when the destination composer mounts.
+A new browser tab receives a short-lived, single-use request through its own session storage, then removes it.
+Reloading the destination does not submit the request again.
 
 ## Task navigation
 
@@ -836,13 +845,19 @@ The selector does not maintain a separate source or conversation-audience permis
 System One reranks up to 32 returned candidates in one request. Candidate content, the user request, and history stay in model state; questions refer to candidate keys.
 Source APIs receive bounded natural-language query text and apply their existing query handling. The selector does not maintain a stop-word list.
 Search queries retain the end of the current request and reserve space for recent history within the source APIs' 200-character limit.
+The skills PostHog writes are a further source, rolled out separately and evaluated once shadow or treatment has passed its consent and rate-limit checks.
+The source covers the skills that `learn` serves the run: a skill behind a feature flag is included when that flag is on for the user, and a skill limited to some consumers when the run comes from one of them.
+Nothing is offered when `learn` is disabled for the user.
+The selector reads these skills from the deployed checkout and runs no search: System One scores the whole catalog, 32 skills to a request, while retrieval and the rerank run.
+These requests ask whether completing the request involves the work a skill covers, and they include the start of each skill's body. The agent receives the description and a `learn posthog:<name>` reference.
+A failed or slow request drops the whole source for the turn and leaves the other references in place.
 References link to the retrieved sources; skill references fetch the latest published version by name.
 Each reference also carries a `url` the user can open: the fetched page for a URL-backed Business Knowledge document, or the in-app page for a skill or metric. Text and file documents, certifications, and relationships have none.
 At most five references and 8,000 characters survive into a hidden context block, identified by `selection_id`.
 The agent server sends the keys of references already injected in the conversation as `exclude`, and selection skips them, so a follow-up never repeats a reference the agent still holds.
 Compaction and a cleared conversation reset that list, and a resumed run rebuilds it from the logged prompt requests.
 Retrieved content is data to verify through existing tools, rather than instructions or approval.
-Skill references contain descriptions and bounded search excerpts, so the prompt requires `skill-get` with the referenced name before the agent relies on or follows a skill.
+Skill references contain descriptions and bounded search excerpts, so the prompt requires a fetch before the agent relies on or follows a skill: `skill-get` with the referenced name, or the `learn` command a PostHog skill's reference gives.
 Long catalog records retain their status, proposed status, and drift metadata while verbose content becomes a bounded excerpt.
 A general knowledge search does not replace that fetch. If the fetch fails or access is denied, the agent must not treat the description as a verified definition or instruction.
 This is a prompt requirement, rather than a runtime guarantee that the fetch occurs.

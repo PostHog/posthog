@@ -257,4 +257,48 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "created": "When the user account was created.",
         },
     },
+    "tracked_times": {
+        "description": (
+            "Time entries logged on the repository's issues and pull requests. "
+            "A token without write access to issues sees only its own user's entries."
+        ),
+        "docs_url": "https://docs.gitea.com/api/1.25/#tag/repository/operation/repoTrackedTimes",
+        "columns": {
+            "id": "Unique identifier of the time entry.",
+            "created": "When the time was logged. A user can set an earlier date when they add time.",
+            "time": "Logged time, in seconds.",
+            "user_id": "Identifier of the user who logged the time.",
+            "user_name": "Username of the user who logged the time.",
+            "issue_id": "Identifier of the issue or pull request the time was logged on.",
+            "issue_number": "Number of the issue or pull request the time was logged on.",
+        },
+    },
+    "pull_request_files": {
+        "description": "Files changed by each pull request, with the line counts of each change.",
+        "docs_url": "https://docs.gitea.com/api/1.25/#tag/repository/operation/repoGetPullRequestFiles",
+        "columns": {
+            "pull_request_number": "Number of the pull request that changes the file.",
+            "filename": "Path of the changed file.",
+            "previous_filename": "Earlier path of the file, when the pull request renames it.",
+            "status": "Kind of change to the file, such as added, changed, deleted, or renamed.",
+            "additions": "Number of lines added to the file.",
+            "deletions": "Number of lines deleted from the file.",
+            "changes": "Total number of changed lines in the file.",
+            "html_url": "Web URL of the file changes on the Gitea instance.",
+            "contents_url": "API URL of the file contents at the pull request's head commit.",
+            "raw_url": "URL of the raw file at the pull request's head commit.",
+        },
+    },
+    "issue_reactions": {
+        "description": "Emoji reactions on the repository's issues.",
+        "docs_url": "https://docs.gitea.com/api/1.25/#tag/issue/operation/issueGetIssueReactions",
+        "columns": {
+            "issue_number": "Number of the issue the reaction is on.",
+            "content": "Reaction, such as +1, -1, laugh, or heart.",
+            "user": "User who reacted.",
+            "user_id": "Identifier of the user who reacted.",
+            "user_login": "Username of the user who reacted.",
+            "created_at": "When the user reacted.",
+        },
+    },
 }

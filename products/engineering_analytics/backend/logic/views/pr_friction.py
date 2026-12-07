@@ -19,7 +19,7 @@ from posthog.hogql.database.models import (
 )
 
 from products.engineering_analytics.backend.logic.delivery_scope import CI_LOOKBACK
-from products.engineering_analytics.backend.logic.merge_queue import GATE_RUN_LOOKBACK, gate_attempt_expr
+from products.engineering_analytics.backend.logic.merge_queue import GATE_RUN_LOOKBACK, gate_run_failed_expr
 from products.engineering_analytics.backend.logic.pr_timeline import MASTER_FAILURE_PROXIMITY
 from products.engineering_analytics.backend.logic.queries._workflow_filters import DECISIVE_FAILURE_CONCLUSIONS_SQL
 from products.engineering_analytics.backend.logic.sources import resolve_job_source_tables
@@ -106,6 +106,7 @@ def build_query(
     # A re-run's run row carries only its newest start, so the jobs of its earlier attempts are older.
     job_floor_days = run_days + 7
     proximity_hours = int(MASTER_FAILURE_PROXIMITY.total_seconds() // 3600)
+    gate_run_failed = gate_run_failed_expr("r", has_failed_job="arrayExists(a -> length(a.5) > 0, ja.jas)")
 
     prs = f"({pull_requests.build_query(pull_requests_table)})"
     runs = workflow_runs.build_query(
@@ -221,6 +222,7 @@ run_rows AS (
         r.status = 'completed' OR r.stopped_reporting AS run_completed,
         r.status = 'completed' AND ifNull(r.conclusion, '') IN ({DECISIVE_FAILURE_CONCLUSIONS_SQL}) AS run_failed,
         r.status = 'completed' AND ifNull(r.conclusion, '') = 'success' AS run_success,
+        {gate_run_failed} AS gate_run_failed,
         -- Only re-runs, failures and stopped runs need job rows: a first attempt that did not fail is its run row.
         if(ifNull(r.run_attempt, 1) > 1 OR ifNull(r.conclusion, '') IN ({DECISIVE_FAILURE_CONCLUSIONS_SQL})
             OR r.stopped_reporting, ja.jas, []) AS jas,
@@ -256,7 +258,7 @@ runs_explained AS (
     -- Attempt tuple gains element 9: every failed job also failed on the default branch nearby.
     SELECT number, is_merge_queue, head_sha, head_branch, workflow_name, status, stopped_reporting, run_started_at,
         updated_at, queued_at,
-        s0, e0, is_ci_run, run_failed,
+        s0, e0, is_ci_run, gate_run_failed,
         if(is_ci_run, arrayMap(a -> tuple(a.1, a.2, a.3, a.4, a.5, a.6, a.7, a.8,
                 a.5 AND a.4 IS NOT NULL AND length(a.7) > 0 AND arrayAll(fj -> arrayExists(
                     mf -> mf.1 = {_strip_shard("fj")}
@@ -276,10 +278,10 @@ workflows AS (
                 AND ((status != 'completed' AND NOT stopped_reporting) OR updated_at IS NULL)) > 0,
             {_FAR}, maxIf(updated_at, is_merge_queue AND run_started_at >= now() - INTERVAL {gate_days} DAY AND run_started_at <= e0)) AS gate_end,
         countIf(is_merge_queue AND run_started_at >= now() - INTERVAL {gate_days} DAY AND run_started_at <= e0) > 0 AS has_gate,
-        max(is_merge_queue AND run_started_at >= now() - INTERVAL {gate_days} DAY AND run_started_at <= e0 AND run_failed) AS gate_failed
+        max(is_merge_queue AND run_started_at >= now() - INTERVAL {gate_days} DAY AND run_started_at <= e0 AND gate_run_failed) AS gate_failed
     FROM (
         SELECT *,
-            if(is_merge_queue, {gate_attempt_expr("head_branch")}, head_sha) AS key,
+            if(is_merge_queue, head_branch, head_sha) AS key,
             if(is_merge_queue, '', workflow_name) AS wf_key
         FROM runs_explained
     )

@@ -120,9 +120,9 @@ _CATEGORY_DEFAULTS: dict[CDCErrorCategory, tuple[str, bool]] = {
         False,
     ),
     CDCErrorCategory.CERTIFICATE_REJECTED: (
-        "The TLS certificate check failed. Either the source database's certificate did not pass "
-        "verification, or the database rejected the client certificate. Check the TLS settings of the "
-        "source, then re-enable change data capture.",
+        "The TLS certificate check failed. The source database's certificate did not pass verification, "
+        "the database rejected the client certificate, or PostHog could not use the client key. Check the "
+        "TLS settings of the source, then re-enable change data capture.",
         False,
     ),
     CDCErrorCategory.CONNECTION_FAILED: (

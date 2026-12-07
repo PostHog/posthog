@@ -20,7 +20,7 @@ export function TopToolsCard({
                 <>
                     <div
                         className={cn(
-                            'MCPWrapped__pop break-all font-mono font-bold leading-tight',
+                            'MCPWrapped__pop break-all font-mono leading-tight',
                             toolNameSize(top.tool, ['text-4xl', 'text-3xl', 'text-2xl'])
                         )}
                     >

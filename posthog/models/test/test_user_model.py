@@ -5,6 +5,8 @@ from posthog.test.base import BaseTest
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
+from rest_framework.exceptions import ValidationError
+
 from posthog.constants import AvailableFeature
 from posthog.models import Team, User
 from posthog.models.organization import Organization, OrganizationMembership
@@ -126,6 +128,15 @@ class TestUser(BaseTest):
         user.refresh_from_db()
         # RBAC should pick t2
         self.assertEqual(user.current_team, t2)
+
+    def test_join_refuses_a_level_above_member_for_a_service_account(self):
+        service_account = User.objects.create(email="deploys@example.com", type=UserType.SERVICE_ACCOUNT)
+
+        with self.assertRaises(ValidationError) as raised:
+            service_account.join(organization=self.organization, level=OrganizationMembership.Level.ADMIN)
+
+        self.assertEqual(raised.exception.get_codes(), {"level": "service_account_level"})
+        self.assertFalse(OrganizationMembership.objects.filter(user=service_account).exists())
 
     def test_join_admin_prefers_first_project_even_with_rbac(self):
         # Admins bypass RBAC filtering

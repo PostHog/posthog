@@ -337,6 +337,24 @@ def gcore_source(
             partition_format="month",
             sort_mode="desc",
         )
+    if inputs.schema_name == "shield_usage":
+        now = datetime.now(UTC)
+        start = (now - timedelta(days=HISTORY_DAYS)).replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+        # The API returns every shielding period that overlaps the window, also periods that are still active.
+        resource = _resource(
+            api_key,
+            inputs,
+            {
+                "path": ENDPOINTS[inputs.schema_name],
+                "paginator": "single_page",
+                "data_selector_required": True,
+                "params": {"from": start.isoformat(), "to": now.replace(microsecond=0).isoformat()},
+            },
+            manager,
+        )
+        return SourceResponse(
+            name=inputs.schema_name, items=lambda: resource, primary_keys=PRIMARY_KEYS[inputs.schema_name]
+        )
     params: dict[str, Any] = {}
     filter_param = INCREMENTAL_FILTER_PARAMS.get(inputs.schema_name)
     if filter_param is not None and inputs.should_use_incremental_field:

@@ -7,6 +7,7 @@ import {
     businessKnowledgeLibrariesCreate,
     businessKnowledgeLibrariesDestroy,
     businessKnowledgeLibrariesList,
+    businessKnowledgeLibrariesAddSources,
     businessKnowledgeLibrariesPartialUpdate,
     businessKnowledgeLibrariesRetrieve,
     businessKnowledgePlaygroundChatsAskCreate,
@@ -59,6 +60,14 @@ export interface CreateUrlSourcePayload {
     max_depth?: number
     refresh_interval?: RefreshIntervalValue
     always_include?: boolean
+}
+
+export interface CreateNotionSourcePayload {
+    name: string
+    notion_token: string
+    max_pages: number
+    refresh_interval: RefreshIntervalValue
+    always_include: boolean
 }
 
 export interface UpdateSourcePayload {
@@ -131,6 +140,14 @@ export async function createUrlSource(payload: CreateUrlSourcePayload): Promise<
         String(getCurrentTeamId()),
         payload as unknown as Parameters<typeof businessKnowledgeSourcesCreate>[1]
     )
+}
+
+export async function createNotionSource(payload: CreateNotionSourcePayload): Promise<KnowledgeSourceApi> {
+    return await businessKnowledgeSourcesCreate(String(getCurrentTeamId()), {
+        ...payload,
+        source_type: 'url',
+        crawl_mode: 'notion',
+    } as unknown as Parameters<typeof businessKnowledgeSourcesCreate>[1])
 }
 
 export async function createFileSource(formData: FormData): Promise<KnowledgeSourceApi> {
@@ -212,6 +229,10 @@ export async function updateLibrary(
     payload: { name?: string; source_ids?: string[]; repos?: string[]; is_default?: boolean }
 ): Promise<KnowledgeLibrary> {
     return await businessKnowledgeLibrariesPartialUpdate(String(getCurrentTeamId()), id, payload)
+}
+
+export async function addLibrarySources(id: string, sourceIds: string[]): Promise<KnowledgeLibrary> {
+    return await businessKnowledgeLibrariesAddSources(String(getCurrentTeamId()), id, { source_ids: sourceIds })
 }
 
 export async function deleteLibrary(id: string): Promise<void> {

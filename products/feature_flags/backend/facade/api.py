@@ -30,10 +30,14 @@ caller cannot surface a 409/change request), so ``ApprovalRequired`` is never ra
 from datetime import datetime
 from typing import Any, Literal
 
+from django.db import OperationalError, router
+from django.db.models import F
+
 import structlog
 from rest_framework.exceptions import ValidationError
 
 from posthog.api.utils import ServiceRequest
+from posthog.dataclasses import frozen
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
@@ -44,8 +48,9 @@ from products.feature_flags.backend.api.feature_flag import (
     validate_stored_cohort_references as _validate_stored_cohort_references,
 )
 from products.feature_flags.backend.encrypted_flag_payloads import REDACTED_PAYLOAD_VALUE
-from products.feature_flags.backend.facade.config import detect_config_format
+from products.feature_flags.backend.facade.config import ConfigFormatError, detect_config_format
 from products.feature_flags.backend.facade.filters import set_feature_enrollment
+from products.feature_flags.backend.flag_status import ROLLOUT_PARTIAL, FeatureFlagStatusChecker
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.ownership import MINTED_OWNER_CONTEXT_KEY, flag_owner_kind
 from products.feature_flags.backend.request_usage import (
@@ -193,6 +198,42 @@ def set_flag_active(
     return update_flag(flag, {"active": active}, team=team, user=user, request=request)
 
 
+def lock_and_check_flag_activation(flag_id: int, *, team: Team, user: User) -> None:
+    """Refuse to turn on a flag whose stored dependencies evaluate in a runtime it cannot read.
+
+    For a caller that flips `active` on its own flag without the gated serializer. Raises a
+    `ValidationError` with the code `dependency_runtime_mismatch`. Locks the flag and its dependencies
+    in the order every serializer write uses, and holds the locks until the caller's transaction ends,
+    so call it inside one and save the flag before leaving it.
+    """
+    # The primary, because the flag can be a row this transaction inserted and a replica cannot see it.
+    flag = FeatureFlag.objects_including_soft_deleted.using(router.db_for_write(FeatureFlag)).get(
+        pk=flag_id, team__project_id=team.project_id
+    )
+    context = _serializer_context(team, user, None, method="PATCH")
+    serializer = FeatureFlagSerializer(flag, data={"active": True}, partial=True, context=context)
+    try:
+        serializer.lock_and_check_activation()
+    except OperationalError as error:
+        serializer._reraise_deadlock(error)
+        raise
+
+
+def lock_flags_with_dependencies(flag_ids: list[int], *, team: Team, user: User) -> None:
+    """Lock flags, their stored dependencies and their dependents in the order every serializer write uses.
+
+    For a caller that saves several flags without the gated serializer and then calls
+    `lock_and_check_flag_activation`. Call it first inside the transaction, before the caller locks any flag
+    itself, so no two writers wait on each other. Raises a `Conflict` when the database reports a deadlock.
+    """
+    serializer = FeatureFlagSerializer(context=_serializer_context(team, user, None, method="PATCH"))
+    try:
+        serializer.lock_flags_with_dependencies(flag_ids)
+    except OperationalError as error:
+        serializer._reraise_deadlock(error)
+        raise
+
+
 def archive_flag(
     flag: FeatureFlag,
     *,
@@ -226,16 +267,29 @@ def unarchive_flag(flag: FeatureFlag, *, team: Team, user: Any, request: Any | N
     return update_flag(flag, {"archived": False}, team=team, user=user, request=request)
 
 
-def validate_flag_restorable(flag_id: int, *, team_id: int) -> None:
-    """Raise ``ValidationError`` when a release condition targets a missing or deleted cohort.
+def validate_flag_restorable(flag_id: int, *, team_id: int, user: User | None = None) -> None:
+    """Raise ``ValidationError`` when a restored flag could not evaluate its conditions.
 
-    A restored flag with such a condition fails every evaluation that reaches it. ``update_flag`` runs this
-    check on a restore. A caller that restores a flag another way must run it first. A
-    hard-deleted id or another team's flag has nothing to check.
+    A restored flag fails every evaluation that reaches a release condition on a missing or deleted cohort. An
+    active flag also fails where a dependency evaluates in a runtime the flag does not, and the error code is
+    ``dependency_runtime_mismatch``. ``update_flag`` runs these checks on a restore. A caller that restores a
+    flag another way must run them first, and the flag dependency check holds its row locks only until the
+    caller's transaction ends. A hard-deleted id or another team's flag has nothing to check.
     """
     flag = FeatureFlag.objects_including_soft_deleted.filter(pk=flag_id, team_id=team_id).first()
     if flag is not None:
         _validate_stored_cohort_references(flag)
+        serializer = FeatureFlagSerializer(
+            flag,
+            data={"deleted": False},
+            partial=True,
+            context=_serializer_context(flag.team, user, None, method="PATCH"),
+        )
+        try:
+            serializer.lock_and_check_activation({"deleted": False})
+        except OperationalError as error:
+            serializer._reraise_deadlock(error)
+            raise
 
 
 def clear_feature_enrollment(flag_id: int, *, team: Team) -> None:
@@ -449,3 +503,44 @@ def existing_flag_ids(
     if access_control is not None:
         queryset = access_control.filter_queryset_by_access_level(queryset, include_all_if_admin=True)
     return set(queryset.values_list("id", flat=True))
+
+
+ROLLING_OUT_FLAGS_SCANNED = 50
+
+
+@frozen
+class RollingOutFlag:
+    id: int
+    key: str
+    max_rollout_percentage: int | float | None
+    has_targeting_conditions: bool
+
+
+def flags_rolling_out_created_by(*, team: Team, user_id: int, limit: int) -> list[RollingOutFlag]:
+    """Active flags the person created that are only partly rolled out, most recently changed first."""
+    checker = FeatureFlagStatusChecker()
+    found: list[RollingOutFlag] = []
+    flags = FeatureFlag.objects.filter(team=team, active=True, archived=False, created_by_id=user_id).order_by(
+        F("updated_at").desc(nulls_last=True), "-id"
+    )[:ROLLING_OUT_FLAGS_SCANNED]
+    for flag in flags:
+        try:
+            conditions = flag.conditions
+        except ConfigFormatError:
+            continue
+        if not isinstance(conditions, list) or not all(isinstance(condition, dict) for condition in conditions):
+            continue
+        summary = checker.get_rollout_summary(flag)
+        if checker.rollout_state_and_variant(flag, summary)[0] != ROLLOUT_PARTIAL:
+            continue
+        found.append(
+            RollingOutFlag(
+                id=flag.id,
+                key=flag.key,
+                max_rollout_percentage=summary.max_rollout_percentage,
+                has_targeting_conditions=summary.has_targeting_conditions,
+            )
+        )
+        if len(found) == limit:
+            break
+    return found

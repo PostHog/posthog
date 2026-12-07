@@ -20,8 +20,23 @@ capabilities:
 
     event_ingestion:
         description: 'Kafka-based event pipeline for event capture'
-        # The combined-mode ingestion server's AI consumer reads persons through PersonHog
+        # The ingestion processors write and read persons through PersonHog
         requires: [core_infra, personhog]
+        docker_profiles: []
+
+    heatmaps_ingestion:
+        description: 'Heatmap event ingestion ($$heatmap events)'
+        requires: [event_ingestion]
+        docker_profiles: []
+
+    ai_event_ingestion:
+        description: 'AI event ingestion ($ai_ events)'
+        requires: [event_ingestion]
+        docker_profiles: []
+
+    client_warnings_ingestion:
+        description: 'Client ingestion warning ingestion ($$client_ingestion_warning events)'
+        requires: [event_ingestion]
         docker_profiles: []
 
     property_definitions:
@@ -37,7 +52,7 @@ capabilities:
     replay_storage:
         description: 'Session replay blob storage and capture'
         requires: [event_ingestion]
-        docker_profiles: [replay]
+        docker_profiles: []
 
     browser_rendering:
         description: 'Browserless container for heatmap screenshots and image exports'
@@ -58,11 +73,6 @@ capabilities:
         description: 'Fast feature flag evaluation service'
         requires: [core_infra]
         docker_profiles: []
-
-    coordination:
-        description: 'etcd-based coordination for PersonHog and Kafka partition assignment'
-        requires: [core_infra]
-        docker_profiles: [etcd]
 
     celery_workers:
         description: 'Celery background job processing'
@@ -86,11 +96,6 @@ capabilities:
 
     dagster_pipelines:
         description: 'Dagster data pipeline orchestration'
-        requires: [core_infra]
-        docker_profiles: []
-
-    llm_gateway:
-        description: 'LLM gateway for AI features'
         requires: [core_infra]
         docker_profiles: []
 
@@ -152,7 +157,7 @@ capabilities:
     nodejs_session_replay:
         description: 'Node.js Session Replay - recording ingestion'
         requires: [event_ingestion]
-        docker_profiles: [replay, dynamodb]
+        docker_profiles: [dynamodb]
 
     nodejs_logs:
         description: 'Node.js Logs - log ingestion'
@@ -201,7 +206,7 @@ capabilities:
 
     personhog:
         description: 'PersonHog gRPC service (router + replica + leader) for person data access'
-        requires: [core_infra, coordination]
+        requires: [core_infra]
         docker_profiles: []
 
     observability:
@@ -280,7 +285,7 @@ intents:
 
     feature_flags:
         description: 'Feature flag management and evaluation'
-        capabilities: [flag_evaluation, coordination, celery_workers, celery_scheduler, nodejs_feature_flags]
+        capabilities: [flag_evaluation, celery_workers, celery_scheduler, nodejs_feature_flags]
 
     experiments:
         description: 'A/B testing and experimentation'
@@ -302,7 +307,8 @@ intents:
         capabilities:
             [
                 event_ingestion,
-                llm_gateway,
+                ai_event_ingestion,
+                ai_gateway,
                 embedding_service,
                 property_definitions,
                 property_values,
@@ -313,12 +319,28 @@ intents:
     mcp_analytics:
         description: 'MCP analytics intent clustering and session summarisation'
         capabilities:
-            [event_ingestion, llm_gateway, embedding_service, property_definitions, property_values, temporal_workflows]
+            [
+                event_ingestion,
+                ai_event_ingestion,
+                ai_gateway,
+                embedding_service,
+                property_definitions,
+                property_values,
+                temporal_workflows,
+            ]
 
     web_analytics:
         description: 'Web analytics, traffic analysis, and heatmaps'
         capabilities:
-            [event_ingestion, replay_storage, property_definitions, property_values, livestream, browser_rendering]
+            [
+                event_ingestion,
+                heatmaps_ingestion,
+                replay_storage,
+                property_definitions,
+                property_values,
+                livestream,
+                browser_rendering,
+            ]
 
     surveys:
         description: 'User surveys and feedback collection'
@@ -367,7 +389,8 @@ intents:
         capabilities:
             [
                 event_ingestion,
-                llm_gateway,
+                ai_event_ingestion,
+                ai_gateway,
                 embedding_service,
                 opensearch_search,
                 property_definitions,
@@ -378,7 +401,16 @@ intents:
 
     tasks:
         description: 'Tasks: agent task runs and orchestration'
-        capabilities: [event_ingestion, llm_gateway, celery_workers, celery_scheduler, temporal_workflows, agent_proxy]
+        capabilities:
+            [
+                event_ingestion,
+                ai_event_ingestion,
+                ai_gateway,
+                celery_workers,
+                celery_scheduler,
+                temporal_workflows,
+                agent_proxy,
+            ]
 
     logs:
         description: 'Log aggregation and viewing'
@@ -438,7 +470,7 @@ intents:
 
     desktop:
         description: 'PostHog Desktop app (Electron) with local task runs'
-        capabilities: [desktop_app, temporal_workflows, agent_proxy, llm_gateway]
+        capabilities: [desktop_app, temporal_workflows, agent_proxy, ai_gateway]
 
 # Always-required processes regardless of intent
 # This is the core stack needed for any development
@@ -462,5 +494,13 @@ always_required:
     - flags-cache-builder
     - hypercache-server
     - property-defs-rs
+    # Django deletes persons through the leader
     - personhog-replica
     - personhog-router
+    - personhog-router-leader
+    - personhog-etcd-init
+    - personhog-leader
+    - personhog-identity
+    - personhog-writer
+    - personhog-publisher
+    - personhog-changelog-relay

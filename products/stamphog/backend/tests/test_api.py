@@ -48,6 +48,7 @@ from products.stamphog.backend.models import (
     RoutingRun,
     RoutingRunOwner,
     StamphogInstallation,
+    StamphogProjectSettings,
     StamphogRepoConfig,
 )
 from products.stamphog.backend.presentation.serializers import (
@@ -583,6 +584,7 @@ class TestStamphogRepoConfigAPI(StamphogTeamScopedTestMixin, APIBaseTest):
                 installation_id=existing_installation,
                 enabled=False,
                 review_mode=ReviewMode.ALL,
+                broadcast_enabled=False,
             )
         self._login_as_member()
 
@@ -594,6 +596,8 @@ class TestStamphogRepoConfigAPI(StamphogTeamScopedTestMixin, APIBaseTest):
         assert (config.enabled, config.installation_id, config.connected_by_user_id) == (True, "42", self.user.id)
         expected_mode = ReviewMode.LABEL if existing_installation in (None, "") else ReviewMode.ALL
         assert config.review_mode == expected_mode
+        # Binding never widens Broadcast: an opt-out stays, also on a placeholder.
+        assert config.broadcast_enabled is (None if existing_installation is None else False)
         assert queue_label.call_args_list == [call(team_id=self.team.id, config_id=str(config.id))]
 
     @parameterized.expand(
@@ -639,6 +643,67 @@ def _repo_config_dto(*, enabled: bool, digest_enabled: bool) -> contracts.RepoCo
         installation_id="1",
         digest_enabled=digest_enabled,
     )
+
+
+class TestProjectSettingsAPI(StamphogTeamScopedTestMixin, APIBaseTest):
+    databases = PRODUCT_DATABASES
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.url = f"/api/projects/{self.team.id}/code_review/approvals/project_settings/"
+
+    def _login_as_member(self, *, stamphog_level: str | None = None) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        member = User.objects.create_and_join(self.organization, "member@posthog.com", "testtest")
+        if stamphog_level is not None:
+            AccessControl.objects.create(
+                team=self.team,
+                resource="code_review_approval",
+                resource_id=None,
+                access_level=stamphog_level,
+                organization_member=OrganizationMembership.objects.get(user=member, organization=self.organization),
+            )
+        self.client.force_login(member)
+
+    @parameterized.expand(
+        [
+            ("editor", None, _BROADCAST_REQUESTS_ON, status.HTTP_403_FORBIDDEN),
+            ("manager", "manager", _BROADCAST_REQUESTS_ON, status.HTTP_200_OK),
+            ("manager_without_a_channel", "manager", {"broadcast_enabled": True}, status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_project_broadcast_takes_a_manager_and_a_channel(
+        self, _name: str, stamphog_level: str | None, payload: dict, expected_status: int
+    ) -> None:
+        # The project channel reaches every repository of the project, so it is a manager's decision.
+        self._login_as_member(stamphog_level=stamphog_level)
+        assert self.client.get(self.url).json()["broadcast_enabled"] is False
+
+        response = self.client.patch(self.url, payload, format="json")
+
+        assert response.status_code == expected_status, response.content
+        saved = self.client.get(self.url).json()
+        assert saved["broadcast_enabled"] is (expected_status == status.HTTP_200_OK)
+        assert ActivityLog.objects.filter(scope="StamphogProjectSettings", team_id=self.team.id).exists() is (
+            expected_status == status.HTTP_200_OK
+        )
+
+    def test_a_save_that_leaves_broadcast_without_a_channel_is_refused_on_the_stored_row(self) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        StamphogProjectSettings.objects.for_team(self.team.id).create(
+            team_id=self.team.id, broadcast_enabled=True, broadcast_slack_channel_id="C0123456789"
+        )
+        # A lagging replica, or a concurrent save, hands the serializer a snapshot where Broadcast is off.
+        stale = contracts.ProjectSettingsDTO(team_id=self.team.id, broadcast_slack_channel_id="C0123456789")
+        with patch(f"{_VIEWS}.facade_api.get_project_settings", return_value=stale):
+            response = self.client.patch(self.url, {"broadcast_slack_channel_id": ""}, format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert self.client.get(self.url).json()["broadcast_slack_channel_id"] == "C0123456789"
 
 
 class TestReviewRequestSerializerValidation(SimpleTestCase):
@@ -694,6 +759,12 @@ class TestStamphogRepoConfigSerializerValidation(SimpleTestCase):
         [
             ("create_without_channel", None, {"repository": "PostHog/posthog", "broadcast_enabled": True}, False),
             ("create_with_channel", None, {"repository": "PostHog/posthog", **_BROADCAST_REQUESTS_ON}, True),
+            (
+                "follow_the_project",
+                (True, "C0123456789"),
+                {"broadcast_enabled": None, "broadcast_slack_channel_id": ""},
+                True,
+            ),
             ("switch_on_without_stored_channel", (False, ""), {"broadcast_enabled": True}, False),
             ("switch_on_with_stored_channel", (False, "C0123456789"), {"broadcast_enabled": True}, True),
             ("clear_channel_while_on", (True, "C0123456789"), {"broadcast_slack_channel_id": " "}, False),
@@ -706,7 +777,7 @@ class TestStamphogRepoConfigSerializerValidation(SimpleTestCase):
         ]
     )
     def test_broadcast_requests_need_a_channel(
-        self, _name: str, stored: tuple[bool, str] | None, data: dict, expected_valid: bool
+        self, _name: str, stored: tuple[bool | None, str] | None, data: dict, expected_valid: bool
     ) -> None:
         # A request with no channel would be accepted and then never reach anybody.
         current = None
@@ -1072,6 +1143,55 @@ class TestReviewRequestAPI(StamphogTeamScopedTestMixin, APIBaseTest):
         if existing_silent:
             assert ReviewRun.objects.unscoped().get(id=first).status == ReviewRunStatus.SUPERSEDED
 
+    def _deny_at_gate(self, run_id: str, deny_categories: list[str], run_status: ReviewRunStatus) -> None:
+        # A gate denial is stored as a GATED WAIT, with the engine's refusal in the gate result.
+        ReviewRun.objects.unscoped().filter(id=run_id).update(
+            status=run_status,
+            verdict=ReviewVerdict.WAIT,
+            gate_result={
+                "gate_blocked": True,
+                "final_verdict": "REFUSED",
+                "gates": [{"gate": "deny-list", "passed": False}],
+                "classification": {"deny_categories": deny_categories},
+            },
+        )
+
+    @parameterized.expand(
+        [
+            # A re-run of the Migration risk check can lift this denial, and the review says to ask again.
+            ("migrations_only_is_revisited", ["migrations"], 0, ReviewRunStatus.GATED, True),
+            ("other_category_is_returned", ["migrations", "infra_cicd"], 0, ReviewRunStatus.GATED, False),
+            ("revisits_stop_at_the_cap", ["migrations"], 3, ReviewRunStatus.GATED, False),
+            ("failed_revisits_do_not_count", ["migrations"], 3, ReviewRunStatus.FAILED, True),
+        ]
+    )
+    def test_request_revisits_a_gate_denial_on_migrations_alone(
+        self,
+        _name: str,
+        deny_categories: list[str],
+        revisits_before: int,
+        revisit_status: ReviewRunStatus,
+        expect_created: bool,
+    ) -> None:
+        denied = self._request().json()["run"]["id"]
+        self._deny_at_gate(denied, deny_categories, ReviewRunStatus.GATED)
+        for _ in range(revisits_before):
+            revisit = self._request().json()["run"]["id"]
+            self._deny_at_gate(revisit, deny_categories, revisit_status)
+            if revisit_status == ReviewRunStatus.GATED:
+                denied = revisit
+        self.start_workflow.reset_mock()
+
+        body = self._request().json()
+
+        assert body["created"] is expect_created
+        assert self.start_workflow.called is expect_created
+        if expect_created:
+            run = ReviewRun.objects.unscoped().get(id=body["run"]["id"])
+            assert run.output["migration_gate_revisit_of"] == denied
+        else:
+            assert body["run"]["id"] == denied
+
     def _finish_as(self, run_id: str, verdict: ReviewVerdict) -> None:
         # Store the context the way the workflow's fetch does, so the run records what its review saw.
         client = StamphogGitHubClient("77")
@@ -1128,13 +1248,13 @@ class TestReviewRequestAPI(StamphogTeamScopedTestMixin, APIBaseTest):
         [
             (f"{name}_via_{via}", verdict, change, expect_created, notice, via)
             for name, verdict, change, expect_created, notice in [
-                ("nothing_changed", ReviewVerdict.REFUSED, lambda t: None, False, "found no new comments"),
+                ("nothing_changed", ReviewVerdict.REFUSED, lambda t: None, False, "There are no new comments"),
                 (
                     "stamphog_commented",
                     ReviewVerdict.REFUSED,
                     lambda t: t._comment("Not approved.", "stamphog[bot]", bot=True),
                     False,
-                    "found no new comments",
+                    "There are no new comments",
                 ),
                 (
                     "author_answered",
@@ -1151,21 +1271,21 @@ class TestReviewRequestAPI(StamphogTeamScopedTestMixin, APIBaseTest):
                         StamphogGitHubError("GraphQL errors", status_code=502)
                     ),
                     False,
-                    "could not read the comments",
+                    "comments and reviews on this pull request could not be read",
                 ),
                 (
                     "evidence_read_shed",
                     ReviewVerdict.REFUSED,
                     lambda t: t._answer_but_fail_the_thread_read(GitHubEgressBudgetExhausted("budget spent")),
                     False,
-                    "could not read the comments",
+                    "comments and reviews on this pull request could not be read",
                 ),
                 (
                     "approval_stands",
                     ReviewVerdict.APPROVED,
                     lambda t: t._comment("Thanks."),
                     False,
-                    "already approved this commit",
+                    "This commit is already auto-approved",
                 ),
                 ("wait_stands", ReviewVerdict.WAIT, lambda t: t._comment("Thanks."), False, "does not repeat"),
                 (
@@ -1175,7 +1295,7 @@ class TestReviewRequestAPI(StamphogTeamScopedTestMixin, APIBaseTest):
                         ReviewRun.objects.unscoped().filter(team_id=t.team.id).update(status=ReviewRunStatus.REVIEWING)
                     ),
                     False,
-                    "already reviewing this commit",
+                    "This commit is already being reviewed",
                 ),
             ]
             for via in ("api", "label")
@@ -1270,7 +1390,22 @@ class TestReviewRequestAPI(StamphogTeamScopedTestMixin, APIBaseTest):
         assert not ReviewRun.objects.unscoped().filter(team_id=self.team.id).exists()
         assert self.github.github_writes == []
 
-    def test_broadcast_request_is_refused_while_the_repository_has_it_off(self) -> None:
+    @parameterized.expand(
+        [
+            ("nothing_turned_on", True, None),
+            ("repository_out_of_the_project_channel", True, False),
+            ("project_turned_off", False, None),
+        ]
+    )
+    def test_broadcast_request_is_refused_while_the_repository_has_it_off(
+        self, name: str, project_on: bool, repo_broadcast: bool | None
+    ) -> None:
+        if name != "nothing_turned_on":
+            StamphogProjectSettings.objects.for_team(self.team.id).create(
+                team_id=self.team.id, broadcast_enabled=project_on, broadcast_slack_channel_id="C0123456789"
+            )
+        StamphogRepoConfig.objects.unscoped().filter(id=self.repo_config.id).update(broadcast_enabled=repo_broadcast)
+
         response = self._request(allow_broadcast=True)
 
         assert response.status_code == status.HTTP_409_CONFLICT, response.content
@@ -1529,7 +1664,7 @@ class TestSyncInstallationAPI(StamphogTeamScopedTestMixin, APIBaseTest):
             manual.broadcast_enabled,
             manual.broadcast_slack_channel_id,
             manual.broadcast_slack_channel_name,
-        ) == (False, "", "")
+        ) == (None, "", "")
 
     @patch(f"{_GITHUB_FACADE}.list_user_accessible_repositories", return_value=["PostHog/posthog"])
     @patch(f"{_VIEWS}.user_can_access_installation", return_value=True)

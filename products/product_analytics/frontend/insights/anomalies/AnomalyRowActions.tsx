@@ -1,10 +1,22 @@
-import { IconBell, IconThumbsDown, IconThumbsDownFilled, IconThumbsUp, IconThumbsUpFilled } from '@posthog/icons'
+import { useActions, useValues } from 'kea'
+
+import {
+    IconBell,
+    IconSparkles,
+    IconThumbsDown,
+    IconThumbsDownFilled,
+    IconThumbsUp,
+    IconThumbsUpFilled,
+} from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
+
+import { maxGlobalLogic } from 'scenes/max/maxGlobalLogic'
 
 import type { AnomalySeriesApi } from 'products/signals/frontend/generated/api.schemas'
 
-import type { AnomalyRowRating } from './anomaliesTabLogic'
-import { newAlertPath } from './anomalyInsightLinks'
+import { type AnomalyRowRating, anomalySeriesKey } from './anomaliesTabLogic'
+import { insightShortIdFromUrl, newAlertPath } from './anomalyInsightLinks'
+import { anomalyInvestigateLogic } from './anomalyInvestigateLogic'
 
 export interface AnomalyRowActionsProps {
     series: AnomalySeriesApi
@@ -14,7 +26,11 @@ export interface AnomalyRowActionsProps {
 }
 
 export function AnomalyRowActions({ series, rating, onRate, onCreateAlert }: AnomalyRowActionsProps): JSX.Element {
+    const { isAiAvailable } = useValues(maxGlobalLogic)
+    const { launching, launchedSeriesKey, startsSidePanelTask } = useValues(anomalyInvestigateLogic)
+    const { startInvestigation } = useActions(anomalyInvestigateLogic)
     const alertPath = newAlertPath(series.insight_url)
+    const canInvestigate = isAiAvailable && insightShortIdFromUrl(series.insight_url) !== null
     return (
         <div className="flex flex-wrap items-center gap-1">
             {alertPath && (
@@ -27,6 +43,19 @@ export function AnomalyRowActions({ series, rating, onRate, onCreateAlert }: Ano
                     data-attr="anomalies-tab-create-alert"
                 >
                     Create alert
+                </LemonButton>
+            )}
+            {canInvestigate && (
+                <LemonButton
+                    type="secondary"
+                    size="xsmall"
+                    icon={<IconSparkles />}
+                    tooltip="Ask PostHog AI why this series was flagged"
+                    loading={startsSidePanelTask && launching && launchedSeriesKey === anomalySeriesKey(series)}
+                    onClick={() => startInvestigation(series)}
+                    data-attr="anomalies-tab-investigate"
+                >
+                    Investigate
                 </LemonButton>
             )}
             <LemonButton
