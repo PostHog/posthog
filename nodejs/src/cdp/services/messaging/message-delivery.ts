@@ -272,7 +272,13 @@ export class MessageDelivery {
                     return this.claimFailed(attempt, 'the carried not_sent could not be recorded', carry)
                 }
             }
-            return { kind: 'not_attempted', reason: 'retries_exhausted' }
+            let stored: NextStep
+            try {
+                stored = await this.readNextStep(attempt, noCarry())
+            } catch (error) {
+                return this.claimFailed(attempt, error, carry)
+            }
+            return stored.kind === 'already_settled' ? stored : { kind: 'not_attempted', reason: 'retries_exhausted' }
         }
         const token = randomUUID()
         let takeover: Takeover | null = null
