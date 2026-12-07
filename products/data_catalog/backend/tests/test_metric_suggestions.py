@@ -327,6 +327,21 @@ class TestSuggestMetricsForTeam(BaseTest):
         assert len(drafter.prompts) == expected_prompts
         assert not MetricSuggestion.objects.for_team(self.team.id).exists()
 
+    def test_consent_withdrawn_during_the_last_draft_call_starts_no_definition_check(self) -> None:
+        def withdraw_consent() -> None:
+            Organization.objects.filter(id=self.organization.id).update(is_ai_data_processing_approved=False)
+
+        checked: list[dict[str, Any]] = []
+
+        def clickhouse(**kwargs: Any) -> HogQLQueryResponse:
+            checked.append(kwargs)
+            return HogQLQueryResponse(results=[])
+
+        result = self._run(_Drafter(on_call=withdraw_consent), [self._shape(1, REVENUE)], clickhouse=clickhouse)
+
+        assert (result, len(checked)) == (SuggestionRun(skipped=True), 0)
+        assert not MetricSuggestion.objects.for_team(self.team.id).exists()
+
     @parameterized.expand(
         [
             ("another_run_skips_the_project", RunHolder(step="manual-run", attempt=1), False, True),

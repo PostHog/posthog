@@ -573,12 +573,16 @@ async def _suggest_metrics_for_team(
         _readable, {digest: draft for digest, draft in checked.items() if digest not in stored}
     )
     heartbeat()
+    # The checks read the team's warehouse without its access controls. Consent can go away during the last model call.
+    if not await may_continue():
+        logger.info("data_catalog_proposed_metrics_team_skipped_before_checks", team_id=team_id)
+        return SuggestionRun(skipped=True)
     # The check runs on the stored text. A stored draft passed its check when a run stored it.
-    checks = await check_definitions(
-        team=team,
-        definitions={digest: draft.definition for digest, draft in new_drafts.items() if draft and draft.definition},
-        heartbeat=heartbeat,
-    )
+    definitions = {digest: draft.definition for digest, draft in new_drafts.items() if draft and draft.definition}
+    checks = await check_definitions(team=team, definitions=definitions, heartbeat=heartbeat, may_continue=may_continue)
+    if len(checks) < len(definitions):
+        logger.info("data_catalog_proposed_metrics_team_skipped_during_checks", team_id=team_id)
+        return SuggestionRun(skipped=True)
     unparsed = sum(draft is not None and not draft.definition for draft in new_drafts.values())
     _log_checks(team_id, checks.values(), unparsed=unparsed)
     kept = checked_drafts(new_drafts, checks)

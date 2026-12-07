@@ -147,9 +147,15 @@ class TestCheckDefinitions(BaseTest):
             query={"kind": "HogQLQuery", "query": f"SELECT person_id FROM ({tag})"},
             columns={"person_id": {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True}},
         )
+        for name, expression in (("tagged_total", f"({tag})"), ("tagged_twice", "tagged_total + 1")):
+            DataWarehouseExpression.objects.for_team(self.team.id).create(
+                team=self.team, table_name="events", field_name=name, expression=expression
+            )
         definitions = {
             "direct": f"SELECT count() FROM ({tag})",
             "in_a_saved_view": "SELECT count() FROM tagged_people",
+            "in_a_saved_expression": "SELECT sum(tagged_total) FROM events",
+            "in_a_nested_saved_expression": "SELECT sum(tagged_twice) FROM events",
         }
 
         with patch("posthog.hogql_queries.query_runner.get_query_runner") as get_query_runner:
