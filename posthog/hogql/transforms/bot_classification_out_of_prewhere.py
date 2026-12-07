@@ -158,6 +158,10 @@ class _BotClassificationOutOfPrewhere(TraversingVisitor):
 
 
 def keep_bot_classification_out_of_prewhere(node: _T_AST, context: HogQLContext) -> _T_AST:
-    """Split the WHERE of every eligible events read in the tree. Mutates in place and returns the node."""
-    _BotClassificationOutOfPrewhere(context).visit(node)
+    """Split the WHERE of every eligible events read in the tree. Mutates in place and returns the node.
+
+    Does nothing unless the `keepBotClassificationOutOfPrewhere` modifier is set.
+    """
+    if context.modifiers.keepBotClassificationOutOfPrewhere:
+        _BotClassificationOutOfPrewhere(context).visit(node)
     return node
