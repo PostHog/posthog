@@ -63,6 +63,9 @@ def decide(*, column_synced: bool, existing_source: str | None) -> HintOutcome:
     return HintOutcome(status=WarehouseCatalogHintStatus.APPLIED)
 
 
+_MAX_COLUMN_NAME = WarehouseColumnAnnotation._meta.get_field("column_name").max_length or 400
+
+
 def apply_hints(team_id: int, schema_id: UUID, *, retry_dropped: bool = True) -> AppliedHints:
     schema = (
         ExternalDataSchema.objects.select_related("table", "source")
@@ -93,8 +96,10 @@ def apply_hints(team_id: int, schema_id: UUID, *, retry_dropped: bool = True) ->
         # (Stripe's `created` is `created_at`), so map the name to the one the synced table uses.
         normalized = NamingConvention.normalize_identifier(hint.column_name) if hint.column_name else ""
         column_name = hogql_by_raw.get(normalized, normalized)
+        # Snake case can make a long source name longer than an annotation's column field, which no synced column fits.
+        fits = len(column_name) <= _MAX_COLUMN_NAME
         outcome = decide(
-            column_synced=column_name == "" or column_name in synced_columns,
+            column_synced=column_name == "" or (fits and column_name in synced_columns),
             existing_source=existing_sources.get(column_name),
         )
         settled = _settle(team_id, table, column_name, hint, outcome, now)
