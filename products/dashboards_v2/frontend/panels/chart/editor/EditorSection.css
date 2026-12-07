@@ -48,3 +48,17 @@
 .EditorSection__content {
     padding: 0.25rem 0.5rem 1rem;
 }
+
+.EditorSection--nested .EditorSection__trigger {
+    padding: 0.375rem 0;
+    font-weight: 400;
+}
+
+/* The row lines up with the options above it, and its own options sit in from it. */
+.EditorSection--nested [data-slot='accordion-content'] {
+    padding-inline: 0.75rem 0;
+}
+
+.EditorSection--nested .EditorSection__content {
+    padding: 0 0 0.5rem;
+}

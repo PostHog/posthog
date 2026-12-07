@@ -69,7 +69,13 @@ export const Closed: Story = { args: { viz: { type: 'bar', options: { stack: tru
 export const Opened: Story = {
     ...Closed,
     play: async ({ canvasElement }) => {
-        for (const trigger of canvasElement.querySelectorAll('[data-attr^="dashboard-v2-editor-section-"]')) {
+        // A section's groups are only there to open once the section is open.
+        const closed = '[data-attr^="dashboard-v2-editor-section-"]:not([aria-expanded="true"])'
+        for (
+            let trigger = canvasElement.querySelector(closed);
+            trigger;
+            trigger = canvasElement.querySelector(closed)
+        ) {
             await userEvent.click(trigger)
         }
     },
