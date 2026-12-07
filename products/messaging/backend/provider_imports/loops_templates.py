@@ -292,7 +292,10 @@ class _Renderer:
         url = self._url(element.get("href"), _LINK_SCHEME)
         if url is None:
             self.unsafe_links += 1
-        untracked = element.get("notrack") == "true" or self._untracked_sections
+        # Loops never tracks clicks in transactional emails, whose links can carry one-time tokens.
+        untracked = (
+            self.variables.kind == "transactional" or element.get("notrack") == "true" or self._untracked_sections
+        )
         return f'href="{url or "#"}"' + (" data-ph-no-track" if untracked else "")
 
     def _url(self, value: str | None, scheme: re.Pattern[str]) -> str | None:
@@ -366,7 +369,12 @@ class _Renderer:
         match = _VARIABLE.fullmatch(condition)
         resolved = self.variables.path(match.group(1)) if match else None
         wrapper = (
-            _condition(resolved.path, element.get("ifOperation") or "not_empty", element.get("ifValue") or "")
+            _condition(
+                resolved.path,
+                element.get("ifOperation") or "not_empty",
+                element.get("ifValue") or "",
+                f"condition_text_{self.conditions}",
+            )
             if resolved
             else None
         )
@@ -392,7 +400,8 @@ class _Renderer:
             del self.variables.loop_items[name]
         else:
             self.variables.loop_items[name] = outer_item
-        return f"{{% for {item} in variables.{name} %}}{body}{{% endfor %}}"
+        # Loops shows at most 100 items of a list.
+        return f"{{% for {item} in variables.{name} limit: 100 %}}{body}{{% endfor %}}"
 
     def _icons(self, element: Element) -> str:
         links = [
@@ -409,8 +418,11 @@ def _icon_label(name: str) -> str:
     return _ICON_LABELS.get(network) or network.replace("-", " ").capitalize() or "Link"
 
 
-def _condition(path: str, operation: str, value: str) -> _SectionTags | None:
-    """The Liquid tags around a section shown on this condition, or None when the condition can't be converted."""
+def _condition(path: str, operation: str, value: str, text_name: str) -> _SectionTags | None:
+    """The Liquid tags around a section shown on this condition, or None when the condition can't be converted.
+
+    Loops compares text conditions as text, so a number sent for the variable is captured as text first.
+    """
     if operation in _NO_VALUE_COMPARISONS:
         return _SectionTags(
             opening=f"{{% if {_NO_VALUE_COMPARISONS[operation].format(path)} %}}", closing="{% endif %}"
@@ -425,14 +437,16 @@ def _condition(path: str, operation: str, value: str) -> _SectionTags | None:
     literal = _liquid_string(value)
     if literal is None:
         return None
+    # Raw, so the comparison sees the text a sender wrote rather than its HTML escape.
+    as_text = f"{{% capture {text_name} %}}{{{{ {path} | raw }}}}{{% endcapture %}}"
     if operation == "not_contains":
         return _SectionTags(
-            opening=f"{{% if {path} != nil %}}{{% unless {path} contains {literal} %}}",
+            opening=f"{as_text}{{% if {path} != nil %}}{{% unless {text_name} contains {literal} %}}",
             closing="{% endunless %}{% endif %}",
         )
     if operation in _TEXT_COMPARISONS:
         return _SectionTags(
-            opening=f"{{% if {path} != nil and {path} {_TEXT_COMPARISONS[operation]} {literal} %}}",
+            opening=f"{as_text}{{% if {path} != nil and {text_name} {_TEXT_COMPARISONS[operation]} {literal} %}}",
             closing="{% endif %}",
         )
     return None

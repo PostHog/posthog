@@ -35,7 +35,7 @@ class TestLmxToLiquid(SimpleTestCase):
             (
                 "repeated block",
                 '<For variable="{data.items}"><Paragraph>{data.items[].name}</Paragraph></For>',
-                "{% for item_1 in variables.items %}<p>{{ item_1.name }}</p>{% endfor %}",
+                "{% for item_1 in variables.items limit: 100 %}<p>{{ item_1.name }}</p>{% endfor %}",
             ),
             (
                 "section shown when the variable has a value",
@@ -45,7 +45,8 @@ class TestLmxToLiquid(SimpleTestCase):
             (
                 "section compared as text",
                 '<Section if="{contact.plan}" ifOperation="equal" ifValue="pro"><Paragraph>x</Paragraph></Section>',
-                "{% if person.properties.plan != nil and person.properties.plan == 'pro' %}",
+                "{% capture condition_text_1 %}{{ person.properties.plan | raw }}{% endcapture %}"
+                "{% if person.properties.plan != nil and condition_text_1 == 'pro' %}",
             ),
             (
                 "section compared as a number",
@@ -56,7 +57,8 @@ class TestLmxToLiquid(SimpleTestCase):
                 "section hidden when the text is in the variable",
                 '<Section if="{contact.email}" ifOperation="not_contains" ifValue="example.com"><Paragraph>x</Paragraph>'
                 "</Section>",
-                "{% if person.properties.email != nil %}{% unless person.properties.email contains 'example.com' %}"
+                "{% capture condition_text_1 %}{{ person.properties.email | raw }}{% endcapture %}"
+                "{% if person.properties.email != nil %}{% unless condition_text_1 contains 'example.com' %}"
                 "<div><p>x</p></div>{% endunless %}{% endif %}",
             ),
             (
@@ -73,7 +75,7 @@ class TestLmxToLiquid(SimpleTestCase):
             (
                 "loop inside a loop over the same list",
                 '<For variable="{data.a}"><For variable="{data.a}"><Paragraph>{data.a[].n}</Paragraph></For></For>',
-                "{% for item_2 in variables.a %}<p>{{ item_2.n }}</p>{% endfor %}",
+                "{% for item_2 in variables.a limit: 100 %}<p>{{ item_2.n }}</p>{% endfor %}",
             ),
             (
                 "image with a per-recipient source",
@@ -89,6 +91,12 @@ class TestLmxToLiquid(SimpleTestCase):
                 "button in a section Loops doesn't track",
                 '<Section notrack="true"><Button href="https://example.com/t">x</Button></Section>',
                 '<a href="https://example.com/t" data-ph-no-track style=',
+            ),
+            (
+                "transactional link, which Loops never tracks",
+                '<Paragraph><Link href="https://example.com/reset">x</Link></Paragraph>',
+                '<a href="https://example.com/reset" data-ph-no-track>',
+                "transactional",
             ),
             (
                 "section with a condition that can't convert stays hidden",
