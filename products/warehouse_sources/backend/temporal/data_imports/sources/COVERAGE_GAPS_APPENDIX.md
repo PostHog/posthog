@@ -6368,7 +6368,7 @@ Note: Diffed the official Seller API V2 OpenAPI file and also inspected the Buye
 
 ## Gainsight CS — gaps
 
-Today (11): `activity_timeline`, `call_to_action`, `company`, `company_person`, `cta_configuration`, `cta_group`, `cta_task`, `email_logs`, `gsuser`, `relationship`, `relationship_person`
+Today (12): `activity_timeline`, `call_to_action`, `company`, `company_person`, `cta_configuration`, `cta_group`, `cta_task`, `customer_goal`, `email_logs`, `gsuser`, `relationship`, `relationship_person`
 
 Diffed against: <https://support.gainsight.com/gainsight_nxt/API_and_Developer_Docs>
 
@@ -6379,8 +6379,8 @@ Note: Read the official API index and the Cockpit CTA, Task, Success Plan, Perso
 
 Re-audited 2026-11-19 against: <https://support.gainsight.com/gainsight_nxt/API_and_Developer_Docs>
 
-- [ ] `Success plans (POST /v2/successPlan/list)` — Success plan records per company or relationship, with owner, status and dates, for customer success planning analysis (medium)
-- [ ] `Customer goals (POST /v1/csgoal/external/fetch)` — Customer goal records and progress, a core success metric linked to synced companies (medium)
+- [x] `Success plans (POST /v2/successPlan/list)` — Success plan records per company or relationship, with owner, status and dates, for customer success planning analysis (medium) — already synced: Success Plans are the `cta_group` object, which the source reads with every field, so no new table
+- [x] `Customer goals (POST /v1/csgoal/external/fetch)` — Customer goal records and progress, a core success metric linked to synced companies (medium) — built as `customer_goal`
 
 Note (2026-11-19): Read the API index and the Success Plan and Customer Goals reference pages. Both are POST fetch calls with a select and where body, like the generic query API we already use. The Renewal Center API only creates and updates opportunities, so it adds no read gap. Tenant licensing controls whether Success Plans and Customer Goals are available.
 
