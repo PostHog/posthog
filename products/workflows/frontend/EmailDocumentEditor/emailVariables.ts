@@ -321,8 +321,9 @@ function checkedTag(html: string, from: number): { text: string; end: number } {
             value = html.slice(valueStart, j)
         }
         const original = html.slice(attributeStart, j)
-        // Event handlers run what they hold, so none takes a filled-in value.
-        if (nameHasVariable || (value.includes('{') && /^on/i.test(name))) {
+        // Event handlers run what they hold, and a filled-in srcset could add an image from another host, so neither
+        // takes a filled-in value.
+        if (nameHasVariable || (value.includes('{') && /^(?:on|(?:image)?srcset$)/i.test(name))) {
             text += ''
         } else {
             text += value.includes('{') && !isCheckedValue(value) ? checkedAttribute(tagKey, name, value) : original
