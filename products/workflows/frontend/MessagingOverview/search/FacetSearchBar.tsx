@@ -19,6 +19,7 @@ import {
     facetValueLabel,
     hasOversizedFacetValue,
     parseFacetQuery,
+    serializeFacetQuery,
 } from './facetQuery'
 
 const TEXT_DEBOUNCE_MS = 300
@@ -49,7 +50,8 @@ export function FacetSearchBar({
     const [highlightedIndex, setHighlightedIndex] = useState(-1)
     const containerRef = useRef<HTMLDivElement | null>(null)
     const inputRef = useRef<HTMLInputElement | null>(null)
-    const committedText = useRef(query.text)
+    // The last query this bar committed or took from outside, so a change from outside can be told apart from its own.
+    const committedQuery = useRef(serializeFacetQuery(query))
 
     const fragment = lastFragment(input)
     const suggestions = useMemo(
@@ -58,7 +60,7 @@ export function FacetSearchBar({
     )
 
     const commit = (filters: FacetFilter[], text: string): void => {
-        committedText.current = text
+        committedQuery.current = serializeFacetQuery({ filters, text })
         onChange({ filters, text })
         posthog.capture('messaging search bar filter changed', {
             table,
@@ -69,14 +71,16 @@ export function FacetSearchBar({
     }
     const commitTextLater = useDebouncedCallback((text: string) => commit(query.filters, text), TEXT_DEBOUNCE_MS)
 
-    // A query set from outside, such as a saved view or Back, replaces typing that hasn't been committed yet.
+    // A query set from outside, such as a saved view or Back, replaces typing that hasn't been committed yet. A view
+    // with only filters keeps the same text, so the whole query tells it apart from this bar's own commit.
+    const externalQuery = serializeFacetQuery(query)
     useEffect(() => {
-        if (query.text !== committedText.current) {
+        if (externalQuery !== committedQuery.current) {
             commitTextLater.cancel()
-            committedText.current = query.text
+            committedQuery.current = externalQuery
             setInput(query.text)
         }
-    }, [query.text, commitTextLater])
+    }, [externalQuery, query.text, commitTextLater])
 
     const withoutFragment = (): string => input.slice(0, input.length - fragment.length).trimEnd()
 

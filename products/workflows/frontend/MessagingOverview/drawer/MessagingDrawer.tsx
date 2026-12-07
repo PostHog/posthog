@@ -1,39 +1,45 @@
 import { BindLogic, useActions, useValues } from 'kea'
-import { Suspense, lazy } from 'react'
+import { Suspense } from 'react'
 
 import { IconExpand45, IconRewindPlay, IconX } from '@posthog/icons'
 import { LemonButton, Spinner } from '@posthog/lemon-ui'
 
 import { LemonDrawer } from 'lib/lemon-ui/LemonDrawer'
 import { addProjectIdIfMissing } from 'lib/utils/kea-router'
+import { lazyWithRetry } from 'lib/utils/retryImport'
 
 import { codeEmailLogic } from '../../Transactional/code/codeEmailLogic'
 import { transactionalEmailLogEntryLogic } from '../../Transactional/log/transactionalEmailLogEntryLogic'
 import { workflowSceneLogic } from '../../Workflows/workflowSceneLogic'
 import { MessagingKindIcon } from '../MessagingKindIcon'
-import { PeekTarget, messagingDrawerLogic, peekUrl } from './messagingDrawerLogic'
+import { PeekTarget, isEditablePeek, messagingDrawerLogic, peekUrl } from './messagingDrawerLogic'
 
-const BroadcastScene = lazy(() =>
+const BroadcastScene = lazyWithRetry(() =>
     import('../../Broadcasts/BroadcastScene').then((module) => ({ default: module.BroadcastScene }))
 )
-const WorkflowScene = lazy(() =>
+const WorkflowScene = lazyWithRetry(() =>
     import('../../Workflows/WorkflowScene').then((module) => ({ default: module.WorkflowScene }))
 )
-const CodeEmailScene = lazy(() =>
+const CodeEmailScene = lazyWithRetry(() =>
     import('../../Transactional/code/CodeEmailScene').then((module) => ({ default: module.CodeEmailScene }))
 )
-const MessageTemplate = lazy(() =>
+const MessageTemplate = lazyWithRetry(() =>
     import('../../TemplateLibrary/MessageTemplate').then((module) => ({ default: module.MessageTemplate }))
 )
-const TransactionalEmailLogEntryScene = lazy(() =>
+const TransactionalEmailLogEntryScene = lazyWithRetry(() =>
     import('../../Transactional/log/TransactionalEmailLogEntryScene').then((module) => ({
         default: module.TransactionalEmailLogEntryScene,
     }))
 )
-const SessionRecordingPlayer = lazy(() =>
+const SessionRecordingPlayer = lazyWithRetry(() =>
     import('scenes/session-recordings/player/SessionRecordingPlayer').then((module) => ({
         default: module.SessionRecordingPlayer,
     }))
+)
+
+// Loads the editor logics, so it loads only with an editor.
+const DrawerEditorWatcher = lazyWithRetry(() =>
+    import('./DrawerEditorWatcher').then((module) => ({ default: module.DrawerEditorWatcher }))
 )
 
 const KIND_TITLES: Record<PeekTarget['kind'], string> = {
@@ -149,6 +155,13 @@ export function MessagingDrawer(): JSX.Element {
                             }
                         >
                             <EmbeddedScene key={`${peek.kind}-${peek.id}`} target={peek} />
+                            {isEditablePeek(peek) && (
+                                <DrawerEditorWatcher
+                                    key={`watcher-${peek.kind}-${peek.id}`}
+                                    kind={peek.kind}
+                                    id={peek.id}
+                                />
+                            )}
                         </Suspense>
                     </div>
                 </div>

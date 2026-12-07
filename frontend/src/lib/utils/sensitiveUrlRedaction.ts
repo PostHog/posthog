@@ -19,13 +19,15 @@ const PROVISIONING_LOGIN_QUERY = new RegExp(
 // The searches of the messaging hub can hold tags, names and addresses, and the app decodes percent escapes in the
 // path and in parameter names. So the whole query and fragment of a hub URL go, as for a provisioning login link,
 // whichever way its path, its separator or a redirect around it is encoded.
-const URL_TOKEN = /[^\s"'<>]+/g
+// An apostrophe can sit inside a search or a fragment, such as a name, so it does not end a token.
+const URL_TOKEN = /[^\s"<>]+/g
 const QUERY_OR_FRAGMENT = /\?|#|%(?:25)*(?:3f|23)/gi
 const ESCAPE = /%([0-7][0-9a-f])/gi
 const MESSAGING_PATH_END = /\/messaging(?:\/[\w-]+)?$/i
 const MESSAGING_PATH = /^\/?messaging(?:\/[\w-]+)?$/i
-// Long enough for a hub path whose every character is encoded three times. Reading a bounded window before each
-// separator keeps the scan linear, whatever the number of separators in a token.
+const MESSAGING = 'messaging'
+// Long enough for a hub path whose every character is encoded three times. Each window ends at a separator and starts
+// no earlier than the one before it, so the scan reads each character once, whatever the number of separators.
 const PATH_WINDOW = 256
 const ENCODED_SLASH_PREFIX = '25'
 const DECODE_PASSES = 3
@@ -67,21 +69,21 @@ function decodePath(path: string): string {
  * strips any number of trailing slashes, so they must not move the path out of the window. Every slash before a
  * separator is read by that separator only, because a run of slashes holds no separator, so the scan stays linear.
  */
-function trailingSlashesStart(token: string, end: number): number {
+function trailingSlashesStart(token: string, end: number, floor: number): number {
     let start = end
-    while (start > 0) {
+    while (start > floor) {
         if (token[start - 1] === '/') {
             start -= 1
             continue
         }
-        if (token[start - 2] !== '2' || token[start - 1]?.toLowerCase() !== 'f') {
+        if (start - 2 < floor || token[start - 2] !== '2' || token[start - 1].toLowerCase() !== 'f') {
             return start
         }
         let escape = start - 2
-        while (token.slice(escape - 2, escape) === ENCODED_SLASH_PREFIX) {
+        while (escape - 2 >= floor && token.slice(escape - 2, escape) === ENCODED_SLASH_PREFIX) {
             escape -= 2
         }
-        if (token[escape - 1] !== '%') {
+        if (escape - 1 < floor || token[escape - 1] !== '%') {
             return start
         }
         start = escape - 1
@@ -99,18 +101,30 @@ function withoutTrailingSlashes(path: string): string {
 }
 
 function redactMessagingSearch(token: string): string {
+    let previousSeparatorEnd = 0
     for (const separator of token.matchAll(QUERY_OR_FRAGMENT)) {
         const end = separator.index ?? 0
-        const pathEnd = trailingSlashesStart(token, end)
-        const start = Math.max(0, pathEnd - PATH_WINDOW)
+        const pathEnd = trailingSlashesStart(token, end, previousSeparatorEnd)
+        const start = Math.max(previousSeparatorEnd, pathEnd - PATH_WINDOW)
+        previousSeparatorEnd = end + separator[0].length
+        // Decoding only shortens a path, so a window shorter than `messaging` can't hold the hub path.
+        if (pathEnd - start < MESSAGING.length) {
+            continue
+        }
         const path = withoutTrailingSlashes(decodePath(token.slice(start, pathEnd)))
         // A window that starts inside the token may start inside a segment, so it needs the slash before `messaging`.
         if (start === 0 ? MESSAGING_PATH.test(path) || MESSAGING_PATH_END.test(path) : MESSAGING_PATH_END.test(path)) {
             const fragment = !/\?|3f$/i.test(separator[0])
-            return `${token.slice(0, end)}${fragment ? '#:fragment' : '?:query'}`
+            // A URL in single quotes keeps its closing quote, so the text around it still reads as before.
+            const closingQuote = token.endsWith("'") && quoteCount(token.slice(0, end)) % 2 === 1 ? "'" : ''
+            return `${token.slice(0, end)}${fragment ? '#:fragment' : '?:query'}${closingQuote}`
         }
     }
     return token
+}
+
+function quoteCount(text: string): number {
+    return text.split("'").length - 1
 }
 
 /** Replaces the secret segment of a password reset, two-factor reset, email verification or invite URL

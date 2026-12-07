@@ -26,7 +26,7 @@ export function WorkflowTagsCell({ tags, canEdit, onChange, onTagClick }: Workfl
                 size="small"
                 className="min-w-48"
                 placeholder='try "growth"'
-                popoverClassName="click-outside-block"
+                popoverClassName="click-outside-block ph-no-capture"
                 data-attr="workflow-list-tags-input"
             />
         )
@@ -38,7 +38,15 @@ export function WorkflowTagsCell({ tags, canEdit, onChange, onTagClick }: Workfl
 
     return (
         <div className="flex items-center gap-1" data-attr="workflow-list-tags">
-            {tags.length > 0 && <ObjectTags tags={tags} staticOnly onTagClick={onTagClick} maxVisibleTags={3} />}
+            {tags.length > 0 && (
+                <ObjectTags
+                    tags={tags}
+                    staticOnly
+                    onTagClick={onTagClick}
+                    maxVisibleTags={3}
+                    overflowPopoverClassName="ph-no-capture"
+                />
+            )}
             {canEdit && (
                 // Shown on row hover so a long list stays calm. Keyboard focus shows it too.
                 <LemonButton

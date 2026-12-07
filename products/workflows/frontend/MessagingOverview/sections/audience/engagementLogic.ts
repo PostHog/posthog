@@ -1,5 +1,6 @@
 import { MakeLogicType, actions, afterMount, connect, kea, listeners, path, reducers } from 'kea'
 import { loaders } from 'kea-loaders'
+import posthog from 'posthog-js'
 
 import { dayjs } from 'lib/dayjs'
 import { teamLogic } from 'scenes/teamLogic'
@@ -168,7 +169,14 @@ export const engagementLogic = kea<engagementLogicType>([
                         return { status: 'ready', rows: response.results }
                     } catch (error) {
                         breakpoint()
-                        return apiErrorStatus(error) === 403 ? { status: 'forbidden' } : { status: 'error' }
+                        const status = apiErrorStatus(error)
+                        if (status === 403) {
+                            return { status: 'forbidden' }
+                        }
+                        if (status !== 404) {
+                            posthog.captureException(error)
+                        }
+                        return { status: 'error' }
                     }
                 },
             },

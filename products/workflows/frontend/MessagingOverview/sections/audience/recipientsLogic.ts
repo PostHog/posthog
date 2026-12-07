@@ -20,6 +20,13 @@ import { ACTIVITY_DAYS } from '../activity/activityLogic'
 export const RECIPIENTS_PAGE_SIZE = 25
 export const SEND_LOOKUP_LIMIT = 10
 const MAX_IDENTIFIERS = 50
+// The opt-out and suppression lookups reject the whole batch when one identifier is longer than this, counted in code
+// points as the server counts them. So a longer address is left out and only its row shows no status.
+const MAX_IDENTIFIER_LENGTH = 512
+
+function canLookUp(email: string): boolean {
+    return Array.from(email).length <= MAX_IDENTIFIER_LENGTH
+}
 
 /** What the project knows about one address. Null when that lookup failed or wasn't allowed, so the row claims nothing. */
 export interface RecipientStatus {
@@ -188,10 +195,13 @@ export const recipientsLogic = kea<recipientsLogicType>([
                     }
                     breakpoint()
                     const rows = people.results ?? []
-                    const emails = [...new Set(rows.map((row) => personEmail(row.properties)).filter(Boolean))].slice(
-                        0,
-                        MAX_IDENTIFIERS
-                    ) as string[]
+                    const emails = [
+                        ...new Set(
+                            rows
+                                .map((row) => personEmail(row.properties))
+                                .filter((email): email is string => !!email && canLookUp(email))
+                        ),
+                    ].slice(0, MAX_IDENTIFIERS)
                     const [optOuts, suppressions] = emails.length
                         ? await Promise.all([
                               lookupOrNull(() =>
@@ -219,7 +229,7 @@ export const recipientsLogic = kea<recipientsLogicType>([
                     )
                     const recipients = rows.map((row): Recipient => {
                         const email = personEmail(row.properties)
-                        const key = email?.toLowerCase()
+                        const key = email && canLookUp(email) ? email.toLowerCase() : null
                         return {
                             personId: row.uuid,
                             name: row.name,

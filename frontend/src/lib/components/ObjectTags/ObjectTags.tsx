@@ -32,6 +32,8 @@ interface ObjectTagsPropsBase {
     maxVisibleTags?: number
     /** Adds "more" to the overflow tag count. */
     showOverflowLabel?: boolean
+    /** Class names for the popover that shows the overflow tags, such as `ph-no-capture`. */
+    overflowPopoverClassName?: string
     /**
      * Let a long tag wrap and shrink rather than overflow its container. For narrow containers like a
      * sidebar column — off by default, since it lowers the min-content width and so shifts how much
@@ -86,6 +88,7 @@ export function ObjectTags({
     onTagClick,
     maxVisibleTags,
     showOverflowLabel = false,
+    overflowPopoverClassName,
     wrap = false,
     compact = false,
     editorFullWidth = false,
@@ -216,6 +219,7 @@ export function ObjectTags({
                         <Popover
                             visible={showOverflowTags}
                             onClickOutside={() => setShowOverflowTags(false)}
+                            className={overflowPopoverClassName}
                             overlay={
                                 <ObjectTags
                                     tags={overflowTags}

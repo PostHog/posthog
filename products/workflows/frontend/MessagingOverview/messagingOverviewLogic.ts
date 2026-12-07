@@ -23,6 +23,7 @@ import {
     MessagingOverviewApi,
 } from 'products/workflows/frontend/generated/api.schemas'
 
+import { messagingDrawerLogic } from './drawer/messagingDrawerLogic'
 import {
     AudienceSub,
     DEFAULT_HUB_STATE,
@@ -120,6 +121,9 @@ export interface messagingOverviewLogicActions {
         flags: string[]
         variants: Record<string, boolean | string>
     } // featureFlagLogic
+    peekEditorSaved: () => {
+        value: true
+    } // messagingDrawerLogic
     loadCurrentTeamSuccess: (
         currentTeam: TeamPublicType | null,
         payload?: any
@@ -287,7 +291,14 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
     path(['products', 'workflows', 'frontend', 'MessagingOverview', 'messagingOverviewLogic']),
     connect(() => ({
         values: [featureFlagLogic, ['featureFlags', 'receivedFeatureFlags'], teamLogic, ['currentTeamId']],
-        actions: [featureFlagLogic, ['setFeatureFlags'], teamLogic, ['loadCurrentTeamSuccess']],
+        actions: [
+            featureFlagLogic,
+            ['setFeatureFlags'],
+            teamLogic,
+            ['loadCurrentTeamSuccess'],
+            messagingDrawerLogic,
+            ['peekEditorSaved'],
+        ],
     })),
     actions({
         /** A messages view passed here lands in the same history entry as the section change. */
@@ -411,6 +422,8 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
                 loadOverview: (_, load) => JSON.stringify(load),
                 loadOverviewFailure: () => null,
                 teamChanged: () => null,
+                // A save in the drawer can rename or pause a message, so the overview asks again when it next shows.
+                peekEditorSaved: () => null,
             },
         ],
         overviewLoadedKey: [
@@ -609,6 +622,7 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
                     actions.loadOverview(values.load)
                 }
             },
+            peekEditorSaved: () => actions.ensureOverviewFresh(),
             setRange: () => actions.ensureOverviewFresh(),
             setMessagesQuery: ({ query }) => {
                 const resolved = withResolvedOwners(query, values.overview?.available_owners ?? [])

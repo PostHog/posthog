@@ -239,7 +239,13 @@ export const savedViewsLogic = kea<savedViewsLogicType>([
             }
             const apply = (): void => {
                 const views = update(readSavedViews(storageKey, props.table))
-                if (!views || !writeSavedViews(storageKey, views)) {
+                if (!views) {
+                    return
+                }
+                if (!writeSavedViews(storageKey, views)) {
+                    lemonToast.error(
+                        "Couldn't store your saved views. Check that your browser allows site storage and has space left, then try again."
+                    )
                     return
                 }
                 if (values.storageKey === storageKey) {
