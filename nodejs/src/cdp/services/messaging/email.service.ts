@@ -1098,6 +1098,12 @@ export class EmailService {
             return
         }
         const { limiter, key, capacity, refillPerSecond } = this.sesTestSendBucket
+        if (recipients > capacity) {
+            sesTestSendTokensTotal.inc({ outcome: 'rejected' }, recipients)
+            throw new Error(
+                `The test email was not sent because it has more than ${capacity} recipients. Remove some recipients and try again.`
+            )
+        }
         const claim = await limiter.claimAllOrNothingUnreserved({
             key,
             requested: recipients,

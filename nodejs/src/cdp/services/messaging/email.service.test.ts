@@ -2013,7 +2013,9 @@ describe('EmailService', () => {
                     )
 
                     expect(ses.sent).toHaveLength(0)
-                    expect(result.error).toBeDefined()
+                    expect(result.error).toBe(
+                        'The test email was not sent because it has more than 10 recipients. Remove some recipients and try again.'
+                    )
                     expect(await tokensLeft()).toBe(10)
                 })
 
@@ -2021,13 +2023,15 @@ describe('EmailService', () => {
                     ses.failWith({ status: 400, type: 'MessageRejected', message: 'Recipient count exceeds 50.' })
                     invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc: copies(50) })
 
-                    const result = await createService({}, { sesTestSendBucket: bucket }).executeSendEmail(
+                    const largeBucket = { ...bucket, capacity: 60 }
+
+                    const result = await createService({}, { sesTestSendBucket: largeBucket }).executeSendEmail(
                         invocation,
                         true
                     )
 
-                    expect(result.error).toBeDefined()
-                    expect(await tokensLeft()).toBe(10)
+                    expect(result.error).toContain('Recipient count exceeds 50.')
+                    expect(await tokensLeft(60)).toBe(60)
                 })
             })
         })
