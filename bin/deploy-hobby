@@ -82,13 +82,31 @@ for port in 80 443; do
 done
 
 # send log of this install for continued support!
-curl -o /dev/null -L --header "Content-Type: application/json" -d "{
-    \"api_key\": \"sTMFPsFhdP1Ssg\",
-    \"distinct_id\": \"${DOMAIN}\",
-    \"properties\": {\"domain\": \"${DOMAIN}\"},
-    \"type\": \"capture\",
-    \"event\": \"magic_curl_install_start\"
-}" https://us.i.posthog.com/batch/ &> /dev/null
+# Install telemetry goes to PostHog's own project through capture v1 in one attempt.
+# A failed send never stops the install, which runs under `set -e`.
+send_install_event() {
+    local sent_at
+    sent_at="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
+    curl -o /dev/null --silent --max-time 10 \
+        --header "Content-Type: application/json" \
+        --header "Authorization: Bearer sTMFPsFhdP1Ssg" \
+        --header "PostHog-Sdk-Info: posthog-deploy-hobby/1.0" \
+        --header "PostHog-Attempt: 1" \
+        --header "PostHog-Request-Id: $(cat /proc/sys/kernel/random/uuid)" \
+        --header "PostHog-Request-Timestamp: ${sent_at}" \
+        -d "{
+    \"created_at\": \"${sent_at}\",
+    \"batch\": [{
+        \"event\": \"$1\",
+        \"uuid\": \"$(cat /proc/sys/kernel/random/uuid)\",
+        \"distinct_id\": \"${DOMAIN}\",
+        \"timestamp\": \"${sent_at}\",
+        \"properties\": {\"domain\": \"${DOMAIN}\"}
+    }]
+}" https://us.i.posthog.com/i/v1/analytics/events &> /dev/null || true
+}
+
+send_install_event magic_curl_install_start
 
 # update apt cache
 echo "Grabbing latest apt caches"
@@ -401,13 +419,7 @@ if [ -z "$SKIP_HEALTH_CHECK" ]; then
         echo ""
         echo "🎉🎉🎉  Done! 🎉🎉🎉"
         # send log of this install for continued support!
-        curl -o /dev/null -L --header "Content-Type: application/json" -d "{
-            \"api_key\": \"sTMFPsFhdP1Ssg\",
-            \"distinct_id\": \"${DOMAIN}\",
-            \"properties\": {\"domain\": \"${DOMAIN}\"},
-            \"type\": \"capture\",
-            \"event\": \"magic_curl_install_complete\"
-        }" https://us.i.posthog.com/batch/ &> /dev/null
+        send_install_event magic_curl_install_complete
     else
         HEALTH_EXIT=$?
         echo ""
