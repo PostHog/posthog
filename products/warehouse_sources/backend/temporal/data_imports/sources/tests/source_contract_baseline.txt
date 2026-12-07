@@ -51,7 +51,7 @@ Kestra not-checkable:no-request
 Linear not-checkable:database
 LinkedinAds not-checkable:database
 Logicmonitor not-checkable:no-request
-MSSQL not-checkable:driver:pymssql
+MSSQL not-checkable:transport
 MetaAds not-checkable:database
 Modal not-checkable:driver:grpclib
 MongoDB not-checkable:driver:pymongo
