@@ -1,7 +1,10 @@
 import dataclasses
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Optional, TypeVar
 
 from posthog.hogql import ast
+from posthog.hogql.database.schema.cohort_people import CohortPeople, RawCohortPeople
+from posthog.hogql.database.schema.static_cohort_people import StaticCohortPeople
+from posthog.hogql.visitor import TraversingVisitor
 
 if TYPE_CHECKING:
     from posthog.hogql.context import HogQLContext
@@ -23,6 +26,40 @@ def readable_cohorts(context: "HogQLContext") -> "ObjectIds":
 
 def can_read_cohort(context: "HogQLContext", cohort_id: int) -> bool:
     return readable_cohorts(context).allows(str(cohort_id))
+
+
+def reads_hidden_cohort(context: "HogQLContext") -> bool:
+    """Whether a reader who can read every cohort would see the members of a cohort that the query's user can't read.
+    Save-time gates refuse such a query, because a shared link reads every cohort. A membership table that the query
+    names itself can read any cohort, so it counts whenever some cohort is hidden from the user."""
+    if context.hidden_cohort_ids:
+        return True
+    return context.reads_cohort_membership_directly and readable_cohorts(context).restricts
+
+
+# `cohort_people` is a lazy table that reads `raw_cohort_people`, so the membership guard covers every read with these.
+STORED_COHORT_MEMBERSHIP_TABLES = (RawCohortPeople, StaticCohortPeople)
+COHORT_MEMBERSHIP_TABLES = (*STORED_COHORT_MEMBERSHIP_TABLES, CohortPeople)
+_COHORT_MEMBERSHIP_TABLE_NAMES = frozenset(table().to_printed_hogql() for table in COHORT_MEMBERSHIP_TABLES)
+
+_T_Query = TypeVar("_T_Query", bound=ast.Expr)
+
+
+def mark_cohort_reference_reads(query: _T_Query) -> _T_Query:
+    """`query`, with `cohort_reference_read` set on each join that names a membership table. Code that reads
+    membership for a cohort reference marks its joins, so the resolver doesn't take them for ones the query text
+    names."""
+    _CohortReferenceReadMarker().visit(query)
+    return query
+
+
+class _CohortReferenceReadMarker(TraversingVisitor):
+    def visit_join_expr(self, node: ast.JoinExpr) -> None:
+        if isinstance(node.table, ast.Field) and ".".join(str(part) for part in node.table.chain) in (
+            _COHORT_MEMBERSHIP_TABLE_NAMES
+        ):
+            node.cohort_reference_read = True
+        super().visit_join_expr(node)
 
 
 def cohort_membership_guard(cohort_id_field: ast.Field, context: "HogQLContext") -> Optional[ast.Expr]:

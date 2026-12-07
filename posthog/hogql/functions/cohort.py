@@ -6,7 +6,7 @@ from django.utils import timezone
 import posthoganalytics
 
 from posthog.hogql import ast
-from posthog.hogql.cohort_access import can_read_cohort, readable_cohorts
+from posthog.hogql.cohort_access import can_read_cohort, mark_cohort_reference_reads, readable_cohorts
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.errors import QueryError
 from posthog.hogql.escape_sql import escape_clickhouse_string
@@ -100,10 +100,10 @@ def inline_cohort_query(
     mode = context.modifiers.inlineCohortCalculation
     if not _inlining_allowed(mode, context.team):
         return None
-    if mode != InlineCohortCalculation.ALWAYS and not _is_cohort_fast_enough_to_inline(cohort_id):
+    # Before the speed check, because a reader who compiles the query later can find the cohort fast enough.
+    if _record_hidden_cohorts_read_inline(cohort_id, context):
         return None
-
-    if not _nested_cohorts_readable(cohort_id, context):
+    if mode != InlineCohortCalculation.ALWAYS and not _is_cohort_fast_enough_to_inline(cohort_id):
         return None
     cohort = Cohort.objects.get(id=cohort_id, team__project_id=context.project_id)
     query = HogQLCohortQuery(cohort=cohort, team=context.team).get_query()
@@ -115,15 +115,20 @@ def inline_cohort_query(
     return read_flag_calls_in_inline_cohort(query, context)
 
 
-def _nested_cohorts_readable(cohort_id: int, context: HogQLContext) -> bool:
-    """Whether the user can read every cohort that inlining expands into its filters. The membership guard can't drop
-    the rows of an expanded cohort."""
-    from products.cohorts.backend.facade.api import cohort_ids_expanded_inline
+def _record_hidden_cohorts_read_inline(cohort_id: int, context: HogQLContext) -> bool:
+    """Whether inlining the cohort expands a cohort the user can't read into its filters. The membership guard can't
+    drop the rows of an expanded cohort.
+
+    Each hidden cohort that the inlined definition reads goes in `context.hidden_cohort_ids`. A reader who can read
+    every cohort inlines the definition, and a hidden static cohort's members then reach that reader unguarded."""
+    from products.cohorts.backend.facade.api import cohort_ids_read_inline
 
     if not readable_cohorts(context).restricts:
-        return True
-    expanded = cohort_ids_expanded_inline(project_id=context.project_id, cohort_id=cohort_id)
-    return all(can_read_cohort(context, nested_id) for nested_id in expanded)
+        return False
+    reads = cohort_ids_read_inline(project_id=context.project_id, cohort_id=cohort_id)
+    hidden = {nested_id for nested_id in reads.expanded | reads.static if not can_read_cohort(context, nested_id)}
+    context.hidden_cohort_ids |= hidden
+    return not hidden.isdisjoint(reads.expanded)
 
 
 def cohort_subquery(cohort_id, is_static, version: Optional[int] = None) -> ast.Expr:
@@ -133,9 +138,12 @@ def cohort_subquery(cohort_id, is_static, version: Optional[int] = None) -> ast.
         sql = "(SELECT person_id FROM raw_cohort_people WHERE cohort_id = {cohort_id} AND version = {version})"
     else:
         sql = "(SELECT person_id FROM raw_cohort_people WHERE cohort_id = {cohort_id} GROUP BY person_id, cohort_id, version HAVING sum(sign) > 0)"
-    return parse_expr(
-        sql, {"cohort_id": ast.Constant(value=cohort_id), "version": ast.Constant(value=version)}, start=None
-    )  # clear the source start position
+    placeholders: dict[str, ast.Expr] = {
+        "cohort_id": ast.Constant(value=cohort_id),
+        "version": ast.Constant(value=version),
+    }
+    # start=None clears the source start position.
+    return mark_cohort_reference_reads(parse_expr(sql, placeholders, start=None))
 
 
 def cohort_query_node(node: ast.Expr, context: HogQLContext) -> ast.Expr:
@@ -153,7 +161,8 @@ def find_cohort(arg: ast.Constant, context: HogQLContext) -> CohortReference:
     """The cohort a constant ID or name names, as `IN COHORT` and `cohort()` read it.
 
     A name matches only the cohorts the user may read, unless none of them matches. Notices are left out for a
-    cohort the user can't read, because they name it or give its ID.
+    cohort the user can't read, because they name it or give its ID. Each cohort the user can't read that the
+    reference names goes in `context.hidden_cohort_ids`, ties by name included.
     """
     from products.cohorts.backend.facade.api import cohort_query_refs_named, get_cohort_query_ref
 
@@ -168,6 +177,8 @@ def find_cohort(arg: ast.Constant, context: HogQLContext) -> CohortReference:
                 message=f"Cohort #{ref.id} can also be specified as {escape_clickhouse_string(ref.name)}",
                 fix=escape_clickhouse_string(ref.name),
             )
+        else:
+            context.hidden_cohort_ids.add(ref.id)
         return CohortReference(id=ref.id, is_static=ref.is_static, version=ref.version)
 
     if isinstance(arg.value, str):
@@ -180,6 +191,7 @@ def find_cohort(arg: ast.Constant, context: HogQLContext) -> CohortReference:
         if len(readable) < len(refs):
             # Another user can resolve this name to a different cohort, so the results depend on access rules.
             context.access_control_restricted_resources.add("cohort")
+            context.hidden_cohort_ids.update(ref.id for ref in refs if ref not in readable)
         if readable:
             context.add_notice(
                 start=arg.start,

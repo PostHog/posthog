@@ -11,6 +11,7 @@ output of the job.
 from typing import Any
 
 from posthog.hogql import ast
+from posthog.hogql.cohort_access import reads_hidden_cohort
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.errors import TableAccessDeniedError
 from posthog.hogql.modifiers import create_default_modifiers_for_user
@@ -24,12 +25,17 @@ from posthog.models.user import User
 # The only filter types that can reach a warehouse table. A behavioral filter can through its nested
 # event filters. Event and person property filters cannot.
 _WAREHOUSE_REACHING_TYPES = frozenset({"behavioral", "data_warehouse", "data_warehouse_person_property", "hogql"})
+_COHORT_TYPES = frozenset({"cohort", "static-cohort", "precalculated-cohort"})
 
 
-def table_blocking_property_filters(user: User, team: Team, filters: list[dict[str, Any]]) -> str | None:
+def table_blocking_property_filters(
+    user: User, team: Team, filters: list[dict[str, Any]], *, check_cohorts: bool = False
+) -> str | None:
     """The first warehouse table the user cannot read among those the filters reach, or None
-    when the filters pass the check."""
-    filters = [f for f in filters if f.get("type") in _WAREHOUSE_REACHING_TYPES]
+    when the filters pass the check. With `check_cohorts`, "cohort" when the filters read the
+    members of a cohort that the user can't read."""
+    checked_types = _WAREHOUSE_REACHING_TYPES | _COHORT_TYPES if check_cohorts else _WAREHOUSE_REACHING_TYPES
+    filters = [f for f in filters if f.get("type") in checked_types]
     if not filters:
         return None
     # No access rule can deny a table in an organization without the feature, so the filters are
@@ -58,4 +64,6 @@ def table_blocking_property_filters(user: User, team: Team, filters: list[dict[s
             return e.table_name
         except Exception:
             continue
+    if check_cohorts and reads_hidden_cohort(context):
+        return "cohort"
     return None

@@ -18,6 +18,7 @@ from rest_framework import status
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.test import APIClient
 
+from posthog.api.query_access_check import denied_query_resources
 from posthog.api.sharing import (
     SHARING_RESOURCE_ACCESS_CHECKS,
     _assert_every_shareable_resource_is_gated,
@@ -42,6 +43,7 @@ from posthog.test.warehouse_access import WAREHOUSE_ACCESS_CONTROL_FLAG, deny_wa
 from products.access_control.backend.models.access_control import AccessControl
 from products.access_control.backend.models.property_access_control import PropertyAccessControl
 from products.alerts.backend.models.alert import AlertConfiguration
+from products.cohorts.backend.models.cohort import Cohort
 from products.dashboards.backend.access import DashboardAccessMethod
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import ButtonTile, DashboardTile, Text
@@ -3187,3 +3189,195 @@ class TestSaveTimeAccessBlock(APIBaseTest):
             assert not tile.filters_overrides
         else:
             assert dashboard.filters == sent_filters
+
+
+def _hogql(sql: str, **modifiers: str) -> dict[str, Any]:
+    return {"kind": "HogQLQuery", "query": sql, "modifiers": modifiers}
+
+
+@patch("posthoganalytics.feature_enabled", new=Mock(return_value=True))
+class TestCohortPublishGate(APIBaseTest):
+    def setUp(self):
+        super().setUp()
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+
+        self.hidden = Cohort.objects.create(team=self.team, name="Hidden", is_static=True)
+        self.visible = Cohort.objects.create(team=self.team, name="Visible", is_static=True)
+        self.hidden_dynamic = Cohort.objects.create(
+            team=self.team,
+            name="Hidden dynamic",
+            groups=[{"properties": [{"key": "name", "value": "x", "type": "person"}]}],
+        )
+        for cohort in (self.hidden, self.hidden_dynamic):
+            AccessControl.objects.create(
+                team=self.team, resource="cohort", resource_id=str(cohort.pk), access_level="none"
+            )
+
+    def _outer_cohort(self, nested: Cohort) -> Cohort:
+        return Cohort.objects.create(
+            team=self.team,
+            name=f"Includes {nested.name}",
+            groups=[{"properties": [{"key": "id", "value": nested.pk, "type": "cohort"}]}],
+        )
+
+    def _read_through_membership_view(self) -> dict[str, Any]:
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="membership_view",
+            query={"kind": "HogQLQuery", "query": "SELECT person_id FROM static_cohort_people"},
+            columns={"person_id": "String"},
+        )
+        return _hogql("SELECT person_id FROM membership_view")
+
+    def _name_tied_with_readable(self) -> dict[str, Any]:
+        Cohort.objects.create(team=self.team, name="Hidden", is_static=True)
+        return _hogql("SELECT id FROM persons WHERE id IN COHORT 'Hidden'")
+
+    def _membership_read_without_cohort_restrictions(self) -> dict[str, Any]:
+        AccessControl.objects.filter(team=self.team, resource="cohort").delete()
+        return _hogql("SELECT person_id FROM cohort_people")
+
+    @parameterized.expand(
+        [
+            (f"{reference}_{via}", via, reference, expected)
+            for via in ("subquery", "leftjoin", "leftjoin_conjoined")
+            for reference, expected in (("hidden", ["cohort"]), ("visible", []))
+        ]
+    )
+    def test_in_cohort_by_id_is_denied_only_for_a_hidden_cohort(self, _name, via, reference, expected):
+        cohort = getattr(self, reference)
+        query = _hogql(f"SELECT id FROM persons WHERE id IN COHORT {cohort.pk}", inCohortVia=via)
+
+        assert denied_query_resources(self.user, self.team, [query]) == expected
+
+    @parameterized.expand(
+        [
+            ("name_of_hidden", lambda t: _hogql("SELECT id FROM persons WHERE id IN COHORT 'Hidden'"), ["cohort"]),
+            ("name_tied_with_readable", lambda t: t._name_tied_with_readable(), ["cohort"]),
+            ("raw_cohort_people", lambda t: _hogql("SELECT person_id FROM raw_cohort_people"), ["cohort"]),
+            ("static_cohort_people", lambda t: _hogql("SELECT person_id FROM static_cohort_people"), ["cohort"]),
+            ("cohort_people", lambda t: _hogql("SELECT person_id FROM cohort_people"), ["cohort"]),
+            ("view_reading_membership", lambda t: t._read_through_membership_view(), ["cohort"]),
+            (
+                "membership_without_cohort_restrictions",
+                lambda t: t._membership_read_without_cohort_restrictions(),
+                [],
+            ),
+            (
+                "inlined_with_hidden_dynamic_nested",
+                lambda t: _hogql(
+                    f"SELECT id FROM persons WHERE id IN COHORT {t._outer_cohort(t.hidden_dynamic).pk}",
+                    inlineCohortCalculation="always",
+                ),
+                ["cohort"],
+            ),
+            (
+                "inlined_with_hidden_static_nested",
+                lambda t: _hogql(
+                    f"SELECT id FROM persons WHERE id IN COHORT {t._outer_cohort(t.hidden).pk}",
+                    inlineCohortCalculation="always",
+                ),
+                ["cohort"],
+            ),
+            (
+                "inlined_with_readable_static_nested",
+                lambda t: _hogql(
+                    f"SELECT id FROM persons WHERE id IN COHORT {t._outer_cohort(t.visible).pk}",
+                    inlineCohortCalculation="always",
+                ),
+                [],
+            ),
+        ]
+    )
+    def test_cohort_reads_are_denied_when_they_reach_a_hidden_cohort(self, _name, build_query, expected):
+        query = build_query(self)
+
+        assert denied_query_resources(self.user, self.team, [query]) == expected
+
+    def test_sharing_an_insight_on_a_hidden_cohort_is_refused(self):
+        insight = Insight.objects.create(
+            team=self.team,
+            query={
+                "kind": "DataTableNode",
+                "source": _hogql(f"SELECT id FROM persons WHERE id IN COHORT {self.hidden.pk}"),
+            },
+            created_by=self.user,
+        )
+
+        response = self.client.patch(f"/api/projects/{self.team.id}/insights/{insight.id}/sharing", {"enabled": True})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert "`cohort`" in str(response.json())
+        assert not SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
+
+    @parameterized.expand([("in_cohort_by_id",), ("membership_table",), ("dashboard_filter_save",)])
+    def test_org_admin_is_not_gated_on_hidden_cohorts(self, path: str):
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+
+        if path == "dashboard_filter_save":
+            dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
+            SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/dashboards/{dashboard.id}",
+                {"filters": self._cohort_filters("property", self.hidden)},
+            )
+            assert response.status_code == status.HTTP_200_OK, response.content
+        else:
+            sql = (
+                f"SELECT id FROM persons WHERE id IN COHORT {self.hidden.pk}"
+                if path == "in_cohort_by_id"
+                else "SELECT person_id FROM cohort_people"
+            )
+            assert denied_query_resources(self.user, self.team, [_hogql(sql)]) == []
+
+    def _cohort_filters(self, kind: str, cohort: Cohort) -> dict[str, Any]:
+        if kind == "property":
+            return {"properties": [{"type": "cohort", "key": "id", "value": cohort.pk}]}
+        return {"breakdown_filter": {"breakdown_type": "cohort", "breakdown": [cohort.pk, "all"]}}
+
+    @parameterized.expand(
+        [
+            (f"{kind}_{reference}_{location}_{path}", kind, reference, location, path)
+            for kind in ("property", "breakdown")
+            for location in ("dashboard_filters", "tile_overrides")
+            for path in ("save", "share")
+            for reference in ("hidden", "visible")
+            if reference == "hidden" or location == "dashboard_filters"
+        ]
+    )
+    def test_dashboard_filters_reading_a_hidden_cohort_block_publishing(
+        self, _name: str, kind: str, reference: str, location: str, path: str
+    ):
+        filters = self._cohort_filters(kind, getattr(self, reference))
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
+        tile = DashboardTile.objects.create(
+            dashboard=dashboard, insight=Insight.objects.create(team=self.team, created_by=self.user)
+        )
+        if path == "save":
+            SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+            payload = (
+                {"filters": filters}
+                if location == "dashboard_filters"
+                else {"tiles": [{"id": tile.id, "filters_overrides": filters}]}
+            )
+            response = self.client.patch(f"/api/projects/{self.team.id}/dashboards/{dashboard.id}", payload)
+        else:
+            if location == "dashboard_filters":
+                Dashboard.objects.filter(pk=dashboard.pk).update(filters=filters)
+            else:
+                DashboardTile.objects.filter(pk=tile.pk).update(filters_overrides=filters)
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/sharing", {"enabled": True}
+            )
+
+        if reference == "visible":
+            assert response.status_code == status.HTTP_200_OK, response.content
+        else:
+            assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+            assert "`cohort`" in str(response.json())

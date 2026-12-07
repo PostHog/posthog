@@ -182,6 +182,11 @@ class HogQLContext:
     # Per-query cache of the cohorts the user may read. None means the list is not loaded yet, so read it through
     # `cohort_access.readable_cohorts`.
     readable_cohorts: Optional["ObjectIds"] = field(default=None, compare=False, repr=False)
+    # Ids of the cohorts the user can't read whose members the query reads for a reader who can read them. Read it
+    # through `cohort_access.reads_hidden_cohort`.
+    hidden_cohort_ids: set[int] = field(default_factory=set)
+    # Whether the query text, or a saved view's body, names a cohort membership table.
+    reads_cohort_membership_directly: bool = False
 
     # Per-query cache of CTE synthetic tables, keyed by id() of the CTE's SelectQueryType. Value pins a
     # strong ref to the keyed type so its id can't be reused while cached; lookups verify identity.

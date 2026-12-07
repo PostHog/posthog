@@ -10,6 +10,7 @@ import re2
 from posthog.hogql import ast
 from posthog.hogql.ast import ConstantType, FieldTraverserType
 from posthog.hogql.base import _T_AST
+from posthog.hogql.cohort_access import COHORT_MEMBERSHIP_TABLES
 from posthog.hogql.compilation import MAX_VIEW_DEPTH, CompilationBudget, bounded_compilation, compilation_budget
 from posthog.hogql.constants import SQL_TARGET_DIALECTS, HogQLDialect
 from posthog.hogql.context import HogQLContext
@@ -1676,6 +1677,8 @@ class Resolver(CloningVisitor):
                         raise
                     database_table = opaque_table
 
+            if not node.cohort_reference_read and isinstance(database_table, COHORT_MEMBERSHIP_TABLES):
+                self.context.reads_cohort_membership_directly = True
             self._record_read(database_table, ".".join(table_name_chain))
 
             if self.dialect == "trino":

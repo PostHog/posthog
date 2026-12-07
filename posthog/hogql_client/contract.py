@@ -42,6 +42,8 @@ _CONTEXT_FIELDS_THE_SERVICE_OWNS = frozenset(
         "materialized_saved_query_ids",
         "referenced_warehouse_table_ids",
         "directly_read_ids",
+        "hidden_cohort_ids",
+        "reads_cohort_membership_directly",
         "access_control_restricted_resources",
         "information_schema_introspection",
         "system_integrations_rows",

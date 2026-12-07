@@ -111,8 +111,14 @@ A name that matches only cohorts the user can't read resolves to one of them wit
 Notices never name a cohort the user can't read or give its ID.
 The creator of a cohort keeps access to it, and org admins may query every cohort.
 Unlike system tables, cohort membership fails open: a query with no user (cohort calculation, or a caller that forgets to pass the user), a shared link (`SharedLinkUser`), or a project secret API key (`SyntheticUser`) reads every cohort.
+So the save-time gates (`denied_query_resources`) deny `cohort` when a query reads the members of a cohort that the publisher can't read.
+A query reads them when it names a hidden cohort by id, names it by a name that any hidden cohort has, inlines a cohort whose definition reads a hidden cohort, or names a membership table while some cohort is hidden from the publisher.
+`find_cohort` and `inline_cohort_query` record the hidden cohorts in `HogQLContext.hidden_cohort_ids`, and the resolver records a membership table that the query text or the body of a view that isn't materialized names.
+Code that reads membership for a cohort reference sets `JoinExpr.cohort_reference_read` with `mark_cohort_reference_reads`, and the resolver doesn't record a marked join.
+A new membership read that code generates must be marked, or the gates refuse every query that uses it for a member with any cohort restriction.
+A dashboard's filters and tile overrides apply to every tile, so the dashboard save and share gates also deny `cohort` for a cohort property filter or a cohort breakdown in them that reads a hidden cohort (`table_blocking_property_filters` with `check_cohorts`).
 A static cohort filled from a query runs that query as the cohort's creator. A static cohort filled from a feature flag needs view access to each cohort that the flag or its prerequisite flags name.
-Another member may save that query only when no access rule changes what it reads for them: no rows are dropped and no system table is read.
+Another member may save that query only when no access rule changes what it reads for them: it reads no hidden cohort by the rules above, no other access rule drops rows, and no system table is read.
 
 **Edge case:** object-level access does not override a resource-level deny in HogQL.
 In the app UI you can open a specific dashboard you were granted access to even if the dashboard resource is denied for you; in HogQL the resource-level deny removes `system.dashboards` entirely, so the object grant doesn't help.

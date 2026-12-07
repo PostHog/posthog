@@ -8,6 +8,7 @@ from typing import Any
 
 from django.db import DatabaseError
 
+from posthog.hogql.cohort_access import reads_hidden_cohort
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.errors import TableAccessDeniedError
 from posthog.hogql.modifiers import create_default_modifiers_for_user
@@ -25,7 +26,10 @@ def denied_query_resources(
     """Tables (and runner-level resources) the user can't access among everything the given
     queries read. Each query is compiled (resolved, not executed) as the user, the same resolution
     the read path uses. Non-access compile errors don't gate. Set check_table_access=False
-    to check runner access without compiling tables when table ACLs are unavailable."""
+    to check runner access without compiling tables when table ACLs are unavailable.
+
+    "cohort" is denied when a query reads the members of a cohort the user can't read. The membership
+    guard only drops those rows for the user, and a shared link reads every cohort."""
     if not queries:
         return []
 
@@ -61,4 +65,8 @@ def denied_query_resources(
         except Exception:
             # Only access denials gate publishing; anything else is the query's own problem.
             continue
+    # Queries share a context, so the check runs once per context. A query that recorded a hidden cohort and then
+    # failed to compile still counts.
+    if any(reads_hidden_cohort(context) for context in contexts.values()):
+        denied_resources.add("cohort")
     return sorted(denied_resources)

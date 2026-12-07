@@ -147,13 +147,15 @@ def denied_resources_in_share(user: User, team: Team, config: SharingConfigurati
         leaves = dashboard_filter_leaves(config.dashboard.filters)
         for overrides in config.dashboard.tiles.values_list("filters_overrides", flat=True):
             leaves += dashboard_filter_leaves(overrides)
-        if (table := table_blocking_property_filters(user, team, leaves)) and table not in denied_resources:
+        if (
+            table := table_blocking_property_filters(user, team, leaves, check_cohorts=True)
+        ) and table not in denied_resources:
             denied_resources = sorted([*denied_resources, table])
     return denied_resources
 
 
 def dashboard_filter_leaves(filters: Any) -> list[dict[str, Any]]:
-    """The property filters of a dashboard filter set, plus its breakdowns as HogQL filters, in
+    """The property filters of a dashboard filter set, plus its breakdowns as HogQL or cohort filters, in
     the shape `table_blocking_property_filters` checks. A leaf without a string type is skipped,
     since the check cannot classify it."""
     if not isinstance(filters, dict):
@@ -177,7 +179,11 @@ def dashboard_filter_leaves(filters: Any) -> list[dict[str, Any]]:
     for breakdown_type, value in pairs:
         # A funnel breakdown is a list of values, each read like a single breakdown.
         for key in value if isinstance(value, list) else [value]:
-            if isinstance(breakdown_type, str) and isinstance(key, str):
+            if breakdown_type == "cohort":
+                # A cohort breakdown reads the members of each cohort it names. "all" names no cohort.
+                if isinstance(key, int | str) and not isinstance(key, bool) and str(key).isdigit():
+                    leaves.append({"type": "cohort", "key": "id", "value": int(key)})
+            elif isinstance(breakdown_type, str) and isinstance(key, str):
                 if expr := _breakdown_as_hogql(breakdown_type, key):
                     leaves.append({"type": "hogql", "key": expr})
     return leaves

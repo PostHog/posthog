@@ -10809,6 +10809,8 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
         [
             ("hidden_cohort_by_editor", "SELECT id FROM persons WHERE id IN COHORT {hidden}", False, 400),
             ("hidden_cohort_by_creator", "SELECT id FROM persons WHERE id IN COHORT {hidden}", True, 200),
+            ("readable_cohort_by_editor", "SELECT id FROM persons WHERE id IN COHORT {visible}", False, 200),
+            ("membership_table_by_editor", "SELECT person_id AS id FROM static_cohort_people", False, 400),
             (
                 "system_table_by_editor",
                 "SELECT id FROM persons WHERE toString(id) IN (SELECT name FROM system.dashboards)",
@@ -10848,13 +10850,14 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
     def test_query_save_needs_access_to_everything_it_reads(
         self, _name: str, sql: str, saver_is_creator: bool, expected_status: int, _mock_delay: MagicMock
     ) -> None:
+
         target = Cohort.objects.create(
             team=self.team, name="Target", is_static=True, created_by=self.user if saver_is_creator else self.owner
         )
 
         response = self.client.patch(
             f"/api/projects/{self.team.id}/cohorts/{target.pk}",
-            data={"query": {"kind": "HogQLQuery", "query": sql.format(hidden=self.hidden.pk)}},
+            data={"query": {"kind": "HogQLQuery", "query": sql.format(hidden=self.hidden.pk, visible=self.visible.pk)}},
             format="json",
         )
 

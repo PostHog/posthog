@@ -83,19 +83,29 @@ def cohort_query_refs_named(*, project_id: int, name: str) -> list[CohortQueryRe
     return _cohort_query_refs(Cohort.objects.filter(team__project_id=project_id, deleted=False, name=name))
 
 
-def cohort_ids_expanded_inline(*, project_id: int, cohort_id: int) -> frozenset[int]:
-    """Ids of the dynamic cohorts the cohort's definition references, at any depth. Inlining the definition expands
-    each of them into its own filters. A static cohort is never expanded, so its id and its references are left out."""
+@frozen
+class InlineCohortReads:
+    expanded: frozenset[int]
+    static: frozenset[int]
+
+
+def cohort_ids_read_inline(*, project_id: int, cohort_id: int) -> InlineCohortReads:
+    """The cohorts that the cohort's inlined definition reads, at any depth. Inlining expands each dynamic cohort the
+    definition references into its own filters. It reads a static cohort's stored members, so the references of a
+    static cohort are not followed."""
     seen = {cohort_id}
     cohort = Cohort.objects.filter(team__project_id=project_id, id=cohort_id).first()
     pending = get_nested_cohort_ids(cohort) - seen if cohort is not None else set()
     expanded: set[int] = set()
+    static: set[int] = set()
     while pending:
         seen |= pending
-        nested = [c for c in Cohort.objects.filter(team__project_id=project_id, pk__in=pending) if not c.is_static]
-        expanded.update(c.pk for c in nested)
-        pending = set().union(*(get_nested_cohort_ids(c) for c in nested)) - seen
-    return frozenset(expanded)
+        nested = list(Cohort.objects.filter(team__project_id=project_id, pk__in=pending))
+        static.update(c.pk for c in nested if c.is_static)
+        dynamic = [c for c in nested if not c.is_static]
+        expanded.update(c.pk for c in dynamic)
+        pending = set().union(*(get_nested_cohort_ids(c) for c in dynamic)) - seen
+    return InlineCohortReads(expanded=frozenset(expanded), static=frozenset(static))
 
 
 @frozen

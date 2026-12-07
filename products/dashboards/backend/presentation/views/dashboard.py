@@ -2652,7 +2652,7 @@ class DashboardSerializer(DashboardMetadataSerializer):
             exposure = "delivered by a subscription"
         else:
             return
-        if table := table_blocking_property_filters(user, dashboard.team, properties):
+        if table := table_blocking_property_filters(user, dashboard.team, properties, check_cohorts=True):
             raise serializers.ValidationError(
                 f"Can't save these filters: you don't have access to `{table}`, and this dashboard is {exposure}."
             )

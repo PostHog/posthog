@@ -50,7 +50,8 @@ def select_from_cohort_people_table(requested_fields: dict[str, list[str | int]]
     return ast.SelectQuery(
         select=fields,
         distinct=True,
-        select_from=ast.JoinExpr(table=ast.Field(chain=[table_name])),
+        # This join expands a `cohort_people` join. The resolver already recorded that join if the query text names it.
+        select_from=ast.JoinExpr(table=ast.Field(chain=[table_name]), cohort_reference_read=True),
         where=ast.CompareOperation(
             op=ast.CompareOperationOp.In,
             left=ast.Tuple(
