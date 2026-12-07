@@ -883,10 +883,14 @@ def _closed_approvals_the_run_rests_on(
 def _without_reopened_rows(run: Run, rests_on: list[BaselineApproval]) -> list[BaselineApproval]:
     """The approvals a reopened run rests on, without its own closed rows and the rows of its pull request they replaced.
 
-    A reopen closes the run's own rows. The next finalize writes them again and exempts the rows they
-    replaced, so until then neither kind says anything about the baseline the run rests on.
+    A reopen closes the run's own rows. The next finalize writes them again for the changes that are
+    still accepted and exempts the rows they replaced, so until then neither kind says anything about
+    the baseline. A change tolerated instead gets no new row, so the earlier row it replaced still counts.
     """
-    own_identifiers = {approval.identifier for approval in rests_on if approval.source_run_id == run.id}
+    accepted = set(
+        run.snapshots.using(WRITER_DB).filter(review_state=ReviewState.APPROVED).values_list("identifier", flat=True)
+    )
+    own_identifiers = {approval.identifier for approval in rests_on if approval.source_run_id == run.id} & accepted
     return [
         approval
         for approval in rests_on
@@ -931,6 +935,12 @@ def stale_approvals(run: Run) -> list[BaselineApproval]:
     ]
     if not run.approved:
         rests_on = _without_reopened_rows(run, rests_on)
+    # A reopen withdrew these, so a change tolerated after the reopen does not rest on them.
+    rests_on = [
+        approval
+        for approval in rests_on
+        if not (approval.source_run_id == run.id and approval.detail == DETAIL_REOPENED)
+    ]
     if not rests_on:
         return []
     head = ledger.cursor(run.repo_id)
@@ -1006,17 +1016,21 @@ def applies_reopened_approval(run: Run) -> bool:
     record = baseline_record.record_for_run(run)
     if record is None or not record.candidate_approval_ids:
         return False
-    return (
-        BaselineApproval.objects.using(WRITER_DB)
-        .filter(
-            team_id=run.team_id,
-            repo_id=run.repo_id,
-            id__in=record.candidate_approval_ids,
-            state=BaselineApprovalState.SUPERSEDED,
-            detail=DETAIL_REOPENED,
+    # Under the ledger lock, so a reopen either commits first and is seen here, or waits and then
+    # refuses because this run's record already lists its approvals.
+    with transaction.atomic(using=WRITER_DB):
+        ledger.lock_ledger(run.repo_id)
+        return (
+            BaselineApproval.objects.using(WRITER_DB)
+            .filter(
+                team_id=run.team_id,
+                repo_id=run.repo_id,
+                id__in=record.candidate_approval_ids,
+                state=BaselineApprovalState.SUPERSEDED,
+                detail=DETAIL_REOPENED,
+            )
+            .exists()
         )
-        .exists()
-    )
 
 
 def record_evidence(run: Run) -> None:

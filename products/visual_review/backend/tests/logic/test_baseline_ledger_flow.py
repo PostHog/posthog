@@ -520,6 +520,9 @@ class TestReopen:
         ]
         assert _last_status(flow, "p1a") == ("success", "Visual changes approved")
 
+        reopen(run)
+        assert _last_status(flow, "p1a") == ("failure", "1 change accepted. Finalize the run to pass")
+
     def test_a_reopened_run_over_an_earlier_approval_of_its_pull_request_stays_fresh_and_lands(
         self, repo, git, flow, finalize, reopen
     ) -> None:
@@ -541,6 +544,23 @@ class TestReopen:
         git.merge(1, "m1")
         ledger_advance.advance(repo)
         assert _ledger(repo)["Button"] == "b2"
+
+    def test_a_change_tolerated_after_a_reopen_still_rests_on_the_earlier_approval_it_replaced(
+        self, git, flow, finalize, reopen, team, user, django_capture_on_commit_callbacks
+    ) -> None:
+        git.open_pull_request(1, git.commit("p1a", SEED))
+        finalize(flow.run("p1a", {"Button": "b1", "Card": "c0"}, branch="feat-1", pr_number=1))
+        git.open_pull_request(1, git.commit("p1b", "p1a"))
+        head = flow.run("p1b", {"Button": "b2", "Card": "c0"}, branch="feat-1", pr_number=1)
+        finalize(head)
+        reopen(head)
+
+        button = head.snapshots.get(identifier="Button")
+        with django_capture_on_commit_callbacks(using=WRITER_DB, execute=True):
+            toleration.mark_snapshot_as_tolerated(head.id, button.id, user.id, team.id)
+
+        assert _stale(head)[0] == 1
+        assert _last_status(flow, "p1b")[0] == "failure"
 
     def test_a_stack_child_goes_red_on_a_reopen_of_its_parent_and_green_on_the_next_finalize(
         self, git, flow, finalize, reopen
@@ -594,6 +614,10 @@ class TestReopen:
         reopen(run)
         toleration.mark_snapshot_as_tolerated(run.id, snapshot.id, user.id, team.id)
         assert run.snapshots.get(identifier="Button").review_state == ReviewState.TOLERATED
+
+        finalize(run)
+        assert _last_status(flow, "p1a")[0] == "success"
+        assert _stale(run) == (0, False)
 
     @pytest.mark.parametrize(
         ("setup", "code"),

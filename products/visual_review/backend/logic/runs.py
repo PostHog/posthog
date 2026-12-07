@@ -498,7 +498,17 @@ def finish_processing(run_id: UUID, error_message: str = "") -> Run:
         commit_status.publish_for_run(run)
         raise
 
-    if run.repo.baseline_mode == BaselineMode.LEDGER and baseline_approvals.applies_reopened_approval(run):
+    try:
+        applies_reopened = (
+            run.repo.baseline_mode == BaselineMode.LEDGER and baseline_approvals.applies_reopened_approval(run)
+        )
+    except Exception as exc:
+        # Terminalize before the exception leaves, for the same reason as the recount above.
+        logger.exception("visual_review.reopened_approval_check_failed", run_id=str(run_id))
+        _mark_failed(run, f"Reopened approval check failed: {exc}")
+        commit_status.publish_for_run(run)
+        raise
+    if applies_reopened:
         _mark_failed(run, REOPENED_APPROVAL_MESSAGE)
         run.save(update_fields=gating.COUNT_FIELDS)
         gating._post_status(run, snapshots)

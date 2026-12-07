@@ -151,7 +151,12 @@ def _reopen(unlocked: Run, user_id: int, via: DecisionChannel) -> Run:
         raise errors.BaselineModeChangedError("The repo's baseline mode changed during the reopen. Try again.")
     _require_reopenable_kind(run)
     _require_head_run(run)
-    rows = list(BaselineApproval.objects.using(WRITER_DB).filter(team_id=run.team_id, source_run_id=run.id))
+    # Rows an earlier reopen of this run closed are history; the rows to take back are the ones since.
+    rows = list(
+        BaselineApproval.objects.using(WRITER_DB)
+        .filter(team_id=run.team_id, source_run_id=run.id)
+        .exclude(state=BaselineApprovalState.SUPERSEDED, detail=baseline_approvals.DETAIL_REOPENED)
+    )
     _require_rows_not_landing(run, rows)
 
     now = timezone.now()
