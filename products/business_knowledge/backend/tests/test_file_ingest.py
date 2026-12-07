@@ -460,6 +460,18 @@ class TestFileSourceAPIIntegration(APIBaseTest):
             assert self._upload_txt() == http_status.HTTP_201_CREATED
         assert get_client().get(key) == b"newer-request"
 
+    def test_upload_without_a_parse_deadline_holds_the_lock_past_the_pdf_bound(self) -> None:
+        key = file_parse_lock_key(self.team.id)
+        lock_seconds_during_parse: list[int] = []
+
+        def parse_and_read_the_lock(data: bytes, filename: str) -> file_parse.ParsedFile:
+            lock_seconds_during_parse.append(get_client().ttl(key))
+            return parse_file(data, filename)
+
+        with patch.object(file_parse, "parse_file", side_effect=parse_and_read_the_lock):
+            assert self._upload_txt() == http_status.HTTP_201_CREATED
+        assert lock_seconds_during_parse[0] > file_parse.PDF_EXTRACT_TIMEOUT_SECONDS + 10
+
     def test_upload_csv_file(self) -> None:
         content = b"name,role\nAlice,Engineer\nBob,Designer"
         uploaded = io.BytesIO(content)
