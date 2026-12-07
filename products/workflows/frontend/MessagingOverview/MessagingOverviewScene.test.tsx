@@ -8,8 +8,6 @@ import { Provider, useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
-import { lemonToast } from '@posthog/lemon-ui'
-
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
@@ -32,9 +30,10 @@ import { workflowSceneLogic } from '../Workflows/workflowSceneLogic'
 import { MAX_OFFSET } from './hubUrl'
 import { messagingOverviewLogic } from './messagingOverviewLogic'
 import { MessagingOverviewScene } from './MessagingOverviewScene'
-import { activityLogic } from './sections/activity/activityLogic'
 
 jest.mock('posthog-js')
+
+const { ToastContainer, toast } = jest.requireActual('react-toastify')
 
 // The drawer's embedded scenes are whole pages. These stand-ins keep their real logics and the props the drawer passes.
 jest.mock('../Workflows/WorkflowScene', () => ({
@@ -182,6 +181,19 @@ function overview(overrides: Partial<MessagingOverviewApi> = {}): MessagingOverv
 
 type Reply = [number, unknown]
 
+function healthWorkflow(id: string, name: string, paused: boolean): Record<string, unknown> {
+    return {
+        hog_flow_id: id,
+        hog_flow_name: name,
+        emails_sent: 100,
+        bounce_rate: 0,
+        complaint_rate: 0,
+        email_sending_paused: paused,
+        email_sending_paused_at: paused ? '2026-12-01T09:00:00Z' : null,
+        email_sending_paused_reason: '',
+    }
+}
+
 describe('MessagingOverviewScene', () => {
     let overviewRequests: URLSearchParams[]
     let overviewReply: () => Reply | Promise<Reply>
@@ -190,11 +202,11 @@ describe('MessagingOverviewScene', () => {
     let activityReply: Reply
     let impactReply: Reply
     let recordingsReply: Reply
-    let reputationReply: Reply
+    let reputationReply: (search: string) => Reply | Promise<Reply>
     let reputationSearches: string[]
     let statsReply: Reply
-    let serverTags: string[]
-    let tagSaves: { tags: string[]; release: () => void }[]
+    let serverTags: Record<string, string[]>
+    let tagSaves: { id: string; tags: string[]; release: () => void }[]
     const appContextBeforeTest = window.POSTHOG_APP_CONTEXT
 
     function open(url: string, flags: string[] = [FEATURE_FLAGS.EMAIL_MESSAGING_HOME]): void {
@@ -203,8 +215,23 @@ describe('MessagingOverviewScene', () => {
         render(
             <Provider>
                 <MessagingOverviewScene />
+                <ToastContainer />
             </Provider>
         )
+    }
+
+    function messageRow(name: string): HTMLElement {
+        return within(element('messaging-hub-messages-table')).getByText(name).closest('tr') as HTMLElement
+    }
+
+    function grantWorkflowEditing(): void {
+        window.POSTHOG_APP_CONTEXT = {
+            ...appContextBeforeTest,
+            resource_access_control: {
+                ...appContextBeforeTest?.resource_access_control,
+                [AccessControlResourceType.Workflow]: AccessControlLevel.Editor,
+            },
+        } as AppContext
     }
 
     function element(dataAttr: string): HTMLElement {
@@ -221,17 +248,21 @@ describe('MessagingOverviewScene', () => {
 
     beforeEach(() => {
         overviewRequests = []
-        overviewReply = () => [200, overview({ messages: [message({ tags: serverTags }), ...MESSAGES.slice(1)] })]
+        overviewReply = () => [
+            200,
+            overview({ messages: MESSAGES.map((row) => ({ ...row, tags: serverTags[row.workflow_id] ?? [] })) }),
+        ]
         activityRequests = []
         otherHubRequests = []
         activityReply = [200, { results: [], has_more: false }]
         impactReply = [200, { sessions: [], has_more: false, link_tagging_enabled: true }]
         recordingsReply = [200, { results: {} }]
-        reputationReply = [200, { workflows: [], isps: [] }]
+        reputationReply = () => [200, { workflows: [], isps: [] }]
         reputationSearches = []
         statsReply = [200, { results: [] }]
-        serverTags = []
+        serverTags = {}
         tagSaves = []
+        window.localStorage.clear()
         const other = (name: string, reply: () => Reply) => (): Reply => {
             otherHubRequests.push(name)
             return reply()
@@ -254,15 +285,16 @@ describe('MessagingOverviewScene', () => {
                 '/api/projects/:team_id/hog_flows/reputation': ({ request }) => {
                     otherHubRequests.push('reputation')
                     reputationSearches.push(new URL(request.url).searchParams.get('search') ?? '')
-                    return reputationReply
+                    return reputationReply(new URL(request.url).searchParams.get('search') ?? '')
                 },
                 '/api/projects/:team_id/transactional_email_log/stats/': () => statsReply,
             },
             patch: {
-                '/api/projects/:team_id/hog_flows/:id/': async ({ request }) => {
+                '/api/projects/:team_id/hog_flows/:id/': async ({ request, params }) => {
+                    const id = String(params.id)
                     const { tags } = (await request.json()) as { tags: string[] }
-                    await new Promise<void>((release) => tagSaves.push({ tags, release }))
-                    serverTags = tags
+                    await new Promise<void>((release) => tagSaves.push({ id, tags, release }))
+                    serverTags = { ...serverTags, [id]: tags }
                     return [200, { tags }]
                 },
             },
@@ -276,6 +308,7 @@ describe('MessagingOverviewScene', () => {
 
     afterEach(() => {
         cleanup()
+        toast.dismiss()
         window.POSTHOG_APP_CONTEXT = appContextBeforeTest
     })
 
@@ -379,14 +412,13 @@ describe('MessagingOverviewScene', () => {
 
     it('asks for no sends on a typed message filter that is not an id', async () => {
         open('/messaging?section=activity')
-        await waitFor(() => expect(activityRequests).toHaveLength(1))
+        expect(await screen.findByText('No transactional email sends in the last 30 days.')).toBeInTheDocument()
 
-        await expectLogic(activityLogic, () => {
-            fireEvent.change(element('messaging-hub-activity-search-input'), {
-                target: { value: 'message:someone@example.com ' },
-            })
-        }).toDispatchActions(['loadActivitySuccess'])
+        fireEvent.change(element('messaging-hub-activity-search-input'), {
+            target: { value: 'message:someone@example.com ' },
+        })
 
+        expect(await screen.findByText('No sends match these filters.')).toBeInTheDocument()
         expect([activityRequests, router.values.searchParams.aq]).toEqual([[expect.anything()], undefined])
     })
 
@@ -602,20 +634,20 @@ describe('MessagingOverviewScene', () => {
     })
 
     it('keeps a filter value over the length limit in the bar and says why it was not applied', async () => {
-        const warning = jest.spyOn(lemonToast, 'warning')
         open('/messaging?section=messages')
         await waitFor(() => element('messaging-hub-messages-table'))
         const typed = `tag:${'a'.repeat(256)} `
 
         fireEvent.change(element('messaging-hub-messages-search-input'), { target: { value: typed } })
 
+        expect(await screen.findByText('A filter value can be up to 255 characters long.')).toBeInTheDocument()
+        await expectLogic(messagingOverviewLogic).toFinishAllListeners()
         expect([
-            warning.mock.calls.map(([text]) => text),
             element('messaging-hub-messages-search-input'),
             router.values.searchParams.mq,
-        ]).toEqual([['A filter value can be up to 255 characters long.'], expect.anything(), undefined])
+            overviewRequests.flatMap((request) => request.getAll('filter')),
+        ]).toEqual([expect.anything(), undefined, []])
         expect(element('messaging-hub-messages-search-input')).toHaveValue(typed)
-        warning.mockRestore()
     })
 
     it('says where paging stops on the last page Messages can reach', async () => {
@@ -624,43 +656,115 @@ describe('MessagingOverviewScene', () => {
 
         await waitFor(() =>
             expect(element('messaging-hub-messages-paging-cap')).toHaveTextContent(
-                'Paging stops at 10,000 messages. Narrow the filters or the range to see the rest.'
+                'Paging stops at 10,025 messages. Narrow the filters or the range to see the rest.'
             )
         )
     })
 
     it('shows each tag pick at once and saves the picks in order, so an earlier save never drops a later pick', async () => {
-        window.POSTHOG_APP_CONTEXT = {
-            ...appContextBeforeTest,
-            resource_access_control: {
-                ...appContextBeforeTest?.resource_access_control,
-                [AccessControlResourceType.Workflow]: AccessControlLevel.Editor,
-            },
-        } as AppContext
+        grantWorkflowEditing()
         open('/messaging?section=messages')
         await waitFor(() => element('messaging-hub-messages-table'))
-        fireEvent.click(
-            within(screen.getByText('Welcome series').closest('tr') as HTMLElement).getByLabelText('Add tags')
-        )
+        fireEvent.click(within(messageRow('Welcome series')).getByLabelText('Add tags'))
         const input = await screen.findByPlaceholderText('try "growth"')
 
         await userEvent.type(input, 'alpha{Enter}')
         await userEvent.type(input, 'beta{Enter}')
         await waitFor(() => expect(tagSaves).toHaveLength(1))
-        const shownWhileSaving = screen.queryByText('beta')
+        const shownWhileSaving = within(messageRow('Welcome series')).queryByText('beta') !== null
         tagSaves[0].release()
         await waitFor(() => expect(tagSaves).toHaveLength(2))
-        const shownAfterFirstSave = screen.queryByText('beta')
-        const overviewLoadsBeforeLastSave = overviewRequests.length
+        const shownAfterFirstSave = within(messageRow('Welcome series')).queryByText('beta') !== null
         tagSaves[1].release()
 
-        await waitFor(() => expect(overviewRequests).toHaveLength(overviewLoadsBeforeLastSave + 1))
+        await expectLogic(messagingOverviewLogic).toFinishAllListeners()
+        await waitFor(() => expect(serverTags[WORKFLOW_ID]).toEqual(['alpha', 'beta']))
         expect([
-            tagSaves.map(({ tags }) => tags),
+            tagSaves.map(({ id, tags }) => ({ id, tags })),
             shownWhileSaving,
             shownAfterFirstSave,
-            overviewLoadsBeforeLastSave,
-        ]).toEqual([[['alpha'], ['alpha', 'beta']], expect.anything(), expect.anything(), 1])
+            ['alpha', 'beta'].map((tag) => within(messageRow('Welcome series')).queryByText(tag) !== null),
+        ]).toEqual([
+            [
+                { id: WORKFLOW_ID, tags: ['alpha'] },
+                { id: WORKFLOW_ID, tags: ['alpha', 'beta'] },
+            ],
+            true,
+            true,
+            [true, true],
+        ])
+    })
+
+    it("keeps a workflow's unsaved tags when another workflow's save refreshes the table", async () => {
+        grantWorkflowEditing()
+        open('/messaging?section=messages')
+        await waitFor(() => element('messaging-hub-messages-table'))
+        fireEvent.click(within(messageRow('Welcome series')).getByLabelText('Add tags'))
+        await userEvent.type(await screen.findByPlaceholderText('try "growth"'), 'alpha{Enter}')
+        await waitFor(() => expect(tagSaves).toHaveLength(1))
+        await userEvent.click(document.body)
+        fireEvent.click(within(messageRow('Password reset')).getByLabelText('Add tags'))
+        await userEvent.type(await screen.findByPlaceholderText('try "growth"'), 'beta{Enter}')
+        await waitFor(() => expect(tagSaves).toHaveLength(2))
+        await userEvent.click(document.body)
+        const servedBeforeRename = overviewReply
+        overviewReply = () => {
+            const [status, body] = servedBeforeRename() as Reply
+            const served = body as MessagingOverviewApi
+            return [
+                status,
+                {
+                    ...served,
+                    messages: served.messages.map((row) =>
+                        row.workflow_id === CODE_WORKFLOW_ID ? { ...row, name: 'Password reset email' } : row
+                    ),
+                },
+            ]
+        }
+
+        tagSaves[1].release()
+        await screen.findByText('Password reset email')
+        const shownAfterRefresh = within(messageRow('Welcome series')).queryByText('alpha') !== null
+        fireEvent.click(within(messageRow('Welcome series')).getByLabelText('Edit tags'))
+        await userEvent.type(await waitFor(() => element('workflow-list-tags-input')), 'gamma{Enter}')
+        tagSaves[0].release()
+
+        await waitFor(() => expect(tagSaves).toHaveLength(3))
+        expect([shownAfterRefresh, tagSaves.map(({ id, tags }) => ({ id, tags }))]).toEqual([
+            true,
+            [
+                { id: WORKFLOW_ID, tags: ['alpha'] },
+                { id: CODE_WORKFLOW_ID, tags: ['beta'] },
+                { id: WORKFLOW_ID, tags: ['alpha', 'gamma'] },
+            ],
+        ])
+        tagSaves[2].release()
+    })
+
+    it('puts back the filters of a saved view that the link cannot carry when the page loads again', async () => {
+        open('/messaging?section=messages')
+        await waitFor(() => element('messaging-hub-messages-table'))
+        fireEvent.change(element('messaging-hub-messages-search-input'), { target: { value: 'tag:onboarding ' } })
+        await waitFor(() => expect(overviewRequests.at(-1)?.getAll('filter')).toEqual(['tag:onboarding']))
+        fireEvent.click(element('messaging-hub-messages-view-save'))
+        fireEvent.change(await screen.findByPlaceholderText('Name this view'), { target: { value: 'Onboarding' } })
+        fireEvent.click(screen.getByText('Submit'))
+        fireEvent.click(await screen.findByText('Onboarding'))
+        await waitFor(() => expect(router.values.searchParams.mview).toBeTruthy())
+        const savedUrl = `/messaging?section=messages&mview=${router.values.searchParams.mview}`
+        cleanup()
+        initKeaTests()
+        overviewRequests = []
+
+        open(savedUrl)
+
+        await waitFor(() =>
+            expect(document.querySelector('[data-attr="messaging-hub-messages-search-chip"]')).toHaveTextContent(
+                'onboarding'
+            )
+        )
+        await waitFor(() => expect(overviewRequests.at(-1)?.getAll('filter')).toEqual(['tag:onboarding']))
+        expect(router.values.searchParams.mq).toBeUndefined()
     })
 
     it.each<[string, Reply, string[]]>([
@@ -690,7 +794,7 @@ describe('MessagingOverviewScene', () => {
             ['Showing the top 50 workflows by risk. Use search to find others.'],
         ],
     ])('Health %s', async (_, reply, texts) => {
-        reputationReply = reply
+        reputationReply = () => reply
         open('/messaging?section=health')
 
         for (const text of texts) {
@@ -699,23 +803,15 @@ describe('MessagingOverviewScene', () => {
     })
 
     it('searches the Health workflows on the server and keeps the project status while the table is filtered', async () => {
-        const healthWorkflow = (id: string, name: string, paused: boolean): Record<string, unknown> => ({
-            hog_flow_id: id,
-            hog_flow_name: name,
-            emails_sent: 100,
-            bounce_rate: 0,
-            complaint_rate: 0,
-            email_sending_paused: paused,
-            email_sending_paused_at: paused ? '2026-12-01T09:00:00Z' : null,
-            email_sending_paused_reason: '',
-        })
         const welcome = healthWorkflow('wf-welcome', 'Welcome series', false)
-        reputationReply = [200, { workflows: [healthWorkflow('wf-renewal', 'Renewal', true), welcome], isps: [] }]
+        reputationReply = (search) => [
+            200,
+            { workflows: search ? [welcome] : [healthWorkflow('wf-renewal', 'Renewal', true), welcome], isps: [] },
+        ]
         open('/messaging?section=health')
         await waitFor(() => expect(reputationSearches).toEqual(['']))
         await screen.findByText('Renewal stopped sending email')
 
-        reputationReply = [200, { workflows: [welcome], isps: [] }]
         fireEvent.change(element('messaging-hub-health-workflow-search'), { target: { value: 'welcome' } })
 
         await waitFor(() => expect(reputationSearches.at(-1)).toBe('welcome'))
@@ -726,6 +822,38 @@ describe('MessagingOverviewScene', () => {
             element('messaging-hub-reputation-status').textContent,
             screen.queryByText('Renewal stopped sending email') !== null,
         ]).toEqual([true, expect.stringContaining('At risk'), true])
+    })
+
+    it('waits for the project status when a Health search answers before the unfiltered load', async () => {
+        const welcome = healthWorkflow('wf-welcome', 'Welcome series', false)
+        let releaseProject = (): void => {}
+        const projectLoaded = new Promise<void>((resolve) => {
+            releaseProject = resolve
+        })
+        reputationReply = async (search) => {
+            if (search) {
+                return [200, { workflows: [welcome], isps: [] }]
+            }
+            await projectLoaded
+            return [200, { workflows: [healthWorkflow('wf-renewal', 'Renewal', true), welcome], isps: [] }]
+        }
+        open('/messaging?section=health')
+        await waitFor(() => expect(reputationSearches).toEqual(['']))
+
+        fireEvent.change(element('messaging-hub-health-workflow-search'), { target: { value: 'welcome' } })
+        const table = await waitFor(() => element('workflows-reputation-workflow-table'))
+        await waitFor(() => expect(within(table).queryByText('Welcome series')).toBeInTheDocument())
+        const statusWhileProjectLoads =
+            document.querySelector('[data-attr="messaging-hub-reputation-status"]')?.textContent ?? null
+        releaseProject()
+
+        await waitFor(() => expect(element('messaging-hub-reputation-status')).toHaveTextContent('At risk'))
+        expect([
+            statusWhileProjectLoads,
+            screen.queryByText('Renewal stopped sending email') !== null,
+            within(element('workflows-reputation-workflow-table')).queryByText('Renewal'),
+            within(element('workflows-reputation-workflow-table')).queryByText('Welcome series') !== null,
+        ]).toEqual([null, true, null, true])
     })
 
     it('marks a 90-day Engagement table as 30 days, and names a deleted email', async () => {

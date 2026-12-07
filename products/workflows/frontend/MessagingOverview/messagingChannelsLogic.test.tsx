@@ -2,7 +2,7 @@ import { MOCK_DEFAULT_TEAM, MOCK_TEAM_ID } from 'lib/api.mock'
 
 import '@testing-library/jest-dom'
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Provider } from 'kea'
 import { expectLogic } from 'kea-test-utils'
 
@@ -22,11 +22,13 @@ jest.mock('posthog-js')
 interface Sender {
     domain: string
     verified?: boolean
+    mail_from_subdomain?: string
 }
 
 type Reply = [number, unknown]
 
 const SENDERS: Sender[] = Array.from({ length: 9 }, (_, index) => ({ domain: `mail${index}.example.com` }))
+const FAILED = "Couldn't check the DNS records."
 
 function domainStatus(verified: boolean): EmailDomainStatusApi {
     return {
@@ -34,7 +36,16 @@ function domainStatus(verified: boolean): EmailDomainStatusApi {
         verified,
         checked_at: '2026-12-02T09:00:00Z',
         steps: [],
-        records: [],
+        records: [
+            {
+                kind: 'dkim',
+                hostname: 'key._domainkey.example.com',
+                type: 'CNAME',
+                value: 'key.dkim.example.com',
+                priority: null,
+                status: verified ? 'verified' : 'pending',
+            },
+        ],
     }
 }
 
@@ -55,10 +66,16 @@ describe('messagingChannelsLogic', () => {
                         count: senders.length,
                         next: null,
                         previous: null,
-                        results: senders.map(({ domain, verified }, index) => ({
+                        results: senders.map(({ domain, verified, mail_from_subdomain }, index) => ({
                             id: index + 1,
                             kind: 'email',
-                            config: { domain, email: `hello@${domain}`, name: 'Example', verified },
+                            config: {
+                                domain,
+                                email: `hello@${domain}`,
+                                name: 'Example',
+                                verified,
+                                mail_from_subdomain,
+                            },
                             display_name: `hello@${domain}`,
                             errors: '',
                             created_at: '2026-11-02T09:00:00Z',
@@ -81,13 +98,33 @@ describe('messagingChannelsLogic', () => {
         cleanup()
     })
 
-    async function mountAndCheck(): Promise<ReturnType<typeof messagingChannelsLogic.build>> {
-        const logic = messagingChannelsLogic()
-        logic.mount()
-        await expectLogic(logic).toDispatchActions(['loadIntegrationsSuccess'])
-        logic.actions.ensureDomainStatuses(MOCK_TEAM_ID)
-        await waitFor(() => expect(logic.values.domainStatusesLoading).toBe(false))
-        return logic
+    function renderCard(): () => void {
+        const { unmount } = render(
+            <Provider>
+                <DomainCheckCard />
+            </Provider>
+        )
+        return unmount
+    }
+
+    function row(domain: string): string | null {
+        return screen.queryByText(domain)?.closest('li')?.textContent ?? null
+    }
+
+    async function shownDomains(): Promise<string[]> {
+        const list = await waitFor(() => {
+            const found = document.querySelector<HTMLElement>('[data-attr="messaging-hub-domain-checks"] ul')
+            expect(found).not.toBeNull()
+            return found as HTMLElement
+        })
+        return within(list)
+            .getAllByRole('listitem')
+            .map((item) => item.querySelector('.ph-no-capture')?.textContent ?? '')
+    }
+
+    async function settled(): Promise<void> {
+        await waitFor(() => expect(messagingChannelsLogic.values.domainsChecking).toEqual({}))
+        await expectLogic(messagingChannelsLogic).toFinishAllListeners()
     }
 
     function held(): { promise: Promise<void>; release: () => void } {
@@ -104,11 +141,11 @@ describe('messagingChannelsLogic', () => {
 
         await expectLogic(logic).toDispatchActions(['loadIntegrationsSuccess']).toFinishAllListeners()
 
-        expect([checks, logic.values.domainStatuses]).toEqual([[], {}])
+        expect(checks).toEqual([])
         logic.unmount()
     })
 
-    it('checks four domains at a time, reports every domain, and leaves a failed check empty', async () => {
+    it('checks four domains at a time, shows every domain, and offers a retry on a failed check', async () => {
         let running = 0
         let mostAtOnce = 0
         reply = async (id) => {
@@ -120,35 +157,42 @@ describe('messagingChannelsLogic', () => {
             return id === 3 ? [500, { detail: 'Server error' }] : [200, domainStatus(true)]
         }
 
-        const logic = await mountAndCheck()
+        renderCard()
 
-        expect([
-            mostAtOnce,
-            Object.keys(logic.values.domainStatuses).sort(),
-            logic.values.domainStatuses['mail2.example.com'],
-            logic.values.domainStatuses['mail0.example.com']?.verified,
-        ]).toEqual([4, SENDERS.map(({ domain }) => domain).sort(), null, true])
-        logic.unmount()
+        await waitFor(() => expect(checks).toHaveLength(SENDERS.length))
+        await settled()
+        expect([mostAtOnce, row('mail2.example.com'), row('mail0.example.com')]).toEqual([
+            4,
+            `mail2.example.com${FAILED}Retry`,
+            'mail0.example.comSPF not set upDKIM verifiedDMARC not set up',
+        ])
     })
 
-    it('asks again only for a pending domain, and for a failed one when someone retries', async () => {
+    it('asks again only for a pending domain when the card shows again, and for a failed one on retry', async () => {
         reply = (id) => (id === 3 ? [500, { detail: 'Server error' }] : [200, domainStatus(id !== 2)])
-        const logic = await mountAndCheck()
+        const logic = messagingChannelsLogic()
+        logic.mount()
+        const unmount = renderCard()
+        await waitFor(() => expect(checks).toHaveLength(SENDERS.length))
+        await settled()
+        unmount()
         const firstRound = checks.length
 
-        logic.actions.ensureDomainStatuses(MOCK_TEAM_ID)
-        await waitFor(() => expect(logic.values.domainStatusesLoading).toBe(false))
-        const afterEnsure = checks.slice(firstRound).map(({ id }) => id)
+        renderCard()
+        await waitFor(() => expect(checks).toHaveLength(firstRound + 1))
+        await settled()
         reply = () => [200, domainStatus(true)]
-        logic.actions.retryDomainStatus('mail2.example.com')
-        await waitFor(() => expect(logic.values.domainStatuses['mail2.example.com']?.verified).toBe(true))
+        fireEvent.click(within(screen.getByText('mail2.example.com').closest('li') as HTMLElement).getByText('Retry'))
 
-        expect([afterEnsure, checks.slice(firstRound + afterEnsure.length).map(({ id }) => id)]).toEqual([[2], [3]])
+        await waitFor(() => expect(row('mail2.example.com')).toContain('DKIM verified'))
+        expect(checks.slice(firstRound).map(({ id }) => id)).toEqual([2, 3])
         logic.unmount()
     })
 
-    it('checks only new and changed senders after the integrations refresh, and forgets a removed domain', async () => {
-        const logic = await mountAndCheck()
+    it('checks only new and changed senders after the integrations refresh, and drops a removed domain', async () => {
+        renderCard()
+        await waitFor(() => expect(checks).toHaveLength(SENDERS.length))
+        await settled()
         const firstRound = checks.length
 
         senders = [
@@ -157,19 +201,57 @@ describe('messagingChannelsLogic', () => {
             { domain: 'added.example.com' },
         ]
         integrationsLogic.actions.loadIntegrations()
-        await expectLogic(logic).toDispatchActions(['loadIntegrationsSuccess'])
-        await waitFor(() => expect(logic.values.domainStatusesLoading).toBe(false))
 
+        await waitFor(() => expect(row('added.example.com')).toContain('DKIM verified'))
+        await settled()
         expect([
             checks
                 .slice(firstRound)
                 .map(({ id }) => id)
                 .sort(),
-            'mail8.example.com' in logic.values.domainStatuses,
-            Object.keys(logic.values.domainStatuses).length,
-        ]).toEqual([[1, 9], false, 9])
-        logic.unmount()
+            await shownDomains(),
+        ]).toEqual([[1, 9], senders.map(({ domain }) => domain)])
     })
+
+    it.each<[string, Sender]>([
+        ['verifies', { domain: 'mail0.example.com', verified: true }],
+        ['changes the bounce subdomain of', { domain: 'mail0.example.com', mail_from_subdomain: 'bounce' }],
+    ])(
+        'checks a domain again when someone %s its sender, whether its check finished or still runs',
+        async (_, changed) => {
+            senders = [{ domain: 'mail0.example.com' }]
+            const gate = held()
+            let answered = 0
+            reply = async () => {
+                const first = answered === 0
+                answered += 1
+                if (first) {
+                    await gate.promise
+                }
+                return [200, domainStatus(!first)]
+            }
+            renderCard()
+            await waitFor(() => expect(checks).toHaveLength(1))
+
+            senders = [changed]
+            integrationsLogic.actions.loadIntegrations()
+            await expectLogic(messagingChannelsLogic).toDispatchActions(['loadIntegrationsSuccess'])
+            gate.release()
+            await waitFor(() => expect(checks).toHaveLength(2))
+            await settled()
+            const afterInFlightChange = row('mail0.example.com')
+
+            senders = [{ ...changed, mail_from_subdomain: 'mail' }]
+            integrationsLogic.actions.loadIntegrations()
+
+            await waitFor(() => expect(checks).toHaveLength(3))
+            await settled()
+            expect([afterInFlightChange, row('mail0.example.com')]).toEqual([
+                expect.stringContaining('DKIM verified'),
+                expect.stringContaining('DKIM verified'),
+            ])
+        }
+    )
 
     it('drops a check whose domain was removed, in flight or queued, so the removed domain never comes back', async () => {
         senders = SENDERS.slice(0, 5)
@@ -178,110 +260,65 @@ describe('messagingChannelsLogic', () => {
             await gate.promise
             return [200, domainStatus(true)]
         }
-        const logic = messagingChannelsLogic()
-        logic.mount()
-        await expectLogic(logic).toDispatchActions(['loadIntegrationsSuccess'])
-        logic.actions.ensureDomainStatuses(MOCK_TEAM_ID)
+        renderCard()
         await waitFor(() => expect(checks).toHaveLength(4))
 
         senders = SENDERS.slice(0, 3)
-        await expectLogic(logic, () => integrationsLogic.actions.loadIntegrations()).toDispatchActions([
-            'loadIntegrationsSuccess',
-        ])
+        integrationsLogic.actions.loadIntegrations()
+        await expectLogic(messagingChannelsLogic).toDispatchActions(['loadIntegrationsSuccess'])
         gate.release()
-        await waitFor(() => expect(logic.values.domainStatusesLoading).toBe(false))
-        await expectLogic(logic).toFinishAllListeners()
+        await settled()
 
-        expect([checks.map(({ id }) => id), Object.keys(logic.values.domainStatuses).sort()]).toEqual([
+        expect([checks.map(({ id }) => id), await shownDomains(), screen.queryAllByText('DKIM verified')]).toEqual([
             [1, 2, 3, 4],
             SENDERS.slice(0, 3).map(({ domain }) => domain),
+            [expect.anything(), expect.anything(), expect.anything()],
         ])
-        logic.unmount()
     })
 
-    it('discards a check answered for senders that changed while it ran, and checks the new senders', async () => {
-        senders = [{ domain: 'mail0.example.com' }]
-        const gate = held()
-        reply = async () => {
-            const first = checks.length === 1
-            if (first) {
-                await gate.promise
-            }
-            return [200, domainStatus(!first)]
-        }
-        const logic = messagingChannelsLogic()
-        logic.mount()
-        await expectLogic(logic).toDispatchActions(['loadIntegrationsSuccess'])
-        logic.actions.ensureDomainStatuses(MOCK_TEAM_ID)
-        await waitFor(() => expect(checks).toHaveLength(1))
-
-        senders = [{ domain: 'mail0.example.com', verified: true }]
-        await expectLogic(logic, () => integrationsLogic.actions.loadIntegrations()).toDispatchActions([
-            'loadIntegrationsSuccess',
-        ])
-        gate.release()
-        await waitFor(() => expect(checks).toHaveLength(2))
-        await waitFor(() => expect(logic.values.domainStatusesLoading).toBe(false))
-
-        expect(logic.values.domainStatuses['mail0.example.com']?.verified).toBe(true)
-        logic.unmount()
-    })
-
-    it("forgets the statuses on a project switch, ignores the old project's late checks, and checks the new one", async () => {
+    it("ignores the old project's late checks after a project switch, and checks the new one", async () => {
         const gate = held()
         reply = async () => {
             await gate.promise
             return [200, domainStatus(true)]
         }
-        const logic = messagingChannelsLogic()
-        logic.mount()
-        await expectLogic(logic).toDispatchActions(['loadIntegrationsSuccess'])
-        logic.actions.ensureDomainStatuses(MOCK_TEAM_ID)
+        renderCard()
         await waitFor(() => expect(checks).toHaveLength(4))
         const otherTeamId = MOCK_TEAM_ID + 1
 
         teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, id: otherTeamId })
         gate.release()
-        await expectLogic(logic).toFinishAllListeners()
-        const afterSwitch = { ...logic.values.domainStatuses }
-        await expectLogic(logic, () => integrationsLogic.actions.loadIntegrations()).toDispatchActions([
-            'loadIntegrationsSuccess',
-        ])
-        logic.actions.ensureDomainStatuses(otherTeamId)
-        await waitFor(() => expect(Object.keys(logic.values.domainStatuses)).toHaveLength(SENDERS.length))
+        await expectLogic(messagingChannelsLogic).toFinishAllListeners()
+        const verifiedAfterSwitch = screen.queryAllByText('DKIM verified').length
+        integrationsLogic.actions.loadIntegrations()
+        await expectLogic(messagingChannelsLogic).toDispatchActions(['loadIntegrationsSuccess'])
+        messagingChannelsLogic.actions.ensureDomainStatuses(otherTeamId)
 
-        expect([afterSwitch, checks.filter(({ teamId }) => teamId === MOCK_TEAM_ID).length]).toEqual([{}, 4])
+        await waitFor(() => expect(screen.queryAllByText('DKIM verified')).toHaveLength(SENDERS.length))
+        expect([verifiedAfterSwitch, checks.filter(({ teamId }) => teamId === MOCK_TEAM_ID).length]).toEqual([0, 4])
         expect(new Set(checks.slice(4).map(({ teamId }) => teamId))).toEqual(new Set([otherTeamId]))
-        logic.unmount()
     })
 
-    it('starts no more checks once the sender leaves Channels', async () => {
+    it('starts no more checks once the card goes away', async () => {
         const gate = held()
         reply = async () => {
             await gate.promise
             return [200, domainStatus(true)]
         }
-        const logic = messagingChannelsLogic()
-        logic.mount()
-        await expectLogic(logic).toDispatchActions(['loadIntegrationsSuccess'])
-        logic.actions.ensureDomainStatuses(MOCK_TEAM_ID)
+        const unmount = renderCard()
         await waitFor(() => expect(checks).toHaveLength(4))
 
-        logic.unmount()
+        unmount()
         gate.release()
-        await expectLogic(logic).toFinishAllListeners()
+        await new Promise((resolve) => setTimeout(resolve, 0))
 
         expect(checks).toHaveLength(4)
     })
 
-    it('offers a retry on a failed domain check, and shows the domain checking until it answers', async () => {
+    it('disables Retry on a failed domain check while the check runs again', async () => {
         senders = SENDERS.slice(0, 1)
         reply = () => [500, { detail: 'Server error' }]
-        render(
-            <Provider>
-                <DomainCheckCard />
-            </Provider>
-        )
+        renderCard()
         const retry = await screen.findByText('Retry')
         const gate = held()
         reply = async () => {
@@ -291,9 +328,12 @@ describe('messagingChannelsLogic', () => {
 
         fireEvent.click(retry)
 
-        await waitFor(() => expect(retry.closest('button')).toHaveClass('LemonButton--loading'))
+        await waitFor(() => expect(retry.closest('button')).toHaveAttribute('aria-disabled', 'true'))
         gate.release()
         await waitFor(() => expect(screen.queryByText('Retry')).not.toBeInTheDocument())
-        expect([screen.getByText('DKIM not set up'), checks.map(({ id }) => id)]).toEqual([expect.anything(), [1, 1]])
+        expect([row('mail0.example.com'), checks.map(({ id }) => id)]).toEqual([
+            'mail0.example.comSPF not set upDKIM verifiedDMARC not set up',
+            [1, 1],
+        ])
     })
 })

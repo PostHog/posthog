@@ -135,6 +135,11 @@ describe('destination secret redaction', () => {
             '/api/projects/2/hog_flows/0193a1b2-0000-7000-8000-000000000001/',
         ],
         [
+            'a workflow read by an uppercase id',
+            '/API/projects/2/hog_flows/0193A1B2-0000-7000-8000-000000000001/?search=launch',
+            '/API/projects/2/hog_flows/0193A1B2-0000-7000-8000-000000000001/',
+        ],
+        [
             'a suppression list read with no query',
             '/api/projects/2/messaging_suppressions/suppressions',
             '/api/projects/2/messaging_suppressions/suppressions',

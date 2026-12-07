@@ -5,8 +5,6 @@ import '@testing-library/jest-dom'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Provider } from 'kea'
 
-import { lemonToast } from '@posthog/lemon-ui'
-
 import { initKeaTests } from '~/test/init'
 
 import type { SavedViewTable } from './facets'
@@ -14,6 +12,8 @@ import { SAVED_VIEWS_MAX } from './savedViewsLogic'
 import { SavedViewTabs } from './SavedViewTabs'
 
 jest.mock('posthog-js')
+
+const { ToastContainer, toast } = jest.requireActual('react-toastify')
 
 const storageKey = (table: SavedViewTable = 'messages', teamId: number = MOCK_TEAM_ID): string =>
     `posthog:messaging:saved-views:v1:${MOCK_DEFAULT_USER.uuid}:${teamId}:${table}`
@@ -24,6 +24,42 @@ function store(payload: unknown, key: string = storageKey()): void {
 
 function storedViews(key: string = storageKey()): { id: string; name: string; query: string }[] {
     return JSON.parse(window.localStorage.getItem(key) ?? '{"views":[]}').views
+}
+
+/** Every view in storage, whatever key holds it. */
+function everyStoredView(): { id: string; name: string; query: string }[] {
+    return Object.keys(window.localStorage).flatMap((key) => {
+        try {
+            return JSON.parse(window.localStorage.getItem(key) ?? '').views ?? []
+        } catch {
+            return []
+        }
+    })
+}
+
+function everythingStored(): string {
+    return Object.keys(window.localStorage)
+        .map((key) => window.localStorage.getItem(key))
+        .join('\n')
+}
+
+/** A lock that queues every request in order, and grants the first only when the test releases it. */
+function heldLocks(): () => void {
+    let release = (): void => {}
+    let tail: Promise<unknown> = new Promise<void>((resolve) => {
+        release = resolve
+    })
+    Object.defineProperty(navigator, 'locks', {
+        configurable: true,
+        value: {
+            request: (_name: string, callback: () => unknown): Promise<unknown> => {
+                const run = tail.then(callback)
+                tail = run.catch(() => null)
+                return run
+            },
+        },
+    })
+    return release
 }
 
 function views(count: number): { id: string; name: string; query: string }[] {
@@ -41,6 +77,7 @@ function renderTabs(table: SavedViewTable = 'messages', query: string = ''): jes
                 query={query}
                 onSelect={onSelect}
             />
+            <ToastContainer />
         </Provider>
     )
     return onSelect
@@ -66,7 +103,8 @@ describe('savedViewsLogic', () => {
 
     afterEach(() => {
         cleanup()
-        jest.restoreAllMocks()
+        toast.dismiss()
+        delete (navigator as { locks?: unknown }).locks
     })
 
     it.each<[string, unknown]>([
@@ -148,17 +186,30 @@ describe('savedViewsLogic', () => {
             "Saved the filters. Search words aren't saved, so this view doesn't keep them.",
         ],
     ])('saves a %s view without addresses and says what it left out', async (table, query, saved, notice) => {
-        const info = jest.spyOn(lemonToast, 'info')
         renderTabs(table, query)
 
         await saveViewNamed('  Launch  ', table)
 
-        await waitFor(() => expect(savedTabNames(table)).toEqual(['Launch']))
+        expect(await screen.findByText(notice)).toBeInTheDocument()
         expect([
-            storedViews(storageKey(table)).map(({ name, query }) => ({ name, query })),
-            window.localStorage.getItem(storageKey(table))?.includes('@'),
-            info.mock.calls.map(([message]) => message),
-        ]).toEqual([[{ name: 'Launch', query: saved }], false, [notice]])
+            savedTabNames(table),
+            everyStoredView().map(({ name, query }) => ({ name, query })),
+            everythingStored().includes('@'),
+        ]).toEqual([['Launch'], [{ name: 'Launch', query: saved }], false])
+    })
+
+    it('keeps both views when two saves wait on the lock at once', async () => {
+        const release = heldLocks()
+        renderTabs('messages', 'status:paused')
+
+        await saveViewNamed('First')
+        await waitFor(() => expect(screen.queryByPlaceholderText('Name this view')).not.toBeInTheDocument())
+        await saveViewNamed('Second')
+        await waitFor(() => expect(screen.queryByPlaceholderText('Name this view')).not.toBeInTheDocument())
+        release()
+
+        await waitFor(() => expect(savedTabNames()).toEqual(['First', 'Second']))
+        expect(everyStoredView().map((view) => view.name)).toEqual(['First', 'Second'])
     })
 
     it('keeps a view another tab saved while this tab saves its own', async () => {

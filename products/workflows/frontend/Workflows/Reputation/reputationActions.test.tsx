@@ -1,29 +1,23 @@
-import { MOCK_TEAM_ID } from 'lib/api.mock'
-
 import '@testing-library/jest-dom'
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import { Provider } from 'kea'
-import { expectLogic } from 'kea-test-utils'
 
 import { useMocks } from '~/mocks/jest'
+import type { Mocks } from '~/mocks/utils'
 import { initKeaTests } from '~/test/init'
 
 import type {
     EmailSendingAllowanceApi,
     IspSendingHealthApi,
+    TeamEmailReputationResponseApi,
     WorkflowEmailSendingRatesApi,
 } from 'products/workflows/frontend/generated/api.schemas'
 
-import { messagingChannelsLogic } from '../../MessagingOverview/messagingChannelsLogic'
 import { ReputationActionInbox } from '../../MessagingOverview/sections/health/ReputationActionInbox'
-import {
-    ReputationContextInput,
-    ReputationStatus,
-    buildReputationContext,
-    reputationActions,
-    reputationStatus,
-} from './reputationActions'
+import { ReputationStatusStrip } from '../../MessagingOverview/sections/health/ReputationStatusStrip'
+import { useDomainChecks } from '../../MessagingOverview/useDomainChecks'
+import { ReputationContextInput, buildReputationContext, reputationActions } from './reputationActions'
 
 jest.mock('posthog-js')
 
@@ -56,7 +50,7 @@ function workflow(overrides: Partial<WorkflowEmailSendingRatesApi>): WorkflowEma
 
 function isp(overrides: Partial<IspSendingHealthApi>): IspSendingHealthApi {
     return {
-        isp: 'gmail',
+        isp: 'Gmail',
         emails_sent: 500,
         delivery_rate: 0.99,
         bounce_rate: 0,
@@ -68,68 +62,194 @@ function isp(overrides: Partial<IspSendingHealthApi>): IspSendingHealthApi {
     } as IspSendingHealthApi
 }
 
-function actionsFor(input: ReputationContextInput): { ids: string[]; status: ReputationStatus } {
-    const context = buildReputationContext(input)
-    const actions = reputationActions(context)
-    return { ids: actions.map((action) => action.id), status: reputationStatus(context, actions) }
+type HealthResponse = Partial<Omit<TeamEmailReputationResponseApi, 'reputation'>> & {
+    reputation?: Partial<TeamEmailReputationResponseApi['reputation']> | null
+}
+
+interface HealthInput {
+    response?: HealthResponse
+    /** Each sender domain, with whether its DNS check says it is verified, or null when the check fails. */
+    domains?: Record<string, boolean | null>
+}
+
+interface ShownHealth {
+    status: string | null
+    actions: string[]
+}
+
+function DomainChecks(): null {
+    useDomainChecks()
+    return null
+}
+
+function healthMocks({ response = {}, domains = {} }: HealthInput): Mocks {
+    const senders = Object.entries(domains)
+    return {
+        get: {
+            '/api/projects/:team_id/hog_flows/reputation/': () => [
+                200,
+                {
+                    aws: null,
+                    reputation: null,
+                    workflows: [],
+                    isps: [],
+                    isp_shared_domains: [],
+                    isp_withheld_domains: [],
+                    email_sending_suspended: false,
+                    email_sending_suspended_at: null,
+                    email_sending_suspension_reason: '',
+                    sending_allowance: null,
+                    ...response,
+                },
+            ],
+            '/api/projects/:team_id/integrations/': () => [
+                200,
+                {
+                    count: senders.length,
+                    next: null,
+                    previous: null,
+                    results: senders.map(([domain], index) => ({
+                        id: index + 1,
+                        kind: 'email',
+                        config: { domain, email: `hello@${domain}`, name: 'Example' },
+                        display_name: `hello@${domain}`,
+                        errors: '',
+                        created_at: '2026-11-02T09:00:00Z',
+                        created_by: null,
+                    })),
+                },
+            ],
+            '/api/projects/:team_id/integrations/:id/email/status/': ({ params }) => {
+                const verified = senders[Number(params.id) - 1][1]
+                return verified === null
+                    ? [500, { detail: 'Server error' }]
+                    : [
+                          200,
+                          {
+                              status: verified ? 'verified' : 'pending',
+                              verified,
+                              checked_at: null,
+                              steps: [],
+                              records: [],
+                          },
+                      ]
+            },
+            '/api/projects/:team_id/hog_flows/messaging_overview/': () => [500, { detail: 'Server error' }],
+        },
+    }
+}
+
+function renderHealth(): void {
+    initKeaTests()
+    render(
+        <Provider>
+            <DomainChecks />
+            <ReputationStatusStrip />
+            <ReputationActionInbox />
+        </Provider>
+    )
+}
+
+function shownHealth(): ShownHealth {
+    const strip = document.querySelector('[data-attr="messaging-hub-reputation-status"]')
+    return {
+        status: strip
+            ? (within(strip as HTMLElement).getByText('Sending health').nextSibling?.textContent ?? null)
+            : null,
+        actions: Array.from(
+            document.querySelectorAll('[data-attr="messaging-hub-reputation-action"] span[title]'),
+            (title) => title.textContent ?? ''
+        ),
+    }
 }
 
 describe('reputationActions', () => {
-    it.each<[string, ReputationContextInput, { ids: string[]; status: ReputationStatus }]>([
-        ['a project that has sent nothing', {}, { ids: [], status: 'no_email' }],
+    afterEach(() => {
+        cleanup()
+    })
+
+    it.each<[string, HealthInput, ShownHealth]>([
+        ['a project that has sent nothing', {}, { status: 'No email yet', actions: [] }],
         [
             'a project with healthy rates',
-            { reputation: { bounce_rate: 0.01, complaint_rate: 0, emails_sent: 5000 } },
-            { ids: [], status: 'healthy' },
+            { response: { reputation: { bounce_rate: 0.01, complaint_rate: 0, emails_sent: 5000 } } },
+            { status: 'Healthy', actions: [] },
         ],
         [
             'a suspended project',
-            { sendingSuspended: true, reputation: { bounce_rate: 0, complaint_rate: 0, emails_sent: 10 } },
-            { ids: ['sending-paused'], status: 'paused' },
+            {
+                response: {
+                    email_sending_suspended: true,
+                    reputation: { bounce_rate: 0, complaint_rate: 0, emails_sent: 10 },
+                },
+            },
+            { status: 'Paused', actions: ['Email sending is paused'] },
         ],
         [
             'a high bounce rate',
-            { reputation: { bounce_rate: 0.08, complaint_rate: 0, emails_sent: 5000 } },
-            { ids: ['project-bounce-rate'], status: 'at_risk' },
+            { response: { reputation: { bounce_rate: 0.08, complaint_rate: 0, emails_sent: 5000 } } },
+            { status: 'At risk', actions: ['Bounce rate at 8.00%'] },
         ],
         [
             'an elevated complaint rate',
-            { reputation: { bounce_rate: 0, complaint_rate: 0.002, emails_sent: 5000 } },
-            { ids: ['project-complaint-rate'], status: 'watch' },
+            { response: { reputation: { bounce_rate: 0, complaint_rate: 0.002, emails_sent: 5000 } } },
+            { status: 'Watch', actions: ['Spam complaints at 0.20%'] },
         ],
         [
             'a high rate on too little volume to judge',
-            { reputation: { bounce_rate: 0.5, complaint_rate: 0, emails_sent: 4 } },
-            { ids: [], status: 'healthy' },
+            { response: { reputation: { bounce_rate: 0.5, complaint_rate: 0, emails_sent: 4 } } },
+            { status: 'Healthy', actions: [] },
         ],
         [
             'a workflow paused for its rates',
-            { workflows: [workflow({ email_sending_paused: true, bounce_rate: 0.2 })] },
-            { ids: ['workflow-paused-wf-1'], status: 'at_risk' },
+            { response: { workflows: [workflow({ email_sending_paused: true, bounce_rate: 0.2 })] } },
+            { status: 'At risk', actions: ['Welcome stopped sending email'] },
         ],
         [
             'a workflow with a high rate that still sends',
-            { workflows: [workflow({ complaint_rate: 0.01 })] },
-            { ids: ['workflow-rate-wf-1'], status: 'watch' },
+            { response: { workflows: [workflow({ complaint_rate: 0.01 })] } },
+            { status: 'Watch', actions: ['Welcome has 1.00% spam complaints'] },
         ],
         [
-            'only domains whose check failed, not those still unchecked',
-            {
-                domainStatuses: {
-                    'b.example.com': { verified: false },
-                    'a.example.com': null,
-                    'c.example.com': { verified: true },
-                },
-            },
-            { ids: ['domain-b.example.com'], status: 'watch' },
+            'only domains whose check says unverified, not those whose check failed',
+            { domains: { 'b.example.com': false, 'a.example.com': null, 'c.example.com': true } },
+            { status: 'Watch', actions: ["b.example.com isn't verified"] },
         ],
         [
             'a provider turning mail away, with enough volume to judge',
-            { isps: [isp({ delivery_rate: 0.7 }), isp({ isp: 'yahoo', delivery_rate: 0.5, emails_sent: 20 })] },
-            { ids: ['isp-gmail'], status: 'healthy' },
+            {
+                response: {
+                    isps: [isp({ delivery_rate: 0.7 }), isp({ isp: 'Yahoo', delivery_rate: 0.5, emails_sent: 20 })],
+                },
+            },
+            { status: 'Healthy', actions: ['Gmail accepts 70.00% of your email'] },
         ],
-    ])('reports %s', (_, input, expected) => {
-        expect(actionsFor(input)).toEqual(expected)
+        [
+            'critical actions first, in rule order within a severity',
+            {
+                response: {
+                    reputation: { bounce_rate: 0.04, complaint_rate: 0.01, emails_sent: 5000 },
+                    workflows: [workflow({ hog_flow_name: 'Renewal', email_sending_paused: true })],
+                    isps: [isp({ delivery_rate: 0.5 })],
+                },
+                domains: { 'mail.example.com': false },
+            },
+            {
+                status: 'At risk',
+                actions: [
+                    'Renewal stopped sending email',
+                    'Spam complaints at 1.00%',
+                    'Bounce rate at 4.00%',
+                    "mail.example.com isn't verified",
+                    'Gmail accepts 50.00% of your email',
+                ],
+            },
+        ],
+    ])('shows %s', async (_, input, expected) => {
+        useMocks(healthMocks(input))
+        renderHealth()
+
+        await waitFor(() => expect(shownHealth()).toEqual(expected))
     })
 
     it.each<[string, Partial<EmailSendingAllowanceApi>, boolean, { severity: string; cta: string | null } | null]>([
@@ -172,85 +292,19 @@ describe('reputationActions', () => {
         expect([action.severity, action.cta?.kind ?? null]).toEqual([impact === 'HIGH' ? 'critical' : 'warning', cta])
     })
 
-    it('puts critical actions first and keeps rule order within a severity', () => {
-        const { ids } = actionsFor({
-            reputation: { bounce_rate: 0.04, complaint_rate: 0.01, emails_sent: 5000 },
-            workflows: [workflow({ hog_flow_id: 'wf-2', email_sending_paused: true })],
-            domainStatuses: { 'mail.example.com': { verified: false } },
-            isps: [isp({ delivery_rate: 0.5 })],
-        })
-
-        expect(ids).toEqual([
-            'workflow-paused-wf-2',
-            'project-complaint-rate',
-            'project-bounce-rate',
-            'domain-mail.example.com',
-            'isp-gmail',
-        ])
-    })
-
     it('keeps the rows that name a workflow or a domain out of recordings', async () => {
-        useMocks({
-            get: {
-                '/api/projects/:team_id/hog_flows/reputation': () => [
-                    200,
-                    {
-                        aws: null,
-                        reputation: { bounce_rate: 0.08, complaint_rate: 0, emails_sent: 5000 },
-                        workflows: [workflow({ hog_flow_name: 'Acme renewal', email_sending_paused: true })],
-                        isps: [],
-                        isp_shared_domains: [],
-                        isp_withheld_domains: [],
-                        email_sending_suspended: false,
-                        email_sending_suspended_at: null,
-                        email_sending_suspension_reason: '',
-                        sending_allowance: null,
-                    },
-                ],
-                '/api/projects/:team_id/integrations/': () => [
-                    200,
-                    {
-                        count: 1,
-                        next: null,
-                        previous: null,
-                        results: [
-                            {
-                                id: 1,
-                                kind: 'email',
-                                config: {
-                                    domain: 'mail.example.com',
-                                    email: 'hello@mail.example.com',
-                                    name: 'Example',
-                                },
-                                display_name: 'hello@mail.example.com',
-                                errors: '',
-                                created_at: '2026-11-02T09:00:00Z',
-                                created_by: null,
-                            },
-                        ],
-                    },
-                ],
-                '/api/projects/:team_id/integrations/:id/email/status/': () => [
-                    200,
-                    { status: 'pending', verified: false, checked_at: null, steps: [], records: [] },
-                ],
-                '/api/projects/:team_id/hog_flows/messaging_overview/': () => [500, { detail: 'Server error' }],
-            },
-        })
-        initKeaTests()
-        const channels = messagingChannelsLogic()
-        channels.mount()
-        await expectLogic(channels).toDispatchActions(['loadIntegrationsSuccess'])
-        channels.actions.ensureDomainStatuses(MOCK_TEAM_ID)
-        render(
-            <Provider>
-                <ReputationActionInbox />
-            </Provider>
+        useMocks(
+            healthMocks({
+                response: {
+                    reputation: { bounce_rate: 0.08, complaint_rate: 0, emails_sent: 5000 },
+                    workflows: [workflow({ hog_flow_name: 'Acme renewal', email_sending_paused: true })],
+                },
+                domains: { 'mail.example.com': false },
+            })
         )
+        renderHealth()
 
-        await waitFor(() =>
-            expect(document.querySelectorAll('[data-attr="messaging-hub-reputation-action"]')).toHaveLength(3)
-        )
+        await waitFor(() => expect(shownHealth().actions).toHaveLength(3))
         const hidden = (text: string | RegExp): boolean => !!screen.getByText(text).closest('.ph-no-capture')
 
         expect([
@@ -258,7 +312,5 @@ describe('reputationActions', () => {
             hidden("mail.example.com isn't verified"),
             hidden(/^Bounce rate at/),
         ]).toEqual([true, true, false])
-        cleanup()
-        channels.unmount()
     })
 })

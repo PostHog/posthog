@@ -77,17 +77,32 @@ describe('redactSensitiveUrl', () => {
         [
             'a messages search on the messaging hub',
             '/project/2/messaging?section=messages&mq=tag%3Alaunch%20person%40example.com&ms=25#top',
-            '/project/2/messaging?section=messages&mq=:query&ms=25#top',
+            '/project/2/messaging?:query',
         ],
         [
             'an activity search on a messaging hub tab',
             'https://us.posthog.com/project/2/messaging/activity?aq=status%3Abounced&as=0',
-            'https://us.posthog.com/project/2/messaging/activity?aq=:query&as=0',
+            'https://us.posthog.com/project/2/messaging/activity?:query',
+        ],
+        [
+            'a messaging hub search under an encoded parameter name',
+            '/project/2/messaging?%6dq=person%40example.com&section=messages',
+            '/project/2/messaging?:query',
+        ],
+        [
+            'a messaging hub search under a double-encoded parameter name',
+            '/project/2/messaging?%256dq=person%2540example.com',
+            '/project/2/messaging?:query',
         ],
         [
             'an encoded redirect to a messaging hub search',
             '/login?next=%2Fproject%2F2%2Fmessaging%3Fsection%3Dmessages%26mq%3Dtag%253Alaunch%26ms%3D25',
-            '/login?next=%2Fproject%2F2%2Fmessaging%3Fsection%3Dmessages%26mq%3D:query',
+            '/login?next=%2Fproject%2F2%2Fmessaging?:query',
+        ],
+        [
+            'a double-encoded redirect to a messaging hub search',
+            '/login?next=%252Fproject%252F2%252Fmessaging%253F%25256dq%253Dperson',
+            '/login?next=%252Fproject%252F2%252Fmessaging?:query',
         ],
     ])('replaces the secret in %s', (_name, text, expected) => {
         expect(redactSensitiveUrl(text)).toBe(expected)
@@ -103,7 +118,8 @@ describe('redactSensitiveUrl', () => {
         '/signup/:id',
         'https://us.posthog.com/project/1/insights',
         '/project/1/insights?mq=kept',
-        '/project/1/messaging?section=messages&ms=25',
+        '/project/2/insights?search=funnel',
+        '/project/1/messaging',
     ])('keeps %s', (text) => {
         expect(redactSensitiveUrl(text)).toBe(text)
     })
@@ -197,7 +213,7 @@ describe('redactSensitiveUrls', () => {
 
     it('redacts messaging hub searches in page URLs and replay meta events', () => {
         const hubUrl = 'https://us.posthog.com/project/2/messaging?section=messages&mq=person%40example.com'
-        const redacted = 'https://us.posthog.com/project/2/messaging?section=messages&mq=:query'
+        const redacted = 'https://us.posthog.com/project/2/messaging?:query'
 
         const pageview = redactSensitiveUrls(capture({ properties: { $current_url: hubUrl, $referrer: hubUrl } }))
         const replay = redactSensitiveUrls(

@@ -1,3 +1,7 @@
+import '@testing-library/jest-dom'
+
+import { cleanup, render, screen } from '@testing-library/react'
+import { Provider } from 'kea'
 import { expectLogic } from 'kea-test-utils'
 
 import { supportLogic } from 'lib/components/Support/supportLogic'
@@ -9,7 +13,10 @@ import type { BillingType } from '~/types'
 
 import type { EmailSendingAllowanceApi } from 'products/workflows/frontend/generated/api.schemas'
 
+import { WorkflowsReputation } from './WorkflowsReputation'
 import { workflowsReputationLogic } from './workflowsReputationLogic'
+
+jest.mock('posthog-js')
 
 const allowance: EmailSendingAllowanceApi = {
     tier: 2,
@@ -41,12 +48,19 @@ describe('workflowsReputationLogic', () => {
         initKeaTests()
     })
 
-    it('loads sending health without asking for the email integrations', async () => {
-        const logic = workflowsReputationLogic()
-        logic.mount()
+    afterEach(() => {
+        cleanup()
+    })
 
-        await expectLogic(logic).toDispatchActions(['loadReputationSuccess']).toFinishAllListeners()
+    it('shows sending health without asking for the email integrations while the messaging hub is off', async () => {
+        render(
+            <Provider>
+                <WorkflowsReputation />
+            </Provider>
+        )
 
+        expect(await screen.findByText('No workflows have sent email in the last 30 days.')).toBeInTheDocument()
+        await expectLogic(workflowsReputationLogic).toFinishAllListeners()
         expect(integrationRequests).toBe(0)
     })
 
