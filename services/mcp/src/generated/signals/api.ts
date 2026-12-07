@@ -1084,6 +1084,26 @@ export const SignalsReportsRetrieveParams = () => zod.object({
         ),
 })
 
+export const signalsReportsRetrieveQueryRelationshipsLimitDefault = 50
+export const signalsReportsRetrieveQueryRelationshipsLimitMax = 200
+
+export const signalsReportsRetrieveQueryRelationshipsOffsetDefault = 0
+export const signalsReportsRetrieveQueryRelationshipsOffsetMin = 0
+
+export const SignalsReportsRetrieveQueryParams = () => zod.object({
+    relationships_limit: zod
+        .number()
+        .min(1)
+        .max(signalsReportsRetrieveQueryRelationshipsLimitMax)
+        .default(signalsReportsRetrieveQueryRelationshipsLimitDefault)
+        .describe('How many links one page of `relationships` holds. Defaults to 50, at most 200.'),
+    relationships_offset: zod
+        .number()
+        .min(signalsReportsRetrieveQueryRelationshipsOffsetMin)
+        .default(signalsReportsRetrieveQueryRelationshipsOffsetDefault)
+        .describe("Where the page of `relationships` starts. Pass the previous page's `relationships.next_offset`."),
+})
+
 /**
  * Edit the human-facing title and/or summary (description) of a signal report, addressed by id. Both fields are optional — supply only the ones you want to change; at least one is required. Every other report field (status, weights, judgments) is managed by the signals pipeline and cannot be set here. Returns the full updated report.
  * @summary Edit a report's title or summary
