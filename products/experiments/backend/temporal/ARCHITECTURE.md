@@ -243,8 +243,10 @@ An entry without the flag predates it and counts as non-retriable, so an old run
 A metric query reads the exposures and the metric events from precomputed tables or directly from the events table.
 A direct scan reads more as its window grows, under the same ClickHouse `max_bytes_to_read` limit.
 So after it reached the limit, it reaches the limit again on every later run, but only after a read of the whole window.
-`ByteLimitedScanMemo` (`metric_calculation/byte_limited_scans.py`) keeps such failures in Redis, by experiment, calculation key, and the sides that the query read from the events table.
-The calc activity and the daily timeseries activities read the entries before they build the runner, and pass them as `byte_limited_scans`.
+`ByteLimitedScanMemo` (`metric_calculation/byte_limited_scans.py`) keeps such failures in Redis, by experiment, calculation config, and the sides that the query read from the events table.
+It keys a config by the newest calculation key version, whatever version the results use, because version 1 leaves out settings that change the read, such as the CUPED lookback.
+That version also fixes the start date, so a later window under the same key reads at least the bytes of an earlier one.
+The calc activity and the daily timeseries activities read the entries before the runner runs, and pass them as `byte_limited_scans`.
 
 The runner still runs its precompute builds.
 Before it builds the query, it fails with the `byte_limit` error and message of the scan when two conditions hold: the sides that it would read from the events table include every side of an entry, and its window contains the window of the entry.
@@ -254,7 +256,8 @@ The runner logs `experiment_byte_limited_scan_skipped` and counts `experiment_by
 
 A read can get cheaper without a change to the key: a property gets materialized, the limit goes up, or data is deleted.
 So an entry counts for `BYTE_LIMITED_SCAN_MAX_AGE` (7 days), and a skipped run does not renew it.
-A completed scan removes the entries that it covers, and a failure under the ClickHouse kill switch makes no entry.
+A completed scan removes the entries that it covers.
+A failure makes no entry when the ClickHouse kill switch lowered `max_bytes_to_read` before the run or at the failure, because the query read under the limit at the time it was sent.
 The retry button (`manual_retry`) reads no entries. The refresh button and API clients send `manual` by default, which does read them.
 
 The query runner has its own failure breaker (`QueryFailureCache` in `posthog/query_cache/failures.py`).

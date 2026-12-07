@@ -202,8 +202,9 @@ def _calculate_experiment_metric_for_recalculation_sync(
         byte_limited_scans = (
             frozenset()
             if state.trigger == ExperimentMetricsRecalculation.Trigger.MANUAL_RETRY
-            else scan_memo.known_scans(calculation_key, window=query_to_dt)
+            else scan_memo.known_scans(calculation_config, window=query_to_dt)
         )
+        byte_limit_lowered_before_run = scan_memo.byte_limit_lowered()
 
         runner: ExperimentQueryRunner | None = None
 
@@ -277,7 +278,7 @@ def _calculate_experiment_metric_for_recalculation_sync(
                 ch_user=recalculation_clickhouse_user(task_queue),
             ):
                 result = runner.run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
-            scan_memo.forget(calculation_key, window=query_to_dt, scan=runner.direct_scan)
+            scan_memo.forget(calculation_config, window=query_to_dt, scan=runner.direct_scan)
             result_dict = sanitize_non_finite(result.model_dump(mode="json"))
 
             with transaction.atomic():
@@ -399,7 +400,11 @@ def _calculate_experiment_metric_for_recalculation_sync(
 
         except Exception as e:
             scan_memo.record_failure(
-                calculation_key, window=query_to_dt, scan=runner.direct_scan if runner is not None else None, error=e
+                calculation_config,
+                window=query_to_dt,
+                scan=runner.direct_scan if runner is not None else None,
+                error=e,
+                byte_limit_lowered_before_run=byte_limit_lowered_before_run,
             )
             message = str(e)[: attempt_records._MAX_ERROR_MESSAGE_LENGTH]
             error_type = classify_experiment_query_error(e)

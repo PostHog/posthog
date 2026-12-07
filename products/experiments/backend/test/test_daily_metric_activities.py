@@ -51,6 +51,11 @@ _ACTIVITY_FOR_KIND = {
     "saved": _calculate_experiment_saved_metric_sync,
 }
 
+_SHORTER_CUPED_LOOKBACK = (
+    {"cuped": {"enabled": True, "lookback_days": 30}},
+    {"cuped": {"enabled": True, "lookback_days": 7}},
+)
+
 
 @override_settings(IN_UNIT_TESTING=True)
 class TestDailyMetricActivities(ExperimentQueryRunnerBaseTest):
@@ -426,8 +431,17 @@ class TestDailyMetricActivities(ExperimentQueryRunnerBaseTest):
                 )
             mock_event.assert_called_once()
 
-    @parameterized.expand([("regular",), ("saved",)])
-    def test_next_daily_run_after_a_direct_scan_reached_the_byte_limit_sends_no_query(self, kind: str) -> None:
+    @parameterized.expand(
+        [
+            ("regular", "regular", ({}, {}), 1),
+            ("saved", "saved", ({}, {}), 1),
+            ("regular_shorter_cuped_lookback", "regular", _SHORTER_CUPED_LOOKBACK, 2),
+            ("saved_shorter_cuped_lookback", "saved", _SHORTER_CUPED_LOOKBACK, 2),
+        ]
+    )
+    def test_next_daily_run_after_a_direct_scan_reached_the_byte_limit_sends_a_query_only_under_new_settings(
+        self, _name: str, kind: str, stats_configs: tuple[dict, dict], expected_queries: int
+    ) -> None:
         experiment = self.create_experiment(
             feature_flag=self.create_feature_flag(), start_date=datetime(2020, 1, 1, 0, 0, 0)
         )
@@ -452,14 +466,16 @@ class TestDailyMetricActivities(ExperimentQueryRunnerBaseTest):
             patch(f"{_ACTIVITIES_MODULE}.close_old_connections"),
             patch(f"{_RUNNER_MODULE}.execute_hogql_query", side_effect=read_error) as query,
         ):
-            for day in (10, 11):
+            for day, stats_config in zip((10, 11), stats_configs, strict=True):
+                experiment.stats_config = stats_config
+                experiment.save()
                 with (
                     time_machine.travel(datetime(2020, 1, day, 12, tzinfo=UTC), tick=False),
                     self.assertRaises(ExposedCHQueryError),
                 ):
                     _ACTIVITY_FOR_KIND[kind].func(experiment.id, metric_dict["uuid"], queued_key)  # type: ignore[attr-defined]
 
-        assert query.call_count == 1
+        assert query.call_count == expected_queries
         daily_points = ExperimentMetricResult.objects.filter(experiment=experiment, metric_uuid=metric_dict["uuid"])
         assert [(point.status, point.error_message) for point in daily_points] == [
             (ExperimentMetricResult.Status.FAILED, str(read_error))

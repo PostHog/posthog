@@ -221,7 +221,9 @@ def _calculate_experiment_regular_metric_sync(
 
     display_key: str | None = None
     scan_memo = ByteLimitedScanMemo(team_id=experiment.team_id, experiment_id=experiment_id)
+    byte_limit_lowered_before_run = scan_memo.byte_limit_lowered()
     query_runner: ExperimentQueryRunner | None = None
+    calculation_config: MetricCalculationConfig | None = None
     try:
         # Inside the try so a malformed stored metric dict follows the same
         # failure path as a query error instead of escaping the activity.
@@ -243,7 +245,6 @@ def _calculate_experiment_regular_metric_sync(
             # (StatisticError must not arrive pre-converted to ValidationError). Also silences the
             # runner-level error event — this activity emits its own, on the final attempt.
             user_facing=False,
-            byte_limited_scans=scan_memo.known_scans(fingerprint, window=query_to_utc),
         )
         # .run() writes to the response cache. The "warming/*" trigger tells
         # run() this is a scheduled job, not a user query, so it skips logging
@@ -261,10 +262,11 @@ def _calculate_experiment_regular_metric_sync(
                 error_message=_SETTINGS_DRIFT_MESSAGE,
                 skipped=True,
             )
+        query_runner.byte_limited_scans = scan_memo.known_scans(calculation_config, window=query_to_utc)
         display_key = calculation_config.legacy_key()
         tag_queries(trigger="warming/experiment_timeseries")
         result = query_runner.run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
-        scan_memo.forget(fingerprint, window=query_to_utc, scan=query_runner.direct_scan)
+        scan_memo.forget(calculation_config, window=query_to_utc, scan=query_runner.direct_scan)
         result_dict = sanitize_non_finite(result.model_dump(mode="json"))
 
         record_daily_metric_result(
@@ -333,12 +335,14 @@ def _calculate_experiment_regular_metric_sync(
         )
 
     except Exception as e:
-        scan_memo.record_failure(
-            fingerprint,
-            window=query_to_utc,
-            scan=query_runner.direct_scan if query_runner is not None else None,
-            error=e,
-        )
+        if calculation_config is not None and query_runner is not None:
+            scan_memo.record_failure(
+                calculation_config,
+                window=query_to_utc,
+                scan=query_runner.direct_scan,
+                error=e,
+                byte_limit_lowered_before_run=byte_limit_lowered_before_run,
+            )
         # A broken metric config fails deterministically: return it (not raise) so Temporal
         # doesn't retry and the worker interceptor doesn't report it to error tracking.
         is_permanent = classify_experiment_query_error(e) == "validation_error"
@@ -538,7 +542,9 @@ def _calculate_experiment_saved_metric_sync(
 
     display_key: str | None = None
     scan_memo = ByteLimitedScanMemo(team_id=experiment.team_id, experiment_id=experiment_id)
+    byte_limit_lowered_before_run = scan_memo.byte_limit_lowered()
     query_runner: ExperimentQueryRunner | None = None
+    calculation_config: MetricCalculationConfig | None = None
     try:
         # Inside the try so a malformed stored metric dict follows the same
         # failure path as a query error instead of escaping the activity.
@@ -560,7 +566,6 @@ def _calculate_experiment_saved_metric_sync(
             # (StatisticError must not arrive pre-converted to ValidationError). Also silences the
             # runner-level error event — this activity emits its own, on the final attempt.
             user_facing=False,
-            byte_limited_scans=scan_memo.known_scans(fingerprint, window=query_to_utc),
         )
         # .run() writes to the response cache. The "warming/*" trigger tells
         # run() this is a scheduled job, not a user query, so it skips logging
@@ -578,10 +583,11 @@ def _calculate_experiment_saved_metric_sync(
                 error_message=_SETTINGS_DRIFT_MESSAGE,
                 skipped=True,
             )
+        query_runner.byte_limited_scans = scan_memo.known_scans(calculation_config, window=query_to_utc)
         display_key = calculation_config.legacy_key()
         tag_queries(trigger="warming/experiment_timeseries")
         result = query_runner.run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
-        scan_memo.forget(fingerprint, window=query_to_utc, scan=query_runner.direct_scan)
+        scan_memo.forget(calculation_config, window=query_to_utc, scan=query_runner.direct_scan)
         result_dict = sanitize_non_finite(result.model_dump(mode="json"))
 
         record_daily_metric_result(
@@ -650,12 +656,14 @@ def _calculate_experiment_saved_metric_sync(
         )
 
     except Exception as e:
-        scan_memo.record_failure(
-            fingerprint,
-            window=query_to_utc,
-            scan=query_runner.direct_scan if query_runner is not None else None,
-            error=e,
-        )
+        if calculation_config is not None and query_runner is not None:
+            scan_memo.record_failure(
+                calculation_config,
+                window=query_to_utc,
+                scan=query_runner.direct_scan,
+                error=e,
+                byte_limit_lowered_before_run=byte_limit_lowered_before_run,
+            )
         # A broken metric config fails deterministically: return it (not raise) so Temporal
         # doesn't retry and the worker interceptor doesn't report it to error tracking.
         is_permanent = classify_experiment_query_error(e) == "validation_error"

@@ -1,6 +1,7 @@
 """Tests for the calculation of one metric, its query cancel and its out-of-time failure."""
 
 from datetime import datetime, timedelta
+from typing import NoReturn
 from uuid import uuid4
 
 import pytest
@@ -68,6 +69,8 @@ _MEMO_MODULE = "products.experiments.backend.metric_calculation.byte_limited_sca
 
 _PRECOMPUTED = LazyComputationResult(ready=True, job_ids=[uuid4()])
 
+_LOWERED_BYTE_LIMIT = {"max_bytes_to_read": 1_000_000_000_000}
+
 
 def _read_byte_limit() -> Exception:
     return wrap_clickhouse_query_error(
@@ -75,6 +78,10 @@ def _read_byte_limit() -> Exception:
             "Limit for (uncompressed) bytes to read exceeded, max bytes: 1.00 TiB, current bytes: 1.02 TiB", code=307
         )
     )
+
+
+def _cuped_stats_config(lookback_days: int) -> dict:
+    return {"cuped": {"enabled": True, "lookback_days": lookback_days}}
 
 
 def _calculation_key(experiment: Experiment, metric_uuid: str) -> str:
@@ -595,7 +602,9 @@ class TestCalculateActivity(BaseTest):
             param("expired", elapsed=BYTE_LIMITED_SCAN_MAX_AGE),
             param("earlier_window", window_shift=-timedelta(days=1)),
             param("failure_on_precomputed_data", first_mode=PrecomputationMode.PRECOMPUTED),
-            param("failure_under_the_kill_switch", first_kill_switch={"max_bytes_to_read": 1_000_000_000_000}),
+            param("kill_switch_ended_while_the_query_ran", kill_switch=(_LOWERED_BYTE_LIMIT, {})),
+            param("kill_switch_started_while_the_query_ran", kill_switch=({}, _LOWERED_BYTE_LIMIT)),
+            param("shorter_cuped_lookback", stats_configs=(_cuped_stats_config(30), _cuped_stats_config(7))),
         ]
     )
     def test_a_direct_scan_at_the_byte_limit_fails_at_once_on_later_runs(
@@ -607,18 +616,30 @@ class TestCalculateActivity(BaseTest):
         elapsed: timedelta = BYTE_LIMITED_SCAN_MAX_AGE - timedelta(minutes=1),
         window_shift: timedelta = timedelta(days=1),
         first_mode: PrecomputationMode | None = None,
-        first_kill_switch: dict[str, int] | None = None,
+        kill_switch: tuple[dict[str, int], dict[str, int]] = ({}, {}),
+        stats_configs: tuple[dict, dict] = ({}, {}),
     ) -> None:
         exp = self._byte_limited_experiment(f"calc-byte-limited-{name}")
-        direct_scan = self.enterContext(patch(f"{_RUNNER_MODULE}.execute_hogql_query", side_effect=_read_byte_limit()))
+        kill_switch_overrides = MagicMock(return_value=kill_switch[0])
+
+        def read_past_the_byte_limit(*args: object, **kwargs: object) -> NoReturn:
+            kill_switch_overrides.return_value = kill_switch[1]
+            raise _read_byte_limit()
+
+        direct_scan = self.enterContext(
+            patch(f"{_RUNNER_MODULE}.execute_hogql_query", side_effect=read_past_the_byte_limit)
+        )
         # Only a run in the PRECOMPUTED mode builds, because precompute is off for the team.
         for build in ("_ensure_exposures_precomputed", "_ensure_metric_events_precomputed"):
             self.enterContext(patch.object(ExperimentQueryRunner, build, return_value=_PRECOMPUTED))
         first_window = datetime.fromisoformat(test_helpers._QUERY_TO)
 
-        with patch(f"{_MEMO_MODULE}.kill_switch_overrides", return_value=first_kill_switch or {}):
+        exp.stats_config = stats_configs[0]
+        exp.save()
+        with patch(f"{_MEMO_MODULE}.kill_switch_overrides", kill_switch_overrides):
             first_run = self._calculate_run(exp, window=first_window, precomputation_mode=first_mode)
         exp.metrics = [{**test_helpers._mean_metric("m1"), "source": {"kind": "EventsNode", "event": second_event}}]
+        exp.stats_config = stats_configs[1]
         exp.save()
         with time_machine.travel(timezone.now() + elapsed, tick=False):
             second_run = self._calculate_run(exp, window=first_window + window_shift, trigger=second_trigger)
