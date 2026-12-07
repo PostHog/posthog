@@ -1312,6 +1312,8 @@ export interface WarehouseTrinoStatusApi {
     ready_at: string | null
     /** Whether the organization's Trino catalog is backed by hoglake. Hoglake credentials reach nothing otherwise. */
     hoglake: boolean
+    /** Whether the organization's Trino logins can also read the `hoglake` catalog, read-only, next to their own catalog. */
+    shared_hoglake_access: boolean
     /** Trino connection target. Null until Trino is ready and reachable. */
     connection: WarehouseTrinoConnectionApi | null
 }

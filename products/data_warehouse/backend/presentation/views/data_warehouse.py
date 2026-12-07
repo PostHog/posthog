@@ -1463,6 +1463,10 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                                 help_text="Whether the organization's Trino catalog is backed by hoglake. "
                                 "Hoglake credentials reach nothing otherwise."
                             ),
+                            "shared_hoglake_access": serializers.BooleanField(
+                                help_text="Whether the organization's Trino logins can also read the `hoglake` "
+                                "catalog, read-only, next to their own catalog."
+                            ),
                             "connection": inline_serializer(
                                 "WarehouseTrinoConnection",
                                 fields={
