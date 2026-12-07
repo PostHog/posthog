@@ -1086,8 +1086,10 @@ describe('ToolExecutor', () => {
     describe('get-started', () => {
         const githubConnectUrl = 'https://us.posthog.com/integrations/connect/github/?project_id=7&connect_from=mcp'
         const hogSteps = 'Run `hog setup` in the folder'
-        const setupPrompt = 'Set up PostHog with https://posthog.com/install.sh'
-        const setupMessage = 'Run `hog setup` to add PostHog to this app. Use my PostHog project 7 on US Cloud.'
+        const setupPrompt =
+            'Set up PostHog with https://posthog.com/install.sh. Ask me before you turn on session replay.'
+        const setupMessage =
+            'Run `hog setup` to add PostHog to this app. Use my PostHog project 7 on US Cloud. Ask me before you turn on session replay.'
 
         function getStartedState(options: {
             vendorClient: string
@@ -1333,8 +1335,10 @@ describe('ToolExecutor', () => {
                 apiHost: 'https://eu.i.posthog.com',
                 ingestedEvent: false,
                 hasEvents: false,
-                hogPrompt: 'Set up PostHog with https://posthog.com/install.sh. My PostHog account is on the EU cloud.',
-                hogSetupMessage: 'Run `hog setup` to add PostHog to this app. Use my PostHog project 7 on EU Cloud.',
+                hogPrompt:
+                    'Set up PostHog with https://posthog.com/install.sh. My PostHog account is on the EU cloud. Ask me before you turn on session replay.',
+                hogSetupMessage:
+                    'Run `hog setup` to add PostHog to this app. Use my PostHog project 7 on EU Cloud. Ask me before you turn on session replay.',
                 promptInText: true,
             },
         ])(
