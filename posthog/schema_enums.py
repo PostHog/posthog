@@ -2311,6 +2311,7 @@ class MarketingAnalyticsRecommendationRule(StrEnum):
     SEARCH_SETTINGS = "search_settings"
     AD_COPY = "ad_copy"
     AUTO_APPLY = "auto_apply"
+    AD_ASSETS = "ad_assets"
 
 
 class MarketingAnalyticsRecommendationsConversionSourceKind(StrEnum):

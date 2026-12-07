@@ -66256,6 +66256,7 @@ export namespace Schemas {
       SearchSettings: 'search_settings',
       AdCopy: 'ad_copy',
       AutoApply: 'auto_apply',
+      AdAssets: 'ad_assets',
     } as const;
 
     export type MarketingAnalyticsRecommendationIdentitySourceType = typeof MarketingAnalyticsRecommendationIdentitySourceType[keyof typeof MarketingAnalyticsRecommendationIdentitySourceType];
@@ -66405,6 +66406,8 @@ export namespace Schemas {
       adGroupTable?: string | null;
       /** Google Ads ad table, used to read the ad copy and landing pages of each ad group. */
       adTable?: string | null;
+      /** Google Ads assets linked to each campaign, used to count its own sitelinks and callouts. */
+      campaignAssetTable?: string | null;
       /** Google Ads daily campaign conversions split by conversion action. */
       campaignConversionActionTable?: string | null;
       /** Google Ads daily campaign impression share table. */
@@ -66413,6 +66416,8 @@ export namespace Schemas {
       campaignStatsTable?: string | null;
       /** Google Ads campaign table. */
       campaignTable?: string | null;
+      /** Google Ads assets linked to the account, used to count the sitelinks and callouts every campaign can show. */
+      customerAssetTable?: string | null;
       /** Google Ads customer table, used for the account currency. */
       customerTable?: string | null;
       /** Google Ads keyword table, used to tell which searches are already keywords. */
@@ -116843,6 +116848,7 @@ export namespace Schemas {
      * * `search_settings` - Search Settings
      * * `ad_copy` - Ad Copy
      * * `auto_apply` - Auto Apply
+     * * `ad_assets` - Ad Assets
      */
     export type RecommendationRuleEnum = typeof RecommendationRuleEnum[keyof typeof RecommendationRuleEnum];
 
@@ -116863,6 +116869,7 @@ export namespace Schemas {
       SearchSettings: 'search_settings',
       AdCopy: 'ad_copy',
       AutoApply: 'auto_apply',
+      AdAssets: 'ad_assets',
     } as const;
 
     /**
@@ -116892,7 +116899,8 @@ export namespace Schemas {
        * * `conversion_mismatch` - Conversion Mismatch
        * * `search_settings` - Search Settings
        * * `ad_copy` - Ad Copy
-       * * `auto_apply` - Auto Apply */
+       * * `auto_apply` - Auto Apply
+       * * `ad_assets` - Ad Assets */
       rule: RecommendationRuleEnum;
       /** The ad platform the ids belong to.
        *
