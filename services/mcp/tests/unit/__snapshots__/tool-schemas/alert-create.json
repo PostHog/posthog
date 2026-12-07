@@ -2406,6 +2406,10 @@
             "minimum": 0,
             "type": "number"
         },
+        "fires_per_breakdown_value": {
+            "description": "Whether each breakdown value fires and resolves on its own, with its own notification. When false (the default), the alert fires once when any value breaches. Threshold alerts on trends insights with a breakdown only. Changing it ends the alert's open firings.",
+            "type": "boolean"
+        },
         "insight": {
             "description": "Insight ID monitored by this alert. Note: Response returns full InsightBasicSerializer object.",
             "type": "number"
