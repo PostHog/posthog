@@ -21,6 +21,11 @@ const LANES = {
             consequence:
                 'Shared-image channel publication did not complete cleanly. Workers on channels that were not verified may remain on their previous image. Check the linked run for the failure and any channel results.',
         },
+        {
+            job: 'Publish connector gateway worker ordered image alias',
+            image: 'Connector gateway worker',
+            consequence: aliasConsequence('the connector gateway worker image'),
+        },
     ],
     'Build and deploy node container image': [
         { job: ALIAS_JOB, image: 'Node.js', consequence: aliasConsequence('the Node.js image') },

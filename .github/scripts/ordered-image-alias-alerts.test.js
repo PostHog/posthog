@@ -592,6 +592,9 @@ test('the alert trigger and lane names match the publisher workflows', () => {
         if (jobs.shared_image_channels) {
             jobNames.push(jobs.shared_image_channels.name)
         }
+        if (jobs.connector_gateway_worker_alias) {
+            jobNames.push(jobs.connector_gateway_worker_alias.name)
+        }
         assert.deepEqual(
             notify.LANES[name].map(({ job }) => job).sort(),
             jobNames.sort(),

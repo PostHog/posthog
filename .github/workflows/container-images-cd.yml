@@ -849,6 +849,168 @@ jobs:
               if: failure()
               run: echo "::warning title=Dagster ML image not published::The Dagster ML image build failed. The main image publish and deploys are not affected."
 
+    # Main image plus the connector gateway worker entry point (services/connector-gateway/Dockerfile),
+    # pushed to the connector-gateway-worker ECR repository. Kargo deploys it from the ordered tag that
+    # connector_gateway_worker_alias publishes, and matches it to its commit through the index annotations.
+    # Nothing depends on this job, and continue-on-error keeps the run green, so a failure here never
+    # blocks the main image publish or its deploy dispatches.
+    connector_gateway_worker_build:
+        name: Build and push connector gateway worker image
+        needs: posthog_build
+        if: ${{ !cancelled() && needs.posthog_build.result == 'success' && needs.posthog_build.outputs.image-digest != '' && github.repository_owner == 'PostHog' && vars.CD_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/master' }}
+        runs-on: depot-ubuntu-24.04
+        timeout-minutes: 30
+        continue-on-error: true
+        permissions:
+            id-token: write
+            contents: read
+        outputs:
+            digest: ${{ steps.image.outputs.digest }}
+        env:
+            WORKER_ECR_REPOSITORY: connector-gateway-worker
+
+        steps:
+            - name: Assert default-branch publish role is configured
+              env:
+                  DEFAULT_BRANCH_ROLE: ${{ secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_MASTER_PUBLISH_IAM_ROLE }}
+              run: |
+                  if [[ -z "$DEFAULT_BRANCH_ROLE" ]]; then
+                    echo "::error::AWS_ECR_SHARED_SERVICES_POSTHOG_MASTER_PUBLISH_IAM_ROLE is not set."
+                    exit 1
+                  fi
+
+            - name: Check out
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+              with:
+                  fetch-depth: 2
+
+            - name: Set up Depot CLI
+              uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
+
+            # Logs in to ECR and generates the tags and the index annotations, including the
+            # org.opencontainers.image.revision and .source that the Kargo warehouse requires.
+            - name: Docker meta and registry login
+              id: docker-meta
+              uses: ./.github/actions/docker-meta
+              with:
+                  image-name: ${{ env.WORKER_ECR_REPOSITORY }}
+                  push-to-ghcr: 'false'
+                  aws-role-to-assume: ${{ secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_MASTER_PUBLISH_IAM_ROLE }}
+                  github-token: ${{ secrets.GITHUB_TOKEN }}
+                  dockerhub-username: ${{ secrets.DOCKERHUB_USER }}
+                  dockerhub-password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+            # Same idempotency rule as posthog_build: a re-run must not push a new digest over
+            # an existing full-SHA tag. A genuine miss returns `None`, and any API error fails the step.
+            - name: Check for existing image in ECR
+              id: preflight
+              env:
+                  SHA: ${{ github.sha }}
+              run: |
+                  set -euo pipefail
+                  digest="$(aws ecr batch-get-image \
+                      --repository-name "$WORKER_ECR_REPOSITORY" \
+                      --image-ids imageTag="$SHA" \
+                      --accepted-media-types \
+                          "application/vnd.oci.image.index.v1+json" \
+                          "application/vnd.docker.distribution.manifest.list.v2+json" \
+                          "application/vnd.oci.image.manifest.v1+json" \
+                          "application/vnd.docker.distribution.manifest.v2+json" \
+                      --query 'images[0].imageId.imageDigest' \
+                      --output text)"
+                  [ "$digest" = "None" ] && digest=""
+                  echo "digest=$digest" >> "$GITHUB_OUTPUT"
+                  if [ -n "$digest" ]; then
+                      echo "Worker image for $SHA already present in ECR ($digest); skipping build." >&2
+                  fi
+
+            - name: Build and push connector gateway worker image
+              id: build
+              if: steps.preflight.outputs.digest == ''
+              uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
+              with:
+                  context: services/connector-gateway
+                  file: ./services/connector-gateway/Dockerfile
+                  buildx-fallback: false
+                  push: true
+                  tags: ${{ steps.docker-meta.outputs.tags }}
+                  labels: ${{ steps.docker-meta.outputs.labels }}
+                  annotations: ${{ steps.docker-meta.outputs.annotations }}
+                  platforms: linux/arm64,linux/amd64
+                  build-args: |
+                      BASE_IMAGE=${{ steps.docker-meta.outputs.ecr-registry }}/${{ env.ECR_REPOSITORY }}@${{ needs.posthog_build.outputs.image-digest }}
+
+            - name: Resolve worker image digest
+              id: image
+              env:
+                  DIGEST: ${{ steps.preflight.outputs.digest || steps.build.outputs.digest }}
+              run: |
+                  echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+                  echo "Connector gateway worker image digest: $DIGEST" >> "$GITHUB_STEP_SUMMARY"
+
+    connector_gateway_worker_alias:
+        name: Publish connector gateway worker ordered image alias
+        needs: connector_gateway_worker_build
+        if: ${{ !cancelled() && needs.connector_gateway_worker_build.outputs.digest != '' && github.repository_owner == 'PostHog' && vars.CD_DEPLOY_ENABLED == 'true' && vars.ORDERED_IMAGE_ALIAS_PAUSED != 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        timeout-minutes: 5
+        permissions:
+            id-token: write
+            contents: read
+        env:
+            WORKER_ECR_REPOSITORY: connector-gateway-worker
+
+        steps:
+            - name: Check out
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+              with:
+                  fetch-depth: 0
+                  filter: blob:none
+                  sparse-checkout: .github
+                  sparse-checkout-cone-mode: false
+
+            - name: Compute ordered release tag
+              id: ordered-release
+              timeout-minutes: 2
+              shell: bash
+              run: bash .github/scripts/ordered-image-release.sh tag
+
+            - name: Install ordered image copy client
+              if: ${{ steps.ordered-release.outputs.tag != '' }}
+              timeout-minutes: 1
+              run: bash .github/scripts/ordered-image-release.sh install "$RUNNER_TEMP/regctl"
+
+            - name: Configure AWS credentials for ordered image alias
+              if: ${{ steps.ordered-release.outputs.tag != '' }}
+              uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+              with:
+                  role-to-assume: ${{ secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_MASTER_PUBLISH_IAM_ROLE }}
+                  aws-region: us-east-1
+
+            - name: Log in to Amazon ECR for ordered image alias
+              if: ${{ steps.ordered-release.outputs.tag != '' }}
+              id: ecr-login
+              uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+
+            - name: Publish and read back ordered image alias
+              id: publish-alias
+              if: ${{ steps.ordered-release.outputs.tag != '' }}
+              timeout-minutes: 2
+              shell: bash
+              env:
+                  ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
+                  ECR_REPO: ${{ env.WORKER_ECR_REPOSITORY }}
+                  EXPECTED_DIGEST: ${{ needs.connector_gateway_worker_build.outputs.digest }}
+                  ORDERED_ALIAS: ${{ steps.ordered-release.outputs.tag }}
+                  REGCTL: ${{ runner.temp }}/regctl
+              run: bash .github/scripts/ordered-image-release.sh publish
+
+            - name: Fail when the ordered image alias is missing
+              env:
+                  ORDERED_ALIAS: ${{ steps.ordered-release.outputs.tag }}
+                  OUTCOME: ${{ steps.publish-alias.outputs.outcome }}
+              run: bash .github/scripts/ordered-image-release.sh require "$ORDERED_ALIAS" "$OUTCOME"
+
     ordered_image_alias:
         name: Publish ordered image alias
         needs: posthog_build

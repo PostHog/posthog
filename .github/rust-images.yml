@@ -164,6 +164,14 @@
   dockerfile: ./rust/Dockerfile
   project: wqvvpmzgbk
 
+# Connector gateway router (rust/connector-gateway-router). Dev-only for now and
+# released by Kargo from the ordered ECR tag, so it has no entry in the deploy
+# matrix of rust-docker-build.yml. Shares personhog-router's Depot project: the
+# two routers build the same workspace, so they reuse each other's layer cache.
+- image: connector-gateway-router
+  dockerfile: ./rust/Dockerfile
+  project: wqvvpmzgbk
+
 - image: personhog-writer
   dockerfile: ./rust/Dockerfile
   project: hj9nd3cg9w
