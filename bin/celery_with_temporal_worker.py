@@ -110,7 +110,9 @@ def run_temporal_worker(preloaded: bool, metrics_dir: Path) -> int:
 
     try:
         with tags_context(product=Product.INTERNAL, feature=Feature.MANAGEMENT_COMMAND):
-            call_command("start_temporal_worker", metrics_port=metrics_port)
+            # call_command() skips the system checks that manage.py runs, such as the warning for an
+            # incomplete Temporal TLS pair.
+            call_command("start_temporal_worker", metrics_port=metrics_port, skip_checks=False)
     finally:
         # The fork wrapper uses os._exit(), which skips the capture client's atexit flush.
         flush_background_capture()
