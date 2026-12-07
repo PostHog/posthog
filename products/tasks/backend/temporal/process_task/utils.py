@@ -498,6 +498,10 @@ def mark_sandbox_mcp_session(scope: str, user_id: int) -> None:
     _mark_sandbox_identity("mcp-session", scope, user_id)
 
 
+def forget_sandbox_mcp_session(scope: str) -> None:
+    get_tasks_cache().delete(_sandbox_identity_cache_key("mcp-session", scope))
+
+
 def get_sandbox_mcp_session_user(scope: str) -> int | None:
     """User id the sandbox's MCP session was last bound to within the
     freshness window, or None when unknown."""

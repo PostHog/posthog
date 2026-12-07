@@ -43,6 +43,7 @@ from products.tasks.backend.temporal.process_task.sandbox_credentials import (
 )
 from products.tasks.backend.temporal.process_task.utils import (
     PrAuthorshipMode,
+    forget_sandbox_mcp_session,
     get_actor_distinct_id,
     get_imported_mcp_server_configs,
     get_pr_authorship_mode,
@@ -85,7 +86,7 @@ class SandboxRebindFailure(StrEnum):
 
 REFRESH_RETRY_DELAY_SECONDS = 0.5
 REFRESH_RETRY_MAX_DELAY_SECONDS = 8.0
-REFRESH_RETRY_WINDOW_SECONDS = 90
+REFRESH_RETRY_WINDOW_SECONDS = 135
 
 SANDBOX_STOPPED_MESSAGE = (
     "This run's sandbox has stopped, so your message wasn't delivered. Start a new run to continue."
@@ -597,17 +598,47 @@ def _raise_if_run_stopped_since(run_id: str) -> None:
     _raise_if_run_stopping(current["state"], current["status"])
 
 
+def _sender_withdrawn(task_run: TaskRun, state: dict[str, Any] | None, actor_user_id: int) -> bool:
+    _raise_if_run_stopped_since(str(task_run.id))
+    current = get_task_run_credential_user(task_run.task, state)
+    return current is None or current.id != actor_user_id
+
+
+def _confirmed_refresh(result: CommandResult) -> CommandResult:
+    reply = result.data.get("result") if isinstance(result.data, dict) else None
+    if not result.success or (isinstance(reply, dict) and reply.get("refreshed") is True):
+        return result
+    return CommandResult(
+        success=False,
+        status_code=result.status_code,
+        data=result.data,
+        error="Sandbox did not confirm the session refresh",
+    )
+
+
+def _forget_binding_if_delivery_unknown(scope: str, result: CommandResult, attempts: int) -> None:
+    if attempts > 1 or result.retryable or result.turn_in_flight:
+        forget_sandbox_mcp_session(scope)
+
+
 def _send_refresh_with_retry(
-    task_run: TaskRun, mcp_servers: list[dict[str, Any]], auth_token: str | None
+    task_run: TaskRun,
+    mcp_servers: list[dict[str, Any]],
+    auth_token: str | None,
+    state: dict[str, Any] | None,
+    actor_user_id: int,
 ) -> tuple[CommandResult, int]:
     deadline = time.monotonic() + REFRESH_RETRY_WINDOW_SECONDS
     delay = REFRESH_RETRY_DELAY_SECONDS
     attempts = 0
     while True:
         attempts += 1
-        result = send_refresh_session(task_run, mcp_servers, auth_token=auth_token, timeout=REFRESH_TIMEOUT_SECONDS)
+        result = _confirmed_refresh(
+            send_refresh_session(task_run, mcp_servers, auth_token=auth_token, timeout=REFRESH_TIMEOUT_SECONDS)
+        )
         local_dns_failure = result.status_code == 0 and TEMPORARY_DNS_FAILURE_ERROR in (result.error or "")
-        if result.success or not (result.retryable or local_dns_failure) or time.monotonic() + delay > deadline:
+        retryable = result.retryable or local_dns_failure
+        if result.success or not retryable or time.monotonic() + delay + REFRESH_TIMEOUT_SECONDS > deadline:
             return result, attempts
         logger.info(
             "refresh_mcp_retrying",
@@ -618,7 +649,8 @@ def _send_refresh_with_retry(
         )
         time.sleep(delay)
         delay = min(delay * 2, REFRESH_RETRY_MAX_DELAY_SECONDS)
-        _raise_if_run_stopped_since(str(task_run.id))
+        if _sender_withdrawn(task_run, state, actor_user_id):
+            return CommandResult(success=False, status_code=0, error="Follow-up sender lost access"), attempts
 
 
 def _refresh_sandbox_mcp(
@@ -743,13 +775,14 @@ def _refresh_sandbox_mcp(
 
     mcp_servers = [config.to_dict() for config in mcp_configs]
 
-    result, attempts = _send_refresh_with_retry(task_run, mcp_servers, auth_token)
+    result, attempts = _send_refresh_with_retry(task_run, mcp_servers, auth_token, state, actor_user.id)
     if result.success:
         mark_sandbox_mcp_session(scope, actor_user.id)
         logger.info("refresh_mcp_delivered", run_id=run_id, attempts=attempts)
-        if attempts > 1:
-            _raise_if_run_stopped_since(run_id)
-        return None
+        if attempts == 1 or not _sender_withdrawn(task_run, state, actor_user.id):
+            return None
+    else:
+        _forget_binding_if_delivery_unknown(scope, result, attempts)
 
     logger.warning(
         "refresh_mcp_failed",
