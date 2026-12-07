@@ -2190,6 +2190,20 @@ describe("CodexAppServerAgent", () => {
     );
   });
 
+  it("omits developerInstructions when the host sends none, so config.toml's apply", async () => {
+    const stub = makeStubRpc({ "thread/start": { thread: { id: "t" } } });
+    const { client } = makeFakeClient();
+    const agent = new CodexAppServerAgent(client, {
+      processOptions: { binaryPath: "/x/codex" },
+      rpcFactory: stub.factory,
+    });
+
+    await agent.newSession({ cwd: "/r" } as unknown as NewSessionRequest);
+
+    const threadStart = stub.requests.find((r) => r.method === "thread/start");
+    expect(threadStart?.params).not.toHaveProperty("developerInstructions");
+  });
+
   it("honors the host's initial _meta.permissionMode (read-only) in turn/start", async () => {
     const stub = makeStubRpc({
       "thread/start": { thread: { id: "t" } },

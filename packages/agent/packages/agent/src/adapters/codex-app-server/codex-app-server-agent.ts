@@ -726,7 +726,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       this.developerInstructions,
       flattenSystemPrompt(params.meta?.systemPrompt),
     );
-    if (!this.toolOnly) {
+    if (!this.toolOnly && developerInstructions) {
       developerInstructions = mergeDeveloperInstructions(
         developerInstructions,
         WAIT_IN_SLICES_INSTRUCTION,
