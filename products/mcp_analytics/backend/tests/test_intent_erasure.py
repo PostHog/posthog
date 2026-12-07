@@ -21,6 +21,8 @@ from products.mcp_analytics.backend.facade.contracts import (
 from products.mcp_analytics.backend.intent_topics.invalidation import (
     IntentWritesFrozen,
     admit_writer,
+    freeze_writes,
+    has_pending_registered_writers,
     locked_fill,
     snapshot_barrier,
 )
@@ -71,6 +73,9 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
             scope_fingerprint=scope,
         )
 
+    def _admit(self, team: Team) -> None:
+        admit_writer(team, kind="legacy", run_id=f"test/{uuid4()}")
+
     def _delete_assignments(self, *team_ids: int) -> None:
         sync_execute(
             f"ALTER TABLE {MCP_INTENT_ASSIGNMENTS_DATA_TABLE} DELETE WHERE team_id IN %(team_ids)s "
@@ -109,15 +114,14 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
             erasure = self._prepare(uuid4())
             assert erasure.source_team_ids == (self.team.pk, self.sibling.pk)
             for team in (self.team, self.sibling):
-                with self.assertRaises(IntentWritesFrozen), admit_writer(team):
-                    self.fail("admitted a writer while the erasure was prepared")
+                with self.assertRaises(IntentWritesFrozen):
+                    self._admit(team)
             complete_intent_erasure(erasure=erasure)
 
         assert calls == ["drain", "drain", "storage", "rollups"]
         assert self._assignment_teams() == {self.other.pk}
         for team in (self.team, self.sibling):
-            with admit_writer(team):
-                pass
+            self._admit(team)
         with team_scope(self.team.pk):
             assert MCPIntentWriteBarrier.objects.get(team=self.team).generation == 1
 
@@ -129,8 +133,8 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
             with self.assertRaisesMessage(IntentErasurePending, "survived the purge"):
                 complete_intent_erasure(erasure=erasure)
         assert self._assignment_teams() == {self.sibling.pk}
-        with self.assertRaises(IntentWritesFrozen), admit_writer(self.sibling):
-            self.fail("reopened writers with derived copies still present")
+        with self.assertRaises(IntentWritesFrozen):
+            self._admit(self.sibling)
         with team_scope(self.team.pk):
             assert MCPIntentErasure.objects.get(team=self.team).completed_at is None
 
@@ -159,8 +163,8 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
             self.assertRaisesMessage(IntentErasurePending, "drain cannot be proved"),
         ):
             self._prepare(uuid4())
-        with self.assertRaises(IntentWritesFrozen), admit_writer(self.sibling):
-            self.fail("reopened writers without proof that in-flight writers finished")
+        with self.assertRaises(IntentWritesFrozen):
+            self._admit(self.sibling)
 
     @parameterized.expand([("storage_purge",), ("rollups_purge",)])
     def test_missing_purge_provider_keeps_an_empty_project_frozen(self, kind: intent_erasure.ProviderKind) -> None:
@@ -168,8 +172,8 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
         with patch.dict(intent_erasure._PROVIDERS), self.assertRaisesMessage(IntentErasurePending, "cannot purge"):
             del intent_erasure._PROVIDERS[kind]
             complete_intent_erasure(erasure=erasure)
-        with self.assertRaises(IntentWritesFrozen), admit_writer(self.sibling):
-            self.fail("reopened writers while a store could not be purged")
+        with self.assertRaises(IntentWritesFrozen):
+            self._admit(self.sibling)
 
     def test_retry_after_the_source_environment_is_deleted_resumes_the_project_erasure(self) -> None:
         token = uuid4()
@@ -179,10 +183,20 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
         retried = prepare_intent_erasure(source_team_id=sibling_id, invalidation_id=token, scope_fingerprint="original")
         assert retried == erasure
         complete_intent_erasure(erasure=retried)
-        with admit_writer(self.team):
-            pass
+        self._admit(self.team)
+
+    def test_admitted_writer_is_pending_for_a_later_erasure(self) -> None:
+        token = uuid4()
+        admit_writer(self.sibling, kind="legacy", run_id="example-writer")
+        freeze_writes(self.sibling, invalidation_id=token)
+        assert has_pending_registered_writers(self.team, invalidation_id=token)
 
     def test_stale_fill_is_rejected_after_an_erasure_froze_and_reopened_the_project(self) -> None:
+        with (
+            self.assertRaisesMessage(IntentWritesFrozen, "different project"),
+            locked_fill(self.sibling, snapshot_barrier(self.other)),
+        ):
+            self.fail("published a fill with another project's snapshot")
         stale = snapshot_barrier(self.sibling)
         erasure = self._prepare(uuid4())
         complete_intent_erasure(erasure=erasure)
@@ -259,8 +273,8 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
         erasure = self._prepare(uuid4())
         with self.assertRaisesMessage(IntentErasurePending, "survived the purge"):
             complete_intent_erasure(erasure=erasure)
-        with self.assertRaises(IntentWritesFrozen), admit_writer(self.sibling):
-            self.fail("a legacy intent store was treated as an empty project")
+        with self.assertRaises(IntentWritesFrozen):
+            self._admit(self.sibling)
 
     def test_sessions_without_copied_intent_text_are_not_derived_state(self) -> None:
         with team_scope(self.team.pk):
@@ -268,8 +282,7 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
             MCPIntentClusterSnapshot.objects.create(team=self.team)
         erasure = self._prepare(uuid4())
         complete_intent_erasure(erasure=erasure)
-        with admit_writer(self.sibling):
-            pass
+        self._admit(self.sibling)
 
     def test_late_state_at_completion_persists_source_proof_requirement_after_rollback(self) -> None:
         token = uuid4()
@@ -282,8 +295,8 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
         with self.assertRaisesMessage(IntentInvalidationConflict, "verify source deletion"):
             complete_intent_erasure(erasure=erasure)
         assert self._prepare(token).verify_sources
-        with self.assertRaises(IntentWritesFrozen), admit_writer(self.sibling):
-            self.fail("a late writer cleared the source proof requirement")
+        with self.assertRaises(IntentWritesFrozen):
+            self._admit(self.sibling)
 
     def test_sibling_retries_share_the_operation_and_completed_retries_do_not_reopen_a_new_freeze(self) -> None:
         token = uuid4()
@@ -295,5 +308,5 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
         complete_intent_erasure(erasure=erasure)
         with team_scope(self.team.pk):
             assert MCPIntentWriteBarrier.objects.get(team=self.team).invalidation_id == replacement.invalidation_id
-        with self.assertRaises(IntentWritesFrozen), admit_writer(self.sibling):
-            self.fail("a completed retry reopened a different operation")
+        with self.assertRaises(IntentWritesFrozen):
+            self._admit(self.sibling)

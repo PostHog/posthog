@@ -1,6 +1,8 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
 from uuid import UUID
 
 from django.db import connection, transaction
@@ -20,6 +22,7 @@ class IntentWritesFrozen(Exception):
 
 @dataclass(frozen=True)
 class BarrierSnapshot:
+    project_id: int
     generation: int
     frozen: bool
 
@@ -52,13 +55,32 @@ def _freeze(barrier: MCPIntentWriteBarrier, invalidation_id: UUID) -> None:
     barrier.save(update_fields=["invalidation_id", "frozen_at", "generation"])
 
 
-@contextmanager
-def admit_writer(team: Team) -> Iterator[None]:
-    """Register the run inside this transaction; begin remote work only after it commits."""
+def admit_writer(
+    team: Team,
+    *,
+    kind: str,
+    run_id: str,
+    window_start: datetime | None = None,
+    window_end: datetime | None = None,
+    params: dict[str, Any] | None = None,
+) -> MCPIntentClusteringRun:
+    """Register the writer's run under the barrier lock. Begin remote work only after this returns.
+
+    Admission and registration are one step, so an erasure always sees an admitted writer as pending.
+    """
+    project = team.parent_team or team
     with _locked_barrier(team) as barrier:
         if barrier.invalidation_id is not None:
             raise IntentWritesFrozen("Intent topic writes are frozen for this project")
-        yield
+        return MCPIntentClusteringRun.objects.create(
+            team_id=project.pk,
+            kind=kind,
+            run_id=run_id,
+            window_start=window_start,
+            window_end=window_end,
+            params=params or {},
+            writer_registered_at=timezone.now(),
+        )
 
 
 def freeze_writes(team: Team, *, invalidation_id: UUID) -> None:
@@ -75,8 +97,10 @@ def snapshot_barrier(team: Team) -> BarrierSnapshot:
     with team_scope(project.pk, canonical=True):
         barrier = MCPIntentWriteBarrier.objects.filter(team_id=project.pk).first()
     if barrier is None:
-        return BarrierSnapshot(generation=0, frozen=False)
-    return BarrierSnapshot(generation=barrier.generation, frozen=barrier.invalidation_id is not None)
+        return BarrierSnapshot(project_id=project.pk, generation=0, frozen=False)
+    return BarrierSnapshot(
+        project_id=project.pk, generation=barrier.generation, frozen=barrier.invalidation_id is not None
+    )
 
 
 @contextmanager
@@ -89,6 +113,9 @@ def locked_fill(team: Team, snapshot: BarrierSnapshot) -> Iterator[None]:
     if snapshot.frozen:
         raise IntentWritesFrozen("The snapshot was captured while intent writes were frozen")
     with _locked_barrier(team) as barrier:
+        # Generations count per project, so a snapshot of another project can carry the same number.
+        if barrier.team_id != snapshot.project_id:
+            raise IntentWritesFrozen("The snapshot belongs to a different project")
         if barrier.invalidation_id is not None or barrier.generation != snapshot.generation:
             raise IntentWritesFrozen("An intent erasure ran after this result was computed")
         yield
