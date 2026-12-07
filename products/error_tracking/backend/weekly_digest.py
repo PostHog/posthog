@@ -8,11 +8,15 @@ import structlog
 
 from posthog.schema import HogQLFilters
 
+from posthog.hogql.context import HogQLContext
+from posthog.hogql.database.schema.error_tracking_recent_issue_state import RECENT_ISSUE_STATE_HOGQL_CONTEXT_KEY
+
 from posthog.clickhouse.query_tagging import tag_queries
 from posthog.models import Team
 from posthog.schema_enums import ProductKey
 
 from products.error_tracking.backend.facade.contracts import SOURCE_MAPS_DOCS_URL, CrashFreeSummary, ExceptionSummary
+from products.error_tracking.backend.hogql_queries.issue_state_overlay import load_recent_issue_states
 
 logger = structlog.get_logger(__name__)
 
@@ -293,6 +297,11 @@ def _query_issue_rows(team: Team, filter_test_accounts: bool = True) -> list:
 
     tag_queries(product=ProductKey.ERROR_TRACKING, team_id=team.pk, name="weekly_digest:issue_rows")
 
+    context = HogQLContext(team_id=team.pk, team=team, enable_select_queries=True)
+    context.data_to_ingest[RECENT_ISSUE_STATE_HOGQL_CONTEXT_KEY] = [
+        state.as_external_table_row() for state in load_recent_issue_states(team.pk)
+    ]
+
     response = execute_hogql_query(
         query="""
             SELECT
@@ -302,18 +311,20 @@ def _query_issue_rows(team: Team, filter_test_accounts: bool = True) -> list:
                 if(min(first_seen) >= toStartOfDay(now()) - INTERVAL 7 DAY, 1, 0) AS is_new
             FROM (
                 SELECT
-                    issue_id,
-                    toDate(timestamp) AS day,
+                    e.issue_id AS issue_id,
+                    toDate(e.timestamp) AS day,
                     count() AS day_count,
-                    min(issue_first_seen) AS first_seen
-                FROM events
-                WHERE event = '$exception'
-                AND timestamp >= toStartOfDay(now()) - INTERVAL 7 DAY
-                AND timestamp < toStartOfDay(now())
-                AND isNotNull(issue_id)
-                AND issue_status = 'active'
+                    min(e.issue_first_seen) AS first_seen
+                FROM events AS e
+                LEFT JOIN posthog.error_tracking_recent_issue_state AS recent_state
+                    ON e.issue_id = recent_state.issue_id
+                WHERE e.event = '$exception'
+                AND e.timestamp >= toStartOfDay(now()) - INTERVAL 7 DAY
+                AND e.timestamp < toStartOfDay(now())
+                AND isNotNull(e.issue_id)
+                AND if(recent_state.is_present, recent_state.issue_status, e.issue_status) = 'active'
                 AND {filters}
-                GROUP BY issue_id, day
+                GROUP BY e.issue_id, day
             )
             GROUP BY issue_id
             ORDER BY occurrence_count DESC
@@ -321,6 +332,7 @@ def _query_issue_rows(team: Team, filter_test_accounts: bool = True) -> list:
             LIMIT 10
         """,
         team=team,
+        context=context,
         filters=HogQLFilters(filterTestAccounts=filter_test_accounts),
         # Weekly batch job: Celery pinned this to the offline cluster process-wide, Temporal does not.
         workload=Workload.OFFLINE,
