@@ -13,6 +13,8 @@ export interface GitInfo {
     commit_id: string
 }
 
+const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i
+
 interface RepositoryPaths {
     gitDir: string
     commonDir: string
@@ -325,10 +327,14 @@ function branchName(gitDir: string): string {
         throw new GitError(`Failed to determine current branch: failed to open HEAD file at ${join(gitDir, 'HEAD')}`)
     }
     if (head.startsWith('ref: refs/heads/')) {
-        return head.replace(/^(ref: refs\/heads\/)+/, '').trim()
+        const branch = head.replace(/^(ref: refs\/heads\/)+/, '').trim()
+        if (branch.split(/[/\\]/).some((part) => part === '' || part.startsWith('.'))) {
+            throw new GitError('Failed to determine current branch: HEAD names an invalid branch')
+        }
+        return branch
     }
     const trimmed = head.trim()
-    if (trimmed.length === 40 || trimmed.length === 64) {
+    if (COMMIT_ID.test(trimmed)) {
         return 'HEAD-detached'
     }
     throw new GitError('Failed to determine current branch: unrecognized HEAD format')
@@ -344,11 +350,14 @@ function commitSha(paths: RepositoryPaths, branch: string): string {
     }
     for (const path of loose) {
         if (existsSync(path)) {
-            const sha = readText(path)
+            const sha = readText(path)?.trim()
             if (sha === undefined) {
                 throw new GitError(`Failed to determine commit sha: failed to read branch reference at ${path}`)
             }
-            return sha.trim()
+            if (!COMMIT_ID.test(sha)) {
+                throw new GitError(`Failed to determine commit sha: the branch reference at ${path} holds no commit ID`)
+            }
+            return sha
         }
     }
     // Clones and `git gc` pack loose refs into packed-refs.

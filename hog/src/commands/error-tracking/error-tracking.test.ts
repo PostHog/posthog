@@ -756,6 +756,21 @@ describe('hog error-tracking upload', () => {
     })
 
     test.each([
+        ['HEAD names a branch outside .git', { '.git/HEAD': 'ref: refs/heads/../../../notes.txt\n' }],
+        ['the branch file holds no commit ID', { '.git/refs/heads/main': 'NOTES_SECRET\n' }],
+    ])('--dry-run fails without reading a release version when %s', async (_name, git) => {
+        const folder = project({ ...GIT_REPO, ...git, 'notes.txt': 'NOTES_SECRET\n', 'mapping.txt': SMALL_MAPPING })
+        const result = await runHog(['et', 'upload', '--dry-run', 'mapping.txt', '--map-id', 'map-1'], {
+            env: { CLAUDECODE: '1' },
+            cwd: folder,
+            useDisk: true,
+        })
+        expect(result.exitCode).toBe(EXIT_FAILURE)
+        expect(result.error()).toMatchObject({ code: 'git_failed', hint: expect.any(String) })
+        expect(result.stdout + result.stderr).not.toContain('NOTES_SECRET')
+    })
+
+    test.each([
         ['maps outside a repository take the git metadata of the working folder', {}, GIT_REPO, [EXAMPLE_APP_GIT]],
         ['maps inside a repository keep its git metadata', OTHER_APP_REPO, GIT_REPO, [OTHER_APP_GIT]],
         ['no repository anywhere creates no release', {}, {}, []],
