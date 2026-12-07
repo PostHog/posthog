@@ -156,6 +156,8 @@ def test_a_create_attempt_that_outlives_its_timeout_destroys_its_sandbox(
     slow_step: str,
 ) -> None:
     late_sandbox = _provider_sandbox(mocker, "sb-late-attempt")
+    retry_routing = {"sandbox_id": "sb-retried-attempt", "sandbox_url": "https://sb-retried-attempt.example.com"}
+    TaskRun.update_state_atomic(test_task_run.id, updates=retry_routing)
     with time_machine.travel(timezone.now(), tick=False) as traveller:
 
         def outlive_the_timeout(result: object) -> object:
@@ -179,5 +181,5 @@ def test_a_create_attempt_that_outlives_its_timeout_destroys_its_sandbox(
 
     test_task_run.refresh_from_db()
     assert _open_sandbox_ids(test_task_run) == set()
-    assert "sandbox_id" not in (test_task_run.state or {})
+    assert {key: test_task_run.state.get(key) for key in retry_routing} == retry_routing
     late_sandbox.destroy.assert_called_once_with()

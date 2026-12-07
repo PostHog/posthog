@@ -982,12 +982,6 @@ def _persist_sandbox_agent_version(
         logger.warning("Failed to persist sandbox agent version", extra={"run_id": run_id}, exc_info=True)
 
 
-def _discard_abandoned_sandbox(run_id: str, sandbox_id: str) -> None:
-    logger.info("sandbox_creation_discarding_abandoned_sandbox", extra={"run_id": run_id, "sandbox_id": sandbox_id})
-    cleanup_sandbox_now(CleanupSandboxInput(sandbox_id=sandbox_id))
-    TaskRun.clear_sandbox_connection_state_atomic(run_id, sandbox_id)
-
-
 def _discard_sandboxes_from_earlier_attempts(ctx: TaskProcessingContext) -> None:
     if not activity.in_activity() or activity.info().attempt == 1:
         return
@@ -996,16 +990,18 @@ def _discard_sandboxes_from_earlier_attempts(ctx: TaskProcessingContext) -> None
         task_run_id=UUID(ctx.run_id), ended_at__isnull=True, created_at__gte=first_attempt_scheduled_at
     )
     for sandbox_id in abandoned.values_list("sandbox_id", flat=True):
-        _discard_abandoned_sandbox(ctx.run_id, sandbox_id)
+        logger.info(
+            "sandbox_creation_discarding_abandoned_sandbox", extra={"run_id": ctx.run_id, "sandbox_id": sandbox_id}
+        )
+        cleanup_sandbox_now(CleanupSandboxInput(sandbox_id=sandbox_id, run_id=ctx.run_id))
 
 
-def _discard_sandbox_if_attempt_timed_out(ctx: TaskProcessingContext, sandbox: SandboxBase) -> None:
+def _raise_if_attempt_timed_out(ctx: TaskProcessingContext, sandbox: SandboxBase) -> None:
     if not activity.in_activity():
         return
     info = activity.info()
     if info.start_to_close_timeout is None or timezone.now() < info.started_time + info.start_to_close_timeout:
         return
-    _discard_abandoned_sandbox(ctx.run_id, sandbox.id)
     raise SandboxCreationAttemptTimedOutError({"run_id": ctx.run_id, "sandbox_id": sandbox.id})
 
 
@@ -1144,7 +1140,6 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
                     "sandbox_creation_with_policy_request", runtime, "modal_requested", "failure"
                 )
             raise
-        _discard_sandbox_if_attempt_timed_out(ctx, sandbox)
         custom_image_fallback_reason: str | None = None
         if (
             config.custom_image_name
@@ -1166,6 +1161,7 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
                     "sandbox_creation_with_policy_request", runtime, "modal_requested", "success"
                 )
             connection = prepare_sandbox_connection(sandbox)
+            _raise_if_attempt_timed_out(ctx, sandbox)
             _persist_sandbox_agent_version(
                 ctx.run_id,
                 sandbox,
@@ -1241,7 +1237,6 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
                     ),
                 )
 
-        _discard_sandbox_if_attempt_timed_out(ctx, sandbox)
         log_with_activity_context(f"Sandbox provisioned: {sandbox.id}", run_id=ctx.run_id)
         activity.logger.info(f"Created sandbox {sandbox.id} (used_snapshot={actual_used_snapshot})")
 
