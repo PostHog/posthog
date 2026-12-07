@@ -7,8 +7,9 @@ value the app sends with a transactional email, `{{ x | default:"there" }}` adds
 
 Each tag converts on its own. A tag PostHog can't convert shows as text, without its filter arguments, and is named in
 a note, so a person decides what it becomes. A condition shows its section only to some recipients, so when one can't
-convert, its whole section stays hidden until a person adds the condition back in Liquid. A `{% comment %}` block
-prints nothing, and a `{% verbatim %}` block prints its content as it is.
+convert, its whole section stays hidden until a person adds the condition back in Liquid, and so does a block such as
+`{% for %}` or `{% filter %}`. A `{% comment %}` block prints nothing, and a `{% verbatim %}` block prints its content
+as it is.
 """
 
 import re
@@ -27,6 +28,14 @@ _MAX_TAG_BODY = 500
 # Each tag is kept until the text is written out, so a template with more tags than this isn't converted at all.
 MAX_TAGS = 5000
 _OPENING = re.compile(r"\{[{%]")
+# Blocks that change how their content prints, which PostHog doesn't convert, so the whole block is hidden.
+_HIDDEN_BLOCKS = frozenset({"for", "filter", "with", "autoescape", "spaceless", "ifchanged", "block"})
+_BLOCKS = _HIDDEN_BLOCKS | {"comment", "verbatim"}
+# Attributes whose value is a URL. Anyone with the project token can set their own person properties, so one of those
+# never decides where a link in an email goes.
+_URL_ATTRIBUTES = frozenset(
+    {"href", "src", "action", "formaction", "background", "poster", "cite", "data", "longdesc", "xlink:href", "usemap"}
+)
 # Liquid reads `size`, `first` and `last` as properties of any list or object, where Brevo finds nothing.
 _SEGMENT = r"(?!(?:size|first|last)\b)[A-Za-z_][\w-]{0,99}"
 _CONTACT_PATH = re.compile(rf"contact\.({_SEGMENT})")
@@ -69,6 +78,8 @@ class ConvertedEmail:
     html: str
     notes: tuple[str, ...] = ()
     send_notes: tuple[str, ...] = ()
+    # Too many tags to convert, so the email has no usable content.
+    too_many_tags: bool = False
 
 
 @frozen
@@ -79,13 +90,15 @@ class _Tag:
     # The body of a `{{ }}` tag, or of a `{% %}` tag. Both are None for an opening that never closes.
     output: str | None = None
     statement: str | None = None
-    # "comment" or "verbatim" for a whole block, from its opening tag to its closing one.
+    # The keyword of a whole block, such as "comment", from its opening tag to its closing one.
     block: str = ""
     block_body: str = ""
+    # Every tag of the block, its opening and closing ones included.
+    inner: tuple["_Tag", ...] = ()
 
     @property
     def keyword(self) -> str:
-        return (self.statement or "").strip().partition(" ")[0]
+        return _statement_parts(self.statement or "")[0]
 
 
 @frozen
@@ -116,15 +129,22 @@ class _Value:
     param: str | None = None
 
 
-def convert_text(text: str | None, *, is_html: bool = False, allows_raw: bool = True) -> ConvertedText:
-    """`allows_raw` False keeps `safe` values escaped, for text the send puts into HTML as it is, like a preheader."""
+def convert_text(
+    text: str | None, *, is_html: bool = False, allows_raw: bool = True, person_data: bool = True
+) -> ConvertedText:
+    """`allows_raw` False keeps `safe` values escaped, for text the send puts into HTML as it is, like a preheader.
+    `person_data` False is for an email sent without the recipient's person properties, such as a transactional one."""
     if not text:
         return ConvertedText(text="")
-    return _Converter(text.replace("\x00", ""), is_html=is_html, allows_raw=allows_raw).convert()
+    converter = _Converter(text.replace("\x00", ""), is_html=is_html, allows_raw=allows_raw, person_data=person_data)
+    return converter.convert()
 
 
-def convert_email(subject: str | None, html: str | None) -> ConvertedEmail:
-    parts = (convert_text(subject), convert_text(html, is_html=True))
+def convert_email(subject: str | None, html: str | None, *, person_data: bool = True) -> ConvertedEmail:
+    parts = (
+        convert_text(subject, person_data=person_data),
+        convert_text(html, is_html=True, person_data=person_data),
+    )
     notes: list[str] = []
     send_notes: list[str] = []
     if any(part.too_many_tags for part in parts):
@@ -141,11 +161,11 @@ def convert_email(subject: str | None, html: str | None) -> ConvertedEmail:
         )
     if hidden := list(dict.fromkeys(tag for part in parts for tag in part.hidden_conditions)):
         notes.append(
-            f"PostHog can't convert the condition {_shown(hidden)}, so it hid that section. Rewrite the condition in "
-            "Liquid to show the section again."
+            f"PostHog can't convert {_shown(hidden)}, so it hid the section it controls. Rewrite it in Liquid to show "
+            "the section again."
             if len(hidden) == 1
-            else f"PostHog can't convert the conditions {_shown(hidden)}, so it hid those sections. Rewrite the "
-            "conditions in Liquid to show the sections again."
+            else f"PostHog can't convert {_shown(hidden)}, so it hid the sections they control. Rewrite them in "
+            "Liquid to show those sections again."
         )
     if any(part.has_conditions for part in parts):
         notes.append("PostHog converted the if conditions to Liquid. Send yourself a test to check each one.")
@@ -169,7 +189,13 @@ def convert_email(subject: str | None, html: str | None) -> ConvertedEmail:
             f"Brevo fills {_shown(params)} from the params your app sends. Send the same values as variables when "
             "you send this through PostHog."
         )
-    return ConvertedEmail(subject=parts[0].text, html=parts[1].text, notes=tuple(notes), send_notes=tuple(send_notes))
+    return ConvertedEmail(
+        subject=parts[0].text,
+        html=parts[1].text,
+        notes=tuple(notes),
+        send_notes=tuple(send_notes),
+        too_many_tags=any(part.too_many_tags for part in parts),
+    )
 
 
 def _shown(items: list[str]) -> str:
@@ -178,8 +204,9 @@ def _shown(items: list[str]) -> str:
 
 
 class _Converter:
-    def __init__(self, text: str, *, is_html: bool, allows_raw: bool = True) -> None:
+    def __init__(self, text: str, *, is_html: bool, allows_raw: bool = True, person_data: bool = True) -> None:
         self.allows_raw = allows_raw
+        self.person_data = person_data
         self.text = text
         self.html = HtmlContext() if is_html else None
         self._fed = 0
@@ -193,7 +220,9 @@ class _Converter:
     def convert(self) -> ConvertedText:
         tags = _tags(self.text)
         if tags is None:
-            return ConvertedText(text=_literal(self.text), too_many_tags=True)
+            # Printing the source instead would show what tags hide, such as comments, filter keys and sections only
+            # some recipients see.
+            return ConvertedText(text="", too_many_tags=True)
         conditions, unclosed = self._conditions(tags)
         out: list[str] = []
         cursor = 0
@@ -208,6 +237,11 @@ class _Converter:
             elif tag.block == "verbatim":
                 liquid = _literal(tag.block_body)
                 self._feed_printed(tag.block_body, tag.end)
+            elif tag.block:
+                # The block prints nothing, so the text after it continues from where it started.
+                self.hidden_conditions.append(_without_arguments(tag.source))
+                liquid = f"{{% if false %}}{self._shown_block(tag)}{{% endif %}}"
+                self._fed = tag.end
             elif condition is not None:
                 self._follow_branch(condition, open_branches)
                 self._fed = tag.end
@@ -221,7 +255,7 @@ class _Converter:
                     self._feed_printed(printed, tag.end)
                 else:
                     self._feed_printed("x", tag.end)
-                    if self.html is not None and output.endswith(" | raw }}"):
+                    if self.html is not None and " | raw" in output:
                         # Unescaped HTML can leave a tag or attribute open, so nothing after it is known.
                         self.html.untrusted = True
                     liquid = output
@@ -279,6 +313,17 @@ class _Converter:
             self.html.feed(printed)
         self._fed = end
 
+    def _shown_block(self, tag: _Tag) -> str:
+        """The block's source with every tag in it shown as text, so a person can see what to rewrite."""
+        out: list[str] = []
+        cursor = tag.start
+        for inner in tag.inner:
+            _append(out, _literal(self.text[cursor : inner.start]))
+            _append(out, _literal(self._as_text(inner.source)))
+            cursor = inner.end
+        _append(out, _literal(self.text[cursor : tag.end]))
+        return "".join(out)
+
     def _as_text(self, source: str) -> str:
         # An argument can hold a secret, such as the key of an encryption filter, or markup that would become live HTML.
         shown = _without_arguments(source)
@@ -303,6 +348,9 @@ class _Converter:
         value = self._value(head)
         if value is None:
             return None
+        if self.html is not None and value.contact_attribute and where == "value":
+            if self.html.attribute in _URL_ATTRIBUTES:
+                return None
         # Anyone with the project token can set their own person properties, so their HTML never goes into an email.
         # Unescaped HTML only goes into page text, where it can't end an attribute.
         converted_filters = _filters(
@@ -338,8 +386,7 @@ class _Converter:
         for tag in tags:
             if tag.statement is None or tag.block:
                 continue
-            keyword, _, argument = tag.statement.strip().partition(" ")
-            argument = argument.strip()
+            keyword, argument = _statement_parts(tag.statement)
             if keyword not in ("if", "elif", "else", "endif"):
                 continue
             shown = _without_arguments(tag.source)
@@ -384,12 +431,17 @@ class _Converter:
             tags[position] = _ConditionTag(liquid=hidden, branch=keyword, hidden=True)
 
     def _test(self, argument: str, recorded: list[_Value]) -> str | None:
-        negate = argument.startswith("not ")
+        first, rest = _statement_parts(argument)
+        negate = first == "not"
         if negate:
-            argument = argument[4:].strip()
+            argument = rest
         comparison = _comparison(argument)
         value = self._value(comparison.path)
         if value is None or (comparison.operator and negate):
+            return None
+        if value.contact_attribute and not self.person_data:
+            # The send has no person properties, so every contact attribute reads as missing, and a test that passes on
+            # a missing value would show the section to everyone.
             return None
         recorded.append(value)
         if comparison.operator is None:
@@ -472,37 +524,50 @@ def _filters(filters: list[str], *, allows_raw: bool) -> str | None:
 
 
 def _tags(text: str) -> list[_Tag] | None:
-    """Every tag in the text, with comment and verbatim blocks as one tag each, or None past MAX_TAGS."""
+    """Every tag in the text, with each block in `_BLOCKS` as one tag, or None past MAX_TAGS."""
     tags: list[_Tag] = []
     for tag in _scan(text):
         if len(tags) >= MAX_TAGS:
             return None
         tags.append(tag)
+    # Pairs each opening with its closing in one pass, so a template full of unclosed openings stays quick.
+    closing_of: dict[int, int] = {}
+    open_blocks: dict[str, list[int]] = {}
+    for index, tag in enumerate(tags):
+        keyword = tag.keyword
+        if keyword in _BLOCKS:
+            open_blocks.setdefault(keyword, []).append(index)
+        elif keyword.startswith("end") and open_blocks.get(keyword[3:]):
+            closing_of[open_blocks[keyword[3:]].pop()] = index
     blocks: list[_Tag] = []
     index = 0
     while index < len(tags):
         tag = tags[index]
-        if tag.keyword in ("comment", "verbatim"):
-            closing = next(
-                (later for later in range(index + 1, len(tags)) if tags[later].keyword == f"end{tag.keyword}"), None
+        closing = closing_of.get(index)
+        if closing is None:
+            blocks.append(tag)
+            index += 1
+            continue
+        end = tags[closing]
+        blocks.append(
+            _Tag(
+                start=tag.start,
+                end=end.end,
+                source=tag.source,
+                statement=tag.statement,
+                block=tag.keyword,
+                block_body=text[tag.end : end.start],
+                inner=tuple(tags[index : closing + 1]),
             )
-            if closing is not None:
-                end = tags[closing]
-                blocks.append(
-                    _Tag(
-                        start=tag.start,
-                        end=end.end,
-                        source=tag.source,
-                        statement=tag.statement,
-                        block=tag.keyword,
-                        block_body=text[tag.end : end.start],
-                    )
-                )
-                index = closing + 1
-                continue
-        blocks.append(tag)
-        index += 1
+        )
+        index = closing + 1
     return blocks
+
+
+def _statement_parts(statement: str) -> tuple[str, str]:
+    """The keyword and the rest, split at any whitespace, since Brevo also accepts a tab or a line break there."""
+    parts = statement.split(maxsplit=1)
+    return (parts[0] if parts else "", parts[1].strip() if len(parts) > 1 else "")
 
 
 def _scan(text: str) -> Iterator[_Tag]:

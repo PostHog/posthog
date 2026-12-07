@@ -46,7 +46,6 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
                 "variables.COUPON == 0 %}none{% endif %}",
             ),
             # Each shows as text, with its openings printed as text so Liquid still parses the rest.
-            ("loop", "{% for x in params.items %}{{ x.name }}{% endfor %}", None),
             ("mirror_link", "{{ mirror }}", None),
             ("unknown_filter", "{{ contact.FIRSTNAME | title }}", None),
             ("stray_endif", "a {% endif %} b", None),
@@ -83,6 +82,11 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
         assert converted.text == expected
         assert converted.params == ()
 
+    def test_without_person_data_a_contact_condition_hides_its_section(self) -> None:
+        converted = convert_text("{% if not contact.REVOKED %}link{% endif %}", person_data=False)
+
+        assert converted.text == "{% if false %}link{% endif %}"
+
     def test_text_the_send_puts_into_html_as_it_is_keeps_safe_values_escaped(self) -> None:
         assert convert_text("{{ params.B | safe }}", allows_raw=False).text == "{{ variables.B }}"
 
@@ -90,7 +94,7 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
         with patch.object(brevo_templates, "MAX_TAGS", 3):
             converted = convert_email("Subject", "{{ params.A }} {{ params.B }} {{ params.C }} {{ params.D }}")
 
-        assert "variables." not in converted.html
+        assert converted.html == ""
         assert converted.notes[0].startswith("This email has more than 3 Brevo tags")
 
     @parameterized.expand(
@@ -115,12 +119,35 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
                 "{% endif %}",
                 "{% if params.B == 1 %}",
             ),
+            ("tab_after_the_keyword", "{% if\tcontact.AGE == 3 %}x{% endif %}", "{% if false %}x{% endif %}", None),
+            (
+                "loop",
+                "{% for x in params.items %}{{ x.name }}{% endfor %}",
+                '{% if false %}{{ "{%" }} for x in params.items %}{{ "{{" }} x.name }}{{ "{%" }} endfor %}{% endif %}',
+                "{% for x in params.items %}",
+            ),
+            # The loop's else belongs to the loop, so the outer condition keeps its guard.
+            (
+                "loop_else_inside_a_condition",
+                "{% if params.A %}{% for x in params.L %}{{ x }}{% else %}staff{% endfor %}{% endif %}",
+                '{% if variables.A and variables.A != empty and variables.A != 0 %}{% if false %}{{ "{%" }} for x in '
+                'params.L %}{{ "{{" }} x }}{{ "{%" }} else %}staff{{ "{%" }} endfor %}{% endif %}{% endif %}',
+                "{% for x in params.L %}",
+            ),
+            (
+                "filter_block",
+                "{% filter escape %}{{ params.T | safe }}{% endfilter %}",
+                '{% if false %}{{ "{%" }} filter escape %}{{ "{{" }} params.T | safe }}{{ "{%" }} endfilter %}'
+                "{% endif %}",
+                "{% filter escape %}",
+            ),
         ]
     )
     def test_a_condition_that_cant_convert_hides_its_whole_section(
-        self, _name: str, source: str, expected: str, hidden: str
+        self, _name: str, source: str, expected: str, hidden: str | None
     ) -> None:
         converted = convert_text(source)
+        hidden = hidden or source[: source.index("%}") + 2]
 
         assert converted.text == expected
         assert converted.hidden_conditions == (hidden,)
@@ -138,6 +165,16 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
                 "value_after_raw_html",
                 '<p>{{ params.B | safe }}</p><a title="{{ contact.X }}">a</a>',
                 '<p>{{ variables.B | raw }}</p><a title="{{ "{{" }} contact.X }}">a</a>',
+            ),
+            (
+                "contact_attribute_as_a_link",
+                '<a href="{{ contact.URL }}">a</a><a href="{{ params.URL }}">b</a>',
+                '<a href="{{ "{{" }} contact.URL }}">a</a><a href="{{ variables.URL }}">b</a>',
+            ),
+            (
+                "value_after_raw_html_and_another_filter",
+                '<p>{{ params.B | safe | upper }}</p><a title="{{ contact.X }}">a</a>',
+                '<p>{{ variables.B | raw | upcase }}</p><a title="{{ "{{" }} contact.X }}">a</a>',
             ),
             (
                 "markup_in_an_argument",
@@ -179,8 +216,8 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
 
         assert converted.notes == (
             "PostHog can't convert {{ mirror }}, so it shows as text. Replace it with Liquid or remove it.",
-            "PostHog can't convert the condition {% if params.N == 1 %}, so it hid that section. Rewrite the "
-            "condition in Liquid to show the section again.",
+            "PostHog can't convert {% if params.N == 1 %}, so it hid the section it controls. Rewrite it in Liquid "
+            "to show the section again.",
             "PostHog converted the if conditions to Liquid. Send yourself a test to check each one.",
             "{{ update_profile }} now opens the PostHog preferences page.",
         )
