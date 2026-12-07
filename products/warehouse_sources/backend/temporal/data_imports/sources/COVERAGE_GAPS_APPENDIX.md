@@ -5971,19 +5971,21 @@ Note: The Flexmail public API is contact-management only - it exposes no campaig
 
 ## FloatApp — gaps
 
-Today (24): `accounts`, `clients`, `currencies`, `deleted_logged_time`, `deleted_tasks`, `deleted_timeoffs`, `departments`, `holidays`, `logged_time`, `milestones`, `people`, `phases`, `project_expenses`, `project_stages`, `project_tasks`, `projects`, `public_holidays`, `rate_cards`, `reports_people`, `roles`, `status`, `tasks`, `timeoff_types`, `timeoffs`
+Today (25): `accounts`, `clients`, `currencies`, `deleted_logged_time`, `deleted_tasks`, `deleted_timeoffs`, `departments`, `holidays`, `logged_time`, `milestones`, `people`, `phases`, `project_expenses`, `project_stages`, `project_tasks`, `projects`, `public_holidays`, `rate_cards`, `reports_people`, `reports_projects`, `roles`, `status`, `tasks`, `timeoff_types`, `timeoffs`
 
 Diffed against: <https://developer.float.com/swagger-api-v3.yaml>
 
 - [x] `/project-stages` — lookup table resolving the stage IDs carried on the projects we already sync (high)
 - [x] `/rate-cards` — lookup for the rate card IDs on people/projects; required to turn logged hours into billable value (high)
 - [x] `/reports/people` — Float's headline utilization/capacity report per person, pre-aggregated (high)
-- [ ] `/reports/projects` — per-project scheduled vs logged vs billable breakdown (medium)
+- [x] `/reports/projects` — per-project scheduled vs logged vs billable breakdown (medium)
 - [x] `/project-expenses` — non-labor project cost, needed for true project margin alongside logged_time (medium)
 - [x] `/public-holidays` — region public holidays; distinct from the team /holidays table already synced, needed for correct capacity math (medium)
 - [x] `/currencies` — lookup for currency codes on rate cards and project budgets (low)
 
 Note: Machine-readable OpenAPI at /swagger-api-v3.yaml enumerates 26 resources; PostHog covers 24. /project-templates was excluded as config.
+
+Note (2026-12-06): Built `reports_projects`, walked one calendar month at a time like `reports_people`. The report returns only scheduled, billable and non-billable hours per project; it has no logged-time figures, so logged hours stay in `logged_time`. All appendix gaps are closed.
 
 ## Flowlu — **thin**
 
