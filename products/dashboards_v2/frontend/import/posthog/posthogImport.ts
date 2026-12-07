@@ -337,6 +337,9 @@ function variableSource(
     return options.length > 0 ? { source: 'custom', options, ...multi } : multi
 }
 
+// TODO(2026-12-07): a converted SQL tile still declares its variables by ID, so it needs the project's stored SQL
+// variables when it runs. Give the variable filter a type and rewrite these tiles to name `{variables.x}` alone, so a
+// board runs without the stored variables.
 function variableFilters(
     root: Json,
     definitions: SqlVariableDefinition[],
