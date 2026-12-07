@@ -995,6 +995,7 @@ Plivo,auth_id auth_token,,,,,plivo
 Plunk,api_key base_url,,,,,plunk
 PluralsightFlow,workspace api_key,,,,,pluralsight-flow
 Pocket,,,,,,pocket
+PocketBase,instance_url auth_token,,,,,pocketbase
 Podbean,,,,,,podbean
 Podium,,,,,,podium
 Polar,polar_api_key,,,,,polar

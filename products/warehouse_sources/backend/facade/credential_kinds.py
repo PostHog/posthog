@@ -1003,6 +1003,7 @@ CREDENTIAL_KINDS: Mapping[str, str] = {
     "Plunk": "plunk",
     "PluralsightFlow": "pluralsight-flow",
     "Pocket": "pocket",
+    "PocketBase": "pocketbase",
     "Podbean": "podbean",
     "Podium": "podium",
     "Polar": "polar",
