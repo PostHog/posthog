@@ -4032,7 +4032,9 @@ class DashboardsViewSet(
                 )
             )
         except DashboardTile.DoesNotExist:
-            raise exceptions.NotFound()
+            raise exceptions.ValidationError(
+                "The tile is no longer on the source dashboard. Refresh the dashboard and try again."
+            )
         DashboardSerializer._check_delivered_dashboard_filters_access(
             user, destination, {"tiles": [{"filters_overrides": tile.filters_overrides}]}
         )
