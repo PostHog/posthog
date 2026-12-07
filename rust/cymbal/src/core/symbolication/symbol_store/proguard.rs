@@ -198,9 +198,7 @@ impl FetchedMapping {
     pub fn remap_class(&self, class: &str) -> Result<Option<String>, ProguardError> {
         match self.get_cache()? {
             // A set with sources holds a whole JVM build, so a class its mapping does not name,
-            // such as a JDK exception, kept its name. A set with only a mapping keeps answering
-            // None, so a mapping that does not match its Android build still counts as a missing
-            // class.
+            // such as a JDK exception, kept its name.
             Some(cache) => Ok(cache
                 .remap_class(class)
                 .or(self.has_sources().then_some(class))

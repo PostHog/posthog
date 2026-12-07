@@ -9,8 +9,8 @@ use uuid::Uuid;
 
 use crate::{
     node,
-    proguard::{is_valid_mapping, Invalid},
-    sources::{read_source_file, REFUSED_TOO_LARGE},
+    proguard::is_valid_mapping,
+    sources::{read_named_file, read_source_file, REFUSED_NOT_A_FILE, REFUSED_TOO_LARGE},
     upload::{content_hash, Container},
 };
 
@@ -28,6 +28,18 @@ const MAX_READ_BYTES: usize = 2 * 1024 * 1024 * 1024;
 // `read` refuses a bundle that expands past MAX_READ_BYTES, so upload could not send a bundle of
 // more source text than that.
 const MAX_SOURCE_BYTES: u64 = MAX_READ_BYTES as u64;
+
+// Cymbal refuses a mapping that decompresses past SYMBOL_SET_MAX_DECOMPRESSED_BYTES, 512 MiB by
+// default, so a larger mapping would upload and then fail every frame that uses the bundle.
+const MAX_MAPPING_BYTES: u64 = 512 * 1024 * 1024;
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvalidMapping {
+    NotUtf8,
+    NotAMapping,
+    TooLarge,
+}
 
 #[derive(Serialize)]
 pub struct Skipped {
@@ -57,8 +69,8 @@ pub struct Bundled {
     max_files: usize,
     source_bytes: u64,
     max_source_bytes: u64,
-    // Set when the mapping hog passed is not one, and then no bundle is written.
-    invalid_mapping: Option<Invalid>,
+    max_mapping_bytes: u64,
+    invalid_mapping: Option<InvalidMapping>,
     bundle: Option<BundleFile>,
 }
 
@@ -120,16 +132,25 @@ pub fn bundle(
         output,
         MAX_JVM_BUNDLE_SOURCES,
         MAX_SOURCE_BYTES,
+        MAX_MAPPING_BYTES,
     )
 }
 
 /// The text of a ProGuard or R8 mapping, unchanged, as `proguard upload` sends it.
-fn read_mapping(path: &Path) -> Result<Result<String, Invalid>, String> {
-    let Ok(content) = String::from_utf8(node::read(path)?) else {
-        return Ok(Err(Invalid::NotUtf8));
+fn read_mapping(path: &Path, limit: u64) -> Result<Result<String, InvalidMapping>, String> {
+    let bytes = match read_named_file(path, limit) {
+        Ok(bytes) => bytes,
+        Err(reason) if reason == REFUSED_TOO_LARGE => return Ok(Err(InvalidMapping::TooLarge)),
+        Err(reason) if reason == REFUSED_NOT_A_FILE => {
+            return Err(format!("{reason}, open '{}'", path.display()))
+        }
+        Err(message) => return Err(message),
+    };
+    let Ok(content) = String::from_utf8(bytes) else {
+        return Ok(Err(InvalidMapping::NotUtf8));
     };
     if !is_valid_mapping(content.as_bytes()) {
-        return Ok(Err(Invalid::NotAMapping));
+        return Ok(Err(InvalidMapping::NotAMapping));
     }
     Ok(Ok(content))
 }
@@ -140,8 +161,12 @@ fn bundle_within(
     output: Option<&Path>,
     max_files: usize,
     max_source_bytes: u64,
+    max_mapping_bytes: u64,
 ) -> Result<Bundled, String> {
-    let mapping = match mapping.map(read_mapping).transpose()? {
+    let mapping = match mapping
+        .map(|path| read_mapping(path, max_mapping_bytes))
+        .transpose()?
+    {
         Some(Err(invalid)) => {
             return Ok(Bundled {
                 skipped: Vec::new(),
@@ -150,6 +175,7 @@ fn bundle_within(
                 max_files,
                 source_bytes: 0,
                 max_source_bytes,
+                max_mapping_bytes,
                 invalid_mapping: Some(invalid),
                 bundle: None,
             })
@@ -157,6 +183,9 @@ fn bundle_within(
         Some(Ok(content)) => Some(content),
         None => None,
     };
+    // A reader counts the mapping and the sources against one limit.
+    let max_source_bytes =
+        max_source_bytes.saturating_sub(mapping.as_ref().map_or(0, |content| content.len() as u64));
     // A file larger than one source can be is skipped when it is read, so its size does not count.
     let source_bytes: u64 = files
         .par_iter()
@@ -172,6 +201,7 @@ fn bundle_within(
             max_files,
             source_bytes,
             max_source_bytes,
+            max_mapping_bytes,
             invalid_mapping: None,
             bundle: None,
         });
@@ -224,6 +254,7 @@ fn bundle_within(
         max_files,
         source_bytes,
         max_source_bytes,
+        max_mapping_bytes,
         invalid_mapping: None,
         bundle,
     })
@@ -561,11 +592,28 @@ mod tests {
             .iter()
             .map(|file| fs::metadata(file).unwrap().len())
             .sum();
+        let mapping = "com.acme.Foo -> a.a:\n    8:8:int total() -> a\n";
+        let mapping_path = write_file(root, "mapping.txt", mapping);
         let output = scratch();
 
-        for (max_files, max_source_bytes) in [(1, u64::MAX), (usize::MAX, source_bytes - 1)] {
-            let bundled =
-                bundle_within(&files, None, Some(&output), max_files, max_source_bytes).unwrap();
+        for (max_files, max_source_bytes, mapping) in [
+            (1, u64::MAX, None),
+            (usize::MAX, source_bytes - 1, None),
+            (
+                usize::MAX,
+                source_bytes + mapping.len() as u64 - 1,
+                Some(Path::new(&mapping_path)),
+            ),
+        ] {
+            let bundled = bundle_within(
+                &files,
+                mapping,
+                Some(&output),
+                max_files,
+                max_source_bytes,
+                MAX_MAPPING_BYTES,
+            )
+            .unwrap();
 
             assert!(bundled.bundle.is_none());
             assert_eq!(
@@ -653,10 +701,18 @@ mod tests {
             panic!("the bundle must read back");
         };
         assert_eq!(id, mapped.id);
+
+        #[cfg(unix)]
+        {
+            let link = root.join("mapping-link.txt");
+            std::os::unix::fs::symlink(&mapping_path, &link).unwrap();
+            let linked = bundle(&sources, Some(&link), Some(&output)).unwrap();
+            assert_eq!(linked.bundle.unwrap().id, mapped.id);
+        }
     }
 
     #[test]
-    fn a_file_that_is_not_a_mapping_writes_no_bundle() {
+    fn a_mapping_hog_refuses_writes_no_bundle() {
         let root = &scratch();
         let output = scratch();
         let sources = [write_file(
@@ -667,12 +723,23 @@ mod tests {
         let notes = write_file(root, "notes.txt", "not a mapping\n");
         let latin1 = root.join("latin1.txt");
         fs::write(&latin1, b"com.acme.Caf\xe9 -> a.a:\n    int a -> a\n").unwrap();
+        let mapping = "com.acme.Checkout -> a.a:\n    8:8:int total() -> a\n";
+        let large = write_file(root, "mapping.txt", mapping);
 
-        for (path, expected) in [
-            (Path::new(&notes), "not_a_mapping"),
-            (latin1.as_path(), "not_utf8"),
+        for (path, max_mapping_bytes, expected) in [
+            (Path::new(&notes), MAX_MAPPING_BYTES, "not_a_mapping"),
+            (latin1.as_path(), MAX_MAPPING_BYTES, "not_utf8"),
+            (Path::new(&large), mapping.len() as u64 - 1, "too_large"),
         ] {
-            let bundled = bundle(&sources, Some(path), Some(&output)).unwrap();
+            let bundled = bundle_within(
+                &sources,
+                Some(path),
+                Some(&output),
+                MAX_JVM_BUNDLE_SOURCES,
+                MAX_SOURCE_BYTES,
+                max_mapping_bytes,
+            )
+            .unwrap();
 
             assert!(bundled.bundle.is_none());
             assert_eq!(

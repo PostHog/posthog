@@ -8,6 +8,7 @@ import {
     readFileSync,
     rmSync,
     symlinkSync,
+    truncateSync,
     writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -1240,8 +1241,16 @@ describe('hog error-tracking upload', () => {
             'invalid_proguard_mapping',
             EXIT_FAILURE,
         ],
+        [
+            '--mapping with a file larger than PostHog reads',
+            ['process', 'app', '--kind', 'jvm', '--mapping', 'build/huge.txt'],
+            'proguard_mapping_too_large',
+            EXIT_FAILURE,
+        ],
     ])('%s fails before any request', async (_name, args, code, exitCode) => {
-        const folder = project({ ...JVM_PROJECT, 'build/mapping.txt': SMALL_MAPPING })
+        const folder = project({ ...JVM_PROJECT, 'build/mapping.txt': SMALL_MAPPING, 'build/huge.txt': '' })
+        // A sparse file, so no row writes the 513 MB that make it larger than the limit.
+        truncateSync(join(folder, 'build/huge.txt'), 513 * 1024 * 1024)
         const result = await runHog(['et', ...args, '--dry-run'], {
             env: { CLAUDECODE: '1' },
             cwd: folder,

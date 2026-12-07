@@ -277,10 +277,9 @@ impl RawJavaFrame {
             // as if it had no map_id, plus the source the set carries.
             return Ok(vec![self.unobfuscated(&map, context_lines).await]);
         };
-        // A set with sources holds every class of the build that the mapping does not name,
-        // such as a JDK class or a library that ProGuard read as a library jar. Those classes
-        // keep their names, so their frames resolve as they are. A set with only a mapping
-        // keeps failing them, so the fingerprints of existing Android issues stay the same.
+        // A set with sources holds the whole build, so a class its mapping does not name, such
+        // as a JDK class, kept its name and its frame resolves as it is. A set with only a
+        // mapping keeps failing it, so the fingerprints of existing Android issues stay the same.
         let unmapped = map.has_sources() && cache.remap_class(&self.module).is_none();
 
         let frame = match self.filename.as_ref() {
@@ -330,8 +329,7 @@ impl RawJavaFrame {
         }
     }
 
-    // The frame as it arrived, plus the source the set carries for it. `resolved_name` stays
-    // `None`, which keeps the frame's fingerprint contribution unchanged.
+    // `resolved_name` stays `None`, so the frame's fingerprint contribution does not change.
     async fn unobfuscated(&self, map: &Arc<FetchedMapping>, context_lines: usize) -> Frame {
         let mut frame: Frame = (self, context_lines).into();
         if let Some(context) = bundle_context(

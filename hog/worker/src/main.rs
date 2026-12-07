@@ -28,13 +28,13 @@
 //                      native file that a dSYM which fits replaces
 //   jvm_bundle         {"skipped":[{"path","reason"}],"conflicts":[{"key","paths"}],"fileCount":3,
 //                      "maxFiles":100000,"sourceBytes":4096,"maxSourceBytes":2147483648,
-//                      "invalidMapping":"not_utf8" | "not_a_mapping" | null,
+//                      "maxMappingBytes":536870912,"invalidMapping":"not_utf8" | "not_a_mapping" | "too_large" | null,
 //                      "bundle":{"id","contentHash","size","path"} | null}, null when no file is
-//                      left, when the `mapping` file is not a ProGuard or R8 mapping, or before
-//                      any file is read when more than maxFiles are or their sizes add up to
-//                      more than maxSourceBytes. It puts the `mapping` file, when there is one,
-//                      into the bundle, and writes `<id>.jvmbundle` into `output`, or nothing
-//                      when `output` is null
+//                      left, or before any file is read when more than maxFiles are or their
+//                      sizes add up to more than maxSourceBytes. It writes `<id>.jvmbundle` into
+//                      `output`, or nothing when `output` is null. The bundle holds the `mapping`
+//                      file, which counts toward maxSourceBytes, and there is no bundle when
+//                      invalidMapping is set
 //   jvm_read           {"id","contentHash","size"} | {"invalid":"reason"}
 // Each architecture of a fat Mach-O is a binary with an id of its own. `pack_native` reads each
 // list in `sources` when it packs the binaries that use it, keeps it only until they are packed,

@@ -141,7 +141,8 @@ const JvmBundled = z.object({
     maxFiles: z.number(),
     sourceBytes: z.number(),
     maxSourceBytes: z.number(),
-    invalidMapping: z.enum(['not_utf8', 'not_a_mapping']).nullable(),
+    maxMappingBytes: z.number(),
+    invalidMapping: z.enum(['not_utf8', 'not_a_mapping', 'too_large']).nullable(),
     bundle: Container.extend({ id: z.string() }).nullable(),
 })
 const JvmRead = z.union([

@@ -113,6 +113,13 @@ export async function bundleSources(
     }
 
     const answer = await commandWorker(ctx).jvmBundle(files, mapping, output)
+    if (mapping !== null && answer.invalidMapping === 'too_large') {
+        throw new HogError(
+            'proguard_mapping_too_large',
+            `${shown(mapping)} is larger than the ${answer.maxMappingBytes / BYTES_PER_MB} MB PostHog reads from a ProGuard mapping.`,
+            MAPPING_HINT
+        )
+    }
     if (mapping !== null && answer.invalidMapping !== null) {
         throw new HogError(
             'invalid_proguard_mapping',
