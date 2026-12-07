@@ -222,6 +222,21 @@ class TestQueryFailureHandling(SimpleTestCase):
             assert "This query failed the same way 3 times in a row" in detail
             assert detail.endswith("It can run again in about 2 minutes.")
 
+    @parameterized.expand(
+        [
+            ("one_minute", timedelta(seconds=30), "1 minute"),
+            ("hours", timedelta(hours=4), "4 hours"),
+            ("just_under_two_days", timedelta(hours=47), "47 hours"),
+            ("days", timedelta(days=7), "7 days"),
+        ]
+    )
+    def test_build_failure_exception_states_the_wait_in_a_readable_unit(self, _name, wait, expected):
+        with time_machine.travel("2026-01-01T00:00:00Z", tick=False):
+            record = _record("timeout", 3, str(ClickHouseQueryTimeOut().detail), datetime.now(UTC) + wait)
+
+            error = build_failure_exception(record)
+            assert str(error.detail).endswith(f"It can run again in about {expected}.")
+
     def test_build_failure_exception_matches_fresh_too_many_bytes_shape(self):
         record = _record("too_many_bytes", 1, "Limit for bytes to read exceeded: 1.10 TB, maximum: 1.00 TB")
 

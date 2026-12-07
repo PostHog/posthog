@@ -1,6 +1,6 @@
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, Optional, cast
+from typing import Any, Literal, Optional, Protocol, cast
 
 from django.core.cache import caches
 
@@ -71,6 +71,25 @@ class QueryFailureRecord:
         return budget == BUDGET_INTERACTIVE
 
 
+class QueryFailureBreaker(Protocol):
+    """What a query run reads and writes on its breaker. A query runner that a product facade hands out returns its
+    breaker under this type, because a facade may hand out a core Protocol but not a core class."""
+
+    def get_open(self) -> Optional[QueryFailureRecord]: ...
+
+    def record_failure(
+        self,
+        kind: FailureKind,
+        detail: str,
+        budget: Budget = ...,
+        *,
+        cache_key: Optional[str] = None,
+        query_scan: Optional[dict[str, Any]] = None,
+    ) -> Optional[QueryFailureRecord]: ...
+
+    def clear(self) -> None: ...
+
+
 class QueryFailureCache:
     """Per-cache-key circuit breaker for deterministically failing queries.
 
@@ -87,6 +106,11 @@ class QueryFailureCache:
     def retry_after(self, record: QueryFailureRecord) -> Optional[datetime]:
         """Return the retry deadline; None or a past deadline allows a retry."""
         return record.open_until
+
+    def record_ttl(self, kind: FailureKind) -> timedelta:
+        """How long a record of this kind stays stored after its last failure. A subclass whose retry_after()
+        waits longer than this must also keep its records longer, because a deleted record allows a retry."""
+        return RECORD_TTL
 
     def get_open(self) -> Optional[QueryFailureRecord]:
         """Return a failure still in cooldown, or None. Callers must also check record.forbids(budget)."""
@@ -137,7 +161,7 @@ class QueryFailureCache:
                 cache_key=cache_key,
                 query_scan=query_scan,
             )
-            caches[QUERY_CACHE_ALIAS].set(self.key, self._serialize(record), RECORD_TTL.total_seconds())
+            caches[QUERY_CACHE_ALIAS].set(self.key, self._serialize(record), self.record_ttl(kind).total_seconds())
             QUERY_FAILURE_CACHE_COUNTER.labels(action="opened" if open_until else "recorded", kind=kind).inc()
             return record
         except Exception:

@@ -168,7 +168,10 @@ def _approximate_wait(open_until: datetime) -> str:
     if minutes < 60:
         return f"{minutes} minute{'s' if minutes != 1 else ''}"
     hours = max(1, round(minutes / 60))
-    return f"{hours} hour{'s' if hours != 1 else ''}"
+    if hours < 48:
+        return f"{hours} hour{'s' if hours != 1 else ''}"
+    days = round(hours / 24)
+    return f"{days} days"
 
 
 def build_failure_exception(record: QueryFailureRecord, *, with_scan: bool = False) -> APIException:

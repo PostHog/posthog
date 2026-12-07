@@ -45,6 +45,11 @@ Before the query runs, the activity checks that the runner's settings still give
 When they do not, the activity skips the metric: it stores no result or failure, sends no notification, and returns `skipped=True` without a retry.
 The workflow counts such metrics as skipped, not as failed, and the next scheduled run computes them under the new settings.
 
+The activity runs the query through `QueryRunner.run`, so the query breaker can refuse it.
+Under calculation key version 2, a metric that went over the ClickHouse byte limit is not scanned again for 7 days after the failure: each daily run stores the replayed failure without a query.
+A recalculation that a person starts clears the failure.
+See "Remembered byte-limit failures" in [the recalculation architecture](../ARCHITECTURE.md).
+
 The significance notification compares a new daily result with the metric's newest earlier completed point that is compatible with it: a point under either key version of the metric's config, or whose display key is the version 1 key.
 So neither a key version change nor a settings change that version 1 does not cover sends a repeated notification.
 Without any earlier point, every significant variant counts as newly significant, as on the first point of a new experiment.

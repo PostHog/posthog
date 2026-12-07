@@ -51,6 +51,12 @@ logger = structlog.get_logger(__name__)
 
 _OUT_OF_TIME_MESSAGE = "The calculation ran out of time."
 
+# A person starts these runs, so the query breaker, which keeps a byte-limit failure for days, must not refuse them.
+# The refresh button sends manual. It counts too, because the page shows no retry button for a non-retriable failure.
+_BREAKER_BYPASS_TRIGGERS = frozenset(
+    {ExperimentMetricsRecalculation.Trigger.MANUAL, ExperimentMetricsRecalculation.Trigger.MANUAL_RETRY}
+)
+
 # A query kill on the pool that runs the calculations would wait behind the query it kills.
 _CANCELLATION_EXECUTOR = ThreadPoolExecutor(max_workers=10, thread_name_prefix="experiment-recalc-cancel")
 
@@ -266,6 +272,8 @@ def _calculate_experiment_metric_for_recalculation_sync(
                 # Also covers the precompute inserts, which run inside this context.
                 ch_user=recalculation_clickhouse_user(task_queue),
             ):
+                if state.trigger in _BREAKER_BYPASS_TRIGGERS:
+                    runner.clear_query_failure()
                 result = runner.run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
             result_dict = sanitize_non_finite(result.model_dump(mode="json"))
 

@@ -8,7 +8,7 @@ import structlog
 
 from posthog.cache_utils import OrjsonJsonSerializer
 from posthog.clickhouse.query_tagging import AccessMethod
-from posthog.query_cache.failures import Budget, FailureKind, QueryFailureCache, QueryFailureRecord
+from posthog.query_cache.failures import Budget, FailureKind, QueryFailureBreaker, QueryFailureCache, QueryFailureRecord
 from posthog.query_cache.freshness_index import remove_last_refresh, update_target_age
 from posthog.query_cache.metrics import count_cache_write_data
 from posthog.query_cache.read_history import record_read
@@ -78,9 +78,11 @@ class QueryCache:
         insight_id: Optional[int] = None,
         dashboard_id: Optional[int] = None,
         ttl: Optional[int] = None,
-        failure_cache: Optional[QueryFailureCache] = None,
+        failure_cache: Optional[QueryFailureBreaker] = None,
     ) -> None:
-        self._failure_cache = failure_cache if failure_cache is not None else QueryFailureCache(cache_key)
+        self._failure_cache: QueryFailureBreaker = (
+            failure_cache if failure_cache is not None else QueryFailureCache(cache_key)
+        )
         self.team_id = team_id
         self.cache_key = cache_key
         self.insight_id = insight_id

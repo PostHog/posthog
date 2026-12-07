@@ -7,6 +7,7 @@ import time_machine
 from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
+from django.core.cache import caches
 from django.test import override_settings
 from django.utils import timezone
 
@@ -17,10 +18,12 @@ from temporalio.exceptions import ApplicationError
 
 from posthog.schema import PrecomputationMode
 
+from posthog.caching.redis_cluster_connection_factory import QUERY_CACHE_ALIAS
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.client.connection import ClickHouseUser, Workload
 from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
 from posthog.clickhouse.query_tagging import Feature, Product, get_query_tags, tags_context
+from posthog.errors import wrap_clickhouse_query_error
 from posthog.exceptions import ClickHouseAtCapacity, ClickHouseQueryMemoryLimitExceeded, ClickHouseQueryTimeOut
 from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.temporal.common.errors import NonReportableError
@@ -533,6 +536,42 @@ class TestCalculateActivity(BaseTest):
         assert "m1" in recalc.metric_errors
         row = ExperimentMetricResult.objects.get(experiment=exp, metric_uuid="m1")
         assert row.status == ExperimentMetricResult.Status.FAILED
+
+    @parameterized.expand(
+        [
+            ("retry_button", ExperimentMetricsRecalculation.Trigger.MANUAL_RETRY, True),
+            ("refresh_button", ExperimentMetricsRecalculation.Trigger.MANUAL, True),
+            ("scheduled_run", ExperimentMetricsRecalculation.Trigger.SCHEDULED, False),
+        ]
+    )
+    def test_a_run_a_person_starts_scans_again_after_a_byte_limit_failure(
+        self, name: str, trigger: ExperimentMetricsRecalculation.Trigger, scans_again: bool
+    ) -> None:
+        self.addCleanup(caches[QUERY_CACHE_ALIAS].clear)
+        failed_at = datetime.fromisoformat(test_helpers._QUERY_TO)
+        next_query_to = failed_at + timedelta(days=1)
+        byte_limit = wrap_clickhouse_query_error(ServerException("Limit for bytes to read exceeded", code=307))
+        with (
+            patch_calculation_key_version(2),
+            patch.object(ExperimentQueryRunner, "_calculate", autospec=True, side_effect=byte_limit) as calculate,
+            time_machine.travel(failed_at, tick=False) as frozen,
+        ):
+            exp = self._experiment(flag_key=f"calc-breaker-{name}", metrics=[test_helpers._mean_metric("m1")])
+            recalc = self._recalc(exp, metric_uuids=["m1"])
+            ExperimentMetricsRecalculation.objects.filter(id=recalc.id).update(
+                trigger=ExperimentMetricsRecalculation.Trigger.SCHEDULED
+            )
+            with pytest.raises(ApplicationError):
+                test_helpers._calculate(exp.id, "m1", str(recalc.id), test_helpers._QUERY_TO, calculation_key_version=2)
+
+            frozen.shift(timedelta(days=1))
+            ExperimentMetricsRecalculation.objects.filter(id=recalc.id).update(trigger=trigger, query_to=next_query_to)
+            with pytest.raises(ApplicationError):
+                test_helpers._calculate(
+                    exp.id, "m1", str(recalc.id), next_query_to.isoformat(), calculation_key_version=2
+                )
+
+        assert calculate.call_count == (2 if scans_again else 1)
 
     @parameterized.expand([("auto", None), ("direct", PrecomputationMode.DIRECT)])
     def test_run_window_and_precompute_mode_reach_the_runner(self, _name: str, mode: PrecomputationMode | None):

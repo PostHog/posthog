@@ -195,8 +195,8 @@ It never heals a pending or in-progress run; it polls that run instead.
 | 404: no run and no timeseries point                                   | `cold_run`                                     | advances |
 | Timeseries fallback with a gap (`result_source: timeseries_fallback`) | `cold_run`                                     | advances |
 | Terminal run with a result row missing, and no error for that metric  | `heal_latest_run`                              | reuses   |
-| Terminal run with a failed metric whose error is retriable            | `heal_latest_run`                              | reuses   |
-| Terminal run with a failed metric whose error is not retriable        | nothing; the retry button sends `manual_retry` | reuses   |
+| Terminal run with a failed metric whose error is retriable            | nothing; the retry button sends `manual_retry` | reuses   |
+| Terminal run with a failed metric whose error is not retriable        | nothing, and the metric shows no retry button  | none     |
 | Refresh button                                                        | `manual`                                       | advances |
 | Metric added or changed                                               | `metric_config_change`                         | reuses   |
 | Experiment config changed                                             | `experiment_config_change`                     | advances |
@@ -212,9 +212,9 @@ flowchart TD
     status -->|pending or in_progress| poll[poll the active run]
     status -->|terminal| source{result_source}
     source -->|timeseries_fallback with a gap| cold
-    source -->|recalculation| gap{missing row or retriable failure?}
+    source -->|recalculation| gap{missing row?}
     gap -->|yes| heal[heal_latest_run]
-    gap -->|no, non-retriable failure| retry[retry button sends manual_retry]
+    gap -->|no, retriable failure| retry[retry button sends manual_retry]
     gap -->|no| done[show results]
     classDef advance fill:#f54e00,stroke:#f54e00,color:#fff;
     classDef reuse fill:#1d4aff,stroke:#1d4aff,color:#fff;
@@ -229,8 +229,26 @@ Red nodes advance the window; blue nodes reuse it.
 A metric's terminal failure lands in `metric_errors` as `{step, message, error_type, retriable, timestamp}`, plus `exposures_path` (`precomputed` or `direct_scan`) once the runner has built the query.
 `error_type` is the same taxonomy as the `experiment metric error` event (`classify_experiment_query_error`).
 `retriable` is the backend's own decision, not a frontend mapping of `error_type`: it is true when a transient error (`timeout`, `rate_limited`, `server_error`) used its final attempt, and false when the calc activity failed permanently (`validation_error`, `out_of_memory`, `byte_limit`, `insufficient_data`, a `ValueError`, or a discovery failure) or the request was rejected (`recalculation_window_too_long`).
-A retriable failure reads as a gap, so the page load heals it; a non-retriable one waits for the user, because a new run with the same inputs fails the same way.
-An entry without the flag predates it and counts as non-retriable, so an old run never heals in a loop.
+A failure, retriable or not, is not a gap, so the page load never heals it.
+A retriable failure shows the retry button, which sends `manual_retry`.
+A non-retriable one shows no retry button, because a new run with the same inputs fails the same way; the refresh button (`manual`) still runs it again.
+An entry without the flag predates it and counts as non-retriable.
+
+#### Remembered byte-limit failures
+
+The calc activity and the daily timeseries activities run each metric through `QueryRunner.run`, so the core query breaker (`posthog/query_cache/failures.py`) can refuse the run and replay the failure it remembers for the runner's cache key.
+That key leaves out the window end of a running experiment, and the window only grows, so a scan that went over the ClickHouse byte limit (`TOO_MANY_BYTES`) goes over it again on every later run, after a full read.
+The core backoff stops after a few hours, which a daily run always waits out, so `ExperimentQueryRunner` reads the breaker through `ExperimentQueryFailureCache` (`hogql_queries/query_failure_cache.py`):
+
+- A byte-limit failure refuses a later run for `BYTE_LIMIT_FAILURE_BACKOFF` (7 days) after the last failure, and its record lives at least that long. The replay ends with "It can run again in about 7 days".
+- Only a run whose window contains the failed window gets the long wait: its window ends at or after the time of the failure, or at the end date. A run of an earlier window, such as a `heal_latest_run` or `metric_config_change` run that reuses an older `query_to`, gets the core wait, because a smaller window can fit.
+- Only a key that carries the calculation key (key version 2) gets the long wait. Key version 1 leaves settings that change the read, such as the CUPED lookback, out of the cache key.
+- Every other failure kind keeps the core policy. A longer record life would let timeouts days apart reach the open threshold of the timeout kind.
+- A `manual_retry` or `manual` run clears the record of its cache key before it runs, so a person can always ask for a new scan. Every other trigger, `agent_mcp` included, gets the replay.
+- The breaker check runs before the precompute builds, so a refused metric also skips its builds. A metric that a finished precompute would bring under the limit recovers when the wait ends or when a person starts a run.
+- A change to a definition that the metric references, such as an action or a cohort, does not change the cache key, so it does not end the wait either.
+
+The timeseries backfill and the precompute canary call the calculation directly, so the breaker neither refuses them nor records their failures.
 
 #### The cold-start payload
 

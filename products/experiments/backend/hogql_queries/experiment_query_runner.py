@@ -41,6 +41,7 @@ from posthog.hogql_queries.query_runner import QueryRunner
 from posthog.hogql_queries.utils.query_date_range import QueryDateRange
 from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.user import User
+from posthog.query_cache.failures import QueryFailureBreaker
 
 from products.ai_observability.backend.facade.api import mentions_evaluation_pass_markers
 from products.analytics_platform.backend.lazy_computation.lazy_computation_executor import LazyComputationResult
@@ -70,6 +71,10 @@ from products.experiments.backend.hogql_queries.exposures_precompute import Expo
 from products.experiments.backend.hogql_queries.metric_events_precompute import (
     MetricEventsPrecompute,
     RatioPrecomputeResults,
+)
+from products.experiments.backend.hogql_queries.query_failure_cache import (
+    ExperimentQueryFailureCache,
+    ExperimentWarmingQueryFailureCache,
 )
 from products.experiments.backend.hogql_queries.utils import (
     aggregate_variants_across_breakdowns,
@@ -878,6 +883,10 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
             definition=self.query.metric.model_dump(mode="json", exclude_none=True),
         )
 
+    @property
+    def _cache_key_has_calculation_key(self) -> bool:
+        return self.calculation_config.settings.key_version == CALCULATION_KEY_VERSION
+
     def get_cache_payload(self) -> dict:
         payload = super().get_cache_payload()
         payload["experiment_response_version"] = 2
@@ -888,7 +897,24 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
         if self.experiment.end_date is not None:
             payload["end_date"] = self.experiment.end_date.isoformat()
         # Version 1 leaves the payload as it was, so the release that adds version 2 keeps every cached response.
-        calculation_config = self.calculation_config
-        if calculation_config.settings.key_version == CALCULATION_KEY_VERSION:
-            payload["calculation_key"] = calculation_config.calculation_key()
+        if self._cache_key_has_calculation_key:
+            payload["calculation_key"] = self.calculation_config.calculation_key()
         return payload
+
+    def _failure_cache_for(self, cache_key: str, *, warming: bool) -> QueryFailureBreaker:
+        # Without the calculation key, the cache key leaves out settings that change the read, such as the CUPED
+        # lookback. A failure under one setting must then not refuse a run under another setting for days.
+        if not self._cache_key_has_calculation_key:
+            return super()._failure_cache_for(cache_key, warming=warming)
+        failure_cache_class = ExperimentWarmingQueryFailureCache if warming else ExperimentQueryFailureCache
+        return failure_cache_class(
+            cache_key,
+            window_end=experiment_window_end(self.experiment, self.as_of),
+            end_date=self.experiment.end_date,
+        )
+
+    def clear_query_failure(self) -> None:
+        """Delete the breaker record of the cache key that the next run() uses, so that run reads ClickHouse even
+        after a remembered failure. Call it once the runner is fully configured, because it pins the cache key."""
+        cache_key = self.planned_cache_key if self.planned_cache_key is not None else self.plan_cache_key()
+        self._failure_cache_for(cache_key, warming=False).clear()
