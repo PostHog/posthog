@@ -5,9 +5,10 @@ from __future__ import annotations
 import uuid
 from typing import Any, cast
 
+import posthoganalytics
 from drf_spectacular.utils import OpenApiResponse
 from rest_framework import serializers
-from rest_framework.exceptions import Throttled, ValidationError
+from rest_framework.exceptions import NotFound, Throttled, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
@@ -26,7 +27,7 @@ from products.warehouse_sources.backend.facade.catalog_hints import (
     DescriptionHint,
     HintsRefused,
     TooManyHints,
-    candidate_table_names,
+    resolved_table_names,
     save_description_hints,
 )
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema, ExternalDataSource
@@ -35,6 +36,8 @@ from products.warehouse_sources.backend.facade.tasks import apply_catalog_hints_
 from . import base
 
 CATALOG_HINTS_SAVED_EVENT = "data warehouse catalog hints saved"
+# The MCP tool shows behind the same flag, and nothing applies the hints before the whole feature ships.
+CATALOG_HINTS_FLAG = "warehouse-catalog-hints"
 
 
 class CatalogHintsSourceThrottle(SimpleRateThrottle):
@@ -118,16 +121,19 @@ class ExternalDataSourceCatalogHintsMixin(base.ExternalDataSourceViewSetBase):
         throttle_classes=[BurstRateThrottle, SustainedRateThrottle],
     )
     def catalog_hints(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
+        if not self._catalog_hints_enabled(cast(User, request.user)):
+            raise NotFound()
         source: ExternalDataSource = self.get_object()
         hints = [DescriptionHint(**hint) for hint in request.validated_data["descriptions"]]
         # Editor access on the source does not cover a table locked below it, so check each named table.
         # The project route also serves a child environment's sources, whose tables keep the environment's team.
+        # A name that matches no table loads none, so it gets the 400 for an unknown table, not a 403.
         self._assert_can_write_schemas(
             ExternalDataSchema.objects.filter(
                 team_id=source.team_id,
                 source_id=source.id,
                 deleted=False,
-                name__in=candidate_table_names(hint.table_name for hint in hints),
+                name__in=resolved_table_names(source.team_id, source.id, (hint.table_name for hint in hints)),
             ).select_related("table", "source")
         )
         # DRF runs `throttle_classes` before the access checks above, so a caller without access could use up the
@@ -153,3 +159,16 @@ class ExternalDataSourceCatalogHintsMixin(base.ExternalDataSourceViewSetBase):
             request=request,
         )
         return Response(CatalogHintsResponseSerializer({"saved": saved}).data)
+
+    def _catalog_hints_enabled(self, user: User) -> bool:
+        organization_id = str(self.team.organization_id)
+        return bool(
+            posthoganalytics.feature_enabled(
+                CATALOG_HINTS_FLAG,
+                str(user.distinct_id),
+                groups={"organization": organization_id, "project": str(self.team.id)},
+                group_properties={"organization": {"id": organization_id}, "project": {"id": str(self.team.id)}},
+                only_evaluate_locally=False,
+                send_feature_flag_events=False,
+            )
+        )

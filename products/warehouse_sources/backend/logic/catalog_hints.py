@@ -119,6 +119,10 @@ def refusals(hints: Sequence[DescriptionHint], tables: Mapping[str, SourceTable]
     reasons: dict[int, str] = {}
     seen: set[tuple[str, str]] = set()
     for index, hint in enumerate(hints):
+        # First, because the other reasons repeat the names that the caller sent.
+        if any(_looks_like_secret(text) for text in (hint.description, hint.table_name, hint.column_name)):
+            reasons[index] = "The hint holds text that looks like a credential. Remove that text."
+            continue
         table = tables.get(hint.table_name)
         if table is None:
             reasons[index] = (
@@ -132,9 +136,6 @@ def refusals(hints: Sequence[DescriptionHint], tables: Mapping[str, SourceTable]
             continue
         if hint.column_name and table.columns is not None and hint.column_name not in table.columns:
             reasons[index] = f"Column '{hint.column_name}' is not in table '{hint.table_name}'."
-            continue
-        if any(_looks_like_secret(text) for text in (hint.description, hint.table_name, hint.column_name)):
-            reasons[index] = "The hint holds text that looks like a credential. Remove that text."
             continue
         key = (table.name, hint.column_name)
         if key in seen:
@@ -202,13 +203,21 @@ def save_description_hints(
 
 def _refuse_over_cap(team_id: int, source_id: UUID, keys: set[tuple[str, str]]) -> None:
     # Each distinct column is a new row, and a source whose columns are not listed yet accepts any column name.
-    stored = WarehouseCatalogHint.objects.for_team(team_id).filter(source_id=source_id)
+    # Nothing deletes a hint, and a schema is only marked as deleted, so the hints of a removed table do not count.
+    live_tables = ExternalDataSchema.objects.filter(team_id=team_id, source_id=source_id, deleted=False).values("name")
+    stored = WarehouseCatalogHint.objects.for_team(team_id).filter(source_id=source_id, table_name__in=live_tables)
     existing = set(stored.filter(table_name__in={table for table, _ in keys}).values_list("table_name", "column_name"))
     if stored.count() + len(keys - existing) > MAX_HINTS_PER_SOURCE:
         raise TooManyHints(
             f"A source holds at most {MAX_HINTS_PER_SOURCE} descriptions. Send descriptions for the tables "
             "people query most."
         )
+
+
+def resolved_table_names(team_id: int, source_id: UUID, names: Iterable[str]) -> set[str]:
+    """The stored names of the source's tables that the given names refer to. A name that matches no table adds none."""
+    requested = set(names)
+    return {table.name for name, table in _source_tables(team_id, source_id, requested).items() if name in requested}
 
 
 def _source_tables(team_id: int, source_id: UUID, names: set[str]) -> dict[str, SourceTable]:
