@@ -22,7 +22,6 @@ from products.experiments.backend.health.checks.zero_exposures import (
     CALLS_NOT_COUNTED,
     CUSTOM_EXPOSURE_NOT_MATCHED,
     EXPERIMENT_PAUSED,
-    FLAG_DELETED,
     FLAG_NOT_CALLED,
     FLAG_OFF,
     REPORTED_BY_RULE_CHANGES,
@@ -288,8 +287,7 @@ class TestZeroExposures(TestCase):
             ("flag_not_called", {"flag_called_during_run": False}, FLAG_NOT_CALLED, False),
             ("flag_off", {"is_paused": True}, FLAG_OFF, False),
             ("flag_off_and_not_called", {"is_paused": True, "flag_called_during_run": False}, FLAG_NOT_CALLED, False),
-            ("flag_deleted", {"flag_deleted": True}, FLAG_DELETED, False),
-            ("flag_deleted_after_end", {**ENDED, "flag_deleted": True}, None, False),
+            ("flag_deleted", {"flag_deleted": True}, None, False),
             ("calls_not_loaded", {"calls": None}, None, True),
             (
                 "calls_not_readable",
@@ -338,6 +336,9 @@ class TestZeroExposures(TestCase):
         self.assertEqual(outcome.reason, TEST_ACCOUNT_FILTER if "exposed_without_filter" in changes else None)
         if expected == SDK_WITHOUT_RULE_SUPPORT:
             self.assertEqual(outcome.evidence["libraries"], "posthog-ios 3.2.0, posthog-js 1.180.0")
+            self.assertEqual(outcome.actions, () if ctx.has_ended else (Action.SHOW_SETUP_CODE,))
+        if outcome.reason == TEST_ACCOUNT_FILTER:
+            self.assertIn("the experiment's rule may target only your team", outcome.detail)
 
     @parameterized.expand(
         [

@@ -42,7 +42,6 @@ RULE_NOT_MATCHED = "rule_not_matched"
 RULE_PAUSED = "rule_paused"
 RULE_ASSIGNS_NO_VARIANT = "rule_assigns_no_variant"
 FLAG_OFF = "flag_off"
-FLAG_DELETED = "flag_deleted"
 # pinned: the finding's `reason`.
 TEST_ACCOUNT_FILTER = "test_account_filter"
 
@@ -136,7 +135,12 @@ def zero_exposures(ctx: HealthContext) -> CheckOutcome:
             evidence["exposed_without_test_account_filter"] = exposed_without_filter
         if exposed_without_filter:
             return _test_accounts_filtered_out(
-                exposed_without_filter, flag_key, unit, ended=ctx.has_ended, evidence=evidence
+                exposed_without_filter,
+                flag_key,
+                unit,
+                team_only="the release conditions may include only your team",
+                ended=ctx.has_ended,
+                evidence=evidence,
             )
         activation = (
             f' With the activation "{events.activation}" set, a {unit} also needs a matching event after the flag call.'
@@ -306,21 +310,7 @@ def _rule_changed(
 ) -> CheckOutcome | None:
     """The outcome when the flag no longer serves the rule saved at launch, or None when it does."""
     if rule.flag_deleted:
-        # A flag is often deleted to clean up after the end, so the deletion explains the zero only while the
-        # experiment runs. The flag-state check, which reports a deleted flag, doesn't run on a rule.
-        if ctx.has_ended:
-            return _cause_unknown(evidence, unit, ended=True)
-        return _finding(
-            subcode=FLAG_DELETED,
-            severity=ExperimentHealthFindingSeverity.WARNING,
-            title=f"No {unit}s exposed: the feature flag is deleted",
-            detail=(
-                f'The feature flag "{rule.flag_key}" is deleted, so it serves no variants and nobody is counted as '
-                "exposed. Open the feature flag and restore it, or end the experiment with a conclusion."
-            ),
-            evidence=evidence,
-            actions=(ExperimentHealthFindingActionKind.OPEN_FEATURE_FLAG,),
-        )
+        return _cause_unknown(evidence, unit, ended=ctx.has_ended)
     if rule.now is not None and rule.flag_key == (rule.at_launch.flag_key or rule.flag_key):
         return None
     # The rule changes check names a removed rule or a renamed flag only while the experiment runs, because after the
@@ -363,7 +353,14 @@ def _rule_cause_from_calls(
     if exposed_without_filter is not None:
         evidence["exposed_without_test_account_filter"] = exposed_without_filter
     if exposed_without_filter:
-        return _test_accounts_filtered_out(exposed_without_filter, flag_key, unit, ended=ended, evidence=evidence)
+        return _test_accounts_filtered_out(
+            exposed_without_filter,
+            flag_key,
+            unit,
+            team_only="the experiment's rule may target only your team",
+            ended=ended,
+            evidence=evidence,
+        )
     # Name the test account filter only while it may be the cause: it applies, and the count without it is unknown.
     may_filter_test_accounts = exposures.filters_test_accounts and exposed_without_filter is None
     return _rule_calls_not_counted(
@@ -435,7 +432,7 @@ def _sdk_without_rule_support(
         title=title,
         detail=detail,
         evidence=evidence,
-        actions=(),
+        actions=() if ended else (ExperimentHealthFindingActionKind.SHOW_SETUP_CODE,),
     )
 
 
@@ -590,7 +587,7 @@ def _exposure_event_not_ingested(
 
 
 def _test_accounts_filtered_out(
-    exposed: int, flag_key: str, unit: str, *, ended: bool, evidence: dict[str, int | str]
+    exposed: int, flag_key: str, unit: str, *, team_only: str, ended: bool, evidence: dict[str, int | str]
 ) -> ExperimentHealthFinding:
     exposed_units = f"the only {unit}" if exposed == 1 else f"all {exposed:,} {unit}s"
     served = f'{exposed_units} that got a variant of the feature flag "{flag_key}"'
@@ -613,7 +610,7 @@ def _test_accounts_filtered_out(
             f"The exposure criteria filter out test accounts, and the project's test account filters match {served} "
             "during the experiment, so nobody is counted as exposed. If these are your own team's "
             f"{unit}s, the experiment hasn't reached other {unit}s yet. The code that reads the flag may only run in "
-            "development, or the release conditions may include only your team. Otherwise change the project's test "
+            f"development, or {team_only}. Otherwise change the project's test "
             f"account filters so that they don't match your {unit}s, or turn off {turn_off}."
         )
         # The exposure criteria come first: the filter is the cause, and the flag matters only when its release
