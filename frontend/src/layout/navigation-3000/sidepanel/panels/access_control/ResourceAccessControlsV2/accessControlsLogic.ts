@@ -1070,10 +1070,14 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
         },
 
         openAccessDetail: ({ scopeType, subjectId }) => {
-            captureAccessControlEvent(
-                scopeType === 'role' ? 'access_control_role_detail_opened' : 'access_control_member_detail_opened',
-                { ui_version: 'v2' }
-            )
+            if (scopeType === 'role') {
+                captureAccessControlEvent('access_control_role_detail_opened', { ui_version: 'v2' })
+            } else {
+                captureAccessControlEvent('access_control_member_detail_opened', {
+                    ui_version: 'v2',
+                    user_type: scopeType === 'service_account' ? 'service_account' : 'human',
+                })
+            }
             // The panel fetches its one subject, so opening it never pays for the whole member list.
             // Load on the action rather than a subscription on activePanelSubject: re-opening the same
             // subject nulls panelEntry without changing the subject, so a subscription would never refire.
