@@ -37,7 +37,7 @@ from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.database.models import DatabaseField
 from posthog.hogql.database.s3_table import S3Table
-from posthog.hogql.parser import parse_select
+from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.query import create_default_modifiers_for_team, execute_hogql_query
 
 from posthog.dataclasses import frozen
@@ -102,6 +102,13 @@ class GoogleAdsSessions:
 class BelowAverageKeywords:
     ctr: tuple[str, ...] = ()
     relevance: tuple[str, ...] = ()
+
+
+@frozen
+class GoogleAdsCustomer:
+    descriptive_name: str | None = None
+    tracking_url_template: str | None = None
+    final_url_suffix: str | None = None
 
 
 ROW_LIMIT = 50000
@@ -417,6 +424,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             has_performance_max = any(campaign.channel_type == "PERFORMANCE_MAX" for campaign in campaigns)
             data_gaps.extend(self._data_gaps(source, actions, missing, has_performance_max))
             currency = self._currency(source)
+            customer = self._customer(source)
             term_cost = self._search_term_cost_by_campaign(source)
             if term_cost is not None and (hidden := hidden_search_spend(campaigns, term_cost, currency)):
                 data_gaps.append(
@@ -437,15 +445,15 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                         days=self._days_with_data(source) or days,
                         term_keywords=tuple(self._term_keywords(source)),
                         ranking_pages=ranking_pages,
-                        keyword_tracking=self._keyword_tracking(source),
+                        keyword_tracking=self._keyword_tracking(customer),
                         ads=tuple(self._ads(source)),
                         keywords=tuple(self._keywords(source, organic_queries)),
                         excluded_searches=self._excluded_searches(source),
-                        policy_ads=tuple(self._policy_ads(source)),
+                        policy_ads=self._policy_ads(source),
                         flagged_ads=tuple(self._flagged_ads(source)),
                         ad_groups=tuple(self._ad_groups(source)),
                         customer_id=self._customer_id(source),
-                        account_name=self._account_name(source),
+                        account_name=self._account_name(source, customer),
                         auto_applied_types=self._auto_applied_types(source),
                         account_assets=account_assets,
                         campaign_assets=campaign_assets,
@@ -659,38 +667,39 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             return GoogleAdsSessions(total=0, with_keyword=0)
         return GoogleAdsSessions(total=int(rows[0][0] or 0), with_keyword=int(rows[0][1] or 0))
 
-    def _keyword_tracking(self, source: MarketingAnalyticsRecommendationsSource) -> KeywordTracking | None:
+    def _customer(self, source: MarketingAnalyticsRecommendationsSource) -> GoogleAdsCustomer:
+        table = source.customerTable
+        if not self._readable(table):
+            return GoogleAdsCustomer()
+        assert table
+        rows = self._select(
+            "SELECT any(toString({name})), any(toString({template})), any(toString({suffix})) FROM {table}",
+            table,
+            name=self._field(table, "customer_descriptive_name"),
+            template=self._field(table, "customer_tracking_url_template"),
+            suffix=self._field(table, "customer_final_url_suffix"),
+        )
+        if not rows:
+            return GoogleAdsCustomer()
+        name, template, suffix = rows[0]
+        return GoogleAdsCustomer(
+            descriptive_name=name or None, tracking_url_template=template or None, final_url_suffix=suffix or None
+        )
+
+    def _keyword_tracking(self, customer: GoogleAdsCustomer) -> KeywordTracking | None:
         sessions = self._google_ads_sessions
         if not sessions.total:
             return None
-        template, suffix = None, None
-        table = source.customerTable
-        if self._readable(table):
-            assert table
-            rows = self._select(
-                "SELECT any(toString({template})), any(toString({suffix})) FROM {table}",
-                table,
-                template=self._field(table, "customer_tracking_url_template"),
-                suffix=self._field(table, "customer_final_url_suffix"),
-            )
-            if rows:
-                template, suffix = rows[0]
         return KeywordTracking(
             sessions=sessions.total,
             sessions_with_keyword=sessions.with_keyword,
-            account_tracking_url_template=template or None,
-            account_final_url_suffix=suffix or None,
+            account_tracking_url_template=customer.tracking_url_template,
+            account_final_url_suffix=customer.final_url_suffix,
         )
 
-    def _account_name(self, source: MarketingAnalyticsRecommendationsSource) -> str:
-        table = source.customerTable
-        if self._readable(table):
-            assert table
-            rows = self._select(
-                "SELECT any(toString({name})) FROM {table}", table, name=self._field(table, "customer_descriptive_name")
-            )
-            if rows and rows[0][0]:
-                return rows[0][0]
+    def _account_name(self, source: MarketingAnalyticsRecommendationsSource, customer: GoogleAdsCustomer) -> str:
+        if customer.descriptive_name:
+            return customer.descriptive_name
         customer_id = self._customer_id(source)
         if customer_id and len(customer_id) == 10:
             customer_id = f"{customer_id[:3]}-{customer_id[3:6]}-{customer_id[6:]}"
@@ -1222,24 +1231,29 @@ class MarketingAnalyticsRecommendationsQueryRunner(
         )
         return {row[0]: BelowAverageKeywords(ctr=tuple(row[1]), relevance=tuple(row[2])) for row in rows}
 
-    def _policy_ads(self, source: MarketingAnalyticsRecommendationsSource) -> list[PolicyAds]:
-        if not source.adTable or not self._readable(source.adTable):
-            return []
+    def _policy_ads(self, source: MarketingAnalyticsRecommendationsSource) -> tuple[PolicyAds, ...] | None:
+        if (
+            not source.adTable
+            or not self._readable(source.adTable)
+            or not self._has_field(source.adTable, "ad_group_ad_policy_summary_approval_status")
+        ):
+            return None
         # Counted in the query, so the row limit on the ad list never cuts a campaign's totals.
         rows = self._select(
             """
             SELECT toString(campaign_id), countIf({status} = {disapproved}), countIf(has({limited}, {status}))
             FROM {table}
-            WHERE ad_group_ad_status = 'ENABLED'
+            WHERE ad_group_ad_status = 'ENABLED' AND {serving_ad_group}
             GROUP BY campaign_id
             HAVING countIf({status} = {disapproved}) + countIf(has({limited}, {status})) > 0
             """,
             source.adTable,
+            serving_ad_group=self._in_enabled_ad_group(source),
             status=self._field(source.adTable, "ad_group_ad_policy_summary_approval_status"),
             disapproved=ast.Constant(value=DISAPPROVED),
             limited=ast.Array(exprs=[ast.Constant(value=status) for status in sorted(LIMITED_APPROVALS)]),
         )
-        return [PolicyAds(campaign_id=row[0], disapproved=int(row[1]), limited=int(row[2])) for row in rows]
+        return tuple(PolicyAds(campaign_id=row[0], disapproved=int(row[1]), limited=int(row[2])) for row in rows)
 
     def _flagged_ads(self, source: MarketingAnalyticsRecommendationsSource) -> list[FlaggedAd]:
         if not source.adTable or not self._readable(source.adTable):
@@ -1250,12 +1264,14 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             f"""
             SELECT toString(campaign_id), toString({{ad_id}}), {{headlines}}, {{plain}}, {{policy_topics}}
             FROM {{table}}
-            WHERE ad_group_ad_status = 'ENABLED' AND ({{status}} = {{disapproved}} OR has({{limited}}, {{status}}))
+            WHERE ad_group_ad_status = 'ENABLED' AND {{serving_ad_group}}
+                AND ({{status}} = {{disapproved}} OR has({{limited}}, {{status}}))
             ORDER BY campaign_id, {{status}} != {{disapproved}}, {{ad_id}}
             LIMIT {FLAGGED_ADS_PER_CAMPAIGN} BY campaign_id
             LIMIT {ROW_LIMIT}
             """,
             source.adTable,
+            serving_ad_group=self._in_enabled_ad_group(source),
             status=status,
             ad_id=ad_id,
             headlines=self._field(source.adTable, "ad_group_ad_ad_responsive_search_ad_headlines"),
@@ -1273,6 +1289,20 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             )
             for row in rows
         ]
+
+    def _in_enabled_ad_group(self, source: MarketingAnalyticsRecommendationsSource) -> ast.Expr:
+        if (
+            not source.adGroupTable
+            or not self._readable(source.adGroupTable)
+            or not self._has_field(source.adGroupTable, "ad_group_id")
+            or not self._has_field(source.adGroupTable, "ad_group_status")
+        ):
+            return ast.Constant(value=True)
+        # Ad groups sync apart from ads, so an ad group missing from the table still counts as enabled.
+        return parse_expr(
+            "toString(ad_group_id) NOT IN (SELECT toString(ad_group_id) FROM {ad_groups} WHERE toString(ad_group_status) != 'ENABLED')",
+            placeholders={"ad_groups": ast.Field(chain=list[str | int](source.adGroupTable.split(".")))},
+        )
 
     def _organic_queries(self, source: MarketingAnalyticsRecommendationsSource) -> list[OrganicQueryStats]:
         if not source.queryTable or not self._readable(source.queryTable):

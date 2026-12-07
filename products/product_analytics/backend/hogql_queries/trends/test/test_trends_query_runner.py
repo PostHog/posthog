@@ -67,7 +67,10 @@ from posthog.hogql import ast
 from posthog.hogql.constants import MAX_SELECT_RETURNED_ROWS, LimitContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.modifiers import create_default_modifiers_for_team
-from posthog.hogql.query import execute_hogql_query
+from posthog.hogql.multi_query import SharingQuery
+from posthog.hogql.multi_query_execution import MultiQueryExecutor, SharedOutcome
+from posthog.hogql.query import HogQLQueryExecutor, execute_hogql_query
+from posthog.hogql.query_stats import query_stats_scope
 
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.clickhouse.client.execute import sync_execute
@@ -78,6 +81,7 @@ from posthog.hogql_queries.utils.breakdowns import (
     BREAKDOWN_OTHER_DISPLAY,
     BREAKDOWN_OTHER_STRING_LABEL,
 )
+from posthog.models.event.util import bulk_create_events
 from posthog.models.group.util import create_group
 from posthog.models.team.team import Team, WeekStartDay
 from posthog.settings import HOGQL_INCREASED_MAX_EXECUTION_TIME
@@ -513,6 +517,64 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
 
         assert len(response.results) == 2
         assert mock_create_for.call_count == 1
+
+    def test_series_over_the_same_rows_share_one_scan(self) -> None:
+        self._create_test_events()
+        # Make the event scan large enough that CTE reads don't dominate ClickHouse's read_rows statistic.
+        bulk_create_events(
+            [
+                {
+                    "event": "$pageview",
+                    "distinct_id": "p1",
+                    "team": self.team,
+                    "timestamp": datetime(2020, 1, 12, 12),
+                    "properties": {"$browser": "Chrome", "prop": 10},
+                }
+                for _ in range(600)
+            ]
+        )
+        browser = EventPropertyFilter(key="$browser", value="Firefox", operator=PropertyOperator.EXACT)
+        runner = self._create_query_runner(
+            self.default_date_from,
+            self.default_date_to,
+            IntervalType.DAY,
+            [
+                EventsNode(event="$pageview"),
+                EventsNode(event="$pageview", math=BaseMathType.DAU),
+                EventsNode(event="$pageview", math=PropertyMathType.AVG, math_property="prop"),
+                EventsNode(event="$pageview", math=PropertyMathType.AVG, math_property="prop", properties=[browser]),
+            ],
+        )
+        executors = [
+            HogQLQueryExecutor(
+                query_type="TrendsQuery",
+                query=query,
+                team=self.team,
+                modifiers=runner.modifiers,
+                limit_context=runner.limit_context,
+                context=runner.build_hogql_context(),
+            )
+            for query in runner.to_queries()
+        ]
+        multi_query = MultiQueryExecutor()
+        with patch("posthog.hogql.multi_query.posthoganalytics.feature_enabled", return_value=True):
+            prepared = [
+                multi_query.prepare(executor, query_id=str(index), scope_key="request")
+                for index, executor in enumerate(executors)
+            ]
+        [group] = multi_query.plan([query for query in prepared if isinstance(query, SharingQuery)]).groups
+        self.assertEqual((group.rule, group.query_ids), ("base_scan_fusion", ("0", "1", "2", "3")))
+
+        with query_stats_scope() as shared_stats:
+            shared = multi_query.execute_group(executors[0], group)
+        with query_stats_scope() as separate_stats:
+            separate = [executor.execute() for executor in executors]
+
+        self.assertEqual(
+            [outcome.response.results for outcome in shared.values() if isinstance(outcome, SharedOutcome)],
+            [response.results for response in separate],
+        )
+        self.assertLess(shared_stats.rows_read, separate_stats.rows_read)
 
     def test_trends_count(self):
         self._create_test_events()

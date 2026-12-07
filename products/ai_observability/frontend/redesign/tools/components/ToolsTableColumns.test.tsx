@@ -19,6 +19,7 @@ describe('toolsTableColumns', () => {
         const { getByText } = render(
             <LemonTable<ToolListItemApi>
                 columns={toolsTableColumns({
+                    lastBucketPartial: false,
                     maxCalls: 10,
                     order: 'calls',
                     onOrder: () => {},

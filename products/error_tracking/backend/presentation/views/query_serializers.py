@@ -382,6 +382,31 @@ class ErrorTrackingTopFrameSerializer(serializers.Serializer):
     in_app = serializers.BooleanField(required=False, help_text="Whether the frame is an application frame.")
 
 
+class ErrorTrackingMissingSymbolsReasonSerializer(serializers.Serializer):
+    reason = serializers.ChoiceField(
+        choices=contracts.MissingSymbolsReason.choices,
+        help_text="Why the frames miss symbols, as a code. Each code maps to one kind of setup gap.",
+    )
+    platform = serializers.ChoiceField(
+        choices=contracts.SymbolsPlatform.choices,
+        help_text=(
+            "The platform of the frames. 'javascript' frames need source maps, 'java' (Android) frames need mapping "
+            "files, and 'native' (iOS and native) frames need debug symbols."
+        ),
+    )
+    frames = serializers.IntegerField(help_text="How many in-app frames miss symbols for this reason.")
+
+
+class ErrorTrackingIssueMissingSymbolsSerializer(serializers.Serializer):
+    frames = serializers.IntegerField(
+        help_text="How many in-app frames stay minified or unsymbolicated until the symbols are uploaded."
+    )
+    in_app_frames = serializers.IntegerField(help_text="How many in-app frames the stack traces of the event have.")
+    reasons = ErrorTrackingMissingSymbolsReasonSerializer(
+        many=True, help_text="Why the frames miss symbols, most frames first."
+    )
+
+
 class ErrorTrackingLatestReleaseSerializer(serializers.Serializer):
     version = serializers.CharField(required=False, help_text="Release version.")
     project = serializers.CharField(required=False, help_text="Release project/library.")
@@ -468,6 +493,13 @@ class ErrorTrackingIssueDetailSerializer(ErrorTrackingIssueListItemSerializer):
         required=False, allow_null=True, help_text="Top function associated with the issue."
     )
     top_in_app_frame = ErrorTrackingTopFrameSerializer(required=False, help_text="Top in_app application frame.")
+    missing_symbols = ErrorTrackingIssueMissingSymbolsSerializer(
+        required=False,
+        help_text=(
+            "In-app frames of the latest event in dateRange that stay minified or unsymbolicated until the project "
+            "uploads source maps, mapping files or debug symbols. Absent when no in-app frame misses symbols."
+        ),
+    )
     latest_release = ErrorTrackingLatestReleaseSerializer(required=False, help_text="Latest release metadata.")
     first_release = ErrorTrackingLatestReleaseSerializer(
         required=False,

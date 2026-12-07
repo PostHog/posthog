@@ -37,6 +37,7 @@ With `FOLLOWER_ENABLED=true` the replica follows the changelog: it registers for
 The router sends it `GetPerson`, `GetPersonByUuid` and `GetFlagContext` when the call carries the `x-team-id` and `x-person-id` routing headers; without them the call is answered from Postgres as before.
 A read the follower cannot answer is answered from Postgres too: a person the cache does not hold, a partition it has not confirmed current within `FOLLOWER_STALENESS_THRESHOLD_MS`, or a replica that is not following yet.
 Current means it holds every record Kafka shows as committed, so a write is visible once its transaction's commit marker reaches the partition.
+`FOLLOWER_FETCH_MIN_BYTES` makes a broker hold each changelog fetch until it has that many bytes or 100 ms have passed, so a busy changelog costs fewer requests and a record is read up to 100 ms later.
 `personhog_follower_reads_total` counts each routed read by how it was answered.
 The code is in `personhog-leader/src/follow/` and `src/follower_mode.rs`.
 

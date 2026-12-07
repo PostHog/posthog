@@ -48,7 +48,7 @@ jobs:
             (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
               with:
                   sparse-checkout: |
                       .github/scripts/weekly-mcp-tool-health-report.mjs
@@ -66,7 +66,7 @@ jobs:
                   sparse-checkout-cone-mode: false
 
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/setup-node@v6.2.0
+            - uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: .nvmrc
 

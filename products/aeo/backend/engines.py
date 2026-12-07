@@ -13,7 +13,6 @@ joined back to the prompt via `aeo_prompt_id` / `aeo_run_id`.
 
 from __future__ import annotations
 
-import re
 import time
 import hashlib
 import threading
@@ -45,13 +44,8 @@ AI_VISIBILITY_AI_PRODUCT = "ai_visibility"
 # Engine ids are stored on every check, so renaming one splits its history in two.
 CLAUDE_WEB_SEARCH = "claude-web-search"
 OPENAI_WEB_SEARCH = "openai-web-search"
-PERPLEXITY_WEB_SEARCH = "perplexity-web-search"
-EXA_ANSWER = "exa-answer"
 CLAUDE_NO_SEARCH = "claude-no-search"
 OPENAI_NO_SEARCH = "openai-no-search"
-
-EXA_TIMEOUT_SECONDS = 60
-EXA_ANSWER_URL = "https://api.exa.ai/answer"
 
 # Anthropic's server-side web search tool. The gateway passes server tool
 # blocks through unchanged on the native /messages path.
@@ -61,7 +55,6 @@ MAX_WEB_SEARCHES_PER_PROMPT = 3
 # answer that the lower cap would cut. A cut Claude answer that has not cited yet fails the check.
 # Target: room for a 40,000-character answer, plus OpenAI's reasoning tokens.
 CLAUDE_MAX_OUTPUT_TOKENS = 12000
-PERPLEXITY_MAX_OUTPUT_TOKENS = 4096
 # Reasoning models spend output budget on reasoning before emitting the annotated
 # answer; too small a cap yields incomplete, citation-less responses that would
 # otherwise read as "not cited".
@@ -91,13 +84,13 @@ class CitationCheck:
     mode: CheckMode = CheckMode.WEB_SEARCH
     # URLs the answer actually cites, in first-mention order.
     cited_urls: list[str] = field(default_factory=list)
-    # URLs the engine retrieved/saw but didn't necessarily cite (Anthropic and Perplexity only).
+    # URLs the engine retrieved/saw but didn't necessarily cite (Anthropic only).
     retrieved_urls: list[str] = field(default_factory=list)
     # Search queries the model issued.
     search_queries: list[str] = field(default_factory=list)
     answer_text: str = ""
-    # Engine-reported cost (Exa, and Perplexity when its response carries usage.cost). Gateway
-    # engines also report cost on their $ai_generation event, which joins on trace_id.
+    # Engine-reported cost. The gateway engines leave it empty and report cost on their $ai_generation event,
+    # which joins on trace_id.
     cost_usd: float | None = None
     billed_searches: int | None = None
     trace_id: str | None = None
@@ -109,7 +102,7 @@ class ParsedAnswer:
     """What one engine's raw response yields once parsed.
 
     Each engine fills only the fields its API exposes: the Responses API has no
-    retrieved-result list, and only Exa reports a per-call cost.
+    retrieved-result list.
     """
 
     answer_text: str = ""
@@ -389,109 +382,6 @@ def anthropic_truncated_error(body: dict[str, Any], cited_urls: list[str]) -> st
     return None
 
 
-def parse_exa_citations(body: dict[str, Any]) -> ParsedAnswer:
-    """Parse an Exa /answer response."""
-    cited = [str(c["url"]) for c in body.get("citations") or [] if isinstance(c, dict) and c.get("url")]
-    cost = body.get("costDollars")
-    answer = body.get("answer")
-    return ParsedAnswer(
-        answer_text=answer if isinstance(answer, str) else "",
-        cited_urls=_dedupe_urls(cited),
-        cost_usd=cost.get("total") if isinstance(cost, dict) else None,
-    )
-
-
-# Numbered markers such as [3], and the source-typed form [web:3] that Perplexity's effort-level
-# prompts use. Both refer to a search_results entry by its id.
-_PERPLEXITY_CITATION_MARKER = re.compile(r"\[(?:web:)?(\d+)\]")
-
-
-def _perplexity_answer_text(body: dict[str, Any]) -> str:
-    parts: list[str] = []
-    for item in body.get("output") or []:
-        if not isinstance(item, dict) or item.get("type") != "message":
-            continue
-        for content in item.get("content") or []:
-            if isinstance(content, dict) and content.get("type") == "output_text":
-                text = content.get("text")
-                parts.append(text if isinstance(text, str) else "")
-    return "".join(parts)
-
-
-def perplexity_response_error(body: Any) -> str | None:
-    """Why a Perplexity Responses body cannot count as an answer, or None when it can.
-
-    The check fails closed: a body that is not completed, reports an error, has no output list,
-    or has no answer text is a failed check and never a zero-citation answer, so the scout can
-    tell "the engine broke" from "the citations disappeared"."""
-    if not isinstance(body, dict):
-        return "unexpected_response: body is not an object"
-    error = body.get("error")
-    if isinstance(error, dict):
-        return f"failed_response: {error.get('message') or error.get('type') or 'unknown'}"
-    status = body.get("status")
-    if status != "completed":
-        details = body.get("incomplete_details")
-        reason = details.get("reason") if isinstance(details, dict) else None
-        return f"{status or 'missing_status'}_response: {reason or 'unknown'}"
-    if not isinstance(body.get("output"), list):
-        return "unexpected_response: no output list"
-    if not _perplexity_answer_text(body).strip():
-        return "empty_response: no answer text"
-    return None
-
-
-def parse_perplexity_citations(body: dict[str, Any]) -> ParsedAnswer:
-    """Parse a completed Perplexity Responses body that ran the web_search tool.
-
-    Retrieved = every search_results entry, in order. Cited = the url_citation annotations when
-    the answer carries any, the same as an OpenAI Responses body. Otherwise cited = the entries the
-    inline [n] markers point at, in first-mention order, and a marker whose id matches no entry is
-    dropped. The markers are removed from the recorded answer text, because the ids mean nothing
-    once the result list is gone.
-    """
-    url_by_id: dict[int, str] = {}
-    retrieved: list[str] = []
-    queries: list[str] = []
-
-    for item in body.get("output") or []:
-        if not isinstance(item, dict) or item.get("type") != "search_results":
-            continue
-        item_queries = item.get("queries")
-        if isinstance(item_queries, list):
-            queries.extend(query for query in item_queries if isinstance(query, str) and query)
-        results = item.get("results")
-        for result in results if isinstance(results, list) else []:
-            if not isinstance(result, dict):
-                continue
-            url = result.get("url")
-            if not isinstance(url, str) or not url:
-                continue
-            retrieved.append(url)
-            result_id = result.get("id")
-            if isinstance(result_id, int) and not isinstance(result_id, bool):
-                url_by_id.setdefault(result_id, url)
-
-    answer = _perplexity_answer_text(body)
-    cited = parse_openai_responses_citations(body).cited_urls or [
-        url_by_id[int(marker)] for marker in _PERPLEXITY_CITATION_MARKER.findall(answer) if int(marker) in url_by_id
-    ]
-
-    usage = body.get("usage")
-    cost = usage.get("cost") if isinstance(usage, dict) else None
-    total_cost = cost.get("total_cost") if isinstance(cost, dict) else None
-
-    return ParsedAnswer(
-        answer_text=_PERPLEXITY_CITATION_MARKER.sub("", answer),
-        cited_urls=_dedupe_urls(cited),
-        retrieved_urls=_dedupe_urls(retrieved),
-        search_queries=queries,
-        cost_usd=float(total_cost)
-        if isinstance(total_cost, int | float) and not isinstance(total_cost, bool)
-        else None,
-    )
-
-
 def is_target_host(host: str, target_domains: list[str]) -> bool:
     """True when the host is one of the target domains or a subdomain of it."""
     host = host.lower()
@@ -744,99 +634,6 @@ def _answered_check(engine: CitationEngine, trace_id: str, parsed: ParsedAnswer)
     )
 
 
-class ExaAnswerEngine:
-    """Exa /answer — a cheap search-API proxy for answer-engine citation behavior.
-
-    Its citations are Exa's own, not ChatGPT's or Claude's; useful as a
-    retrievability check and as a comparison baseline against the real models.
-    Called directly at POC volume (tens of calls/day); move behind a
-    posthog/egress incarnation if this graduates to real rollout.
-    """
-
-    name = EXA_ANSWER
-    model = "exa-answer"
-    mode = CheckMode.WEB_SEARCH
-
-    def __init__(self) -> None:
-        self._sessions = _ThreadSessions(trust_env=True)
-
-    def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck:
-        headers = {"x-api-key": settings.EXA_API_KEY}
-        try:
-            body = gateway_post_json(
-                self._sessions.get(),
-                EXA_ANSWER_URL,
-                headers,
-                {"query": prompt, "text": False},
-                timeout=EXA_TIMEOUT_SECONDS,
-            )
-        except requests.RequestException as e:
-            return CitationCheck(engine=self.name, model=self.model, error=_request_error(e))
-        parsed = parse_exa_citations(body)
-        return CitationCheck(
-            engine=self.name,
-            model=self.model,
-            cited_urls=parsed.cited_urls,
-            answer_text=parsed.answer_text,
-            cost_usd=parsed.cost_usd,
-        )
-
-
-# A request has no default instructions, and Perplexity adds inline markers only when the prompt
-# asks for them. Without markers or annotations no result can count as cited.
-PERPLEXITY_CITATION_INSTRUCTIONS = (
-    "Answer the question using the web search results. After each sentence that uses a result, "
-    "cite it inline with its number in square brackets, like [1] or [1][2]. Cite only results you used, "
-    "and do not add a separate references section."
-)
-
-
-class PerplexityWebSearchEngine:
-    """A Perplexity Sonar model with its web_search tool, via the AI gateway's /responses path."""
-
-    name = PERPLEXITY_WEB_SEARCH
-    mode = CheckMode.WEB_SEARCH
-
-    def __init__(self, model: str | None = None) -> None:
-        self.model = model or settings.AEO_PERPLEXITY_MODEL
-        gateway = resolve_ai_gateway_config()
-        if gateway is None:
-            raise ValueError("AI gateway is not configured (AI_GATEWAY_URL / AI_GATEWAY_API_KEY)")
-        self._gateway = gateway
-        self._sessions = _gateway_sessions()
-
-    def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck:
-        payload = {
-            "model": self.model,
-            "input": prompt,
-            "instructions": PERPLEXITY_CITATION_INSTRUCTIONS,
-            "tools": [{"type": "web_search", "search_type": "fast"}],
-            # One research step is what Perplexity's own fast effort level uses with web_search.
-            # Each extra step can run another billed search.
-            "max_steps": 1,
-            "max_output_tokens": PERPLEXITY_MAX_OUTPUT_TOKENS,
-        }
-        try:
-            body = _post_gateway_responses(
-                self._gateway, self._sessions, payload, trace_id=trace_id, custom_properties=custom_properties
-            )
-        except requests.RequestException as e:
-            return CitationCheck(engine=self.name, model=self.model, trace_id=trace_id, error=_request_error(e))
-        if (error := perplexity_response_error(body)) is not None:
-            return CitationCheck(engine=self.name, model=self.model, trace_id=trace_id, error=error)
-        parsed = parse_perplexity_citations(body)
-        return CitationCheck(
-            engine=self.name,
-            model=self.model,
-            trace_id=trace_id,
-            cited_urls=parsed.cited_urls,
-            retrieved_urls=parsed.retrieved_urls,
-            search_queries=parsed.search_queries,
-            answer_text=parsed.answer_text,
-            cost_usd=parsed.cost_usd,
-        )
-
-
 @frozen
 class EngineSpec:
     """An engine a project can run. `default_enabled` applies until someone changes the project's setting."""
@@ -867,20 +664,6 @@ ENGINE_SPECS: tuple[EngineSpec, ...] = (
         default_enabled=True,
         build=OpenAIWebSearchEngine,
         is_configured=_gateway_configured,
-    ),
-    EngineSpec(
-        engine=PERPLEXITY_WEB_SEARCH,
-        mode=CheckMode.WEB_SEARCH,
-        default_enabled=True,
-        build=PerplexityWebSearchEngine,
-        is_configured=lambda: settings.AEO_PERPLEXITY_ENABLED and _gateway_configured(),
-    ),
-    EngineSpec(
-        engine=EXA_ANSWER,
-        mode=CheckMode.WEB_SEARCH,
-        default_enabled=True,
-        build=ExaAnswerEngine,
-        is_configured=lambda: bool(settings.EXA_API_KEY),
     ),
     EngineSpec(
         engine=CLAUDE_NO_SEARCH,

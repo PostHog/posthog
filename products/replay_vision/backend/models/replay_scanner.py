@@ -16,6 +16,8 @@ from posthog.models.activity_logging.model_activity import ModelActivityMixin
 from posthog.models.tagged_items_relation import Taggable
 from posthog.models.utils import UUIDModel
 
+from products.replay_vision.backend.facade.enums import ScannerProvider
+
 # This model loads at django.setup() in every process; posthog.schema (the pydantic
 # models) is runtime-imported in the accessor that materializes the typed query.
 if TYPE_CHECKING:
@@ -59,10 +61,6 @@ class ScannerType(models.TextChoices):
     SCORER = "scorer", "Scorer"
     SUMMARIZER = "summarizer", "Summarizer"
     EXPERIMENT = "experiment", "Experiment"
-
-
-class ScannerProvider(models.TextChoices):
-    GOOGLE = "google", "Google"
 
 
 class ScannerModel(models.TextChoices):
@@ -191,7 +189,7 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
         help_text="0..1 random downsample applied after the query matches.",
     )
 
-    provider = models.CharField(max_length=32, choices=ScannerProvider.choices, default=ScannerProvider.GOOGLE)
+    provider = models.CharField(max_length=32, choices=ScannerProvider.choices, default=ScannerProvider.GOOGLE.value)
     model = models.CharField(max_length=64, choices=scanner_model_choices)
 
     enabled = models.BooleanField(
@@ -225,6 +223,11 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
     scanner_version = models.PositiveIntegerField(
         default=1,
         help_text="Increments on every config-changing save. Observations snapshot the version that produced them.",
+    )
+    version_changed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When `scanner_version` last incremented. Null for a scanner not edited since this was recorded.",
     )
     sweep_throttle_factor_override = models.PositiveSmallIntegerField(
         null=True,
@@ -292,29 +295,6 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
             "Run only while the organization has free credits left this billing period, so the scanner never adds "
             "spend. When they run out it turns off with `disabled_reason` `free_credits_used`."
         ),
-    )
-
-    # Admission budget cache: the spend aggregates snapshotted at the last refresh, plus credits
-    # admitted since. The fast admission path is one conditional UPDATE on these columns; the
-    # aggregates re-run under the row lock only when the cache is stale. See create_observation.
-    admission_budget_used = models.IntegerField(
-        null=True,
-        blank=True,
-        help_text="Credits counted against credit_limit at the last admission-budget refresh: settled receipts and in-flight reservations.",
-    )
-    admission_budget_refreshed_at = models.DateTimeField(
-        null=True,
-        blank=True,
-        help_text="When the admission budget was last recomputed from the spend aggregates. Null until the first capped admission.",
-    )
-    admission_budget_period_start = models.DateTimeField(
-        null=True,
-        blank=True,
-        help_text="Billing period the cached admission budget belongs to. A period mismatch forces a refresh.",
-    )
-    admission_credits_since_refresh = models.PositiveIntegerField(
-        default=0,
-        help_text="Credits admitted since the last admission-budget refresh. Every refresh resets this to the admitting cost, or to zero on a refusal.",
     )
 
     # A plain id rather than a foreign key, so that this product holds no constraint on the dashboards table.
@@ -399,14 +379,6 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
     # Fields the persisted volume estimate is computed from; changing them marks the estimate stale.
     _ESTIMATE_FIELDS = frozenset({"query", "experiment_targeting", "scope", "sampling_rate"})
 
-    # Written outside this save by the observation admission path; a stale full save must not clobber them.
-    _MACHINE_OWNED_FIELDS = (
-        "admission_budget_used",
-        "admission_budget_refreshed_at",
-        "admission_budget_period_start",
-        "admission_credits_since_refresh",
-    )
-
     def save(self, *args, **kwargs) -> None:
         # Any save can be the edit that unblocks a paused sweep, such as a raised credit limit or a fixed
         # filter, so it resumes the sweep. The reconciler then recreates the schedule and it fires at once.
@@ -433,18 +405,16 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
                     type(self)
                     .all_origins.select_for_update()
                     .filter(pk=self.pk)
-                    .only("scanner_version", "enabled", *self._MACHINE_OWNED_FIELDS, *relevant)
+                    .only("scanner_version", "enabled", *relevant)
                     .first()
                 )
                 if old is not None:
-                    if update_fields is None:
-                        for field in self._MACHINE_OWNED_FIELDS:
-                            setattr(self, field, getattr(old, field))
                     changed = {f for f in relevant if getattr(old, f) != getattr(self, f)}
                     extra_fields = []
                     if changed:
                         self.scanner_version = old.scanner_version + 1
-                        extra_fields.append("scanner_version")
+                        self.version_changed_at = timezone.now()
+                        extra_fields.extend(["scanner_version", "version_changed_at"])
                     estimate_stale = bool(changed & self._ESTIMATE_FIELDS)
                     if not estimate_stale and "scanner_config" in changed:
                         # The experiment type keeps its targeting in scanner_config, so a scope

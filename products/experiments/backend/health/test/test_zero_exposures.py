@@ -81,7 +81,13 @@ NOW = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
 class TestZeroExposures(TestCase):
     @parameterized.expand(
         [
-            ("flag_not_called", {"flag_called_during_run": False}, FLAG_NOT_CALLED, (), WARNING),
+            (
+                "flag_not_called",
+                {"flag_called_during_run": False},
+                FLAG_NOT_CALLED,
+                (Action.SHOW_SETUP_CODE,),
+                WARNING,
+            ),
             (
                 "flag_called",
                 {"flag_called_during_run": True},
@@ -93,7 +99,7 @@ class TestZeroExposures(TestCase):
                 "flag_called_by_test_accounts_only",
                 {"flag_called_during_run": True, "exposures": TEST_ACCOUNTS_ONLY},
                 CALLS_NOT_COUNTED,
-                (Action.OPEN_FEATURE_FLAG, Action.EDIT_EXPOSURE_CRITERIA),
+                (Action.EDIT_EXPOSURE_CRITERIA, Action.OPEN_FEATURE_FLAG),
                 WARNING,
             ),
             ("calls_unknown", {"flag_called_during_run": None}, None, (Action.EDIT_EXPOSURE_CRITERIA,), WARNING),
@@ -102,7 +108,7 @@ class TestZeroExposures(TestCase):
                 "paused_flag_not_called",
                 {"is_paused": True, "flag_called_during_run": False},
                 FLAG_NOT_CALLED,
-                (),
+                (Action.SHOW_SETUP_CODE,),
                 WARNING,
             ),
             (

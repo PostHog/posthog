@@ -1125,6 +1125,12 @@ def _fetch_report(
     return _parse_report(response.content, report_date, failures)
 
 
+def _server_error_status(error: requests.HTTPError) -> int | None:
+    if error.response is not None and 500 <= error.response.status_code < 600:
+        return error.response.status_code
+    return None
+
+
 def _get_sales_report(
     session: requests.Session,
     config: AppStoreConnectEndpointConfig,
@@ -1161,9 +1167,29 @@ def _get_sales_report(
     vendor_check = _VendorNumberCheck(session, token_provider, logger, vendor_number)
     try:
         while report_date <= end and tolerated.days_fetched < SALES_REPORT_MAX_DAYS_PER_RUN:
-            rows = _fetch_report(
-                session, config, token_provider, logger, vendor_number, report_date, failures, tolerated, vendor_check
-            )
+            try:
+                rows = _fetch_report(
+                    session,
+                    config,
+                    token_provider,
+                    logger,
+                    vendor_number,
+                    report_date,
+                    failures,
+                    tolerated,
+                    vendor_check,
+                )
+            except requests.HTTPError as e:
+                status = _server_error_status(e)
+                if report_date != end or status is None:
+                    raise
+                # Apple can answer 5xx instead of 404 for the newest day while it still builds that
+                # report. No row of this day was read, so the next run starts at or before it.
+                logger.warning(
+                    f"App Store Connect: the newest report day is not available yet, stopping the walk. "
+                    f"endpoint={config.name}, report_date={report_date.isoformat()}, status={status}"
+                )
+                return
             tolerated.days_fetched += 1
             if rows:
                 tolerated.days_with_rows += 1

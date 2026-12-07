@@ -6,10 +6,8 @@ import {
 import { downloadFile } from 'lib/utils/dom'
 import { slugify } from 'lib/utils/strings'
 
-import { TILE_PLACEHOLDER_CLASS } from '../../menu/ActionContextMenu'
 import type { MenuAction } from '../../menu/menuAction'
-import { INTERACTIVE_ONLY_CLASS } from '../../tiles/core/ContentTile'
-import { DESCRIPTION_ICON_CLASS } from '../../tiles/core/DescriptionIcon'
+import { DESCRIPTION_ICON_CLASS, INTERACTIVE_ONLY_CLASS, TILE_PLACEHOLDER_CLASS } from '../../tiles/core/tileParts'
 
 export type ImageFormat = 'png' | 'webp'
 
@@ -178,8 +176,11 @@ export async function copyDashboardImage(root: HTMLElement): Promise<void> {
     }
 }
 
-/** `download` with a format submenu, which a panel type can add its own file formats to, then `copy` on a browser that can put an image on the clipboard. */
-export function imageActions({
+/**
+ * `copy` and `download`, each with a submenu of image formats followed by the `data` entries, such as `.json`. A panel
+ * type can add its own file formats to either. `copy` has no image entry on a browser that can't put one on the clipboard.
+ */
+export function exportActions({
     downloadLabel,
     copyLabel,
     dataAttrPrefix,
@@ -187,52 +188,68 @@ export function imageActions({
     download,
     copy,
     downloadAll,
+    data,
 }: {
     downloadLabel: string
     copyLabel: string
     dataAttrPrefix: string
-    /** An image is being made, so both entries wait. */
+    /** An image is being made, so the image formats wait. The `data` entries stay open. */
     making: boolean
     download: (format: ImageFormat) => void
     copy: () => void
     /** Adds `Download dashboard as`, which draws every tab into one image. */
     downloadAll?: (format: ImageFormat) => void
+    /** Non-image entries, such as `.json`, that join the image formats under `copy` and `download`. */
+    data: { copy: MenuAction[]; download: MenuAction[] }
 }): MenuAction[] {
     const waiting = making ? { disabledReason: 'Making the image', loading: true as const } : { disabledReason: null }
     const downloadEntry = (
         key: string,
         label: string,
         dataAttr: string,
-        onFormat: (format: ImageFormat) => void
+        onFormat: (format: ImageFormat) => void,
+        extra: MenuAction[] = []
     ): MenuAction => ({
         key,
         label,
         dataAttr,
         group: 'view',
         needsLoaded: true,
-        ...waiting,
-        submenu: IMAGE_FORMATS.filter(({ format }) => canWriteImage(format)).map(({ format, label: formatLabel }) => ({
-            key: format,
-            label: formatLabel,
-            section: 'Image',
-            dataAttr: `${dataAttr}-${format}`,
-            disabledReason: waiting.disabledReason,
-            onSelect: () => onFormat(format),
-        })),
+        disabledReason: null,
+        submenu: [
+            ...IMAGE_FORMATS.filter(({ format }) => canWriteImage(format)).map(({ format, label: formatLabel }) => ({
+                key: format,
+                label: formatLabel,
+                section: 'Image',
+                dataAttr: `${dataAttr}-${format}`,
+                disabledReason: waiting.disabledReason,
+                onSelect: () => onFormat(format),
+            })),
+            ...extra,
+        ],
     })
-    const actions: MenuAction[] = []
-    if (canCopyImageToClipboard()) {
-        actions.push({
+    const copyImage: MenuAction | null = canCopyImageToClipboard()
+        ? {
+              key: 'png',
+              label: '.png',
+              section: 'Image',
+              dataAttr: `${dataAttrPrefix}-copy-image`,
+              ...waiting,
+              onSelect: copy,
+          }
+        : null
+    const actions: MenuAction[] = [
+        {
             key: 'copy',
             label: copyLabel,
-            dataAttr: `${dataAttrPrefix}-copy-image`,
+            dataAttr: `${dataAttrPrefix}-copy`,
             group: 'view',
             needsLoaded: true,
-            ...waiting,
-            onSelect: copy,
-        })
-    }
-    actions.push(downloadEntry('download', downloadLabel, `${dataAttrPrefix}-download-image`, download))
+            disabledReason: null,
+            submenu: [...(copyImage ? [copyImage] : []), ...data.copy],
+        },
+        downloadEntry('download', downloadLabel, `${dataAttrPrefix}-download-image`, download, data.download),
+    ]
     if (downloadAll) {
         actions.push(
             downloadEntry(

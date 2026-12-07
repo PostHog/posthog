@@ -1,7 +1,16 @@
+.FilterPill {
+    display: inline-flex;
+}
+
 .FilterPill--unset button {
     border-style: dashed;
 }
 
 .FilterPill__control {
     display: contents;
+}
+
+/* The editor sets its own width; quill's popover would otherwise clip it at its default width. */
+.FilterPill__editor.FilterPill__editor {
+    width: auto;
 }

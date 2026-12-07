@@ -213,7 +213,7 @@ HIDDEN_COLUMNS: frozenset[str] = frozenset({"_dlt_id", "_dlt_load_id", "_ph_debu
 # which already tell a reader when a version held and whether it is a delete. The names mirror the
 # constants in `cdc/batcher.py`, which this module does not import because that pulls in pyarrow.
 HISTORY_HIDDEN_COLUMNS: frozenset[str] = frozenset(
-    {"_ph_cdc_op", "_ph_cdc_seq", "_ph_cdc_timestamp", "_ph_deleted_at", "_ph_history_partition"}
+    {"_ph_cdc_op", "_ph_cdc_seq", "_ph_cdc_change_seq", "_ph_cdc_timestamp", "_ph_deleted_at", "_ph_history_partition"}
 )
 # Set in `options` when the sync registers a table as a schema's history table. Column names cannot
 # tell the two apart, because a source table can have its own `valid_from` and `valid_to` columns.

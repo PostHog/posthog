@@ -7,7 +7,7 @@ from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, SweepPauseReason, initial_watermark
 
-# What the system writes about a scanner and no person edits. The scanner table still has columns by these names, which nothing reads or writes.
+# What the system writes about a scanner and no person edits, which the scanner table no longer has columns for.
 SWEEP_STATE_FIELDS = (
     "last_swept_at",
     "last_seen_session_id",

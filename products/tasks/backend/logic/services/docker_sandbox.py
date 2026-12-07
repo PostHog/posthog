@@ -1340,7 +1340,7 @@ class DockerSandbox(AgentServerLaunchMixin):
                 cause=e,
             )
 
-    def create_directory_snapshot(self, path: str) -> str:
+    def create_directory_snapshot(self, path: str, *, ttl_seconds: int) -> str:
         return self.create_snapshot()
 
     def prune_snapshot_heavy_dirs(self, path: str) -> None:

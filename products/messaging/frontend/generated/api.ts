@@ -19,8 +19,10 @@ import type {
     BulkAddSuppressionsResultApi,
     BulkRemoveSuppressionsRequestApi,
     BulkRemoveSuppressionsResponseApi,
+    CheckDomainSetupApi,
     CodeEmailApi,
     CodeEmailSourceCandidatesApi,
+    DomainSetupCheckApi,
     EmailStatusApi,
     GenerateLinkRequestApi,
     ImportProviderOptionApi,
@@ -155,7 +157,7 @@ export const getMessagingEmailsStatusRetrieveUrl = (
 }
 
 /**
- * Get the status of one transactional email by its `message_id`, or by the `idempotency_key` it was sent with when the send's response was lost. Name exactly one of them. A key gives the latest send with it that PostHog has a status for. Compare the response's `created_at` with when you sent: an earlier time means an earlier send with the same key, not the one whose response was lost. It answers like the read by `message_id`, for 30 days after the send, and needs the same `transactional_email:read` scope. A 404 doesn't mean the email wasn't sent: its first status can take a few seconds to arrive. To make sure it goes out, send it again with the same key within 24 hours.
+ * Get the status of one transactional email by its `message_id`, or by the `idempotency_key` it was sent with when the send's response was lost. Name exactly one of them. A key gives the latest send with it that PostHog has a status for. Compare the response's `created_at` with when you sent: an earlier time means an earlier send with the same key, not the one whose response was lost. It answers like the read by `message_id`, for 30 days after the send, and needs the same `transactional_email:read` scope. A 404 doesn't mean the email wasn't sent: its first status can take a few seconds to arrive. To make sure it goes out, send it again with the same key within 7 days.
  * @summary Find a transactional email's status
  */
 export const messagingEmailsStatusRetrieve = async (
@@ -735,6 +737,30 @@ export const messagingProviderImportsRetrieve = async (
     return apiMutator<ProviderImportRunApi>(getMessagingProviderImportsRetrieveUrl(projectId, id), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getMessagingProviderImportsDomainSetupCheckCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/messaging_provider_imports/domain_setup_check/`
+}
+
+/**
+ * Background imports from other messaging tools, such as Customer.io, Resend, SendGrid, Mailgun and Mailchimp
+ * suppressions and unsubscribes.
+ *
+ * A run executes outside the request, so a long provider list does not time out. Poll a run to show its progress.
+ * @summary Check which sending domains an import would add
+ */
+export const messagingProviderImportsDomainSetupCheckCreate = async (
+    projectId: string,
+    checkDomainSetupApi: CheckDomainSetupApi,
+    options?: RequestInit
+): Promise<DomainSetupCheckApi> => {
+    return apiMutator<DomainSetupCheckApi>(getMessagingProviderImportsDomainSetupCheckCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(checkDomainSetupApi),
     })
 }
 

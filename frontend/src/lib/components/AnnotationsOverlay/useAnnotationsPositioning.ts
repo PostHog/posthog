@@ -9,6 +9,8 @@ export interface AnnotationsChartGeometry {
     pointsX: number[]
     /** Pixel x of the plot area's left edge. */
     plotLeft: number
+    /** Pixel y of the plot area's top edge. */
+    plotTop: number
     /** Pixel y of the plot area's bottom edge. */
     plotBottom: number
 }

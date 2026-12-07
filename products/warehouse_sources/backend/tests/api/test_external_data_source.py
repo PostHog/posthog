@@ -107,6 +107,7 @@ from products.warehouse_sources.backend.self_managed_access import MIGRATION_MAR
 from products.warehouse_sources.backend.temporal.data_imports.sources import SourceRegistry
 from products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.bigquery import BigQuerySourceConfig
 from products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.source import BigQuerySource
+from products.warehouse_sources.backend.temporal.data_imports.sources.clickhouse.source import ClickHouseSource
 from products.warehouse_sources.backend.temporal.data_imports.sources.common import config
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import (
     FieldType,
@@ -692,6 +693,10 @@ class TestExternalDataSource(APIBaseTest):
         )
         # a disabled schema must not drag the source into a failed state
         self._make_schema_with_table(source, "Old", status=ExternalDataSchema.Status.COMPLETED, should_sync=False)
+        # nor lend it a stale error, even when it sorts first
+        self._make_schema_with_table(
+            source, "Accounts", status=ExternalDataSchema.Status.FAILED, latest_error="stale", should_sync=False
+        )
 
         result = self.client.get(f"/api/environments/{self.team.pk}/external_data_sources/").json()["results"][0]
         self.assertEqual(result["status"], ExternalDataSchema.Status.FAILED)
@@ -14409,7 +14414,8 @@ class TestExternalDataSourceConnectLink(APIBaseTest):
         data = response.json()
         assert data["auth_method"] == expected_auth_method
         canonical = {"postgres": "Postgres"}.get(source_type, source_type)
-        assert f"/project/{self.team.pk}/data-warehouse/connect?kind={canonical}" in data["connect_url"]
+        assert f"/project/{self.team.pk}/data-warehouse/connect/{canonical}?" in data["connect_url"]
+        assert urlparse(data["index_url"]).path == f"/project/{self.team.pk}/data-warehouse/connect"
         # One discovery path for every source: the page stores a credential, the agent passes its id.
         assert "data-warehouse-stored-credentials-list" in data["instructions"]
         assert "credential_id" in data["instructions"]
@@ -14425,7 +14431,23 @@ class TestExternalDataSourceConnectLink(APIBaseTest):
             f"/api/environments/{self.team.pk}/external_data_sources/connect_link?source_type=Postgres", **headers
         )
         assert response.status_code == status.HTTP_200_OK
-        assert parse_qs(urlparse(response.json()["connect_url"]).query)["utm_source"] == [expected_source]
+        for url in (response.json()["connect_url"], response.json()["index_url"]):
+            assert parse_qs(urlparse(url).query)["utm_source"] == [expected_source]
+
+    @parameterized.expand(
+        [
+            ("agent_link", "", None, True),
+            ("index_link", "&return_to=index", ["index"], False),
+        ]
+    )
+    def test_connect_link_return_to(self, _name, query, expected_return_to, agent_creates_source):
+        response = self._connect_link(f"Postgres{query}")
+
+        assert response.status_code == status.HTTP_200_OK
+        data = response.json()
+        assert parse_qs(urlparse(data["connect_url"]).query).get("return_to") == expected_return_to
+        assert "return_to" not in data["index_url"]
+        assert ("data-warehouse-source-setup" in data["instructions"]) is agent_creates_source
 
     def test_connect_link_missing_source_type(self):
         response = self.client.get(f"/api/environments/{self.team.pk}/external_data_sources/connect_link")
@@ -16271,6 +16293,27 @@ class TestGetDirectConnectionMetadata(SimpleTestCase):
 
         self.assertEqual(result, {})
         mock_capture.assert_called_once_with(error)
+
+    @patch("products.warehouse_sources.backend.presentation.views.external_data_source.helpers.capture_exception")
+    @patch(
+        "products.warehouse_sources.backend.temporal.data_imports.sources.clickhouse.source.get_clickhouse_connection_metadata",
+        return_value={"database": "analytics", "engine": "clickhouse", "version": "24.8"},
+    )
+    def test_clickhouse_source_returns_live_metadata(self, _mock_fetch, mock_capture):
+        source = ClickHouseSource()
+        config = source.parse_config(
+            {"host": "ch.example.com", "port": 8443, "database": "analytics", "user": "reader", "password": "secret"}
+        )
+
+        result = get_direct_connection_metadata(
+            source_impl=source,
+            source_config=config,
+            team_id=1,
+            fallback={"database": "stale"},
+        )
+
+        self.assertEqual(result, {"database": "analytics", "engine": "clickhouse", "version": "24.8"})
+        mock_capture.assert_not_called()
 
 
 class TestHasPreservedCredentials(SimpleTestCase):
