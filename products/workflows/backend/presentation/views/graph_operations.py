@@ -30,17 +30,23 @@ def _email_value(action: dict) -> Any:
     return email.get("value") if isinstance(email, dict) else None
 
 
-def _replace_email_document(action: dict, patch: dict) -> None:
-    patched = _email_value(patch)
-    design = patched.get("design") if isinstance(patched, dict) else None
+def _email_document(action: dict) -> Any:
+    value = _email_value(action)
+    design = value.get("design") if isinstance(value, dict) else None
     document = design.get("emailDocument") if isinstance(design, dict) else None
-    if not isinstance(document, dict) or "doc" not in document or "html" in patched:
+    return document.get("doc") if isinstance(document, dict) else None
+
+
+def _replace_email_document(action: dict, patch: dict, stored_doc: Any) -> None:
+    doc = _email_document(patch)
+    if doc is None or doc == stored_doc or "html" in _email_value(patch):
         return
     value = _email_value(action)
     # A merge would keep the html of the old document, so the step would send the old email. A new document
-    # replaces the old one whole, and the server renders html, text and design from it on save.
+    # replaces the old one whole, and the server renders html, text and design from it on save. The stored
+    # document sent back unchanged may be stale after an old-editor edit, so it keeps the stored html.
     value.pop("html", None)
-    value["design"] = {"emailDocument": {"doc": deepcopy(document["doc"])}}
+    value["design"] = {"emailDocument": {"doc": deepcopy(doc)}}
 
 
 def apply_graph_operations(
@@ -60,8 +66,9 @@ def apply_graph_operations(
             action = actions_by_id.get(op["id"])
             if action is None:
                 _fail(f"update_action: action '{op['id']}' not found")
+            stored_doc = deepcopy(_email_document(action))
             deep_merge(action, op["patch"])
-            _replace_email_document(action, op["patch"])
+            _replace_email_document(action, op["patch"], stored_doc)
 
         elif kind == "add_action":
             new_action = op["action"]

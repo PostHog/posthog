@@ -68,8 +68,10 @@ class TestEmailDocuments(SimpleTestCase):
             node = node["content"][index]
         assert node == expected
 
-    def test_update_page_merges_into_page_style(self, _renderer) -> None:
-        edited = apply_document_operations(DOC, [{"op": "update_page", "patch": {"bodyWidth": 480, "fontSize": 15}}])
+    @parameterized.expand([("page_style",), ("null_attrs",)])
+    def test_update_page_merges_into_page_style(self, _renderer, case) -> None:
+        doc = DOC if case == "page_style" else {**DOC, "attrs": None}
+        edited = apply_document_operations(doc, [{"op": "update_page", "patch": {"bodyWidth": 480, "fontSize": 15}}])
         assert edited["attrs"]["page"] == {"bodyWidth": 480, "fontSize": 15}
 
     @parameterized.expand([([3],), ([2, 0],), ([1, 0, 5],), ([9, 0],)])
