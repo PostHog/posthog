@@ -71,17 +71,16 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(_START + r"gl(?:pat|ptt|dt|rt)-[A-Za-z0-9_-]{20,}"),
 )
 
-# A long value assigned to a secret-sounding name, such as `SECRET_KEY = ...` or `api_key: ...`. The name is a
-# bounded run checked in a second step: one pattern that wraps the secret word in open-ended word runs
-# backtracks on long text with no `:` or `=`, and costs a request seconds of CPU. Short values stay allowed,
-# so a description such as "token: refreshed hourly" passes.
-# The value is a lookahead, so a match does not consume a value that is itself the next name, as in
-# `config: SECRET_KEY = ...`.
-# The quote after the name covers JSON and Python dictionary keys, and the backslash covers JSON inside a string.
-_ASSIGNMENT = re.compile(r"([\w-]{1,64})\\?['\"]?\s*[:=](?=\s*\\?['\"]?[A-Za-z0-9+/_\-]{12,})")
-# A quoted literal assigned to a secret-sounding name, whatever its characters, such as `DB_PASSWORD = "p@ss!w0rd"`.
-# A quoted phrase with a space, such as `password: "at least 8 characters"`, stays allowed.
-_QUOTED_ASSIGNMENT = re.compile(r"([\w-]{1,64})\\?['\"]?\s*[:=]\s*\\?['\"](?=[^'\"\s\\]{8,})")
+# A value assigned to a secret-sounding name, such as `SECRET_KEY = ...`, `api_key: ...` or `DB_PASSWORD = "p@ss!w0rd"`.
+# The value is either long or quoted. Short unquoted values and quoted phrases with a space stay allowed, so
+# "token: refreshed hourly" and `password: "at least 8 characters"` pass.
+# The check finds each `:` or `=`, matches the value after it, and reads the name before it by hand from at most
+# MAX_SECRET_NAME characters. So its cost grows linearly with the text: a regular expression that searches for the
+# name backtracks at every position of a long word run, and a batch of such text cost seconds of CPU.
+_SEPARATOR = re.compile(r"[:=]")
+_LONG_VALUE = re.compile(r"\s*\\?['\"]?[A-Za-z0-9+/_\-]{12,}")
+_QUOTED_VALUE = re.compile(r"\s*\\?['\"][^'\"\s\\]{8,}")
+MAX_SECRET_NAME = 64
 _SECRET_NAME = re.compile(r"(?i)password|passwd|secret|token|(?:api|access|private|signing|encryption|master)[_-]?key")
 
 
@@ -156,19 +155,48 @@ def refusals(hints: Sequence[DescriptionHint], tables: Mapping[str, SourceTable]
 def _looks_like_secret(text: str) -> bool:
     if any(pattern.search(text) for pattern in _SECRET_PATTERNS):
         return True
-    assignments = (*_ASSIGNMENT.finditer(text), *_QUOTED_ASSIGNMENT.finditer(text))
-    return any(_SECRET_NAME.search(match.group(1)) for match in assignments)
+    for separator in _SEPARATOR.finditer(text):
+        value_start = separator.end()
+        if not (_LONG_VALUE.match(text, value_start) or _QUOTED_VALUE.match(text, value_start)):
+            continue
+        if _SECRET_NAME.search(_name_before(text, separator.start())):
+            return True
+    return False
+
+
+def _name_before(text: str, end: int) -> str:
+    """The name that a `:` or `=` at ``end`` assigns to. Spaces, one quote and one backslash may separate them."""
+    while end > 0 and text[end - 1].isspace():
+        end -= 1
+    if end > 0 and text[end - 1] in "'\"":
+        end -= 1
+    if end > 0 and text[end - 1] == "\\":
+        end -= 1
+    start = end
+    while start > 0 and end - start < MAX_SECRET_NAME and (text[start - 1].isalnum() or text[start - 1] in "_-"):
+        start -= 1
+    return text[start:end]
 
 
 def save_description_hints(
-    *, team_id: int, source_id: UUID, hints: Sequence[DescriptionHint], user: User | None
+    *,
+    team_id: int,
+    source_id: UUID,
+    hints: Sequence[DescriptionHint],
+    user: User | None,
+    checked_tables: Collection[str] | None = None,
 ) -> int:
     """Store the hints, replacing earlier hints for the same columns, and return how many were stored.
+
+    ``checked_tables`` are the stored table names whose access the caller checked. A hint for any other table is
+    refused as unknown, so a table that a refresh brings back between the check and this call is not written.
 
     Raises ``HintsRefused`` and stores nothing when any hint is refused, and ``TooManyHints`` when the source
     would hold more than ``MAX_HINTS_PER_SOURCE`` hints.
     """
     tables = _source_tables(team_id, source_id, {hint.table_name for hint in hints})
+    if checked_tables is not None:
+        tables = {name: table for name, table in tables.items() if table.name in checked_tables}
     reasons = refusals(hints, tables)
     if reasons:
         raise HintsRefused(reasons)
