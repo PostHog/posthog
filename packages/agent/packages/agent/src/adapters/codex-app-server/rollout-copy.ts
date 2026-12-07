@@ -1,6 +1,6 @@
-import { createReadStream, createWriteStream } from "node:fs";
-import { readdir, stat } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { constants, createWriteStream } from "node:fs";
+import { lstat, open, readdir, realpath } from "node:fs/promises";
+import { basename, dirname, join, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 
 const MAX_ROLLOUT_RECORD_BYTES = 32 * 1024 * 1024;
@@ -49,11 +49,17 @@ async function* sanitizedRollout(
     throw new Error("Rollout history is too deep to copy");
   }
   context.seen.add(ownerId);
-  if (!(await stat(file)).isFile()) {
+  const handle = await open(
+    file,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  if (!(await handle.stat()).isFile()) {
+    await handle.close();
     throw new Error("Rollout is not a regular file");
   }
-  const input = createReadStream(file, {
+  const input = handle.createReadStream({
     signal: context.signal,
+    start: 0,
     ...(endByteOffset === undefined ? {} : { end: endByteOffset - 1 }),
   });
   let owned = false;
@@ -113,13 +119,18 @@ async function findRollout(
 ): Promise<string> {
   if (!sessionsDir) throw new Error("Rollout is outside a sessions folder");
   const suffix = `-${threadId}.jsonl`;
+  const root = await realpath(sessionsDir);
   const entries = await readdir(sessionsDir, { recursive: true });
-  const match = entries.find((entry) => {
+  for (const entry of entries) {
     const name = basename(entry);
-    return name.startsWith("rollout-") && name.endsWith(suffix);
-  });
-  if (!match) throw new Error("Inherited rollout is missing");
-  return join(sessionsDir, match);
+    if (!name.startsWith("rollout-") || !name.endsWith(suffix)) continue;
+    const candidate = join(sessionsDir, entry);
+    if (!(await lstat(candidate)).isFile()) continue;
+    if ((await realpath(candidate)).startsWith(`${root}${sep}`)) {
+      return candidate;
+    }
+  }
+  throw new Error("Inherited rollout is missing");
 }
 
 function standaloneSessionMeta(meta: RolloutEntry, copyId: string): string {
