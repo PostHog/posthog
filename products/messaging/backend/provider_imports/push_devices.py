@@ -131,9 +131,8 @@ def push_devices_step(provider_label: str) -> ImportStepSpec:
             f"Adds the mobile devices of each person Contacts imported to their person in PostHog, so workflows can "
             f"send them push notifications. Needs a Firebase or Apple push channel in PostHog with the same "
             f"Firebase project or Apple push key you use in {provider_label}, and Contacts selected too. People who "
-            f"unsubscribed or turned off push are opted out of marketing push, and their devices still get "
-            f"transactional push. People who left a topic are opted out of it. Devices PostHog can't send to are "
-            f"skipped and counted."
+            f"unsubscribed are opted out of marketing push, and their devices still get transactional push. People "
+            f"who left a topic are opted out of it. Devices PostHog can't send to are skipped and counted."
         ),
         count_labels=PUSH_DEVICE_COUNT_LABELS,
         needs=(CONTACTS_STEP,),
