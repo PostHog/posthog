@@ -212,6 +212,17 @@ def registrable_domain(host: str) -> str:
     return parts.top_domain_under_public_suffix or host
 
 
+def own_registrable_domains(target_domains: list[str]) -> set[str]:
+    # A target like docs.example.com stands for the whole example.com brand.
+    return {registrable_domain(domain.lower()) for domain in target_domains}
+
+
+def top_cited_domains(team_id: int, *, window: CheckWindow, scope: CheckScope, limit: int) -> list[tuple[str, int]]:
+    """The registrable domains the answered checks in the window cited most, with the answers that cited each.
+    The overview lists the same rows as the rankings, so a site shows one number on both."""
+    return _Citations.for_window(team_id, window=window, scope=scope).ranked_domains()[:limit]
+
+
 def get_rankings(
     team_id: int, *, target_domains: list[str], timezone_name: str, window: CheckWindow, scope: CheckScope
 ) -> PromptSetRankings:
@@ -235,12 +246,8 @@ def get_rankings(
         else answered.count()
     )
 
-    # A target like docs.example.com stands for the whole example.com brand.
-    targets = {registrable_domain(domain.lower()) for domain in target_domains}
-    scope_params = scope_sql_params(scope)
-    citations = _Citations(
-        resolve_effective_team_id(team_id), since=window_start, until=until, scope_params=scope_params
-    )
+    targets = own_registrable_domains(target_domains)
+    citations = _Citations.for_window(team_id, window=window, scope=scope)
     ranked_domains = citations.ranked_domains()
     # Competitors a person confirmed in the brand catalog win, then the ones setup suggested; until there are any,
     # derive them from citations. Our own domains always rank as the target, even when someone labeled one a competitor.
@@ -545,6 +552,16 @@ class _Citations:
         self, team_id: int, *, since: dt.datetime, until: dt.datetime, scope_params: list[str | bool | None]
     ) -> None:
         self._params: list[Any] = [team_id, since, until, team_id, since, until, *scope_params]
+
+    @classmethod
+    def for_window(cls, team_id: int, *, window: CheckWindow, scope: CheckScope) -> _Citations:
+        # Raw SQL does not map a child environment to its parent the way the ORM reads do.
+        return cls(
+            resolve_effective_team_id(team_id),
+            since=window.start,
+            until=window.until,
+            scope_params=scope_sql_params(scope),
+        )
 
     def ranked_domains(self) -> list[tuple[str, int]]:
         """Every cited registrable domain with the answers that cited it, most cited first."""
