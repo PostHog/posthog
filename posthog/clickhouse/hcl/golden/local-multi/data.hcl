@@ -11907,10 +11907,10 @@ SQL
       type = "AggregateFunction(groupUniqArray, String)"
     }
     column "min_timestamp" {
-      type = "SimpleAggregateFunction(min, DateTime64(6, 'UTC'))"
+      type = "DateTime64(6, 'UTC')"
     }
     column "max_timestamp" {
-      type = "SimpleAggregateFunction(min, DateTime64(6, 'UTC'))"
+      type = "DateTime64(6, 'UTC')"
     }
     column "max_inserted_at" {
       type = "DateTime"
