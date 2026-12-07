@@ -1901,27 +1901,33 @@ class TestMultiTurnSessionRetry:
 
     @parameterized.expand(
         [
-            ("refused_last", ["first"], {"run-1": "upstream_request_rejected"}),
-            ("recovered_after_the_refusal", ["first", "second"], {}),
+            ("refused_last", [], "failed", {"run-1": "upstream_request_rejected"}),
+            ("refused_last_but_ended_completed", [], "completed", {}),
+            (
+                "recovered_after_the_refusal",
+                [_agent_message_line("second answer"), _end_turn_line()],
+                "failed",
+                {},
+            ),
+            ("failed_differently_after_the_refusal", [_BUDGET_STOP_LINE], "failed", {}),
         ]
     )
     @pytest.mark.asyncio
     async def test_failed_end_records_the_category_of_a_refused_last_turn(
-        self, _name: str, messages: list[str], expected: dict[str, str]
+        self, _name: str, second_turn: list[str], status: str, expected: dict[str, str]
     ) -> None:
+        turns = [[_user_message_line("first"), _REJECTED_REFUSAL_LINE]]
+        if second_turn:
+            turns.append([_user_message_line("second"), *second_turn])
         session, _sent, _outcomes = await self._send_followups_over_growing_log(
-            [
-                [_user_message_line("first"), _REJECTED_REFUSAL_LINE],
-                [_user_message_line("second"), _agent_message_line("second answer"), _end_turn_line()],
-            ],
-            messages,
+            turns, ["first", "second"][: len(turns)]
         )
         recorded: dict[str, str] = {}
         with patch(
             "products.tasks.backend.logic.services.custom_prompt_multi_turn_runner.record_run_failure_cause",
             side_effect=lambda run_id, error_type: recorded.update({run_id: error_type}),
         ):
-            await session.end(status="failed", error="caller gave up")
+            await session.end(status=status, error="caller gave up")
 
         assert recorded == expected
 
