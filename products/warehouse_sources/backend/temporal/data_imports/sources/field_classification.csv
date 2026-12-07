@@ -777,6 +777,7 @@ Mailjet,api_key secret_key,,,,,mailjet
 Mailosaur,api_key,,,,,mailosaur
 Mailtrap,api_token,,,,,mailtrap
 Mantle,,,,,,mantle
+Manus,api_key,,,,,manus
 Manychat,,,,,,manychat
 Marketo,munchkin_id client_id client_secret,,,start_date,,marketo
 Marketstack,access_key,,,symbols cik_codes commodity_names,,marketstack
