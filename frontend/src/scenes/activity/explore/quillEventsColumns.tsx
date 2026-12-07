@@ -100,6 +100,6 @@ function actionsColumn(eventIndex: number, hideRecordingButton: boolean | undefi
 export function eventsRowClassName({ result }: DataTableRow, exceptionEventIndex: number): string {
     const event = Array.isArray(result) && exceptionEventIndex >= 0 ? result[exceptionEventIndex] : null
     return event?.event === '$exception'
-        ? 'group/row [&>td:first-child]:border-l-2 [&>td:first-child]:border-l-destructive-foreground'
+        ? 'group/row [&>td:first-child]:border-l-2 [&>td:first-child]:border-l-[var(--destructive-foreground)]'
         : 'group/row'
 }
