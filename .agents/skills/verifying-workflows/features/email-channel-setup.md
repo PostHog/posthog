@@ -21,6 +21,7 @@ The user verifies a sending domain and adds senders, in a wizard or from the Cha
 
 Unproven.
 On this stack the wizard offers the maildev provider, which is created verified and sends to the same maildev inbox `control check` reads.
+That inbox exists only under `control launch`: the `workflows` intent alone starts no maildev, so the sender looks verified while every send fails.
 
 ## Gotchas
 

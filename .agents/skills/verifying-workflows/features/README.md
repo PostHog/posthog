@@ -19,6 +19,7 @@ A browser can log in at `http://localhost:8010` as that user with the password f
 - Drive the API calls the UI makes with `control api <method> <path> [--data <json>] [--name <evidence name>]`.
   It sends the run's API key only to Django processes of the run's own stack, and keeps each answer as evidence.
   Never put the key in another tool's request: the proxy at `localhost:8010` is not part of the run's stack.
+  Keep every other credential the run creates out of the files you save, and delete it before `control cleanup`.
   The UI entry point each call stands for is named in the feature file.
 - Join a send's submission, its SES record and its mail on the SES message id, as `control send` and `control check` do. A send made outside `control` needs a subject unique to the run, so `check --subject` can find it.
 - Keep every artifact under the run's `evidence/` directory, named after the feature and entry point.

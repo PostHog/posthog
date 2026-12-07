@@ -27,4 +27,4 @@ Unproven.
 
 ## Gotchas
 
-- A send needs a project secret API key, which `control seed` does not create.
+- A send needs a project secret API key, which `control seed` does not create. Create one for the run with only the transactional send scope, and delete it before `control cleanup`, which revokes only personal API keys.

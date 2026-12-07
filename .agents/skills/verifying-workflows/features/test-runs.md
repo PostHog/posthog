@@ -20,6 +20,7 @@ The user opens the editor's Test tab, picks a person and clicks "Run test". For 
 
 Proven only for a test sender step: `control send` makes the Test tab's call with `mock_async_functions: false` (see [test-sender.md](test-sender.md)).
 Other step types are unproven; reuse `cmd_send`'s payload with another `current_action_id`.
+The Test tab sends `mock_async_functions: true` by default, so HTTP steps send nothing. Keep the mocks on for other step types, and turn them off only against a sink you own, such as the local webhook tester, with a synthetic event and person.
 
 ## Gotchas
 

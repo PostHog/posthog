@@ -17,7 +17,7 @@ Run every command from the repository root.
 ## Launch
 
 Prerequisites: a Linux devbox or worktree box with Docker and Flox, and the checkout's dependencies installed, as for `hogli start`.
-Run it only on a machine you alone use, such as a devbox or worktree box. Another user on the machine could read the run's mail on maildev, or answer on its ports and receive its API key.
+Run it only on a machine you alone use and that takes no inbound connections from others, such as a devbox or worktree box. Another user on the machine could read the run's mail on maildev, or answer on its ports and receive its API key.
 Nothing else may hold ports 8000, 6738, 6760, 4566, 1080 or 1025: stop another stack with `hogli down` first, and stop a maildev left over from `debug_tools`.
 
 ```bash
@@ -107,6 +107,7 @@ Proof standards:
 - A delivery check must be able to fail: run it once with delivery broken and keep the `SUBMITTED_NOT_DELIVERED` result beside the `DELIVERED` one.
 - The SES stand-in sits at the production boundary, where SES is. Everything in front of it, from the API to the email-sandbox worker, is the real code.
 - Record the feature file and entry point with each artifact you cite.
+- Keep credentials out of everything you copy from the evidence directory into a report: API keys, bearer links such as a preferences link, headers, cookies and raw mail. Cite the status and the outcome instead, and send only to throwaway recipients.
 
 ## Cleanup
 
@@ -120,7 +121,8 @@ It exits 1 when a step failed, when `docker rm` cannot remove the run's maildev,
 When a step fails it leaves the stack running, since the retry may need Django.
 
 The run directory is shared across worktrees, so every command after `launch`, except `doctor`, refuses a checkout other than the one that launched the run.
-Docker services stay up, as after `hogli down`; they are shared across worktrees.
+It revokes only the seeded user's personal API keys: delete any other credential the run created first, such as a project secret API key, also after a failed run.
+Docker services stay up, as after `hogli down`; they are shared across worktrees, and they listen on all interfaces. Stop them with `hogli docker:services:down` when no other stack on the machine uses them.
 Run it after every failed attempt too, so the next `launch` finds the ports free.
 
 ## Helpers
