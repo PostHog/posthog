@@ -324,6 +324,15 @@ class _StalePreparedGenerationError(Exception):
     pass
 
 
+async def _shadow_registration_gate(team_id: int, organization_id: str, logger: typing.Any) -> bool:
+    shadow = await asyncio.to_thread(_gigahog_shadow_decision, organization_id)
+    if shadow is _ShadowDecision.REGISTER:
+        return True
+    await logger.ainfo("Skipping the Gigahog shadow registration of data imports", reason=shadow.value)
+    get_ducklake_register_data_imports_skipped_metric(team_id=team_id, reason=shadow.value).add(1)
+    return False
+
+
 @activity.defn
 async def ducklake_register_data_imports_gate_activity(inputs: DuckLakeRegisterDataImportsGateInputs) -> bool:
     bind_contextvars(team_id=inputs.team_id)
@@ -342,12 +351,7 @@ async def ducklake_register_data_imports_gate_activity(inputs: DuckLakeRegisterD
         return False
 
     if inputs.destination == "gigahog":
-        shadow = await asyncio.to_thread(_gigahog_shadow_decision, organization_id)
-        if shadow is _ShadowDecision.REGISTER:
-            return True
-        await logger.ainfo("Skipping the Gigahog shadow registration of data imports", reason=shadow.value)
-        get_ducklake_register_data_imports_skipped_metric(team_id=inputs.team_id, reason=shadow.value).add(1)
-        return False
+        return await _shadow_registration_gate(inputs.team_id, organization_id, logger)
 
     destination = await asyncio.to_thread(_registration_destination, organization_id)
     if destination is _Destination.GIGAHOG:
