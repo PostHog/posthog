@@ -19,6 +19,7 @@ from posthog.integrations import RepositoryCache
 from posthog.models.github_integration_base import INSTALLATION_UNAVAILABLE_SINCE_CONFIG_KEY
 from posthog.models.integration import GitLabIntegrationError, Integration
 from posthog.temporal.common.posthog_client import is_expected_activity_failure
+from posthog.test.waiting import wait_until
 
 from products.tasks.backend.constants import DEFAULT_SANDBOX_WORKING_DIR, RESUME_SNAPSHOT_KIND
 from products.tasks.backend.exceptions import (
@@ -243,6 +244,8 @@ def test_desktop_bootstrap_relaunch_replaces_a_running_build(desktop_bootstrap_s
 
     _prepare_posthog_desktop_cloud_task(_context_for_desktop_bootstrap(), sandbox, "posthog/posthog")
     first_launcher = int((tmp_path / "state" / "launcher.pid").read_text())
+    calls = tmp_path / "calls"
+    wait_until(lambda: calls.exists() and calls.read_text() == "bootstrap:cloud-task\n")
     _prepare_posthog_desktop_cloud_task(_context_for_desktop_bootstrap(), sandbox, "posthog/posthog")
     (tmp_path / "release").write_text("0")
     waited = _wait_for_desktop_bootstrap(sandbox.env)
@@ -902,7 +905,7 @@ def test_clone_failure_diagnostics_redact_credentials_before_truncation(
 
 def _clone_context(**overrides) -> TaskProcessingContext:
     fields = {
-        "task_id": "task-id",
+        "task_id": "f4a8f636-e941-4f2e-8dbc-1c7637205cdb",
         "run_id": "run-id",
         "team_id": 1,
         "team_uuid": "team-uuid",

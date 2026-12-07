@@ -23,11 +23,11 @@ describe('Hogs session tools', () => {
                 'hogs-scout-set-enabled',
                 'hogs-task-start',
                 'hogs-task-wait',
-                'hogs-task-answer',
+                'hogs-need-respond',
             ])
         )
         expect(hogsToolsToExclude('task-1', 'task-1', [...reads, 'hogs_scout:write'])).toEqual(
-            expect.arrayContaining(['hogs-task-start', 'hogs-task-wait', 'hogs-task-answer'])
+            expect.arrayContaining(['hogs-task-start', 'hogs-task-wait', 'hogs-need-respond'])
         )
         expect(hogsToolsToExclude('task-1', 'task-1', writes)).toEqual([])
     })
@@ -47,7 +47,7 @@ describe('Hogs session tools', () => {
             [
                 {
                     method: 'POST',
-                    path: `/api/projects/42/hogs/topics/${topic}/scout_status/`,
+                    path: `/api/projects/42/hogs/topics/${topic}/scouts/status/`,
                     body: { scout_id: scout, enabled: false },
                 },
             ],
@@ -60,16 +60,16 @@ describe('Hogs session tools', () => {
         const id = 'ea8042a5-16cc-46e7-88a1-4ac678ac947c'
         const request_id = '7fd113d5-aefe-4dbf-a4ae-505c1138a6b8'
         const item_id = 'a47f3d2b-5c29-45b7-b2cf-1c371037a1db'
-        const question_run_id = '114da288-65bd-47bd-9e96-1f12465473e6'
         const start = GENERATED_TOOLS['hogs-task-start']!()
         const wait = GENERATED_TOOLS['hogs-task-wait']!()
-        const answer = GENERATED_TOOLS['hogs-task-answer']!()
+        const respond = GENERATED_TOOLS['hogs-need-respond']!()
         await start.handler(
             context,
             start.schema.parse({ id, request_id, title: 'Investigate', brief: 'Find the cause.' })
         )
         await wait.handler(context, wait.schema.parse({ id, request_id, item_ids: [item_id] }))
-        await answer.handler(context, answer.schema.parse({ id, request_id, item_id, question_run_id, answer: 'Yes.' }))
+        const need_id = '114da288-65bd-47bd-9e96-1f12465473e6'
+        await respond.handler(context, respond.schema.parse({ id, need_id, option: 'answer' }))
         expect(request.mock.calls).toEqual([
             [
                 {
@@ -88,8 +88,8 @@ describe('Hogs session tools', () => {
             [
                 {
                     method: 'POST',
-                    path: `/api/projects/42/hogs/topics/${id}/tasks/answer/`,
-                    body: { request_id, item_id, question_run_id, answer: 'Yes.' },
+                    path: `/api/projects/42/hogs/topics/${id}/needs/respond/`,
+                    body: { need_id, option: 'answer' },
                 },
             ],
         ])

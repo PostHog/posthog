@@ -54,7 +54,7 @@ def resolve_run_model(
 
 def _default_choice(topic: Topic, choices: tuple[ModelChoice, ...]) -> tuple[ModelChoice, str | None]:
     if not choices:
-        raise ValidationError("No models are available on this plan.")
+        raise ValidationError("No models are available to start this run.")
     defaults = resolve_ai_run_defaults(topic.team_id, topic.owner_id)
     preferred = defaults.model if defaults.runtime == ACP else None
     product_default = get_default_model_for_runtime_adapter("claude")

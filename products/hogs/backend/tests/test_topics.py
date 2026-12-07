@@ -63,6 +63,25 @@ class TestTopics(APIBaseTest):
             assert result["status"] == expected, response.content
         return result
 
+    def test_chat_reports_that_no_models_are_available(self) -> None:
+        topic = uuid4()
+        self._send(topic, {"kind": "CreateTopicWithoutSort", "name": "Sharing", "mission": ""})
+        message_id = uuid4()
+
+        with (
+            patch("products.tasks.backend.logic.services.model_catalogue.list_gateway_models", return_value=()),
+            patch("products.tasks.backend.facade.usage.task_run_usage_limited", return_value=False),
+            patch.object(access, "get_desktop_access_decision", return_value=access.DesktopAccessDecision.ALLOWED),
+        ):
+            result = self._send(
+                topic,
+                {"kind": "Chat", "text": "Check sharing.", "message_id": str(message_id), "task_id": str(uuid4())},
+                "rejected",
+            )
+
+        assert result["reason"] == "No models are available to start this run."
+        assert not ChatTurn.objects.filter(topic_id=topic, message_id=message_id).exists()
+
     def test_connections_require_a_person_and_are_snapshotted_only_for_person_started_work(self) -> None:
         topic_id, server, installation, other_server, other_installation = (str(uuid4()) for _ in range(5))
         root = f"/api/projects/{self.team.pk}/hogs/"
