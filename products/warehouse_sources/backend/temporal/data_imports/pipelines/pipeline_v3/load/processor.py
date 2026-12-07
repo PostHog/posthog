@@ -206,13 +206,14 @@ def _load_batches(
     if schema is None:
         raise ValueError(f"ExternalDataJob {export_signal.job_id} has no schema")
     # Customer log lines written during the load go to this job's sync log. The caller's stack ends the scope.
+    # Every field comes from the loaded job, so the sync log's team and schema always match the run it shows.
     job_scope.enter_context(
         scoped_job_context(
-            team_id=export_signal.team_id,
+            team_id=job.team_id,
             source_type=schema.source.source_type,
-            external_data_source_id=export_signal.source_id,
-            external_data_schema_id=export_signal.schema_id,
-            external_data_job_id=export_signal.job_id,
+            external_data_source_id=schema.source_id,
+            external_data_schema_id=schema.id,
+            external_data_job_id=str(job.id),
             workflow_run_id=job.workflow_run_id,
         )
     )

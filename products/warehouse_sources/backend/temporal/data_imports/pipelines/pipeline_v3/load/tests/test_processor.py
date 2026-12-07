@@ -567,7 +567,10 @@ class TestSyncLogAttribution:
         _already: MagicMock,
         _analytics: MagicMock,
     ) -> None:
-        job = MagicMock(workflow_run_id="wf-run-1")
+        # The job's ids differ from the queue message's, so the test shows which record the context reads.
+        job = MagicMock(id="job-from-db", team_id=2, workflow_run_id="wf-run-1")
+        job.schema.id = "schema-from-db"
+        job.schema.source_id = "source-from-db"
         job.schema.source.source_type = "Postgres"
         mock_job_model.objects.prefetch_related.return_value.get.return_value = job
         seen: list[JobContext | None] = []
@@ -581,11 +584,11 @@ class TestSyncLogAttribution:
 
         assert seen == [
             JobContext(
-                team_id=1,
+                team_id=2,
                 source_type="Postgres",
-                external_data_source_id="source-1",
-                external_data_schema_id="schema-1",
-                external_data_job_id="job-1",
+                external_data_source_id="source-from-db",
+                external_data_schema_id="schema-from-db",
+                external_data_job_id="job-from-db",
                 workflow_run_id="wf-run-1",
             )
         ]
