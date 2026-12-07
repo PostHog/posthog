@@ -389,7 +389,7 @@ describe('cohortEditLogic', () => {
 
                 expect((lemonToast.success as jest.Mock).mock.calls).toEqual(
                     promises
-                        ? [["Realtime is on, and PostHog is preparing this cohort. We'll notify you when it's ready."]]
+                        ? [["Real-time is on, and PostHog is preparing this cohort. We'll notify you when it's ready."]]
                         : []
                 )
             }

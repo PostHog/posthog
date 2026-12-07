@@ -1491,7 +1491,7 @@ export const cohortEditLogic = kea<cohortEditLogicType>([
                 values.featureFlags[FEATURE_FLAGS.REAL_TIME_NOTIFICATIONS]
             ) {
                 lemonToast.success(
-                    `Realtime is on, and PostHog is preparing this cohort. ${READY_NOTIFICATION_PROMISE}`
+                    `Real-time is on, and PostHog is preparing this cohort. ${READY_NOTIFICATION_PROMISE}`
                 )
             }
             const saved = cohortsModel.values.cohortsById[realtimeSwitch.id]
