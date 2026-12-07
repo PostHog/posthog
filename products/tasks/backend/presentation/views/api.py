@@ -289,13 +289,6 @@ def _log_field(value: object) -> str | None:
     return None if value is None else str(value)[:MAX_IDENTIFIER_CHARS]
 
 
-def _pi_cloud_runtime_disabled_response() -> Response:
-    return Response(
-        TaskRunErrorResponseSerializer({"error": "Pi cloud runtime is disabled"}).data,
-        status=status.HTTP_403_FORBIDDEN,
-    )
-
-
 def _agent_run_disabled_response() -> Response:
     return Response(
         TaskRunErrorResponseSerializer({"error": "Agent-started task runs are not enabled for this project"}).data,
@@ -1061,13 +1054,6 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             sandbox_starter = sandbox_starter_or_response
         if start_run and not self._agent_run_enabled(request):
             return _agent_run_disabled_response()
-
-        if (
-            start_run
-            and validated_data.get("runtime") == tasks_facade.TaskRuntime.PI
-            and not tasks_facade.pi_cloud_runtime_enabled(self.team, request.user)
-        ):
-            return _pi_cloud_runtime_disabled_response()
 
         # A create that carries warm-reuse hints can activate an idling sandbox in place, which starts
         # the agent without the client ever calling the run endpoint — so the gates that endpoint puts
@@ -1863,10 +1849,6 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             raise PermissionDenied("The analytics data in this task run is not available to you.")
         if one_shot_response := self._one_shot_analysis_response(str(pk)):
             return one_shot_response
-        if tasks_facade.task_runtime(
-            pk, self.team_id, self._user_id(), for_control=True
-        ) == tasks_facade.TaskRuntime.PI and not tasks_facade.pi_cloud_runtime_enabled(self.team, request.user):
-            return _pi_cloud_runtime_disabled_response()
 
         # The generally-available Inbox runs tasks through this endpoint too (report "Create PR" /
         # "Discuss", scout chat), so the Desktop policy applies only to tasks whose Inbox
@@ -2503,10 +2485,6 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
     def _cloud_run_access_response(self, task_id: str) -> Response | None:
         user = cast(User, self.request.user)
-        if tasks_facade.task_runtime(
-            task_id, self.team_id, self._user_id(), for_control=True
-        ) == tasks_facade.TaskRuntime.PI and not tasks_facade.pi_cloud_runtime_enabled(self.team, user):
-            return _pi_cloud_runtime_disabled_response()
         if not tasks_facade.task_exempt_from_code_access(task_id, self.team_id) and (
             access_response := code_access_required_response(self.request, self.organization, task_id=task_id)
         ):
@@ -2708,11 +2686,6 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             return _sandbox_run_disabled_response()
         if run_source == RunSource.AGENT and not _agent_run_enabled(request, self.team):
             return _agent_run_disabled_response()
-
-        if tasks_facade.task_runtime(
-            task_id, self.team_id, self._user_id(), for_control=True
-        ) == tasks_facade.TaskRuntime.PI and not tasks_facade.pi_cloud_runtime_enabled(self.team, request.user):
-            return _pi_cloud_runtime_disabled_response()
 
         if startable == "not_cloud":
             return Response(

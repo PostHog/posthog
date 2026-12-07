@@ -143,7 +143,6 @@ from products.tasks.backend.feature_flags import (
     get_model_access_error,
     gitlab_tasks_enabled,
     own_subscription_cloud_enabled as own_subscription_cloud_enabled,
-    pi_cloud_runtime_enabled,
     run_stream_presence_gated,
 )
 from products.tasks.backend.github_repository_access import (
@@ -493,7 +492,6 @@ __all__ = [
     "list_task_runs",
     "list_tasks",
     "list_workflow_last_runs",
-    "pi_cloud_runtime_enabled",
     "gitlab_repository_error",
     "gitlab_tasks_enabled",
     "prepare_task_run_artifact_uploads",

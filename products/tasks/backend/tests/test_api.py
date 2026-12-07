@@ -334,7 +334,7 @@ class BaseTaskAPITest(TestCase):
         self.mock_feature_flag = self.feature_flag_patcher.start()
 
         def check_flag(flag_name, *_args, **_kwargs):
-            if flag_name in {"tasks", "pi-harness", "tasks-mcp-agent-run-start"}:
+            if flag_name in {"tasks", "tasks-mcp-agent-run-start"}:
                 return enabled
             return False
 
@@ -4505,17 +4505,6 @@ class TestTaskAPI(BaseTaskAPITest):
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.json()["attr"], field)
-        mock_workflow.assert_not_called()
-
-    @patch("products.tasks.backend.temporal.client.execute_task_processing_workflow")
-    def test_run_endpoint_rejects_pi_task_when_disabled(self, mock_workflow):
-        task = self.create_task(runtime=Task.Runtime.PI)
-        self.set_tasks_feature_flag(False)
-
-        response = self.client.post(f"/api/projects/@current/tasks/{task.id}/run/")
-
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
-        self.assertEqual(response.json()["error"], "Pi cloud runtime is disabled")
         mock_workflow.assert_not_called()
 
     @parameterized.expand(
@@ -9372,14 +9361,13 @@ class TestTaskRunAPI(BaseTaskAPITest):
             ("agent", True, False, status.HTTP_403_FORBIDDEN),
         ]
     )
-    @patch("products.tasks.backend.presentation.views.api.tasks_facade.pi_cloud_runtime_enabled", return_value=True)
     @patch("products.tasks.backend.temporal.client.resume_task_in_cloud_workflow")
     @patch("products.tasks.backend.facade.streams.reset_task_run_stream", return_value=True)
     def test_resume_in_cloud_checks_agent_run_access(
-        self, run_source, flag_enabled, internal_team, expected_status, mock_reset_stream, mock_resume, _mock_pi_enabled
+        self, run_source, flag_enabled, internal_team, expected_status, mock_reset_stream, mock_resume
     ):
         self.mock_feature_flag.side_effect = lambda flag, *_args, **_kwargs: (
-            flag in {"tasks", "pi-harness"} or (flag == "tasks-mcp-agent-run-start" and flag_enabled)
+            flag == "tasks" or (flag == "tasks-mcp-agent-run-start" and flag_enabled)
         )
         task = self.create_task(runtime=Task.Runtime.PI)
         run_state = {"pr_authorship_mode": "bot"}
@@ -19036,23 +19024,6 @@ class TestCloudUsageGate(BaseTaskAPITest):
         self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
         self.assertFalse(Task.objects.filter(title="Blocked task").exists())
 
-    @patch("products.tasks.backend.presentation.views.api._is_internal_debug_team", return_value=True)
-    @patch("products.tasks.backend.facade.api.pi_cloud_runtime_enabled", return_value=False)
-    def test_start_run_create_with_disabled_pi_runtime_creates_no_task(self, _mock_pi_enabled, _mock_internal_team):
-        response = self.client.post(
-            "/api/projects/@current/tasks/",
-            {
-                "title": "Blocked Pi task",
-                "description": "Run work",
-                "runtime": Task.Runtime.PI,
-                "start_run": True,
-            },
-            format="json",
-        )
-
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
-        self.assertFalse(Task.objects.filter(title="Blocked Pi task").exists())
-
     @patch("products.tasks.backend.facade.api.warm_task_sandbox")
     @patch("products.tasks.backend.presentation.views.api.TaskViewSet._warm_enabled", return_value=True)
     def test_warm_without_code_access_returns_403_before_provisioning(self, _mock_warm_enabled, mock_warm):
@@ -20916,7 +20887,7 @@ class TestTaskRunAnalyzeAPI(BaseTaskAPITest):
         def check_flag(flag_name, *_args, **_kwargs):
             if flag_name == "posthog-code-task-analysis":
                 return enabled
-            return flag_name in {"tasks", "pi-harness"}
+            return flag_name == "tasks"
 
         self.mock_feature_flag.side_effect = check_flag
 

@@ -8,9 +8,9 @@ from posthog.models.user import User
 
 from products.tasks.backend.feature_flags import (
     get_model_access_error,
+    gitlab_tasks_enabled,
     is_dev_stack_image_bake_enabled,
     is_mcp_exec_skills_enabled,
-    pi_cloud_runtime_enabled,
 )
 
 
@@ -168,7 +168,7 @@ class TestIsMcpExecSkillsEnabled:
             assert is_mcp_exec_skills_enabled("org-1", "user-1") is False
 
 
-class TestPiCloudRuntimeEnabled:
+class TestGitlabTasksEnabled:
     team = Team(organization_id="org-1")
 
     @pytest.mark.parametrize("distinct_id, actor", [("user-1", "user-1"), ("", "user_7"), (None, "user_7")])
@@ -177,9 +177,9 @@ class TestPiCloudRuntimeEnabled:
             "products.tasks.backend.feature_flags.posthoganalytics.feature_enabled",
             return_value=True,
         ) as feature_enabled_mock:
-            assert pi_cloud_runtime_enabled(self.team, User(id=7, distinct_id=distinct_id)) is True
+            assert gitlab_tasks_enabled(self.team, User(id=7, distinct_id=distinct_id)) is True
 
-        assert feature_enabled_mock.call_args.args == ("pi-harness", actor)
+        assert feature_enabled_mock.call_args.args == ("tasks-gitlab", actor)
         kwargs = feature_enabled_mock.call_args.kwargs
         assert kwargs["groups"] == {"organization": "org-1"}
         assert kwargs["only_evaluate_locally"] is False
@@ -189,4 +189,4 @@ class TestPiCloudRuntimeEnabled:
             "products.tasks.backend.feature_flags.posthoganalytics.feature_enabled",
             side_effect=RuntimeError("flags down"),
         ):
-            assert pi_cloud_runtime_enabled(self.team, User(id=7, distinct_id="user-1")) is False
+            assert gitlab_tasks_enabled(self.team, User(id=7, distinct_id="user-1")) is False

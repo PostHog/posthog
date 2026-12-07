@@ -2943,7 +2943,6 @@ facade-bypass	products.slack_app.backend.services.task_notifications.task_slack_
 facade-bypass	products.tasks.backend.access.get_desktop_access_decision	products.canvas.backend.tests.test_canvas_api	dotted-path	1
 facade-bypass	products.tasks.backend.access.get_desktop_access_decision	products.signals.backend.test.test_report_task_actions_api	dotted-path	1
 facade-bypass	products.tasks.backend.access.get_posthog_ai_access_decision	products.posthog_ai.backend.tests.test_message_routing	dotted-path	1
-facade-bypass	products.tasks.backend.feature_flags.pi_cloud_runtime_enabled	products.slack_app.backend.tests.test_app_home_run_defaults_card	dotted-path	1
 facade-bypass	products.tasks.backend.logic.repo_selection.agent.resolve_team_github_integration	products.signals.backend.temporal.agentic	import	1
 facade-bypass	products.tasks.backend.logic.repo_selection.agent.resolve_team_github_integration	products.signals.backend.temporal.agentic.select_repository	import	1
 facade-bypass	products.tasks.backend.logic.repo_selection.agent.resolve_team_github_integration	products.signals.backend.test.test_resolve_team_github_integration	import	1
