@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, Optional
 
 from requests import Request, Response, Session
-from requests.exceptions import HTTPError, RequestException
+from requests.exceptions import ChunkedEncodingError, HTTPError, RequestException
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential_jitter
 from urllib3 import exceptions as urllib3_exceptions
 
@@ -56,7 +56,14 @@ def _get_with_retry(
 ) -> Response:
     # Mailchimp's account-level rate limit windows can outlast the transport-level retry
     # already in `make_tracked_session`, so back off further here on 429/5xx.
-    response = session.get(url, params=params, timeout=timeout)
+    try:
+        response = session.get(url, params=params, timeout=timeout)
+    except ChunkedEncodingError as e:
+        # `stream` is never passed, so `requests` reads the whole body inside `session.get`
+        # itself: a connection dropped mid-chunk surfaces here. It's a bare `RequestException`,
+        # not a `ConnectionError` subclass, so neither the tracked adapter's retry nor the
+        # `HTTPError` handling below ever sees it. Transient like a 5xx, so retry it the same way.
+        raise MailchimpRetryableError(str(e)) from e
 
     try:
         response.raise_for_status()

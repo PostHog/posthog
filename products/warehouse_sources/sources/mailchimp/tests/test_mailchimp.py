@@ -9,7 +9,7 @@ import pytest
 from unittest.mock import MagicMock
 
 from requests import Response
-from requests.exceptions import ConnectionError, HTTPError, ProxyError, RequestException, Timeout
+from requests.exceptions import ChunkedEncodingError, ConnectionError, HTTPError, ProxyError, RequestException, Timeout
 from urllib3.connection import HTTPConnection
 from urllib3.exceptions import MaxRetryError, NewConnectionError
 
@@ -242,6 +242,18 @@ class TestGetWithRetry:
 
         assert str(excinfo.value).startswith(expected_prefix)
         assert url in str(excinfo.value)
+
+    def test_chunked_encoding_error_is_retried(self):
+        # `session.get` reads the whole body before returning (no `stream=True`), so a
+        # connection dropped mid-chunk raises here rather than as an HTTP status. It's a bare
+        # `RequestException`, not a `ConnectionError` subclass, so it must be caught on its own.
+        session = MagicMock()
+        session.get.side_effect = ChunkedEncodingError("Response ended prematurely")
+
+        with pytest.raises(MailchimpRetryableError):
+            _get_with_retry(session, "https://us6.api.mailchimp.com/3.0/automations")
+
+        assert session.get.call_count == MAX_RETRY_ATTEMPTS
 
 
 def _driver() -> SourceDriver:
