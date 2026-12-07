@@ -108,7 +108,7 @@ function VariableValueRow({
     const displayValue = variable.isNull ? 'null' : getVariableDisplayValue(variable) || 'No value'
 
     return (
-        <div className="group/variable flex items-center gap-1 rounded-sm pe-1 hover:bg-fill-hover has-[[data-popup-open]]:bg-fill-hover">
+        <div className="ph-no-capture group/variable flex items-center gap-1 rounded-sm pe-1 hover:bg-fill-hover has-[[data-popup-open]]:bg-fill-hover">
             {variable.type === 'List' ? (
                 <div className="flex min-w-0 flex-1 flex-col items-start gap-1 px-2 py-1.5">
                     <VariableRowHeading variable={variable} />
@@ -120,7 +120,7 @@ function VariableValueRow({
                         render={
                             <button
                                 type="button"
-                                className="ph-no-capture flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-sm px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                                className="flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-sm px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
                             />
                         }
                     >
