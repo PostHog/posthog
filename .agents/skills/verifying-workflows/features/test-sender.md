@@ -28,11 +28,6 @@ It sends from a PostHog address before the project has its own verified domain, 
   - Node `WORKFLOWS_SANDBOX_SENDER_ENABLED` with the `SES_SANDBOX_*` settings, the caps Valkey and the daily caps
 - Code: `nodejs/src/cdp/services/messaging/sandbox/`, `backend/services/sandbox_email/`, `backend/tasks/sandbox_sender_tenant_state.py`.
 
-## Driving it
-
-Unproven on a plain dev stack. Dev has no SES, and no hogli intent starts the email-sandbox worker, so the step skips or fails.
-The control CLI in [#149363](https://github.com/PostHog/posthog/pull/149363) adds both, and proves `test-send` end to end: a mail that arrives, and a lost one that its check catches.
-
 ## Gotchas
 
 - The API answers 200 with status `success` even when the step did not send. The step's real result is in the response's `execResult` (`status`, `reason`) and its logs. Look for the mail, not the API status.

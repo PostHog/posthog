@@ -35,11 +35,6 @@ The user builds a graph of steps on a canvas. The right panel has Build, Test, M
 
 - Code: `frontend/Workflows/Workflow.tsx`, `frontend/Workflows/hogflows/hogFlowEditorLogic.tsx`, `frontend/Workflows/hogflows/workflowStepCatalog.ts`, `nodejs/src/cdp/schema/hogflow.ts` (action and trigger schemas).
 
-## Driving it
-
-Unproven.
-Create a workflow through `POST hog_flows/` with a trigger, the step under test and an exit.
-
 ## Gotchas
 
 - Run scout and Replay Vision appear only in the main environment (`isMainEnvironment` in `workflowStepCatalog.ts`).

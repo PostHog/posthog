@@ -21,12 +21,7 @@ The user sends a one-time, scheduled or recurring message to an audience, throug
 - MCP: `broadcasts-create`, `workflows-convert-to-broadcast`.
 - Flags: `broadcasts-ai-first-new`, `workflows-cohort-conditions`, `workflows-push-notifications`.
 
-## Driving it
-
-Unproven.
-`sandbox-test` should reuse the test sender path: drive it as [test-sender.md](test-sender.md) says.
-
 ## Gotchas
 
-- A real send needs the `hogflow` worker and an email sender; on this stack use the test sender, or a maildev sender (see [email-channel-setup.md](email-channel-setup.md)).
+- A real send needs the `hogflow` worker and an email sender. On a local stack only the test sender or a maildev sender can send (see [email-channel-setup.md](email-channel-setup.md)).
 - "Send me a test" shows only when the project has no deliverable sender of its own.

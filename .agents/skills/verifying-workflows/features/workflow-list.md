@@ -18,11 +18,6 @@ The user lists workflows and clicks "New workflow", which opens the "Create a wo
 - Flag: `workflows-ai-first-new`.
 - Code: `frontend/WorkflowsScene.tsx`, `frontend/Workflows/WorkflowsTable.tsx`, `backend/presentation/views/hog_flow.py`.
 
-## Driving it
-
-Unproven.
-Create one draft workflow through `POST hog_flows/`, then list it with `GET hog_flows/?status=draft` and compare with the table.
-
 ## Gotchas
 
 - `/workflows/<id>` redirects to `/workflows/<id>/workflow`, and `/messaging*` paths redirect to the new ones.

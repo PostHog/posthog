@@ -17,11 +17,6 @@ The user verifies a sending domain and adds senders, in a wizard or from the Cha
 - Flag: `messaging-ses` (provider select).
 - Code: `posthog/models/integration/email.py`, `backend/providers/ses.py`, `backend/providers/maildev.py`.
 
-## Driving it
-
-Unproven.
-On this stack the wizard offers the maildev provider, which is created verified and sends to the local maildev inbox.
-
 ## Gotchas
 
 - The maildev provider is accepted only with `DEBUG` on, and Node sends to it only in dev or test.
