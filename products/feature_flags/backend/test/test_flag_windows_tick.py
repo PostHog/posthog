@@ -93,7 +93,16 @@ class TestTickTeam(BaseTest):
 
         assert self._windows() == ["10% to 25%: open None"]
 
-    @parameterized.expand([("saves_less_than_the_quiet_period_apart_open_one_window", 2, ["10% to 50%: open None"])])
+    @parameterized.expand(
+        [
+            ("saves_less_than_the_quiet_period_apart_open_one_window", 2, ["10% to 50%: open None"]),
+            (
+                "the_next_tick_reads_both_again_and_keeps_their_windows",
+                7,
+                ["10% to 25%: closed superseded", "25% to 50%: open None"],
+            ),
+        ]
+    )
     def test_two_raises_inside_the_read_overlap(self, _name: str, minutes_apart: int, expected: list[str]) -> None:
         flag = self._flag(10)
         tick_team(self.team.pk, STARTED_AT)
