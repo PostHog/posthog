@@ -76,6 +76,17 @@ class TestBrandSuggestions(SimpleTestCase):
                 [("ac me", BrandSuggestionSource.BRAND_CAMPAIGN, 0.5)],
             ),
             (
+                "brand_search_longer_than_a_saved_name_is_not_suggested",
+                "sc-domain:useacme.com",
+                "Brand | Search",
+                (
+                    SearchTermSpend(term="acme " + "x" * 80, campaign_id="b", cost=500),
+                    SearchTermSpend(term="crm software", campaign_id="g", cost=500),
+                ),
+                [],
+                [],
+            ),
+            (
                 "shorter_brand_search_wins_over_one_that_names_it",
                 "sc-domain:useacme.com",
                 "Brand | Search",

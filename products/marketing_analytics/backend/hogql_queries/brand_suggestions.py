@@ -2,6 +2,7 @@ import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 
+from posthog.api.team.marketing_config import MAX_BRAND_NAME_LENGTH
 from posthog.dataclasses import frozen
 from posthog.enums import LabeledStrEnum
 
@@ -74,6 +75,8 @@ def suggest_brand_names(
         known = BrandMatcher.resolve(taken, [])
         # "post hog" is the brand "posthog" spaced, and "acme pricing" names "acme", so neither adds a brand.
         if not matcher.brands or matcher.compact_names & known.compact_names or known.named_in(name):
+            continue
+        if len(matcher.brands[0].name) > MAX_BRAND_NAME_LENGTH:
             continue
         share = sum(row.cost for row in terms if matcher.named_in(row.term)) / total if total else None
         # With spend to measure against, a name no search uses is noise, such as a project called "Default project".
