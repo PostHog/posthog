@@ -338,6 +338,12 @@ fn multi_binary_crate_produces_all_images() {
     true,
     &[],
 )]
+#[case::test_database_settings_trigger_rebuild_all(
+    "posthog/settings/data_stores.py",
+    true,
+    &[],
+)]
+#[case::other_settings_fall_to_catch_all("posthog/settings/celery.py", false, &[])]
 fn path_rule_ordering(
     #[case] file: &str,
     #[case] expect_rebuild_all: bool,
