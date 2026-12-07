@@ -27,7 +27,7 @@ describe('ReportActionCard', () => {
             (link: HTMLElement) => fireEvent(link, new MouseEvent('auxclick', { bubbles: true, button: 1 })),
         ],
     ])('tracks %s separately for the title and button links', (_activation, activate) => {
-        const report = makeReport({ title, implementation_pr_url: ' http://www.github.com/example/shop/pull/42/files' })
+        const report = makeReport({ title, implementation_pr_url: ' http://www.github.com/example/shop/pull/42\n' })
         const capture = jest.spyOn(posthog, 'capture')
         render(
             <ReportActionCard report={report} selectedPullRequest={primaryReportPullRequest(report)} artefacts={[]} />
@@ -112,6 +112,10 @@ describe('ReportActionCard', () => {
         ['no pull request is attached', null],
         ['the stored URL is not a pull request', 'https://github.com/example/shop/issues/42'],
         ['the stored URL is on another host', 'https://example.com/shop/checkout/pull/42'],
+        [
+            'the browser resolves the URL to a different pull request',
+            'https://github.com/example/shop/pull/42/files/../../43',
+        ],
     ])('shows a plain title when %s', (_condition, url) => {
         const report = makeReport({ title, implementation_pr_url: url })
         render(

@@ -28,9 +28,11 @@ import { ReportStageProse } from './ReportStageProse'
 type BadgeVariant = 'default' | 'info' | 'success' | 'completed' | 'destructive'
 
 function parseCardPullRequestUrl(url: string): ParsedPrUrlParts | null {
-    // The attachment's status describes the PR in the stored path, before the browser normalizes it.
-    const match = /^https?:\/\/(?:www\.)?github\.com(\/[\w-]+\/[\w.-]+\/pull\/\d+)(?:[/?#]|$)/i.exec(url.trimStart())
-    return match ? parsePrUrlParts(`https://github.com${match[1]}`) : null
+    const storedUrl = url.replace(/[\t\r\n]/g, '').trim()
+    const match = /^https?:\/\/(?:www\.)?github\.com(\/[\w-]+\/[\w.-]+\/pull\/\d+)(?:[/?#]|$)/i.exec(storedUrl)
+    // The attachment's status describes the stored PR, so only link when the browser resolves to the same PR.
+    const parts = match ? parsePrUrlParts(`https://github.com${new URL(storedUrl).pathname}`) : null
+    return parts && match?.[1] === `/${parts.repoSlug}/pull/${parts.number}` ? parts : null
 }
 
 function workState(
