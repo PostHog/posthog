@@ -3470,9 +3470,10 @@ class FeatureFlagSerializer(
         }
         added_cohorts = _load_condition_cohort_objects(added_ids, flag.team.project_id)
         viewable_ids = _viewable_cohort_ids(added_cohorts.values(), self.context.get("request"))
+        hidden_ids = added_cohorts.keys() - viewable_ids
+        if hidden_ids:
+            raise _cohort_access_denied(min(hidden_ids))
         for cohort_id in added_ids:
-            if cohort_id in added_cohorts and cohort_id not in viewable_ids:
-                raise _cohort_access_denied(cohort_id)
             _validate_cohort_reference(cohort_id, added_cohorts, viewable_ids)
         self._reject_unreadable_targeting(
             # The builder only returns filters for a config version 1 flag, so the guarded v1 read cannot raise.

@@ -810,6 +810,7 @@ class TestScheduledChangeHiddenCohorts(APIBaseTest):
             ("replace_payload_hidden", "replace_payload", "hidden", "cohort_access_denied"),
             ("create_missing", "create", "missing", "cohort_does_not_exist"),
             ("create_deleted", "create", "deleted", "cohort_does_not_exist"),
+            ("create_hidden_and_missing", "create", "hidden_and_missing", "cohort_access_denied"),
         ]
     )
     def test_member_schedules_a_condition_on_a_cohort(self, _name, action, cohort_state, expected_code):
@@ -824,7 +825,7 @@ class TestScheduledChangeHiddenCohorts(APIBaseTest):
         )
         # A later cohort could take an unused id, so the schedule must not treat it as already checked.
         cohort_id = cohort.pk + 1000 if cohort_state == "missing" else cohort.pk
-        if cohort_state == "hidden":
+        if cohort_state in ("hidden", "hidden_and_missing"):
             create_access_control(
                 team_id=self.team.id,
                 resource="cohort",
@@ -835,9 +836,13 @@ class TestScheduledChangeHiddenCohorts(APIBaseTest):
         flag = FeatureFlag.objects.create(
             team=self.team, created_by=self.user, key="scheduled-flag", filters={"groups": []}
         )
+        properties = [{"key": "id", "type": "cohort", "value": cohort_id}]
+        if cohort_state == "hidden_and_missing":
+            # No cohort has id 0. The hidden cohort's error wins over the missing one's.
+            properties.insert(0, {"key": "id", "type": "cohort", "value": 0})
         cohort_payload = {
             "operation": "add_release_condition",
-            "value": {"groups": [{"properties": [{"key": "id", "type": "cohort", "value": cohort_id}]}]},
+            "value": {"groups": [{"properties": properties}]},
         }
         url = f"/api/projects/{self.team.id}/scheduled_changes/"
         scheduled_at = timezone.now() + timedelta(days=1)

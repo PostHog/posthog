@@ -955,6 +955,7 @@ class TestScheduledChangeGating(APIBaseTest):
         failure = json.loads(scheduled.failure_reason or "{}")
         assert failure["error_type"] == "PreconditionFailed"
         assert failure["will_retry"] is recurring
+        assert (scheduled.executed_at is None) is recurring
         assert FeatureFlag.objects.get(pk=flag.pk).active is False
 
         process_scheduled_changes()
