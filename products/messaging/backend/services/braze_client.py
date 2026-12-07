@@ -256,11 +256,15 @@ class BrazeClient:
 
 
 def _rate_limit_wait_seconds(response: requests.Response, waits: int) -> float:
-    """Braze resets its limits on the hour and says when in `X-RateLimit-Reset`. Without it the wait doubles."""
+    """Braze says how long to wait in `X-RateLimit-Retry-After` when it can, and otherwise when its limits reset in
+    `X-RateLimit-Reset`. Without either the wait doubles."""
     try:
-        seconds = float(response.headers["x-ratelimit-reset"]) - time.time()
+        seconds = float(response.headers["x-ratelimit-retry-after"])
     except (KeyError, ValueError):
-        seconds = float(2**waits)
+        try:
+            seconds = float(response.headers["x-ratelimit-reset"]) - time.time()
+        except (KeyError, ValueError):
+            seconds = float(2**waits)
     return min(max(seconds, 1.0), MAX_RATE_LIMIT_WAIT_SECONDS)
 
 
