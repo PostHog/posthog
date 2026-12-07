@@ -262,8 +262,8 @@ RUN set -eux; \
 # every sandbox image with no PostHog commit or review. Bump this deliberately
 # in a reviewed PR when picking up a new agent release. COMMIT_HASH invalidates
 # the layer for PostHog-side image changes that keep the agent version unchanged.
-ARG AGENT_VERSION=2.4.367
-ARG AGENT_TARBALL_SHA256="4776d2a509dce182dd8ee1b283e67484675d505d9f384fe0e148b5ff089963c6"
+ARG AGENT_VERSION=2.4.368
+ARG AGENT_TARBALL_SHA256="8a32d64607c82500cf4e4007fc1508bb557112187983f32a2bf3565478de0346"
 ARG AGENT_TARBALL_URL=https://github.com/PostHog/posthog/releases/download/agent-v${AGENT_VERSION}/posthog-agent-${AGENT_VERSION}.tgz
 ARG COMMIT_HASH
 RUN mkdir -p /scripts && \
