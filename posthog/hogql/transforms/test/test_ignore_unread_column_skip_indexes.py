@@ -100,7 +100,9 @@ class TestIgnoreUnreadColumnSkipIndexes(SimpleTestCase):
             ),
         ]
     )
-    def test_ignores_indexes_of_columns_the_query_never_reads(self, _name: str, query: str, expected: list[str] | None):
+    def test_ignores_indexes_of_columns_the_query_never_reads(
+        self, _name: str, query: str, expected: list[str] | None
+    ) -> None:
         assert self._ignored(query) == (expected and ", ".join(sorted(expected)))
 
     @parameterized.expand(
@@ -111,19 +113,20 @@ class TestIgnoreUnreadColumnSkipIndexes(SimpleTestCase):
             ("native_table", f"SELECT count() FROM events WHERE {BOT}", True, True),
         ]
     )
-    def test_leaves_the_setting_unset(self, _name: str, query: str, enabled: bool | None, native: bool):
+    def test_leaves_the_setting_unset(self, _name: str, query: str, enabled: bool | None, native: bool) -> None:
         assert self._ignored(query, enabled=enabled, native=native) is None
 
 
 class TestIgnoreUnreadColumnSkipIndexesExecution(ClickhouseTestMixin, APIBaseTest):
-    def test_setting_reaches_clickhouse_and_stays_out_of_the_returned_sql(self):
+    def test_setting_reaches_clickhouse_and_stays_out_of_the_returned_sql(self) -> None:
         self.addCleanup(cleanup_materialized_columns)
         materialize("events", "unread_property", create_minmax_index=True)
 
         response = execute_hogql_query(
             f"SELECT count() FROM events WHERE {BOT}",
             self.team,
-            modifiers=HogQLQueryModifiers(ignoreUnreadColumnSkipIndexes=True),
+            # The pass covers the legacy events table only, whichever table the test run reads by default.
+            modifiers=HogQLQueryModifiers(ignoreUnreadColumnSkipIndexes=True, useNewEventsSchema=False),
         )
 
         assert response.results == [(0,)]

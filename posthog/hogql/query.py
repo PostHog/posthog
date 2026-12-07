@@ -1135,11 +1135,13 @@ class HogQLQueryExecutor:
                 settings: dict[str, Any] | None = None,
                 **execution_budget: Any,
             ) -> Any:
+                merged_settings = {**clickhouse_context.execution_only_settings, **(settings or {})}
+                if merged_settings:
+                    execution_budget["settings"] = merged_settings
                 with events_route_scope(printed_events_route):
                     return sync_execute(
                         sql,
                         clickhouse_context.values,
-                        settings={**clickhouse_context.execution_only_settings, **(settings or {})} or None,
                         with_column_types=with_column_types,
                         workload=workload,
                         team_id=self.team.pk,
