@@ -1,4 +1,7 @@
-import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
+import {
+    OnboardingComponentsContext,
+    createInstallation,
+} from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { StepDefinition } from '../steps'
 
@@ -76,7 +79,6 @@ export const getNuxt37Steps = (ctx: OnboardingComponentsContext): StepDefinition
                                       sourcemaps: {
                                         enabled: true,
                                         projectId: '<ph_project_id>', // Your project ID, found in your environment settings: https://app.posthog.com/settings/environment#variables
-                                        personalApiKey: '<ph_personal_api_key>', // Your personal API key from PostHog settings https://app.posthog.com/settings/user-api-keys (requires the error_tracking:write scope)
                                         releaseName: 'my-application', // Optional: defaults to git repository name
                                         releaseVersion: '1.0.0', // Optional: defaults to current git commit
                                       },
@@ -86,10 +88,13 @@ export const getNuxt37Steps = (ctx: OnboardingComponentsContext): StepDefinition
                             },
                         ]}
                     />
-                    <CalloutBox type="fyi" title="Personal API key">
+                    <CalloutBox type="fyi" title="Log in to upload source maps">
                         <Markdown>
-                            Your personal API key needs the `error_tracking:write` scope. You can limit the key to this
-                            project.
+                            {dedent`
+                                \`@posthog/nuxt\` 1.10.0 and later upload source maps with [hog](https://posthog.com/docs/cli), PostHog's CLI, and need no personal API key.
+
+                                On your machine, log in with \`hog auth login\`. In GitHub Actions, GitLab.com, and Depot CI, run \`hog ci setup --scope error_tracking:write\` once in your repository, and the build uploads with the job's OIDC token.
+                            `}
                         </Markdown>
                     </CalloutBox>
                     <Markdown>

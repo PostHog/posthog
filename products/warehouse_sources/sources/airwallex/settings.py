@@ -30,6 +30,9 @@ class AirwallexEndpointConfig:
     fanout_parent: Optional[str] = None
     # Fields stripped from every row before it lands in the warehouse (e.g. a live client secret).
     drop_fields: tuple[str, ...] = ()
+    # Set for endpoints that answer only for a bounded `created_at` range: the walk then sends both
+    # `from_created_at` and `to_created_at`, one window of this many days at a time.
+    created_at_window_days: Optional[int] = None
 
 
 def _incremental_field(name: str) -> list[IncrementalField]:
@@ -148,6 +151,36 @@ AIRWALLEX_ENDPOINTS: dict[str, AirwallexEndpointConfig] = {
         primary_keys=["subscription_id", "id"],
         supports_incremental=False,
         fanout_parent="Subscriptions",
+    ),
+    # Like subscription items: listed per invoice with no time filter, ids documented per invoice.
+    "InvoiceLineItems": AirwallexEndpointConfig(
+        name="InvoiceLineItems",
+        path="/api/v1/billing/invoices/{id}/line_items",
+        pagination="cursor",
+        primary_keys=["invoice_id", "id"],
+        supports_incremental=False,
+        fanout_parent="Invoices",
+    ),
+    # The billing catalog lists take no time filter, so they are full refresh only.
+    "Products": AirwallexEndpointConfig(
+        name="Products",
+        path="/api/v1/billing/products",
+        pagination="cursor",
+        supports_incremental=False,
+    ),
+    "Prices": AirwallexEndpointConfig(
+        name="Prices",
+        path="/api/v1/billing/prices",
+        pagination="cursor",
+        supports_incremental=False,
+    ),
+    # Without both bounds the API returns only 31 days of conversions, so the walk sends both.
+    "Conversions": AirwallexEndpointConfig(
+        name="Conversions",
+        path="/api/v1/fx/conversions",
+        pagination="page_num",
+        primary_keys=["conversion_id"],
+        created_at_window_days=31,
     ),
 }
 

@@ -39,11 +39,15 @@ _SINGLE_PASS = [
     ("billing_customers", "/billing/customers", {}),
     ("billing_meters", "/billing/meter", {}),
     ("billing_credits", "/billing/credits", {}),
+    ("billing_plan_credit_grants", "/billing/credits/plan-grants", {}),
+    ("account_members", "/account-members", {}),
 ]
+_IS_ACTIVE = ("is_active", "true", "false")
 _TWO_PASS = [
-    ("billing_products", "/billing/products"),
-    ("billing_prices", "/billing/price"),
-    ("billing_coupons", "/billing/coupons"),
+    ("billing_products", "/billing/products", _IS_ACTIVE),
+    ("billing_prices", "/billing/price", _IS_ACTIVE),
+    ("billing_coupons", "/billing/coupons", _IS_ACTIVE),
+    ("billing_credit_bundles", "/billing/credits/bundles", ("status", "active", "inactive")),
 ]
 
 
@@ -76,15 +80,18 @@ class TestSchematicPagination:
         assert result.raised is None
         assert result.params("offset") == ["300"]
 
-    @pytest.mark.parametrize(("endpoint", "path"), _TWO_PASS)
-    def test_reads_active_then_inactive_records(self, endpoint: str, path: str) -> None:
+    @pytest.mark.parametrize(("endpoint", "path", "active_filter"), _TWO_PASS)
+    def test_reads_active_then_inactive_records(
+        self, endpoint: str, path: str, active_filter: tuple[str, str, str]
+    ) -> None:
+        param, active, inactive = active_filter
         result = _driver().run(
             endpoint, [_page(_rows("a", PAGE_SIZE)), _page(_rows("b", 1)), _page(_rows("inactive", 2))]
         )
 
         assert result.raised is None
         assert result.paths == [path] * 3
-        assert result.params("is_active") == ["true", "true", "false"]
+        assert result.params(param) == [active, active, inactive]
         assert result.params("offset") == ["0", str(PAGE_SIZE), "0"]
         assert result.saved_states == [
             SchematicResumeConfig(offset=PAGE_SIZE, is_active=True),
@@ -118,24 +125,51 @@ class TestSchematicPagination:
         assert {request.origin for request in result.requests} == {"https://api.schematichq.com"}
 
 
+def _feature_usage_rows(company_id: str, count: int) -> list[dict[str, Any]]:
+    return [{"entitlement_id": f"ent_{index}"} for index in range(count)]
+
+
+def _credit_grant_rows(company_id: str, count: int) -> list[dict[str, Any]]:
+    return [{"id": f"grant_{company_id}_{index}", "company_id": company_id} for index in range(count)]
+
+
 class TestSchematicFeatureUsage:
-    def test_reads_each_company_and_keeps_its_id(self) -> None:
+    @pytest.mark.parametrize(
+        ("endpoint", "path", "child_rows", "child_order"),
+        [
+            ("feature_usage", "/feature-usage", _feature_usage_rows, {"order": None, "dir": None}),
+            (
+                "billing_credit_grants",
+                "/billing/credits/grants/company/list",
+                _credit_grant_rows,
+                {"order": "created_at", "dir": "asc"},
+            ),
+        ],
+    )
+    def test_reads_each_company_and_keeps_its_id(
+        self,
+        endpoint: str,
+        path: str,
+        child_rows: Any,
+        child_order: dict[str, str | None],
+    ) -> None:
         companies = [{"id": "comp_1"}, {"id": "comp_2"}]
         result = _driver().run(
-            "feature_usage",
+            endpoint,
             [
                 _page(companies),
-                _page([{"entitlement_id": f"ent_{index}"} for index in range(PAGE_SIZE)]),
-                _page([{"entitlement_id": "ent_last"}]),
-                _page([{"entitlement_id": "ent_0"}]),
+                _page(child_rows("comp_1", PAGE_SIZE)),
+                _page(child_rows("comp_1", 1)),
+                _page(child_rows("comp_2", 1)),
             ],
         )
 
         assert result.raised is None
-        assert result.paths == ["/companies", "/feature-usage", "/feature-usage", "/feature-usage"]
+        assert result.paths == ["/companies", path, path, path]
         assert result.params("company_id") == [None, "comp_1", "comp_1", "comp_2"]
         assert result.params("offset") == ["0", "0", "100", "0"]
         assert result.requests[0].param("sort_order_column") == "created_at"
+        assert [{name: r.param(name) for name in child_order} for r in result.requests[1:]] == [child_order] * 3
         assert len(result.rows) == PAGE_SIZE + 2
         assert {row["company_id"] for row in result.rows} == {"comp_1", "comp_2"}
         assert all("_companies_id" not in row for row in result.rows)

@@ -600,7 +600,7 @@ class TestBuildReportPresentationPrompt:
             assert "If absent in an older image" in prompt
             assert "Team membership, implementation authorship, and review alone do not establish" in prompt
             assert "leave that candidate unselected" in prompt
-            assert "Do not add the original author as an extra reviewer" in prompt
+            assert "An old change with no current activity cannot." in prompt
         else:
             assert "leave that candidate unselected" not in prompt
 
