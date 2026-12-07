@@ -849,11 +849,12 @@ class TestMetricSuggestionAPI(APIBaseTest):
         assert response.status_code == expected_status, response.content
         if expected is not None:
             assert {
-                item["proposal"]["name"]: [
+                variant["proposal"]["name"]: [
                     (listed_chart["insight_short_id"], listed_chart["dashboard_name"])
-                    for listed_chart in item["proposal"]["charts"]
+                    for listed_chart in variant["proposal"]["charts"]
                 ]
-                for item in response.json()["results"]
+                for entry in response.json()["results"]
+                for variant in entry["variants"]
             } == expected
 
     @parameterized.expand(
