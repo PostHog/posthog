@@ -156,7 +156,10 @@ export function TargetCpaSettings(): JSX.Element | null {
                                     min={0}
                                     value={row.draft === '' ? undefined : Number(row.draft)}
                                     onChange={(value) =>
-                                        setDraft(row.customerId, value === undefined ? '' : String(value))
+                                        setDraft(
+                                            row.customerId,
+                                            value === undefined || Number.isNaN(value) ? '' : String(value)
+                                        )
                                     }
                                     placeholder="No target"
                                     className="w-32"
