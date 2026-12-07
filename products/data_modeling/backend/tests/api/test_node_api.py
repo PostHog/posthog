@@ -1454,6 +1454,7 @@ class TestNodeAccessControl(WarehouseAccessControlTestMixin):
             ("node_editor", "node", "editor", status.HTTP_204_NO_CONTENT),
             ("edge_viewer", "edge", "viewer", status.HTTP_403_FORBIDDEN),
             ("edge_editor", "edge", "editor", status.HTTP_204_NO_CONTENT),
+            ("unknown_edge_viewer", "unknown_edge", "viewer", status.HTTP_403_FORBIDDEN),
         ]
     )
     def test_deleting_requires_warehouse_write_access(self, _name, deleted, access_level, expected_status):
@@ -1463,10 +1464,11 @@ class TestNodeAccessControl(WarehouseAccessControlTestMixin):
         self._create_access_control(user, access_level=access_level)
         self.client.force_login(user)
         target: Node | Edge = self.node if deleted == "node" else edge
+        edge_id = uuid4() if deleted == "unknown_edge" else edge.id
         if deleted == "node":
             url = f"{self._list_url()}{self.node.id}/"
         else:
-            url = f"/api/environments/{self.team.id}/data_modeling_edges/{edge.id}/"
+            url = f"/api/environments/{self.team.id}/data_modeling_edges/{edge_id}/"
 
         response = self.client.delete(url)
 
