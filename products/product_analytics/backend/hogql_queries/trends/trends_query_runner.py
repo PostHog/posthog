@@ -326,6 +326,13 @@ class TrendsQueryRunner(AnalyticsQueryRunner[TrendsQueryResponse]):
         self.update_hogql_modifiers()
         self.series = self.setup_series()
 
+    def _sessions_reads_from(self) -> datetime | None:
+        # Weekly and monthly active users read up to 30 days before the range, so the range start is not the read
+        # start.
+        if any(getattr(series, "math", None) in ("weekly_active", "monthly_active") for series in self.query.series):
+            return None
+        return super()._sessions_reads_from()
+
     def get_cache_key_variant(self) -> str:
         return super().get_cache_key_variant() + series_values_cache_variant.get()
 

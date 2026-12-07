@@ -200,6 +200,16 @@ class LifecycleQueryRunner(AnalyticsQueryRunner[LifecycleQueryResponse]):
             ),
         )
 
+    def _sessions_reads_from(self) -> datetime | None:
+        if super()._sessions_reads_from() is None:
+            return None
+        # The same bound as read_from, from a fresh range: query_date_range is cached and a dashboard filter can
+        # still change the range after this runs.
+        date_range = QueryDateRange(
+            date_range=self.query.dateRange, team=self.team, interval=self.query.interval, now=datetime.now()
+        )
+        return date_range.align_with_interval(date_range.date_from()) - date_range.interval_relativedelta()
+
     @property
     def read_from(self) -> datetime:
         # Keep equal to the lower bound in event_filter. Lifecycle reads the interval before the first one shown.
