@@ -363,6 +363,23 @@ describe('the send-from-code notice after an MCP test send', () => {
             ["AppHost: the key link's origin", PROJECT_TOKEN],
         ],
         [
+            'a path prefix',
+            'https://example.test/posthog',
+            PROJECT_TOKEN,
+            codeSendFromSandbox,
+            [
+                'AppHost: https://example.test/posthog',
+                `https://example.test/posthog/api/projects/${LARGEST_PROJECT_ID}/messaging/send/email/`,
+            ],
+        ],
+        [
+            'the longest http origin with a path prefix and long sent values',
+            `http://${LONGEST_HOSTNAME}:65535/posthog`,
+            PROJECT_TOKEN,
+            longCodeSend,
+            ['AppHost: <the key link before /project>', '<the key link before /project>/api/projects/'],
+        ],
+        [
             'the longest http origin in capitals and long sent values',
             `HTTP://${LONGEST_HOSTNAME}:65535`,
             PROJECT_TOKEN,
@@ -405,7 +422,7 @@ describe('the send-from-code notice after an MCP test send', () => {
         }
     )
 
-    it('names the key settings without the link when a path prefix pushes every linked form over the guidance text cap', () => {
+    it('names the app base URL without printing it when a path prefix pushes every form over the guidance text cap', () => {
         const origin = `http://${LONGEST_HOSTNAME}:65535`
         const prefix = `/${'prefix/'.repeat(400)}`
         const notice = sendFromCodeNotice(codeSendFromSandbox, {
@@ -417,10 +434,11 @@ describe('the send-from-code notice after an MCP test send', () => {
         expect(notice.length).toBeLessThanOrEqual(2000)
         expect(notice).not.toContain(prefix)
         expect(notice).not.toContain('http://')
+        expect(notice).not.toContain(LONGEST_HOSTNAME)
         for (const fact of [
-            `- App origin: https://${LONGEST_HOSTNAME}:65535`,
-            'AppHost: the app origin',
-            `the app origin/api/projects/${LARGEST_PROJECT_ID}/messaging/send/email/`,
+            "- App base URL: the user's PostHog URL before /project. Ask the user for it.",
+            'AppHost: <the app base URL>',
+            `<the app base URL>/api/projects/${LARGEST_PROJECT_ID}/messaging/send/email/`,
             'in the project settings under Project secret API keys, preset Send transactional email',
             'Go: also feature_flag:read',
         ]) {

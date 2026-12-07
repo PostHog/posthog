@@ -38,18 +38,30 @@ interface NoticeForm {
     compact: boolean
     tokenInSettings: boolean
     keyLink: boolean
+    baseShown: boolean
 }
 
-const UNLINKED_FORM: NoticeForm = { sentValues: false, compact: true, tokenInSettings: true, keyLink: false }
+const UNLINKED_FORM: NoticeForm = {
+    sentValues: false,
+    compact: true,
+    tokenInSettings: true,
+    keyLink: false,
+    baseShown: true,
+}
 const FORMS: NoticeForm[] = [
-    { sentValues: true, compact: false, tokenInSettings: false, keyLink: true },
-    { sentValues: true, compact: true, tokenInSettings: false, keyLink: true },
-    { sentValues: false, compact: true, tokenInSettings: false, keyLink: true },
-    { sentValues: false, compact: true, tokenInSettings: true, keyLink: true },
+    { sentValues: true, compact: false, tokenInSettings: false, keyLink: true, baseShown: true },
+    { sentValues: true, compact: true, tokenInSettings: false, keyLink: true, baseShown: true },
+    { sentValues: false, compact: true, tokenInSettings: false, keyLink: true, baseShown: true },
+    { sentValues: false, compact: true, tokenInSettings: true, keyLink: true, baseShown: true },
+    UNLINKED_FORM,
 ]
+// Only a long path prefix needs this form: it names the app base URL without printing it.
+const BASE_UNSHOWN_FORM: NoticeForm = { ...UNLINKED_FORM, baseShown: false }
 
 const KEY_LINK_ORIGIN = "the key link's origin"
 const APP_ORIGIN = 'the app origin'
+const KEY_LINK_BASE = '<the key link before /project>'
+const APP_BASE = '<the app base URL>'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null
@@ -129,27 +141,46 @@ function fieldsLine(send: QueuedSend): string {
         : "   - from your test: template_key, from, reply_to, sensitive, and tracking or capture_engagement. Per request: to, distinct_id and that email's subject, html or text"
 }
 
+function appBaseLine(appBase: string, hasPath: boolean, form: NoticeForm): string[] {
+    if (form.keyLink) {
+        return []
+    }
+    if (!hasPath) {
+        return [`- App origin: ${appBase}`]
+    }
+    return [
+        form.baseShown
+            ? `- App base URL: ${appBase}`
+            : "- App base URL: the user's PostHog URL before /project. Ask the user for it.",
+    ]
+}
+
 function notice(send: QueuedSend, project: SendProject, form: NoticeForm): string {
     const givenOrigin = new URL(project.url).origin
-    const givenHost = INGESTION_HOSTS[givenOrigin] ?? givenOrigin
+    // The API sits under the public base URL, so a self-hosted path prefix belongs in every URL the key goes to.
+    const suffix = `/project/${project.id}`
+    const prefix = project.url.endsWith(suffix) ? new URL(project.url.slice(0, -suffix.length)).pathname : '/'
+    const hasPath = prefix.replace(/\/$/, '') !== ''
+    const givenBase = hasPath ? `${givenOrigin}${prefix.replace(/\/$/, '')}` : givenOrigin
+    const givenHost = INGESTION_HOSTS[givenOrigin] ?? givenBase
     const projectUrl = keySafeUrl(project.url)
-    const appOrigin = keySafeUrl(givenOrigin)
-    const originName = form.keyLink ? KEY_LINK_ORIGIN : APP_ORIGIN
-    const sendOrigin = form.compact ? originName : appOrigin
+    const appBase = keySafeUrl(givenBase)
+    const baseName = hasPath ? (form.keyLink ? KEY_LINK_BASE : APP_BASE) : form.keyLink ? KEY_LINK_ORIGIN : APP_ORIGIN
+    const sendBase = form.compact ? baseName : appBase
     return [
         lead(send),
         'Facts',
         ...sendFacts(send, form),
-        ...(form.keyLink ? [] : [`- App origin: ${appOrigin}`]),
-        ...hostFacts(givenHost, givenHost === givenOrigin ? givenOrigin : null).map((line) =>
-            form.compact ? line.replace(appOrigin, originName) : line
+        ...appBaseLine(appBase, hasPath, form),
+        ...hostFacts(givenHost, givenHost === givenBase ? givenHost : null).map((line) =>
+            form.compact ? line.replace(appBase, baseName) : line
         ),
         `- PostHog project token: ${(!form.tokenInSettings && project.apiToken) || 'shown in the project settings'}`,
         SECRET_KEY_FACT,
         `  A project admin creates it ${form.keyLink ? `at ${projectUrl}/settings/project-secret-api-keys?preset=transactional_email` : 'in the project settings under Project secret API keys, preset Send transactional email'}. Keep it out of git, browsers and this chat.`,
         'Steps',
         `1. ${INSTALL_SDK_STEP}`,
-        `   Deno or Supabase Edge: POST JSON to ${sendOrigin}/api/projects/${project.id}/messaging/send/email/ with headers Content-Type: application/json, Authorization: Bearer <key>, Idempotency-Key.`,
+        `   Deno or Supabase Edge: POST JSON to ${sendBase}/api/projects/${project.id}/messaging/send/email/ with headers Content-Type: application/json, Authorization: Bearer <key>, Idempotency-Key.`,
         `2. ${CREATE_CLIENT_STEP}`,
         `   ${NODE_LOCAL_EVALUATION_NOTE}`,
         fieldsLine(send),
@@ -161,5 +192,5 @@ function notice(send: QueuedSend, project: SendProject, form: NoticeForm): strin
 
 export function sendFromCodeNotice(send: QueuedSend, project: SendProject): string {
     const fitting = FORMS.map((form) => notice(send, project, form)).find((text) => text.length <= MAX_NOTICE_LENGTH)
-    return fitting ?? notice(send, project, UNLINKED_FORM)
+    return fitting ?? notice(send, project, BASE_UNSHOWN_FORM)
 }
