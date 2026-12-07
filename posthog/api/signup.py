@@ -711,7 +711,7 @@ class InviteSignupSerializer(serializers.Serializer):
 
         return data
 
-    def create(self, validated_data, **kwargs):
+    def create(self, validated_data: dict[str, Any], **kwargs: Any) -> User:
         if "view" not in self.context or not self.context["view"].kwargs.get("invite_id"):
             raise serializers.ValidationError("Please provide an invite ID to continue.")
 
