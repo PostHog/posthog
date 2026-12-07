@@ -28,7 +28,9 @@ export function PlayerFrameAmbient(): JSX.Element | null {
     const { player, showAmbientBackground, maskingWindow, sessionRecordingId } = useValues(sessionRecordingPlayerLogic)
     const canvasRef = useRef<HTMLCanvasElement | null>(null)
     // These outlive the player, because it is rebuilt several times while one recording loads.
+    // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
     const blendRef = useRef(new AmbientBlend())
+    // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
     const samplerRef = useRef(new AmbientFrameSampler())
     const maskedRef = useRef(maskingWindow)
     maskedRef.current = maskingWindow

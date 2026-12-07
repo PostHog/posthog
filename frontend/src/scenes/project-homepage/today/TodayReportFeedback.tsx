@@ -6,12 +6,19 @@ import { IconThumbsDown, IconThumbsDownFilled, IconThumbsUp, IconThumbsUpFilled,
 import { Button, Text, Textarea } from '@posthog/quill'
 
 import { useReportFeedbackCelebration } from 'products/signals/frontend/inbox/components/detail/ReportFeedbackCelebration'
+import type { InboxReportActionSurface } from 'products/signals/frontend/inbox/inboxAnalytics'
 import { inboxReportDetailLogic } from 'products/signals/frontend/inbox/logics/inboxReportDetailLogic'
 import { SignalReport } from 'products/signals/frontend/inbox/types'
 
 const NOTE_MAX_LENGTH = 4000
 
-export function TodayReportFeedback({ report }: { report: SignalReport }): JSX.Element {
+export function TodayReportFeedback({
+    report,
+    surface = 'today',
+}: {
+    report: SignalReport
+    surface?: InboxReportActionSurface
+}): JSX.Element {
     const logic = inboxReportDetailLogic({ reportId: report.id, report })
     const {
         feedbackSentiment,
@@ -29,7 +36,7 @@ export function TodayReportFeedback({ report }: { report: SignalReport }): JSX.E
     const [questionDismissed, setQuestionDismissed] = useState(false)
     const sendNote = (): void => {
         if (feedbackNoteDraft.trim()) {
-            submitFeedbackNote(feedbackNoteDraft, 'today')
+            submitFeedbackNote(feedbackNoteDraft, surface)
         }
     }
     const askingWhy = !!feedbackSentiment && !feedbackNoteSent && !questionDismissed
@@ -60,7 +67,7 @@ export function TodayReportFeedback({ report }: { report: SignalReport }): JSX.E
                         tooltip={feedbackDisabledReason ?? (isPositive ? 'Remove thumbs up' : 'Yes, this was useful')}
                         disabled={!!feedbackDisabledReason}
                         onClick={() => {
-                            rateReport(isPositive ? null : 'positive', 'today', !isPositive ? celebrate : undefined)
+                            rateReport(isPositive ? null : 'positive', surface, !isPositive ? celebrate : undefined)
                             setQuestionDismissed(false)
                             setAskedHere(true)
                         }}
@@ -77,7 +84,7 @@ export function TodayReportFeedback({ report }: { report: SignalReport }): JSX.E
                     tooltip={feedbackDisabledReason ?? (isNegative ? 'Remove thumbs down' : "No, this wasn't useful")}
                     disabled={!!feedbackDisabledReason}
                     onClick={() => {
-                        rateReport(isNegative ? null : 'negative', 'today')
+                        rateReport(isNegative ? null : 'negative', surface)
                         setQuestionDismissed(false)
                         setAskedHere(true)
                     }}

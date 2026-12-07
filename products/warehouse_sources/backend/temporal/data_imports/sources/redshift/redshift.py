@@ -29,6 +29,7 @@ from structlog.types import FilteringBoundLogger
 
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
+from posthog.psycopg_helpers import UserServerCursor, UserServerServerCursor
 
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arrow_utils import (
     DEFAULT_NUMERIC_PRECISION,
@@ -166,6 +167,8 @@ def _batches_with_idle_deadline(connection: psycopg.Connection, batches: Iterato
 
 _REDSHIFT_CONNECT_OPTS: dict[str, Any] = {
     "sslmode": "require",
+    # The source database is user-controlled, so its cursors refuse binary-format results.
+    "cursor_factory": UserServerCursor,
     "connect_timeout": 15,
     "keepalives": 1,
     "keepalives_idle": 30,
@@ -1094,6 +1097,9 @@ class RedshiftImplementation(SQLSourceImplementation[RedshiftSourceConfig, psyco
             with libpq_tls_kwargs(tls_options(config)) as tls_kwargs:
                 connection = psycopg.connect(**{**connect_kwargs, **tls_kwargs})
                 with connection as conn:
+                    # The batch reads use a named server cursor, which psycopg builds through
+                    # this factory instead of `cursor_factory`.
+                    conn.server_cursor_factory = UserServerServerCursor
                     conn.adapters.register_loader("date", SafeDateLoader)
                     conn.adapters.register_loader("timestamp", SafeTimestampLoader)
                     conn.adapters.register_loader("timestamptz", SafeTimestamptzLoader)

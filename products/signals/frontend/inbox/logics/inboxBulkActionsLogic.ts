@@ -126,9 +126,11 @@ export interface inboxBulkActionsLogicActions {
     }
     reportReviewersChanged: (
         reportId: string,
-        reviewerUuids: string[]
+        reviewerUuids: string[],
+        reviewerCount: number
     ) => {
         reportId: string
+        reviewerCount: number
         reviewerUuids: string[]
     }
     reportStateChanged: () => {
@@ -223,7 +225,12 @@ export const inboxBulkActionsLogic = kea<inboxBulkActionsLogicType>([
         reportWriteFailed: (reportIds: string[]) => ({ reportIds }),
         /** Broadcast that a report's suggested reviewers were saved, with the PostHog user uuids now on
          * it, so a list scoped to a reviewer who is no longer on the report drops the row in place. */
-        reportReviewersChanged: (reportId: string, reviewerUuids: string[]) => ({ reportId, reviewerUuids }),
+        // `reviewerCount` counts every saved reviewer, also the ones known only by a GitHub login.
+        reportReviewersChanged: (reportId: string, reviewerUuids: string[], reviewerCount: number) => ({
+            reportId,
+            reviewerUuids,
+            reviewerCount,
+        }),
         /** Broadcast that a report was claimed or released elsewhere (the detail pane, a row menu), with the
          * new assignee (null once released), so every mounted list updates the row's claim in place. */
         reportClaimChanged: (reportId: string, assignee: SignalReport['assignee']) => ({ reportId, assignee }),

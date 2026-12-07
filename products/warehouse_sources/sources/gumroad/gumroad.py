@@ -277,6 +277,16 @@ def _get(access_token: str, path: str, params: dict[str, str] | None = None) -> 
 
 
 def validate_credentials(access_token: str) -> tuple[bool, str | None]:
+    # The token rides in the Authorization header, which http.client encodes as latin-1, so a
+    # non-ASCII character raises UnicodeEncodeError mid-request. A line break makes requests raise
+    # InvalidHeader, which would otherwise read as Gumroad being unreachable.
+    if not access_token.isascii() or "\r" in access_token or "\n" in access_token:
+        return (
+            False,
+            "The Gumroad access token contains characters a token can't have. Copy it again from "
+            "Settings > Advanced > Applications and paste it without extra characters.",
+        )
+
     # `/v2/user` is readable by every scope Gumroad can issue, so a non-200 here means the token
     # itself is bad rather than under-scoped.
     status_code = _get(access_token, "/v2/user")

@@ -50,6 +50,7 @@ def ensure_queue_tables(conn: psycopg.Connection[Any]) -> None:
             is_first_ever_sync BOOLEAN NOT NULL DEFAULT FALSE,
             metadata JSONB NOT NULL DEFAULT '{{}}'::jsonb,
             destination_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+            destination VARCHAR(32) NOT NULL DEFAULT 'PostHogWarehouse',
             latest_state VARCHAR(32) NOT NULL DEFAULT 'pending',
             latest_attempt SMALLINT NOT NULL DEFAULT 0,
             state_changed_at TIMESTAMPTZ,
@@ -64,7 +65,8 @@ def ensure_queue_tables(conn: psycopg.Connection[Any]) -> None:
             ADD COLUMN IF NOT EXISTS latest_attempt SMALLINT NOT NULL DEFAULT 0,
             ADD COLUMN IF NOT EXISTS state_changed_at TIMESTAMPTZ,
             ADD COLUMN IF NOT EXISTS superseded BOOLEAN NOT NULL DEFAULT FALSE,
-            ADD COLUMN IF NOT EXISTS destination_ids JSONB NOT NULL DEFAULT '[]'::jsonb
+            ADD COLUMN IF NOT EXISTS destination_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+            ADD COLUMN IF NOT EXISTS destination VARCHAR(32) NOT NULL DEFAULT 'PostHogWarehouse'
     """)
     conn.execute(f"""
         CREATE INDEX IF NOT EXISTS sb_claimable_idx ON {BATCH_TABLE} (team_id, created_at, batch_index)

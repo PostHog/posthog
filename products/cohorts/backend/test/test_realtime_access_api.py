@@ -9,8 +9,12 @@ from django.utils import timezone
 from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
+from posthog.jwt import PosthogJwtAudience, encode_jwt
 from posthog.models.instance_setting import override_instance_config
+from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.team.team import Team
+from posthog.models.user import User
+from posthog.test.id_jag import id_jag_access_token
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.cohorts.backend.models.cohort import Cohort
@@ -99,23 +103,70 @@ class TestRealtimeCohortsJoinAPI(APIBaseTest):
         assert self._join() == (200, {"state": state})
         assert self._requests() == []
 
-    @parameterized.expand([("impersonated_session",), ("read_only_api_key",)])
-    def test_only_a_members_own_app_session_can_join(self, caller: str) -> None:
-        headers = None
+    def _join_as(self, caller: str) -> int:
+        if caller == "app_session":
+            return self._join()[0]
         if caller == "impersonated_session":
-            self.enterContext(mock.patch("posthog.decorators.is_impersonated_session", return_value=True))
+            self.enterContext(mock.patch("posthog.helpers.impersonation.is_impersonated_session", return_value=True))
+            return self._join()[0]
+        if caller == "background_job_jwt":
+            token = encode_jwt({"id": self.user.id}, timedelta(minutes=5), PosthogJwtAudience.IMPERSONATED_USER)
+        elif caller == "id_jag_token":
+            token = id_jag_access_token(self.user, self.organization, "cohort:write")
+        elif caller in ("oauth_token", "impersonated_oauth_token"):
+            application = OAuthApplication.objects.create(
+                name="MCP client",
+                client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+                authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+                redirect_uris="https://example.com/callback",
+                algorithm="RS256",
+                user=self.user,
+            )
+            token = OAuthAccessToken.objects.create(
+                user=self.user,
+                application=application,
+                token=f"pha_realtime_join_{caller}",
+                scope="cohort:write",
+                expires=timezone.now() + timedelta(hours=1),
+                impersonated_by=(
+                    User.objects.create_user(email="staff@example.com", password="x", first_name="Staff")
+                    if caller == "impersonated_oauth_token"
+                    else None
+                ),
+            ).token
         else:
-            headers = {"authorization": f"Bearer {self.create_personal_api_key_with_scopes(['cohort:read'])}"}
-            self.client.logout()
+            token = self.create_personal_api_key_with_scopes(
+                ["cohort:read" if caller == "read_only_api_key" else "cohort:write"]
+            )
+        self.client.logout()
+        return self._join(headers={"authorization": f"Bearer {token}"})[0]
 
-        status, _ = self._join(headers=headers)
+    @parameterized.expand(
+        [
+            ("write_api_key", 200),
+            ("oauth_token", 200),
+            ("id_jag_token", 200),
+            ("read_only_api_key", 403),
+            ("impersonated_session", 403),
+            ("impersonated_oauth_token", 403),
+            ("background_job_jwt", 403),
+        ]
+    )
+    def test_a_member_joins_from_the_app_or_with_a_write_token(self, caller: str, status: int) -> None:
+        assert self._join_as(caller) == status
+        assert len(self._requests()) == (1 if status == 200 else 0)
 
-        assert status == 403
-        assert self._requests() == []
-
-    @parameterized.expand([("viewer", False, 200), ("none", False, 403), ("none", True, 403)])
-    def test_a_member_needs_view_access_to_cohorts_to_join(
-        self, access_level: str, one_cohort_shared: bool, status: int
+    @parameterized.expand(
+        [
+            ("viewer", False, "app_session", 200),
+            ("viewer", False, "write_api_key", 403),
+            ("editor", False, "write_api_key", 200),
+            ("none", False, "app_session", 403),
+            ("none", True, "app_session", 403),
+        ]
+    )
+    def test_a_member_joins_with_view_access_in_the_app_or_edit_access_with_a_token(
+        self, access_level: str, one_cohort_shared: bool, caller: str, status: int
     ) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
@@ -136,5 +187,5 @@ class TestRealtimeCohortsJoinAPI(APIBaseTest):
                 organization_member=self.organization_membership,
             )
 
-        assert self._join()[0] == status
+        assert self._join_as(caller) == status
         assert len(self._requests()) == (1 if status == 200 else 0)
