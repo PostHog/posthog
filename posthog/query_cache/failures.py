@@ -57,6 +57,9 @@ class QueryFailureRecord:
     # carries it the way the first failure did.
     cache_key: Optional[str] = None
     query_scan: Optional[dict[str, Any]] = None
+    # The end of the time range the failed run read, for a runner whose reads grow over time. A later run of a range
+    # that ends at or after it reads at least as much, so the failure proves that run fails too.
+    read_until: Optional[datetime] = None
 
     @property
     def is_open(self) -> bool:
@@ -100,8 +103,9 @@ class QueryFailureCache:
     never a query failure.
     """
 
-    def __init__(self, cache_key: str) -> None:
+    def __init__(self, cache_key: str, *, read_until: Optional[datetime] = None) -> None:
         self.key = f"query_failure:{cache_key}"
+        self.read_until = read_until
 
     def retry_after(self, record: QueryFailureRecord) -> Optional[datetime]:
         """Return the retry deadline; None or a past deadline allows a retry."""
@@ -160,6 +164,7 @@ class QueryFailureCache:
                 budget=record_budget,
                 cache_key=cache_key,
                 query_scan=query_scan,
+                read_until=self.read_until,
             )
             caches[QUERY_CACHE_ALIAS].set(self.key, self._serialize(record), self.record_ttl(kind).total_seconds())
             QUERY_FAILURE_CACHE_COUNTER.labels(action="opened" if open_until else "recorded", kind=kind).inc()
@@ -193,6 +198,7 @@ class QueryFailureCache:
                 budget=data.get("budget", BUDGET_INTERACTIVE),
                 cache_key=data.get("cache_key"),
                 query_scan=data.get("query_scan"),
+                read_until=datetime.fromisoformat(data["read_until"]) if data.get("read_until") else None,
             )
         except Exception:
             logger.exception("query_failure_cache_read_failed", key=self.key)
@@ -209,6 +215,7 @@ class QueryFailureCache:
             "budget": record.budget,
             "cache_key": record.cache_key,
             "query_scan": record.query_scan,
+            "read_until": record.read_until.isoformat() if record.read_until else None,
         }
 
 

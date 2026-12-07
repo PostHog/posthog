@@ -243,7 +243,8 @@ That key leaves out the window end of a running experiment, and the window only 
 The core backoff stops after a few hours, which a daily run always waits out, so `ExperimentQueryRunner` reads the breaker through `ExperimentQueryFailureCache` (`hogql_queries/query_failure_cache.py`):
 
 - A byte-limit failure refuses a later run for `BYTE_LIMIT_FAILURE_BACKOFF` (7 days) after the last failure, and its record lives at least that long. The replay ends with "It can run again in about 7 days".
-- Only a run whose window contains the failed window gets the long wait: its window ends at or after the time of the failure, or at the end date. A run of an earlier window, such as a `heal_latest_run` or `metric_config_change` run that reuses an older `query_to`, gets the core wait, because a smaller window can fit.
+- Only a run whose window contains the failed window gets the long wait. The record stores the end of the failed run's window (`read_until`), so a rerun of the same pinned `query_to` is refused too. A run of an earlier window gets the core wait, because a smaller window can fit.
+- A record written before `read_until` existed falls back to the time of the failure, which ends the failed window at the latest. That fallback can only shorten the wait.
 - Only a key that carries the calculation key (key version 2) gets the long wait. Key version 1 leaves settings that change the read, such as the CUPED lookback, out of the cache key.
 - Every other failure kind keeps the core policy. A longer record life would let timeouts days apart reach the open threshold of the timeout kind.
 - A run with `clears_query_failures` set clears the record of each metric's cache key before it runs, so a person can always ask for a new scan. The API sets it for `manual` and `manual_retry` only when the request authenticated with the web app's session, which the refresh and the retry buttons use. Every staff run from PostHog Admin sets it, `retry_failures` included.

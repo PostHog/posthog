@@ -24,7 +24,7 @@ class ExperimentQueryFailureCache(QueryFailureCache):
     """
 
     def __init__(self, cache_key: str, *, window_end: datetime, end_date: Optional[datetime]) -> None:
-        super().__init__(cache_key)
+        super().__init__(cache_key, read_until=window_end)
         self._window_end = window_end
         self._end_date = end_date
 
@@ -38,9 +38,15 @@ class ExperimentQueryFailureCache(QueryFailureCache):
         return super().retry_after(record)
 
     def _contains_failed_window(self, record: QueryFailureRecord) -> bool:
-        # The record does not store the window of the failed run. That window ended at or before the time of the
-        # failure, and at or before the end date, so a window that ends at or after the earlier of the two contains it.
-        return analysis_window_end(self._end_date, record.last_failed_at) <= self._window_end
+        # A record written before read_until existed does not store the failed window. That window ended at or before
+        # the time of the failure and the end date, so the earlier of the two bounds it from above. The bound can only
+        # give a run the shorter core wait, never refuse a run that could fit.
+        failed_window_end = (
+            record.read_until
+            if record.read_until is not None
+            else analysis_window_end(self._end_date, record.last_failed_at)
+        )
+        return failed_window_end <= self._window_end
 
 
 class ExperimentWarmingQueryFailureCache(ExperimentQueryFailureCache, WarmingQueryFailureCache):

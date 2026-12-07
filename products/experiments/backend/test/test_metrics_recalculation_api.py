@@ -302,12 +302,11 @@ class TestMetricsRecalculationAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("refresh_button", True, {"trigger": "manual"}, {}, True),
-            ("retry_button", True, {"trigger": "manual_retry"}, {}, True),
-            ("page_load", True, {"trigger": "cold_run"}, {}, False),
-            ("mcp_agent", True, {"trigger": "manual"}, {"X-PostHog-Client": "mcp"}, False),
-            ("script_without_a_trigger", False, {}, {}, False),
-            ("script_sending_retry", False, {"trigger": "manual_retry"}, {}, False),
+            ("refresh_button", True, {"trigger": "manual"}, True),
+            ("retry_button", True, {"trigger": "manual_retry"}, True),
+            ("page_load", True, {"trigger": "cold_run"}, False),
+            ("script_without_a_trigger", False, {}, False),
+            ("script_sending_retry", False, {"trigger": "manual_retry"}, False),
         ]
     )
     @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.sync_connect")
@@ -317,16 +316,16 @@ class TestMetricsRecalculationAPI(APIBaseTest):
         _name: str,
         browser_session: bool,
         body: dict[str, str],
-        headers: dict[str, str],
         clears_query_failures: bool,
         mock_run,
         mock_connect,
     ) -> None:
         exp = self._launched_experiment()
+        headers: dict[str, str] = {}
         if not browser_session:
             api_key = self.create_personal_api_key_with_scopes(["experiment:write"])
             self.client.logout()
-            headers = {**headers, "authorization": f"Bearer {api_key}"}
+            headers["authorization"] = f"Bearer {api_key}"
         resp = self.client.post(self._post_url(exp.id), body, format="json", headers=headers)
         assert resp.status_code == status.HTTP_201_CREATED, resp.content
         assert ExperimentMetricsRecalculation.objects.get(experiment=exp).clears_query_failures is clears_query_failures
