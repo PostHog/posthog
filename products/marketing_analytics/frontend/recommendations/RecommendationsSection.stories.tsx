@@ -288,7 +288,7 @@ const RESULTS: MarketingAnalyticsRecommendation[] = [
         level: 'account',
         subject: 'Acme Ads',
         action: 'Review the recommendations Google Ads applies on its own',
-        reason: 'Google Ads applies 3 recommendation types without review: raise your budgets, add new keywords and use broad match keywords. These can add keywords, change bids or raise budgets, so spend can move without anyone checking it first.',
+        reason: 'Google Ads applies 3 recommendation types without review: raise your budgets, add new keywords and use broad match keywords. These can change your spend without anyone checking them first.',
         impactDirection: 'gain',
         steps: [
             {

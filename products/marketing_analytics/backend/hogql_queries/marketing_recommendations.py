@@ -936,7 +936,7 @@ class _Recommender:
         rest = len(types) - AUTO_APPLY_TYPES_SHOWN
         listed = _join([*names, f"{rest} more"] if rest > 0 else names)
         effect = (
-            "These can add keywords, change bids or raise budgets, so spend can move without anyone checking it first."
+            "These can change your spend without anyone checking them first."
             if any(name in AUTO_APPLY_SPEND_LABELS for name in types)
             else "These change your ads without anyone checking them first."
         )

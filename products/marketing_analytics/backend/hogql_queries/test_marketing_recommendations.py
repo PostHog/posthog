@@ -1914,7 +1914,7 @@ class TestMarketingRecommendations(SimpleTestCase):
                 ("CAMPAIGN_BUDGET", "KEYWORD"),
                 1000.0,
                 "Google Ads applies 2 recommendation types without review: raise your budgets and add new keywords. "
-                "These can add keywords, change bids or raise budgets",
+                "These can change your spend without anyone checking them first.",
             ),
             (
                 "names_spend_types_first_and_counts_the_rest",
