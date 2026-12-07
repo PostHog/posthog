@@ -12,7 +12,7 @@ from django.utils import timezone
 
 from rest_framework import serializers
 
-from posthog.event_usage import report_user_action
+from posthog.event_usage import report_user_or_team_action
 from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.ph_client import feature_enabled_or_false
@@ -603,7 +603,9 @@ def launch_ab_tests(
         }
 
         def report_started(started: dict[str, Any] = started) -> None:
-            report_user_action(user, "workflow ab test started", started, team=team, organization=team.organization)
+            report_user_or_team_action(
+                "workflow ab test started", started, user=user, team=team, organization=team.organization
+            )
 
         transaction.on_commit(report_started, robust=True)
     return actions
