@@ -897,6 +897,35 @@ describe("CodexAppServerAgent", () => {
     },
   );
 
+  it("refuses a prompt sent during a background goal turn that fails", async () => {
+    const stub = makeStubRpc({
+      "thread/start": { thread: { id: "thr_1" } },
+      "turn/start": { turn: { id: "turn_2" } },
+    });
+    const { client } = makeFakeClient();
+    const agent = new CodexAppServerAgent(client, {
+      processOptions: { binaryPath: "/bundle/codex" },
+      rpcFactory: stub.factory,
+    });
+    await agent.newSession({ cwd: "/repo" } as unknown as NewSessionRequest);
+    stub.emit("turn/started", { threadId: "thr_1", turn: { id: "turn_1" } });
+
+    const done = agent.prompt({
+      sessionId: "thr_1",
+      prompt: [{ type: "text", text: "hello" }],
+    } as unknown as PromptRequest);
+    await vi.waitFor(() =>
+      expect(stub.requests.some((r) => r.method === "turn/start")).toBe(true),
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    stub.emit("turn/completed", {
+      threadId: "thr_1",
+      turn: { id: "turn_1", status: "failed", error: { message: "boom" } },
+    });
+
+    await expect(done).resolves.toMatchObject({ stopReason: "refusal" });
+  });
+
   it("handles a goal command wrapped in hidden cold-resume context", async () => {
     const stub = makeStubRpc({
       "thread/start": { thread: { id: "thr_1" } },
@@ -2981,6 +3010,12 @@ describe("CodexAppServerAgent", () => {
           stub.requests.filter((r) => r.method === "turn/interrupt").at(-1)
             ?.params,
         ).toMatchObject({ turnId: "turn_2" });
+        stub.emit("turn/started", { threadId: forkId, turn: { id: "turn_2" } });
+        expect(
+          extNotifications.some(
+            (n) => n.method === "_posthog/background_turn_started",
+          ),
+        ).toBe(false);
       }
       if (fork === "succeeds" || fork === "fails") {
         expect(fs.existsSync(forkPath)).toBe(fork === "succeeds");
@@ -4146,6 +4181,40 @@ describe("CodexAppServerAgent", () => {
 
     releaseInterrupt?.();
     await cancelling;
+    await expect(first).resolves.toMatchObject({ stopReason: "cancelled" });
+  });
+
+  it("interrupts a steered turn cancelled before turn/started", async () => {
+    let starts = 0;
+    const stub = makeStubRpc({
+      "thread/start": { thread: { id: "t" } },
+      "turn/start": () => ({ turn: { id: `turn_${++starts}` } }),
+    });
+    const { client } = makeFakeClient();
+    const agent = new CodexAppServerAgent(client, {
+      processOptions: { binaryPath: "/x/codex" },
+      rpcFactory: stub.factory,
+    });
+
+    await agent.newSession({ cwd: "/r" } as unknown as NewSessionRequest);
+    const first = agent.prompt({
+      sessionId: "t",
+      prompt: [{ type: "text", text: "write a long poem" }],
+    } as unknown as PromptRequest);
+    stub.emit("turn/started", { threadId: "t", turn: { id: "turn_1" } });
+    await expect(
+      agent.prompt({
+        sessionId: "t",
+        prompt: [{ type: "text", text: "do this instead" }],
+        _meta: { steer: true },
+      } as unknown as PromptRequest),
+    ).resolves.toMatchObject({ _meta: { steer: true } });
+
+    await agent.cancel({ sessionId: "t" } as unknown as CancelNotification);
+
+    expect(
+      stub.requests.filter((r) => r.method === "turn/interrupt").at(-1)?.params,
+    ).toMatchObject({ turnId: "turn_2" });
     await expect(first).resolves.toMatchObject({ stopReason: "cancelled" });
   });
 
