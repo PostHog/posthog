@@ -5,7 +5,7 @@ import clsx from 'clsx'
 import { BuiltLogic, useActions, useMountedLogic, useValues } from 'kea'
 import * as monacoModule from 'monaco-editor'
 import { IDisposable, editor, editor as importedEditor } from 'monaco-editor'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
 import { useBodyIsDark } from 'lib/hooks/useBodyIsDark'
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
@@ -81,12 +81,29 @@ export interface CodeEditorProps extends Omit<EditorProps, 'loading' | 'theme'> 
 }
 let codeEditorIndex = 0
 
-// Monaco themes are global to the page. Count the mounted quill editors so that the last one to
-// unmount restores the default theme for the other editors on the page.
+// Monaco has one theme for the whole page, and `@monaco-editor/react` applies an editor's `theme`
+// prop whenever that editor mounts or the prop changes. So every editor passes the same page theme:
+// the quill theme while any quill editor is mounted, the default theme otherwise. Otherwise the
+// last editor to mount repaints all the others.
 let mountedQuillEditorCount = 0
+let pageQuillThemeName: string | null = null
+const pageThemeListeners = new Set<() => void>()
 
-function defaultMonacoThemeName(isDark: boolean): string {
-    return isDark ? 'vs-dark' : 'vs-light'
+function setPageQuillThemeName(name: string | null): void {
+    pageQuillThemeName = name
+    pageThemeListeners.forEach((listener) => listener())
+}
+
+function subscribeToPageTheme(listener: () => void): () => void {
+    pageThemeListeners.add(listener)
+    return () => {
+        pageThemeListeners.delete(listener)
+    }
+}
+
+function usePageMonacoThemeName(isDark: boolean): string {
+    const quillThemeName = useSyncExternalStore(subscribeToPageTheme, () => pageQuillThemeName)
+    return quillThemeName ?? (isDark ? 'vs-dark' : 'vs-light')
 }
 
 // Monaco measures glyph dimensions when an editor is created. If a web font is still
@@ -205,8 +222,7 @@ export function CodeEditor({
     ...editorProps
 }: CodeEditorProps): JSX.Element {
     const isDarkModeOn = useBodyIsDark()
-    const [quillThemeName, setQuillThemeName] = useState<string | null>(null)
-    const monacoThemeName = theme === 'quill' && quillThemeName ? quillThemeName : defaultMonacoThemeName(isDarkModeOn)
+    const monacoThemeName = usePageMonacoThemeName(isDarkModeOn)
     const inTestRunner = inStorybookTestRunner()
     const scrollbarRendering = inTestRunner ? 'hidden' : 'auto'
     const cursorBlinking = inTestRunner ? 'solid' : 'blink'
@@ -479,11 +495,8 @@ export function CodeEditor({
         return () => {
             mountedQuillEditorCount--
             if (mountedQuillEditorCount === 0) {
-                // The other editors pass their theme as a prop, which does not change, so their
-                // wrapper never calls setTheme again on its own.
-                monaco.editor.setTheme(defaultMonacoThemeName(document.body.getAttribute('theme') === 'dark'))
+                setPageQuillThemeName(null)
             }
-            setQuillThemeName(null)
         }
     }, [theme, monaco])
 
@@ -493,8 +506,9 @@ export function CodeEditor({
         }
         // Redefine on every light/dark switch because the token values change with the mode.
         const name = defineQuillMonacoTheme(monaco, editor.getContainerDomNode(), isDarkModeOn)
+        // The theme is redefined under the same name, which the editors' prop can't signal, so apply it here.
         monaco.editor.setTheme(name)
-        setQuillThemeName(name)
+        setPageQuillThemeName(name)
     }, [theme, monaco, editor, isDarkModeOn])
 
     // The wrapper calls `editor.updateOptions` whenever this object's identity changes, and
@@ -517,8 +531,8 @@ export function CodeEditor({
             overviewRulerLanes: 3,
             overflowWidgetsDomNode: monacoRoot,
             cursorBlinking,
-            ...options,
             ...(theme === 'quill' ? QUILL_GUTTER_OPTIONS : {}),
+            ...options,
             padding: { bottom: enableVimMode ? 28 : 8, top: 8 },
             scrollbar: {
                 vertical: scrollbarRendering,

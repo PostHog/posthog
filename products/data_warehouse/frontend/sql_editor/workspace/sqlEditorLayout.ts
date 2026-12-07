@@ -109,21 +109,6 @@ export function setInspectorTabVisible(
     })
 }
 
-export function moveInspectorTab(
-    layout: SqlEditorLayout,
-    tab: SqlEditorInspectorTab,
-    toIndex: number
-): SqlEditorLayout {
-    const from = layout.inspector.tabs.indexOf(tab)
-    if (from === -1) {
-        return layout
-    }
-    const tabs = [...layout.inspector.tabs]
-    tabs.splice(from, 1)
-    tabs.splice(Math.max(0, Math.min(toIndex, tabs.length)), 0, tab)
-    return { ...layout, inspector: { ...layout.inspector, tabs } }
-}
-
 export function openInspectorTab(layout: SqlEditorLayout, tab: SqlEditorInspectorTab): SqlEditorLayout {
     const withTab = layout.inspector.tabs.includes(tab) ? layout : setInspectorTabVisible(layout, tab, true)
     return { ...withTab, inspector: { ...withTab.inspector, open: true, activeTab: tab } }

@@ -142,9 +142,10 @@ export function QuillListVariableSelect({ variable, onChange }: QuillListVariabl
             <ComboboxTrigger
                 ref={triggerRef}
                 showChevron={false}
-                render={<Button variant="outline" className="min-w-32 max-w-80 justify-between" />}
+                // The trigger's text is the value, which autocapture would send on a click anywhere on it.
+                render={<Button variant="outline" className="ph-no-capture min-w-32 max-w-80 justify-between" />}
             >
-                <span className={display ? 'ph-no-capture min-w-0 truncate' : 'min-w-0 truncate text-muted-foreground'}>
+                <span className={display ? 'min-w-0 truncate' : 'min-w-0 truncate text-muted-foreground'}>
                     {display ?? (loading ? 'Loading options...' : 'Select a value')}
                 </span>
                 <SelectTriggerIcon />

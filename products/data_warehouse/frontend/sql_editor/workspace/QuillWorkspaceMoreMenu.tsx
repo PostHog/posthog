@@ -20,6 +20,7 @@ import {
 } from '@posthog/quill'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { canToggleRawQuery } from 'scenes/data-warehouse/editor/canToggleRawQuery'
 import { sqlEditorLogic } from 'scenes/data-warehouse/editor/sqlEditorLogic'
 import { urls } from 'scenes/urls'
 
@@ -37,17 +38,19 @@ export function QuillWorkspaceMoreMenu({ codeEditorKey }: { codeEditorKey: strin
     const vimModeFeatureEnabled = useFeatureFlag('SQL_EDITOR_VIM_MODE')
     const { vimModeEnabled } = useValues(sqlEditorVimLogic)
     const { setVimModeEnabled, openVimrcModal } = useActions(sqlEditorVimLogic)
-    const { sourceQuery, selectedConnectionId, selectedConnectionSupportsHogQL, sendRawQueryEnabled } =
+    const { sourceQuery, selectedConnectionId, selectedConnectionSupportsHogQL, sendRawQueryEnabled, rawSqlAllowed } =
         useValues(sqlEditorLogic)
     const { setSendRawQuery } = useActions(sqlEditorLogic)
     const { layout, isCustomized } = useValues(sqlEditorLayoutLogic)
     const { setInspectorSide, setResultsPlacement, setInspectorTabVisible, resetLayout } =
         useActions(sqlEditorLayoutLogic)
 
-    // Raw-only connections are forced to raw SQL mode, so there is no toggle to show for them.
-    const canSendRawQuery =
-        sourceQuery.source.executionTarget === 'managed_trino' ||
-        (!!selectedConnectionId && selectedConnectionSupportsHogQL)
+    const canSendRawQuery = canToggleRawQuery({
+        rawSqlAllowed,
+        executionTarget: sourceQuery.source.executionTarget,
+        selectedConnectionId,
+        selectedConnectionSupportsHogQL,
+    })
 
     return (
         <DropdownMenu>

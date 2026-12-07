@@ -1,7 +1,6 @@
 import {
     DEFAULT_SQL_EDITOR_LAYOUT,
     SqlEditorLayout,
-    moveInspectorTab,
     normalizeSqlEditorLayout,
     openInspectorTab,
     setInspectorTabVisible,
@@ -52,13 +51,5 @@ describe('sqlEditorLayout', () => {
             tabs: ['schema', 'variables', 'history'],
             activeTab: 'variables',
         })
-    })
-
-    it('moves a tab within the bounds of the list', () => {
-        expect(moveInspectorTab(DEFAULT_SQL_EDITOR_LAYOUT, 'history', -4).inspector.tabs).toEqual([
-            'history',
-            'schema',
-            'variables',
-        ])
     })
 })

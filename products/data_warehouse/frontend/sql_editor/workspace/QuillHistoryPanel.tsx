@@ -15,6 +15,8 @@ import {
     Text,
 } from '@posthog/quill'
 
+import { ActivityClientTag } from 'lib/components/ActivityLog/ActivityClientTag'
+import { AgentAttribution } from 'lib/components/ActivityLog/AgentAttribution'
 import { HumanizedActivityLogItem } from 'lib/components/ActivityLog/humanizeActivity'
 import { TZLabel } from 'lib/components/TZLabel'
 import { getPaginationNavigation, usePagination } from 'lib/lemon-ui/PaginationControl'
@@ -51,9 +53,13 @@ function ViewHistoryEntry({
                     <Text size="xs" className="m-0">
                         {item.description}
                     </Text>
-                    <Text size="xs" className="m-0 text-muted-foreground">
-                        <TZLabel time={item.created_at} />
-                    </Text>
+                    <div className="flex items-center gap-2 text-muted-foreground">
+                        <Text size="xs" className="m-0 text-muted-foreground">
+                            <TZLabel time={item.created_at} />
+                        </Text>
+                        {item.client ? <ActivityClientTag client={item.client} /> : null}
+                    </div>
+                    <AgentAttribution logItem={item} truncateIntent />
                 </div>
             </div>
             <div className="flex flex-wrap gap-1 ps-8">
@@ -120,8 +126,12 @@ function ViewHistory({ viewId, currentQuery }: { viewId: string; currentQuery: s
     return (
         <div className="flex flex-col gap-2">
             <ul className="m-0 flex list-none flex-col gap-1 p-0">
-                {humanizedActivity.map((item, index) => (
-                    <ViewHistoryEntry key={index} item={item} currentQuery={currentQuery} />
+                {humanizedActivity.map((item) => (
+                    <ViewHistoryEntry
+                        key={item.unprocessed?.id ?? String(item.created_at)}
+                        item={item}
+                        currentQuery={currentQuery}
+                    />
                 ))}
             </ul>
             {showPagination ? (

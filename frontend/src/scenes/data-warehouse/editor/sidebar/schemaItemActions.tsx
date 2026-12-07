@@ -16,11 +16,16 @@ import type { EnterprisePropertyDefinitionApi } from '~/generated/core/api.schem
 import { AccessControlLevel, AccessControlResourceType, DataWarehouseSavedQuery, DataWarehouseViewLink } from '~/types'
 
 import { endpointModelUrl } from 'products/data_modeling/frontend/endpointModelName'
+import type { DataModelingNodesRetrieveLookup } from 'products/data_modeling/frontend/generated/api.schemas'
 import type { DataWarehouseExpressionApi } from 'products/data_warehouse/frontend/generated/api.schemas'
 import { buildSelectAllQuery } from 'products/data_warehouse/frontend/utils'
 
 import { isJoined } from './queryDatabaseLogic'
-import type { LineageTarget } from './SeeLineageMenuItem'
+
+interface LineageTarget {
+    id: string
+    lookup: DataModelingNodesRetrieveLookup
+}
 
 interface SchemaItemActionBase {
     key: string

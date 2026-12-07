@@ -58,7 +58,7 @@ export function QuillSqlEditorWorkspace({ tabId, onSetMonacoAndEditor }: QuillSq
     const codeEditorKey = `hogql-editor-${tabId}`
     const { layout, workspaceSizes, editorSizes, inspectorOverlayOpen, inspectorWidth } =
         useValues(sqlEditorLayoutLogic)
-    const { setWorkspaceSizes, setEditorSizes, setInspectorOverlayOpen, setInspectorOpen } =
+    const { setWorkspaceSizes, setEditorSizes, setInspectorOverlayOpen, setInspectorOpen, setInspectorDocked } =
         useActions(sqlEditorLayoutLogic)
     const queryPaneProps = useQueryPaneProps({ tabId, codeEditorKey, onSetMonacoAndEditor })
     useExecuteSqlToolBridge(tabId, true)
@@ -69,6 +69,8 @@ export function QuillSqlEditorWorkspace({ tabId, onSetMonacoAndEditor }: QuillSq
     const docked = width >= DOCKED_INSPECTOR_MIN_WORKSPACE_WIDTH
     const inspectorOpen = layout.inspector.open
     const inspectorOnLeft = layout.inspector.side === 'left'
+
+    useEffect(() => setInspectorDocked(docked), [docked, setInspectorDocked])
 
     // The docked panel stays mounted while closed, collapsed to zero, so the toggle and a drag share
     // one state: a drag past the minimum collapses it, and pulling back before release reopens it.

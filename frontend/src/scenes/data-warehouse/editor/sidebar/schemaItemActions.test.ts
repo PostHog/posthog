@@ -1,4 +1,8 @@
+import { LemonDialog } from '@posthog/lemon-ui'
+
 import { TreeDataItem } from 'lib/lemon-ui/LemonTree/LemonTree'
+
+import { AccessControlLevel, AccessControlResourceType, AppContext } from '~/types'
 
 import { SchemaItemAction, SchemaItemActionDeps, getSchemaItemActions } from './schemaItemActions'
 
@@ -35,13 +39,14 @@ const makeDeps = (overrides: Partial<SchemaItemActionDeps> = {}): SchemaItemActi
 // A readable projection of the menu: one string per row, groups as nested arrays, submenus inline.
 const describeAction = (action: SchemaItemAction): string | [string, string[]] => {
     const attr = action.dataAttr ? ` [${action.dataAttr}]` : ''
+    const disabled = 'disabledReason' in action && action.disabledReason ? ' (disabled)' : ''
     switch (action.kind) {
         case 'item':
-            return `${action.label}${action.destructive ? ' (destructive)' : ''}${attr}`
+            return `${action.label}${action.destructive ? ' (destructive)' : ''}${disabled}${attr}`
         case 'link':
             return `${action.label} -> ${action.href}${action.newTab ? ' (new tab)' : ''}${attr}`
         case 'open':
-            return `${action.label} -> ${action.href}${action.openInPlace ? '' : ' (new tab)'}`
+            return `${action.label} -> ${action.href}${action.openInPlace ? '' : ' (new tab)'}${disabled}`
         case 'submenu':
             return [action.label, action.items.map((sub) => describeAction(sub) as string)]
     }
@@ -50,7 +55,18 @@ const describeAction = (action: SchemaItemAction): string | [string, string[]] =
 const describeMenu = (item: TreeDataItem, deps: SchemaItemActionDeps): unknown =>
     getSchemaItemActions(item, deps)?.map((group) => group.map(describeAction)) ?? null
 
+const setWarehouseAccess = (level: AccessControlLevel): void => {
+    window.POSTHOG_APP_CONTEXT = {
+        resource_access_control: { [AccessControlResourceType.WarehouseObjects]: level },
+    } as unknown as AppContext
+}
+
 describe('getSchemaItemActions', () => {
+    beforeEach(() => setWarehouseAccess(AccessControlLevel.Editor))
+    afterEach(() => {
+        delete window.POSTHOG_APP_CONTEXT
+    })
+
     test.each<[string, TreeDataItem, Partial<SchemaItemActionDeps>, unknown]>([
         [
             'a warehouse table with access control on',
@@ -176,9 +192,19 @@ describe('getSchemaItemActions', () => {
         expect(describeMenu(item, makeDeps(deps))).toEqual(expected)
     })
 
-    test('a view the user cannot edit disables rename and delete, and their actions do nothing', () => {
+    test('a user who can only view warehouse objects gets every write action disabled, and none of them runs', () => {
+        setWarehouseAccess(AccessControlLevel.Viewer)
+        const openDialog = jest.spyOn(LemonDialog, 'open').mockImplementation(() => {})
         const deps = makeDeps({ renameSavedViewEnabled: true })
-        const groups = getSchemaItemActions(
+        const tableRows = getSchemaItemActions(
+            {
+                id: 't',
+                name: 'stripe_charges',
+                record: { type: 'table', table: { id: 'tbl-1', name: 'stripe_charges', type: 'data_warehouse' } },
+            },
+            deps
+        )!.flat()
+        const viewRows = getSchemaItemActions(
             {
                 id: 'v',
                 name: 'revenue',
@@ -189,16 +215,30 @@ describe('getSchemaItemActions', () => {
                 },
             },
             deps
+        )!.flat()
+        const writeRows = [...tableRows, ...viewRows].filter((row) =>
+            ['add-join', 'add-expression', 'materialization', 'rename-view', 'delete-view'].includes(row.key)
         )
-        const rows = groups!.flat()
-        const rename = rows.find((row) => row.key === 'rename-view')
-        const remove = rows.find((row) => row.key === 'delete-view')
 
-        expect(rename).toMatchObject({ kind: 'item', disabledReason: expect.stringContaining('Requires Editor') })
-        expect(remove).toMatchObject({ kind: 'item', disabledReason: expect.stringContaining('Requires Editor') })
-        if (rename?.kind === 'item') {
-            rename.onSelect()
+        expect(writeRows.map((row) => row.key).sort()).toEqual([
+            'add-expression',
+            'add-join',
+            'add-join',
+            'delete-view',
+            'materialization',
+            'rename-view',
+        ])
+        for (const row of writeRows) {
+            expect(row).toMatchObject({ kind: 'item', disabledReason: expect.stringContaining('Requires Editor') })
+            if (row.kind === 'item') {
+                row.onSelect()
+            }
         }
+        expect(deps.selectSourceTable).not.toHaveBeenCalled()
+        expect(deps.openNewExpressionModal).not.toHaveBeenCalled()
+        expect(deps.openMaterializationModal).not.toHaveBeenCalled()
         expect(deps.openRenameView).not.toHaveBeenCalled()
+        expect(openDialog).not.toHaveBeenCalled()
+        openDialog.mockRestore()
     })
 })

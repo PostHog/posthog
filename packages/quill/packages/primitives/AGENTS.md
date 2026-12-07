@@ -633,7 +633,7 @@ Checkbox/radio items:
 
 ### Context Menu (right-click)
 
-Same API as DropdownMenu but with `ContextMenu*` prefix. `ContextMenuItem` takes `tooltip` and `disabledReason` too, so a right-click menu that repeats a row's dropdown shows the same reasons:
+Same API as DropdownMenu but with `ContextMenu*` prefix. Every item, sub trigger, checkbox and radio item takes `tooltip` and `disabledReason` too, so a right-click menu that repeats a row's dropdown shows the same reasons:
 
 ```tsx
 <ContextMenu>
@@ -748,7 +748,8 @@ Icon-only trigger — only the chevron toggles, so the label can be its own butt
 - A node is a branch when it has `children` or `hasChildren`. `hasChildren` with no `children` means "not loaded yet": expanding it calls `onLoadChildren`, and the row carries `aria-busy` until the children arrive.
 - `section: true` renders a small, muted heading row with no indent guide. It still expands.
 - `disabledReason` keeps the row focusable but muted, blocks select and action, and shows the reason as the row's `title`.
-- `TreeItemActions` shows on row hover or focus and while a popup it opened is open, and stops clicks and keys from reaching the row. Put row menus there, never as a bare child of `renderItem`.
+- `TreeItemActions` shows on row hover or focus and while a popup it opened is open, and stops clicks and keys from reaching the row. Put row menus there, never as a bare child of `renderItem`. Only the focused row keeps its actions in the tab order, so Tab leaves the tree in one step; give rows a `renderContextMenu` so keyboard users reach the actions with Shift+F10.
+- When the focused row disappears (collapsed from outside, deleted, filtered out), focus moves to its nearest visible ancestor.
 - `virtualized` renders only the rows in view plus `overscan`; every row is `rowHeight` px tall. The focused row stays mounted when it scrolls away, so keyboard focus survives. Use it from a few hundred rows up.
 - The Tree is its own scroller (`overflow-y-auto scroll-mask-y-4 scroll-py-4`), so give it a height. Use `getItemProps` for `data-attr` and other per-row attributes, and the `ref` (`focusItem`, `scrollToItem`, `focus`) to reveal a row after search or navigation.
 

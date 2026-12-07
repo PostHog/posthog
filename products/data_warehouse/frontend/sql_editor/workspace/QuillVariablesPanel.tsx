@@ -34,21 +34,10 @@ import {
 } from 'scenes/data-warehouse/editor/useQueryVariablesState'
 import { urls } from 'scenes/urls'
 
-import { VariableInput } from '~/queries/nodes/DataVisualization/Components/Variables/Variables'
+import { QuillListVariableSelect } from '~/queries/nodes/DataVisualization/Components/Variables/QuillListVariableSelect'
+import { QuillVariableInput } from '~/queries/nodes/DataVisualization/Components/Variables/QuillVariableInput'
+import { getVariableDisplayValue } from '~/queries/nodes/DataVisualization/Components/Variables/variableUtils'
 import { Variable } from '~/queries/nodes/DataVisualization/types'
-
-import { keepOpenForNestedPopovers } from './keepOpenForNestedPopovers'
-
-function formatVariableValue(variable: Variable): string {
-    if (variable.isNull) {
-        return 'null'
-    }
-    const value = variable.value ?? variable.default_value
-    if (Array.isArray(value)) {
-        return value.join(', ')
-    }
-    return value === undefined || value === '' ? 'No value' : String(value)
-}
 
 function VariableRowMenu({
     variable,
@@ -94,6 +83,17 @@ function VariableRowMenu({
     )
 }
 
+function VariableRowHeading({ variable }: { variable: Variable }): JSX.Element {
+    return (
+        <span className="flex w-full min-w-0 items-center gap-2">
+            <Text size="xs" className="m-0 min-w-0 truncate font-medium">
+                {variable.name}
+            </Text>
+            <Badge className="ms-auto">{variable.type}</Badge>
+        </span>
+    )
+}
+
 function VariableValueRow({
     variable,
     state,
@@ -104,48 +104,44 @@ function VariableValueRow({
     canRemove: boolean
 }): JSX.Element {
     const [open, setOpen] = useState(false)
+    const onChange = (_: string, value: any, isNull: boolean): void => state.setValue(variable, value, isNull)
+    const displayValue = variable.isNull ? 'null' : getVariableDisplayValue(variable) || 'No value'
 
     return (
         <div className="group/variable flex items-center gap-1 rounded-sm pe-1 hover:bg-fill-hover has-[[data-popup-open]]:bg-fill-hover">
-            <Popover
-                open={open}
-                onOpenChange={(next, details) => {
-                    keepOpenForNestedPopovers(next, details)
-                    if (!details.isCanceled) {
-                        setOpen(next)
-                    }
-                }}
-            >
-                <PopoverTrigger
-                    render={
-                        <button
-                            type="button"
-                            className="flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-sm px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
-                        />
-                    }
-                >
-                    <span className="flex w-full min-w-0 items-center gap-2">
-                        <Text size="xs" className="m-0 min-w-0 truncate font-medium">
-                            {variable.name}
-                        </Text>
-                        <Badge className="ms-auto">{variable.type}</Badge>
-                    </span>
-                    <span
-                        className="ph-no-capture w-full min-w-0 truncate font-mono text-xxs text-muted-foreground"
-                        translate="no"
+            {variable.type === 'List' ? (
+                // The list picker brings its own trigger, so the row shows it under the heading instead of a popover.
+                <div className="flex min-w-0 flex-1 flex-col items-start gap-1 px-2 py-1.5">
+                    <VariableRowHeading variable={variable} />
+                    <QuillListVariableSelect variable={variable} onChange={onChange} />
+                </div>
+            ) : (
+                <Popover open={open} onOpenChange={setOpen}>
+                    <PopoverTrigger
+                        render={
+                            <button
+                                type="button"
+                                className="ph-no-capture flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-sm px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                            />
+                        }
                     >
-                        {formatVariableValue(variable)}
-                    </span>
-                </PopoverTrigger>
-                <PopoverContent side="left" align="start" className="w-80 p-2">
-                    <VariableInput
-                        variable={variable}
-                        showEditingUI={false}
-                        onChange={(_, value, isNull) => state.setValue(variable, value, isNull)}
-                        closePopover={() => setOpen(false)}
-                    />
-                </PopoverContent>
-            </Popover>
+                        <VariableRowHeading variable={variable} />
+                        <span
+                            className="w-full min-w-0 truncate font-mono text-xxs text-muted-foreground"
+                            translate="no"
+                        >
+                            {displayValue}
+                        </span>
+                    </PopoverTrigger>
+                    <PopoverContent side="left" align="start" className="w-auto p-2">
+                        <QuillVariableInput
+                            variable={variable}
+                            onChange={onChange}
+                            closePopover={() => setOpen(false)}
+                        />
+                    </PopoverContent>
+                </Popover>
+            )}
             <VariableRowMenu variable={variable} state={state} canRemove={canRemove} />
         </div>
     )

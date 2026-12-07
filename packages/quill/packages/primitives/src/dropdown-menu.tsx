@@ -13,30 +13,13 @@ import { MenuEmpty } from './menu-empty'
 import { MenuItemBody } from './menu-item-body'
 import { MenuLabel } from './menu-label'
 import { RadioIndicator } from './radio-group'
-import { hasTooltipContent, withTooltip } from './with-tooltip'
+import { type MenuItemTooltipProps, hasTooltipContent, withMenuItemTooltip } from './with-tooltip'
 
-type MenuItemExtras = {
-    /** Text shown in a tooltip beside the item. */
-    tooltip?: React.ReactNode
-    /** Disables the item and says why in a tooltip beside it. Takes the place of `tooltip` while set. */
-    disabledReason?: React.ReactNode
-}
+type MenuItemExtras = MenuItemTooltipProps
 
 type DescribedMenuItemExtras = MenuItemExtras & {
     /** A muted second line under the label. The row grows to fit it, and its text lines up past a leading icon. */
     description?: React.ReactNode
-}
-
-/**
- * Disabled items ignore the pointer, so the tooltip listens on a wrapper and opens beside the row. Rows without a
- * tooltip skip the wrapper: a long list would mount one per row, and it hides a row's neighbours from sibling selectors.
- */
-function withItemTooltip(
-    item: React.ReactElement,
-    { tooltip, disabledReason }: Pick<MenuItemExtras, 'tooltip' | 'disabledReason'>
-): React.ReactElement {
-    const content = hasTooltipContent(disabledReason) ? disabledReason : tooltip
-    return hasTooltipContent(content) ? withTooltip(item, content, { target: 'block', side: 'inline-end' }) : item
 }
 
 function DropdownMenu({ ...props }: MenuPrimitive.Root.Props): React.ReactElement {
@@ -141,7 +124,7 @@ const DropdownMenuItem = React.forwardRef<
     ref
 ) {
     const described = hasTooltipContent(description)
-    return withItemTooltip(
+    return withMenuItemTooltip(
         <MenuPrimitive.Item
             ref={ref}
             data-slot="dropdown-menu-item"
@@ -181,7 +164,7 @@ const DropdownMenuSubTrigger = React.forwardRef<
     ref
 ) {
     const described = hasTooltipContent(description)
-    return withItemTooltip(
+    return withMenuItemTooltip(
         <MenuPrimitive.SubmenuTrigger
             ref={ref}
             data-slot="dropdown-menu-sub-trigger"
@@ -271,7 +254,7 @@ const DropdownMenuCheckboxItem = React.forwardRef<
     { className, children, checked, inset, disabled, tooltip, disabledReason, ...props },
     ref
 ) {
-    return withItemTooltip(
+    return withMenuItemTooltip(
         <MenuPrimitive.CheckboxItem
             ref={ref}
             data-slot="dropdown-menu-checkbox-item"
@@ -317,7 +300,7 @@ const DropdownMenuRadioItem = React.forwardRef<
             inset?: boolean
         }
 >(function DropdownMenuRadioItem({ className, children, inset, disabled, tooltip, disabledReason, ...props }, ref) {
-    return withItemTooltip(
+    return withMenuItemTooltip(
         <MenuPrimitive.RadioItem
             ref={ref}
             data-slot="dropdown-menu-radio-item"

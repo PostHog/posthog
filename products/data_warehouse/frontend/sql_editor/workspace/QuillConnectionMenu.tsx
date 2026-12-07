@@ -51,8 +51,15 @@ function findOption(options: ConnectionSelectOption[], value: string | null): Co
 }
 
 export function QuillConnectionMenu({ tabId, className }: { tabId: string; className?: string }): JSX.Element {
-    const { value, groups, showManagedTrino, managedTrinoDisabledReason, select, loadConnectionOptions } =
-        useConnectionSelectorState(tabId)
+    const {
+        value,
+        groups,
+        showManagedTrino,
+        managedTrinoDisabledReason,
+        selectedOptionDisabled,
+        select,
+        loadConnectionOptions,
+    } = useConnectionSelectorState(tabId)
 
     const allOptions = groups.flatMap((group) => group.options)
     const posthogOption = findOption(allOptions, POSTHOG_WAREHOUSE)
@@ -60,6 +67,8 @@ export function QuillConnectionMenu({ tabId, className }: { tabId: string; class
         value === MANAGED_TRINO_CONNECTION
             ? { label: 'PostHog (Trino)', iconSrc: posthogOption?.iconSrc }
             : findOption(allOptions, value)
+    const selectedDisabledReason =
+        value === MANAGED_TRINO_CONNECTION ? managedTrinoDisabledReason : findOption(allOptions, value)?.disabledReason
     const selectedManagementUrl = selected && 'managementUrl' in selected ? selected.managementUrl : undefined
 
     const connectionGroups = groups
@@ -74,7 +83,8 @@ export function QuillConnectionMenu({ tabId, className }: { tabId: string; class
             <DropdownMenuTrigger
                 render={
                     <Button
-                        variant="outline"
+                        variant={selectedOptionDisabled ? 'destructive-outline' : 'outline'}
+                        tooltip={selectedOptionDisabled ? selectedDisabledReason : undefined}
                         className={cn('min-w-0 justify-start', className)}
                         data-attr="sql-editor-connection-selector"
                     />
@@ -95,7 +105,9 @@ export function QuillConnectionMenu({ tabId, className }: { tabId: string; class
                                         key={option.value}
                                         value={option.value as string}
                                         disabledReason={
-                                            option.disabled ? 'This connection is not available' : undefined
+                                            option.disabled
+                                                ? (option.disabledReason ?? 'This connection is not available')
+                                                : undefined
                                         }
                                     >
                                         <SourceIcon src={option.iconSrc} />

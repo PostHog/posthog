@@ -1406,7 +1406,7 @@ const Content = ({
     }
 
     if (!response) {
-        return <stateViews.Empty kind={activeTab === OutputTab.Results ? 'results' : 'chart'} />
+        return <stateViews.Empty kind="results" />
     }
 
     if (activeTab === OutputTab.Results) {

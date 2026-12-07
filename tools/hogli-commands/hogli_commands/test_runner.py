@@ -539,13 +539,11 @@ def _detect_uv_project_test(path: str, project_dir: str, node_id: str | None = N
     )
 
 
-# Collected by the @posthog/frontend jest config (its `roots` in frontend/jest.config.ts). These quill
-# packages declare no jest of their own, so their tests only run from the frontend.
+# Collected by the @posthog/frontend jest config (its `roots` in frontend/jest.config.ts). No quill
+# package declares a jest of its own, so every quill test only runs from the frontend.
 _FRONTEND_JEST_COLLECTED_PREFIXES = (
     "products/",
-    "packages/quill/packages/primitives/",
-    "packages/quill/packages/components/",
-    "packages/quill/packages/tokens/",
+    "packages/quill/packages/",
     "common/esbuilder/",
 )
 

@@ -174,7 +174,7 @@
         margin-inline-start: 0;
     }
 
-    /* Hidden with opacity so its buttons stay in the tab order; shown on hover, focus, or while its popup is open. */
+    /* Hidden with opacity so the focused row's buttons stay reachable by Tab; shown on hover, focus, or while its popup is open. */
     .quill-tree__actions {
         display: inline-flex;
         flex-shrink: 0;

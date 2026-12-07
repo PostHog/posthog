@@ -68,6 +68,9 @@ interface FlatRow<T extends TreeNode> {
 
 const TYPEAHEAD_TIMEOUT_MS = 500
 
+/** Whether the row a part renders in holds the tree's tab stop. */
+const TreeRowFocusedContext = React.createContext(true)
+
 function isBranchNode(node: TreeNode): boolean {
     return !!node.hasChildren || (node.children?.length ?? 0) > 0
 }
@@ -129,16 +132,21 @@ function TreeInner<T extends TreeNode>(
         style,
         onKeyDown,
         onScroll,
+        onFocus,
+        onBlur,
         ...props
     }: TreeProps<T>,
     ref: React.ForwardedRef<TreeRef>
 ): React.ReactElement {
     const containerRef = React.useRef<HTMLDivElement>(null)
     const listRef = React.useRef<HTMLDivElement>(null)
-    const getRowElement = React.useCallback((id: string): HTMLElement | undefined => {
-        const rowNodes = containerRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? []
-        return Array.from(rowNodes).find((element) => element.dataset.treeItemId === id)
-    }, [])
+    const getRowElement = React.useCallback(
+        (id: string): HTMLElement | undefined =>
+            containerRef.current?.querySelector<HTMLElement>(
+                `[role="treeitem"][data-tree-item-id="${id.replace(/["\\]/g, '\\$&')}"]`
+            ) ?? undefined,
+        []
+    )
     const pendingFocus = React.useRef<string | null>(null)
     const typeahead = React.useRef<{ buffer: string; timer: ReturnType<typeof setTimeout> | undefined }>({
         buffer: '',
@@ -162,6 +170,10 @@ function TreeInner<T extends TreeNode>(
               ? selectedId
               : (rows[0]?.node.id ?? null)
     const focusedIndex = focusedId !== null ? (indexById.get(focusedId) ?? -1) : -1
+
+    // Each row's parent as last rendered, so a row that disappears can hand focus to its nearest visible ancestor.
+    const parentById = React.useRef(new Map<string, string | null>())
+    const focusWithin = React.useRef(false)
 
     const [range, setRange] = React.useState<{ start: number; end: number }>({ start: 0, end: overscan })
 
@@ -238,6 +250,28 @@ function TreeInner<T extends TreeNode>(
         },
         [getRowElement]
     )
+
+    // A focused row that collapses away, is deleted or is filtered out takes DOM focus with it, which
+    // drops a keyboard user on <body>. Move focus to the nearest visible ancestor, or the tab stop.
+    React.useEffect(() => {
+        const lostId = focusedIdState
+        if (lostId !== null && !indexById.has(lostId)) {
+            let target: string | null | undefined = parentById.current.get(lostId)
+            while (target != null && !indexById.has(target)) {
+                target = parentById.current.get(target)
+            }
+            setFocusedId(null)
+            const focusLost = !document.activeElement || document.activeElement === document.body
+            if (focusWithin.current && focusLost) {
+                const next =
+                    target ?? (selectedId !== null && indexById.has(selectedId) ? selectedId : rows[0]?.node.id)
+                if (next !== undefined) {
+                    moveFocus(next)
+                }
+            }
+        }
+        parentById.current = new Map(rows.map((row) => [row.node.id, row.parentId]))
+    }, [rows, indexById, focusedIdState, selectedId, moveFocus])
 
     const scrollToIndex = React.useCallback(
         (index: number) => {
@@ -497,7 +531,9 @@ function TreeInner<T extends TreeNode>(
                 <span data-slot="tree-item-chevron" className="quill-tree__chevron" aria-hidden="true">
                     {row.isBranch && <ChevronRightIcon />}
                 </span>
-                {renderItem(node, state)}
+                <TreeRowFocusedContext.Provider value={focused}>
+                    {renderItem(node, state)}
+                </TreeRowFocusedContext.Provider>
             </>
         )
         const menu = renderContextMenu?.(node)
@@ -553,6 +589,23 @@ function TreeInner<T extends TreeNode>(
             style={{ ...style, '--quill-tree-row-height': `${rowHeight}px` } as React.CSSProperties}
             onKeyDown={handleKeyDown}
             onScroll={handleScroll}
+            onFocus={composeHandlers(onFocus, () => {
+                focusWithin.current = true
+            })}
+            onBlur={composeHandlers(onBlur, (event) => {
+                const next = event.relatedTarget
+                if (next instanceof Node && event.currentTarget.contains(next)) {
+                    return
+                }
+                // A row removed while focused can blur with no next target. Wait to see whether it was
+                // removed, which the effect above handles, or the user really left the tree.
+                const row = event.target
+                setTimeout(() => {
+                    if (row.isConnected) {
+                        focusWithin.current = false
+                    }
+                })
+            })}
             {...props}
         >
             {/* role="none": the rows' tree is their aria-level, not this wrapper. */}
@@ -623,17 +676,50 @@ const TreeItemMeta = React.forwardRef<HTMLSpanElement, React.ComponentProps<'spa
 
 const stopPropagation = (event: React.SyntheticEvent): void => event.stopPropagation()
 
+const TABBABLE = 'a[href], button, input, select, textarea, [tabindex]'
+
+/** Takes an action out of the tab order, keeping its own tabindex to restore later. */
+function removeTabStop(element: HTMLElement): void {
+    if (element.dataset.treeActionTabindex === undefined) {
+        element.dataset.treeActionTabindex = element.getAttribute('tabindex') ?? ''
+        element.tabIndex = -1
+    }
+}
+
+function restoreTabStop(element: HTMLElement): void {
+    const original = element.dataset.treeActionTabindex
+    if (original === undefined) {
+        return
+    }
+    if (original) {
+        element.setAttribute('tabindex', original)
+    } else {
+        element.removeAttribute('tabindex')
+    }
+    delete element.dataset.treeActionTabindex
+}
+
 /**
  * Trailing row actions, shown while the row is hovered or focused and while a popup they opened is open.
  * Clicks, presses and keys inside stay here, so a menu trigger doesn't toggle, select or move the row.
+ * Only the row with the tree's tab stop keeps its actions in the tab order, so Tab leaves the tree in one
+ * step; the context menu (Shift+F10) reaches the same actions from any row.
  */
 const TreeItemActions = React.forwardRef<HTMLSpanElement, React.ComponentProps<'span'>>(function TreeItemActions(
     { className, onClick, onKeyDown, onPointerDown, onDoubleClick, ...props },
     ref
 ) {
+    const rowFocused = React.useContext(TreeRowFocusedContext)
+    const ownRef = React.useRef<HTMLSpanElement>(null)
+    React.useImperativeHandle(ref, () => ownRef.current as HTMLSpanElement)
+
+    React.useLayoutEffect(() => {
+        ownRef.current?.querySelectorAll<HTMLElement>(TABBABLE).forEach(rowFocused ? restoreTabStop : removeTabStop)
+    })
+
     return (
         <span
-            ref={ref}
+            ref={ownRef}
             data-slot="tree-item-actions"
             className={cn('quill-tree__actions', className)}
             onClick={composeHandlers(onClick, stopPropagation)}

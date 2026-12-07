@@ -36,7 +36,31 @@ function useEditorRunButtonState(allowRunOptions: boolean): RunButtonState {
     const { cancelQuery } = useActions(dataNodeLogic)
     const { responseLoading } = useValues(dataNodeLogic)
     const { isSourceQueryLastRun } = useValues(sqlEditorLogic)
+    return editorRunButtonState({
+        responseLoading,
+        isSourceQueryLastRun,
+        allowRunOptions,
+        runQuery,
+        runSubquery,
+        cancelQuery,
+    })
+}
 
+export function editorRunButtonState({
+    responseLoading,
+    isSourceQueryLastRun,
+    allowRunOptions,
+    runQuery,
+    runSubquery,
+    cancelQuery,
+}: {
+    responseLoading: boolean
+    isSourceQueryLastRun: boolean
+    allowRunOptions: boolean
+    runQuery: () => void
+    runSubquery: () => void
+    cancelQuery: () => void
+}): RunButtonState {
     // No index verdict colors this button. The per-filter report counts filters, and a count does
     // not track what a query costs: one selective filter bounds the read however many others scan,
     // and nothing here yet looks at the time range, which is what really decides how much is read.
@@ -53,7 +77,7 @@ function useEditorRunButtonState(allowRunOptions: boolean): RunButtonState {
     }
 }
 
-function hostRunButtonState({
+export function hostRunButtonState({
     onRunQuery,
     runQueryLoading,
     runQueryTooltip,

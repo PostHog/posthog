@@ -2,7 +2,7 @@ import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import * as React from 'react'
 
-import { Tree, TreeItemLabel, type TreeNode, type TreeProps } from './tree'
+import { Tree, TreeItemActions, TreeItemLabel, type TreeNode, type TreeProps } from './tree'
 
 interface Node extends TreeNode {
     children?: Node[]
@@ -89,6 +89,47 @@ describe('Tree', () => {
         await focusFirst()
         await userEvent.keyboard('{ArrowDown}{ArrowDown}')
         expect(tabbable().map((element) => element.textContent)).toEqual(['Banana'])
+    })
+
+    it('leaves the tree in one Tab, past the focused row\'s actions only', async () => {
+        render(
+            <>
+                <Harness
+                    renderItem={(node) => (
+                        <>
+                            <TreeItemLabel>{node.textValue}</TreeItemLabel>
+                            <TreeItemActions>
+                                <button type="button">More for {node.textValue}</button>
+                            </TreeItemActions>
+                        </>
+                    )}
+                />
+                <button type="button">After</button>
+            </>
+        )
+
+        await focusFirst()
+        await userEvent.tab()
+        expect(focused()).toBe('More for Fruit')
+        await userEvent.tab()
+        expect(focused()).toBe('After')
+    })
+
+    it('moves focus to the nearest visible parent when the focused row disappears', async () => {
+        const props = {
+            'aria-label': 'Groceries',
+            items: ITEMS,
+            onExpandedIdsChange: () => {},
+            renderItem: (node: Node) => <TreeItemLabel>{node.textValue}</TreeItemLabel>,
+        }
+        const { rerender } = render(<Tree<Node> {...props} expandedIds={['fruit']} />)
+        await focusFirst()
+        await userEvent.keyboard('{ArrowDown}{ArrowDown}')
+        expect(focused()).toBe('Banana')
+
+        rerender(<Tree<Node> {...props} expandedIds={[]} />)
+
+        expect(focused()).toBe('Fruit')
     })
 
     it('moves with the arrow keys, Home and End', async () => {

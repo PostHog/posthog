@@ -27,6 +27,7 @@ import type { ConnectionSelectorConfig } from 'products/data_warehouse/frontend/
 import { sqlEditorVimLogic } from 'products/data_warehouse/frontend/shared/logics/sqlEditorVimLogic'
 import { viewEngine } from 'products/data_warehouse/frontend/shared/viewEngine'
 
+import { canToggleRawQuery } from './canToggleRawQuery'
 import { FixErrorButton } from './components/FixErrorButton'
 import { ConnectionSelector } from './ConnectionSelector'
 import { editorSizingLogic } from './editorSizingLogic'
@@ -119,11 +120,12 @@ export function QueryWindow({
     const { vimModeEnabled, editorSettingsMenuKey } = useValues(sqlEditorVimLogic)
     const { setVimModeEnabled, openVimrcModal, setEditorSettingsMenuOpen } = useActions(sqlEditorVimLogic)
     const { isDatabaseTreeCollapsed } = useValues(editorSizingLogic)
-    // Raw-only connections are forced to raw SQL mode — no toggle to show.
-    const canSendRawQuery =
-        rawSqlAllowed &&
-        (sourceQuery.source.executionTarget === 'managed_trino' ||
-            (!!selectedConnectionId && selectedConnectionSupportsHogQL))
+    const canSendRawQuery = canToggleRawQuery({
+        rawSqlAllowed,
+        executionTarget: sourceQuery.source.executionTarget,
+        selectedConnectionId,
+        selectedConnectionSupportsHogQL,
+    })
     const executeSqlMaxToolProps = useExecuteSqlToolBridge(tabId, showQueryPanel)
     const sendRawQueryLabel = (
         <span className="inline-flex items-center gap-1">

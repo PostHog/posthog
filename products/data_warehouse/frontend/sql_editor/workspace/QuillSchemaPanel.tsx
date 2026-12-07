@@ -186,7 +186,7 @@ export function QuillSchemaPanel({ tabId }: { tabId: string }): JSX.Element {
                         {filtersActive && !dataWarehouseSavedQueriesLoading
                             ? 'No materialized views match your filters.'
                             : searchText
-                              ? `No tables or columns match "${searchText}".`
+                              ? 'No matching tables or columns.'
                               : 'No tables yet.'}
                     </Text>
                 }
