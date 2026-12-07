@@ -56,7 +56,7 @@ from .dispatch import (
     encode_or_internal,
     error_response,
 )
-from .isolation import FORKSERVER_MODULE, ForkserverConfig, ForkserverProcess, load_actions_registry
+from .isolation import FORKSERVER_MODULE, ForkserverConfig, ForkserverProcess, load_actions_registry, make_undumpable
 from .probes import ProbeServer
 from .settings import WorkerSettings
 from .state import WorkerState
@@ -293,6 +293,7 @@ def start_forkservers(settings: WorkerSettings, socket_dir: str, module: str) ->
             warmups=settings.warmups,
             memory_headroom_bytes=settings.child_memory_headroom_mb * 1024 * 1024,
             open_files=settings.child_open_files,
+            max_children=settings.capacity,
         )
         for index in range(settings.forkservers)
     ]
@@ -315,9 +316,12 @@ def main(*, forkserver_module: str = FORKSERVER_MODULE) -> None:
     forkservers: list[ForkserverProcess] = []
     dispatcher: Dispatcher
     if settings.isolation == "forkserver":
+        # The Flight process holds the token keys. A connector child runs as the same user, and must not read
+        # them from this process's environment or memory.
+        make_undumpable()
         forkservers = start_forkservers(settings, socket_dir, forkserver_module)
         actions = [ConnectorAction(action) for action in forkservers[0].describe()["actions"]]
-        dispatcher = ForkserverDispatcher([forkserver.config.socket_path for forkserver in forkservers], actions)
+        dispatcher = ForkserverDispatcher([forkserver.endpoint for forkserver in forkservers], actions)
     else:
         dispatcher = InlineDispatcher(load_actions_registry(), setup_django=settings.load_sources)
     server = ConnectorGatewayServer(

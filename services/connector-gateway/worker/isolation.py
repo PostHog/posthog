@@ -1,10 +1,18 @@
 """The forkserver: a single-threaded process that runs each connector call in its own child process.
 
 The Flight process starts one or more forkservers with `ForkserverProcess`. A forkserver sets up Django with
-the worker settings, imports every source and the handler registry, then serves calls on a unix socket. For
-each call it forks a child. The child applies its resource limits, runs the handler and writes the response to
-a pipe. The forkserver answers as soon as the response is complete. It kills a child at the call's deadline, or
-when the caller closes its socket, and it reaps children when SIGCHLD arrives.
+the worker settings, imports every source and the handler registry, then serves calls on a unix socket.
+
+One call on one connection:
+
+1. The Flight process sends a header: the action, the request id, the absolute deadline and the body size.
+2. The forkserver forks a child, or answers `exit` (draining, busy, deadline passed, fork failed).
+3. The child applies its resource limits and sends `forked`. The Flight process then sends the request body,
+   which only the child reads.
+4. The child runs the handler and sends `exit` with the encoded response.
+5. When the child stops without a response (crash, limit, deadline, cancel), the forkserver reaps it and sends
+   `exit` with the reason. A status pipe from the child tells the forkserver that the child is not in the
+   middle of a message.
 
 A fork copies only the thread that calls it, so a lock that another thread holds stays locked in the child
 forever. The forkserver refuses to start when it has more than one thread.
@@ -23,15 +31,13 @@ import select
 import signal
 import socket
 import resource
-import selectors
-import traceback
 import subprocess
 import faulthandler
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, replace
 from functools import partial
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import IO, Any, NoReturn
 
 import structlog
 
@@ -42,17 +48,21 @@ from products.warehouse_sources.backend.facade.connector_gateway import (
 )
 
 from .actions import ActionRegistry, Deadline
-from .dispatch import DJANGO_SETTINGS_MODULE, encode_or_internal, error_response, run_handler
+from .dispatch import DJANGO_SETTINGS_MODULE, ForkserverEndpoint, encode_or_internal, error_response, run_handler
 from .framing import (
     EVENT_EXIT,
     EVENT_FORKED,
+    MAX_HEADER_BYTES,
     OP_DESCRIBE,
     OP_RUN,
+    STATUS_DONE,
+    STATUS_IDLE,
+    STATUS_WRITING,
     ExitReason,
     FramingError,
-    Message,
     MessageReader,
     encode_message,
+    peer_pid,
 )
 
 logger = structlog.get_logger(__name__)
@@ -60,6 +70,7 @@ logger = structlog.get_logger(__name__)
 FORKSERVER_MODULE = "worker.isolation"
 DEFAULT_MEMORY_HEADROOM_BYTES = 1024**3
 DEFAULT_OPEN_FILES = 256
+DEFAULT_MAX_CHILDREN = 64
 STARTUP_TIMEOUT_SECONDS = 300.0
 
 # Each of these stops a library from starting a thread when it is imported.
@@ -73,18 +84,20 @@ FORKSERVER_ENVIRONMENT: Mapping[str, str] = {
     "OPT_OUT_CAPTURE": "1",
     "DJANGO_SETTINGS_MODULE": DJANGO_SETTINGS_MODULE,
 }
+# The worker's own settings, the token keys among them. The forkserver gets its config as an argument, so none
+# of these reach it or the children.
+_FLIGHT_ONLY_PREFIX = "CONNECTOR_GATEWAY_"
 
 _WORKER_ROOT = Path(__file__).resolve().parents[1]
 _REPO_ROOT = _WORKER_ROOT.parents[1]
 
 _PR_SET_PDEATHSIG = 1
+_PR_SET_DUMPABLE = 4
 _PR_SET_CHILD_SUBREAPER = 36
 _PR_SET_NO_NEW_PRIVS = 38
 _libc = ctypes.CDLL(None, use_errno=True)
 
 _READ_BYTES = 256 * 1024
-_SEND_TIMEOUT_SECONDS = 5.0
-_STDERR_TAIL_BYTES = 4096
 _EXIT_FAILED = 70
 _EXIT_OUT_OF_MEMORY = 71
 
@@ -103,6 +116,9 @@ class ForkserverConfig:
     # A child can map this much virtual memory above what the forkserver had mapped at the fork.
     memory_headroom_bytes: int = DEFAULT_MEMORY_HEADROOM_BYTES
     open_files: int = DEFAULT_OPEN_FILES
+    # Children that run at the same time. A call over the limit gets `busy`. The Flight process's call slots
+    # limit calls first, and this also counts children that were killed but not yet reaped.
+    max_children: int = DEFAULT_MAX_CHILDREN
     # The write end of a pipe. The forkserver writes one line to it when it takes calls.
     ready_fd: int | None = None
 
@@ -110,8 +126,8 @@ class ForkserverConfig:
         unknown = sorted(set(self.warmups) - set(WARMUPS))
         if unknown:
             raise ValueError(f"unknown warm-ups {unknown}, the known ones are {sorted(WARMUPS)}")
-        if self.memory_headroom_bytes <= 0 or self.open_files <= 0:
-            raise ValueError("memory_headroom_bytes and open_files must be positive")
+        if self.memory_headroom_bytes <= 0 or self.open_files <= 0 or self.max_children <= 0:
+            raise ValueError("memory_headroom_bytes, open_files and max_children must be positive")
 
     def to_json(self) -> str:
         return json.dumps(asdict(self))
@@ -204,18 +220,28 @@ def _load_sources() -> None:
     load_all_sources_or_raise()
 
 
+@dataclass(frozen=True, kw_only=True, slots=True)
+class _CallHeader:
+    action: str
+    request_id: str | None
+    # A `time.monotonic()` value from the Flight process. CLOCK_MONOTONIC is the same clock in every process on
+    # the machine, so the deadline never restarts.
+    expires_at: float
+    body_bytes: int
+
+
 @dataclass(frozen=False, kw_only=True, slots=True)
 class _Child:
     pid: int
     connection: "_Connection"
-    action: str
-    request_id: str | None
-    expires_at: float
-    result_fd: int | None
-    stderr_fd: int | None
-    result: MessageReader = field(default_factory=MessageReader)
-    stderr: bytearray = field(default_factory=bytearray)
-    answered: bool = False
+    call: _CallHeader
+    status_fd: int | None
+    # Set from the status pipe. The forkserver writes to the connection only when the child is not in the
+    # middle of a message, so the two writers never mix their bytes.
+    writing: bool = False
+    done: bool = False
+    timed_out: bool = False
+    cancelled: bool = False
 
 
 @dataclass(frozen=False, kw_only=True, slots=True)
@@ -226,11 +252,18 @@ class _Connection:
 
 
 class Forkserver:
-    def __init__(self, *, registry: ActionRegistry, listener: socket.socket, config: ForkserverConfig) -> None:
+    """The event loop. It reads only call headers: request bodies and responses go between the Flight process and
+    the child, so the forkserver's memory, which every later child copies, never holds another call's data."""
+
+    def __init__(
+        self, *, registry: ActionRegistry, listener: socket.socket, config: ForkserverConfig, client_pid: int
+    ) -> None:
         self._registry = registry
         self._listener: socket.socket | None = listener
         self._config = config
-        self._selector = selectors.DefaultSelector()
+        self._client_pid = client_pid
+        self._epoll = select.epoll()
+        self._handlers: dict[int, Callable[[int], None]] = {}
         self._connections: dict[int, _Connection] = {}
         self._children: dict[int, _Child] = {}
         self._draining = False
@@ -239,7 +272,7 @@ class Forkserver:
         os.set_blocking(self._wakeup_write, False)
 
     def serve(self) -> None:
-        # A signal writes to the wakeup pipe, so `select` returns at once and the loop sees the signal.
+        # A signal writes to the wakeup pipe, so `poll` returns at once and the loop sees the signal.
         signal.set_wakeup_fd(self._wakeup_write)
         signal.signal(signal.SIGCHLD, lambda *_: None)
         signal.signal(signal.SIGTERM, self._on_sigterm)
@@ -247,15 +280,17 @@ class Forkserver:
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         assert self._listener is not None
         self._listener.setblocking(False)
-        self._selector.register(self._listener, selectors.EVENT_READ, self._accept)
-        self._selector.register(self._wakeup_read, selectors.EVENT_READ, self._on_wakeup)
+        self._watch(self._listener.fileno(), select.EPOLLIN, lambda events: self._accept())
+        self._watch(self._wakeup_read, select.EPOLLIN, lambda events: self._on_wakeup())
         while True:
             if self._draining and self._listener is not None:
                 self._stop_listening()
             if self._draining and not self._children and not self._connections:
                 return
-            for key, _ in self._selector.select(self._select_timeout()):
-                key.data()
+            for fd, events in self._epoll.poll(self._poll_timeout()):
+                handler = self._handlers.get(fd)
+                if handler is not None:
+                    handler(events)
             self._reap()
             self._expire()
 
@@ -269,17 +304,29 @@ class Forkserver:
         except BlockingIOError:
             pass
 
+    def _watch(self, fd: int, events: int, handler: Callable[[int], None]) -> None:
+        self._epoll.register(fd, events)
+        self._handlers[fd] = handler
+
+    def _unwatch(self, fd: int) -> None:
+        if self._handlers.pop(fd, None) is not None:
+            self._epoll.unregister(fd)
+
     def _stop_listening(self) -> None:
         assert self._listener is not None
-        self._selector.unregister(self._listener)
+        self._unwatch(self._listener.fileno())
         self._listener.close()
         self._listener = None
 
-    def _select_timeout(self) -> float | None:
-        deadlines = [child.expires_at for child in self._children.values() if not child.answered]
+    def _poll_timeout(self) -> float:
+        deadlines = [child.call.expires_at for child in self._children.values() if self._killable(child)]
         if not deadlines:
-            return None
+            return -1
         return max(0.0, min(deadlines) - time.monotonic())
+
+    @staticmethod
+    def _killable(child: _Child) -> bool:
+        return not (child.timed_out or child.cancelled or child.done)
 
     def _accept(self) -> None:
         assert self._listener is not None
@@ -287,244 +334,247 @@ class Forkserver:
             sock, _ = self._listener.accept()
         except BlockingIOError:
             return
-        # Reads happen only when the selector reports data. The timeout bounds a send to a caller that stopped reading.
-        sock.settimeout(_SEND_TIMEOUT_SECONDS)
-        connection = _Connection(sock=sock, reader=MessageReader(max_body_bytes=MAX_REQUEST_BYTES))
-        self._connections[sock.fileno()] = connection
-        self._selector.register(sock, selectors.EVENT_READ, partial(self._on_connection, connection))
-
-    def _on_connection(self, connection: _Connection) -> None:
-        try:
-            data = connection.sock.recv(_READ_BYTES)
-        except OSError:
-            data = b""
-        if not data:
-            # The caller went away, so nothing reads the result. Kill the child that runs for it.
-            child = connection.child
-            if child is not None and not child.answered:
-                child.answered = True
-                _kill(child.pid)
-                logger.info("connector_gateway_child_cancelled", action=child.action, request_id=child.request_id)
-            self._close_connection(connection)
+        # Children run as the same user and can reach the socket path. Only the Flight process may send calls.
+        if peer_pid(sock) != self._client_pid:
+            logger.warning("connector_gateway_forkserver_refused_peer", peer_pid=peer_pid(sock))
+            sock.close()
             return
-        if connection.child is not None:
+        sock.setblocking(False)
+        connection = _Connection(sock=sock, reader=MessageReader(max_body_bytes=0))
+        self._connections[sock.fileno()] = connection
+        self._watch(sock.fileno(), select.EPOLLIN | select.EPOLLRDHUP, partial(self._on_connection, connection))
+
+    def _on_connection(self, connection: _Connection, events: int) -> None:
+        child = connection.child
+        if child is not None:
+            # A running call watches only for a hang-up: the Flight process closed or half-closed the socket.
+            self._unwatch(connection.sock.fileno())
+            if self._killable(child):
+                child.cancelled = True
+                _kill(child.pid)
+                logger.info(
+                    "connector_gateway_child_cancelled", action=child.call.action, request_id=child.call.request_id
+                )
+            return
+        data = b""
+        if events & select.EPOLLIN:
+            try:
+                data = connection.sock.recv(MAX_HEADER_BYTES)
+            except BlockingIOError:
+                return
+            except OSError:
+                data = b""
+        if not data:
+            self._close_connection(connection)
             return
         connection.reader.feed(data)
         try:
             message = connection.reader.next_message()
-        except ValueError:
+        except FramingError:
             self._close_connection(connection)
             return
-        if message is None:
-            return
-        op = message.header.get("op")
-        if op == OP_RUN:
-            self._start_child(connection, message)
-        elif op == OP_DESCRIBE:
-            self._send(connection, {"actions": [str(action) for action in self._registry.actions()]})
-            self._close_connection(connection)
-        else:
-            self._close_connection(connection)
+        if message is not None:
+            self._on_header(connection, message.header)
 
-    def _start_child(self, connection: _Connection, message: Message) -> None:
-        if self._draining:
-            self._answer(connection, ExitReason.DRAINING)
+    def _on_header(self, connection: _Connection, header: dict[str, Any]) -> None:
+        op = header.get("op")
+        if op == OP_DESCRIBE:
+            self._answer(connection, {"actions": [str(action) for action in self._registry.actions()]})
             return
-        header = message.header
-        timeout_seconds = float(header["timeout_seconds"])
-        result_read, result_write = os.pipe()
-        stderr_read, stderr_write = os.pipe()
-        inherited = [*self._own_fds(), result_read, stderr_read]
+        try:
+            if op != OP_RUN:
+                raise ValueError(op)
+            call = _CallHeader(
+                action=str(header["action"]),
+                request_id=header.get("request_id"),
+                expires_at=float(header["deadline"]),
+                body_bytes=int(header["body_bytes"]),
+            )
+        except (KeyError, TypeError, ValueError):
+            self._close_connection(connection)
+            return
+        if not 0 <= call.body_bytes <= MAX_REQUEST_BYTES:
+            self._close_connection(connection)
+        elif self._draining:
+            self._answer(connection, _exit_header(ExitReason.DRAINING))
+        elif call.expires_at <= time.monotonic():
+            self._answer(connection, _exit_header(ExitReason.EXPIRED))
+        elif len(self._children) >= self._config.max_children:
+            self._answer(connection, _exit_header(ExitReason.BUSY))
+        else:
+            self._start_child(connection, call)
+
+    def _start_child(self, connection: _Connection, call: _CallHeader) -> None:
+        try:
+            status_read, status_write = os.pipe()
+        except OSError as error:
+            self._answer(connection, _exit_header(ExitReason.FORK_FAILED, error.strerror or type(error).__name__))
+            return
+        connection_fd = connection.sock.fileno()
+        inherited = [fd for fd in self._own_fds() if fd != connection_fd] + [status_read]
         parent_pid = os.getpid()
         started = time.perf_counter()
         try:
             pid = os.fork()
         except OSError as error:
-            for fd in (result_read, result_write, stderr_read, stderr_write):
-                os.close(fd)
-            self._answer(connection, ExitReason.FORK_FAILED, detail=error.strerror or type(error).__name__)
+            os.close(status_read)
+            os.close(status_write)
+            self._answer(connection, _exit_header(ExitReason.FORK_FAILED, error.strerror or type(error).__name__))
             return
         if pid == 0:
             _child_main(
                 registry=self._registry,
-                message=message,
-                timeout_seconds=timeout_seconds,
-                result_fd=result_write,
-                stderr_fd=stderr_write,
+                call=call,
+                connection_fd=connection_fd,
+                status_fd=status_write,
                 inherited_fds=inherited,
                 parent_pid=parent_pid,
+                fork_started=started,
                 config=self._config,
             )
-        fork_seconds = time.perf_counter() - started
-        os.close(result_write)
-        os.close(stderr_write)
+        os.close(status_write)
         # The child calls it too. The group must exist before the first kill, whichever process runs first.
         _set_process_group(pid)
-        os.set_blocking(result_read, False)
-        os.set_blocking(stderr_read, False)
-        child = _Child(
-            pid=pid,
-            connection=connection,
-            action=str(header.get("action", "")),
-            request_id=header.get("request_id"),
-            expires_at=time.monotonic() + timeout_seconds,
-            result_fd=result_read,
-            stderr_fd=stderr_read,
-        )
+        os.set_blocking(status_read, False)
+        child = _Child(pid=pid, connection=connection, call=call, status_fd=status_read)
         connection.child = child
         self._children[pid] = child
-        self._selector.register(result_read, selectors.EVENT_READ, partial(self._on_result, child))
-        self._selector.register(stderr_read, selectors.EVENT_READ, partial(self._on_stderr, child))
-        self._send(connection, {"event": EVENT_FORKED, "pid": pid, "fork_seconds": fork_seconds})
+        # The request body now flows to the child on this socket, so the forkserver stops reading it.
+        self._epoll.modify(connection_fd, select.EPOLLRDHUP)
+        self._watch(status_read, select.EPOLLIN, lambda events: self._read_status(child, once=True))
 
     def _own_fds(self) -> list[int]:
-        fds = [self._selector.fileno(), self._wakeup_read, self._wakeup_write]
+        fds = [self._epoll.fileno(), self._wakeup_read, self._wakeup_write, *self._connections]
         if self._listener is not None:
             fds.append(self._listener.fileno())
-        fds.extend(self._connections)
-        for child in self._children.values():
-            fds.extend(fd for fd in (child.result_fd, child.stderr_fd) if fd is not None)
+        fds.extend(child.status_fd for child in self._children.values() if child.status_fd is not None)
         return fds
 
-    def _on_result(self, child: _Child) -> None:
-        if child.result_fd is None:
-            return
-        try:
-            data = os.read(child.result_fd, _READ_BYTES)
-        except BlockingIOError:
-            return
-        except OSError:
-            data = b""
-        if not data:
-            # The reaper decides from the exit status once the child exits.
-            child.result_fd = self._close_fd(child.result_fd)
-            return
-        child.result.feed(data)
-        self._check_result(child)
-
-    def _check_result(self, child: _Child) -> None:
-        if child.answered:
-            return
-        try:
-            message = child.result.next_message()
-        except (FramingError, ValueError):
-            _kill(child.pid)
-            self._answer_child(child, ExitReason.CHILD_CRASHED, detail="it sent a result that does not decode")
-            return
-        if message is None:
-            return
-        reason = message.header.get("reason")
-        if reason not in (ExitReason.OK, ExitReason.RESOURCE_LIMIT):
-            reason = ExitReason.OK
-        self._answer_child(child, ExitReason(reason), body=message.body)
-
-    def _on_stderr(self, child: _Child) -> None:
-        if child.stderr_fd is None:
-            return
-        try:
-            data = os.read(child.stderr_fd, _READ_BYTES)
-        except BlockingIOError:
-            return
-        except OSError:
-            data = b""
-        if not data:
-            child.stderr_fd = self._close_fd(child.stderr_fd)
-            return
-        child.stderr += data
-        del child.stderr[:-_STDERR_TAIL_BYTES]
+    def _read_status(self, child: _Child, *, once: bool) -> None:
+        # A running child could write without end, so the callback reads once. After the exit, the reap reads all.
+        while child.status_fd is not None:
+            try:
+                data = os.read(child.status_fd, 4096)
+            except BlockingIOError:
+                return
+            except OSError:
+                data = b""
+            if not data:
+                self._unwatch(child.status_fd)
+                os.close(child.status_fd)
+                child.status_fd = None
+                return
+            for byte in data:
+                if byte == STATUS_WRITING:
+                    child.writing = True
+                elif byte == STATUS_IDLE:
+                    child.writing = False
+                elif byte == STATUS_DONE:
+                    child.writing = False
+                    child.done = True
+            if once:
+                return
 
     def _reap(self) -> None:
+        reaped = False
         while True:
             try:
                 pid, status = os.waitpid(-1, os.WNOHANG)
             except ChildProcessError:
-                return
+                break
             if pid == 0:
-                return
+                break
+            reaped = True
             # The forkserver is a subreaper, so orphaned grandchildren end up here too. They have no entry.
             child = self._children.pop(pid, None)
-            if child is None:
-                continue
-            # A grandchild can outlive the child. The group id stays reserved while any member lives.
-            _kill(pid)
-            self._drain(child)
-            if not child.answered:
-                reason, detail = exit_reason(os.waitstatus_to_exitcode(status))
-                self._answer_child(child, reason, detail=detail)
-            child.result_fd = self._close_fd(child.result_fd)
-            child.stderr_fd = self._close_fd(child.stderr_fd)
+            if child is not None:
+                # A grandchild can outlive the child. The group id stays reserved while any member lives.
+                _kill(pid)
+                self._read_status(child, once=False)
+                self._finish(child, os.waitstatus_to_exitcode(status))
+        if reaped:
+            self._kill_orphans()
 
-    def _drain(self, child: _Child) -> None:
-        # The child exited, so all it wrote is in the pipes. A grandchild that holds a write end can keep a pipe
-        # open, so the reads stop at the first empty read or at `BlockingIOError`.
-        while child.result_fd is not None and not child.answered:
-            try:
-                data = os.read(child.result_fd, _READ_BYTES)
-            except OSError:
-                break
-            if not data:
-                break
-            child.result.feed(data)
-            self._check_result(child)
-        while child.stderr_fd is not None:
-            try:
-                data = os.read(child.stderr_fd, _READ_BYTES)
-            except OSError:
-                break
-            if not data:
-                break
-            child.stderr += data
-            del child.stderr[:-_STDERR_TAIL_BYTES]
+    def _finish(self, child: _Child, exit_code: int) -> None:
+        if child.done:
+            header = None
+        elif child.writing:
+            # The child stopped in the middle of a message, so no other message can follow on this stream. The
+            # Flight process sees the end of the stream and maps it from the deadline.
+            header = None
+            logger.warning(
+                "connector_gateway_child_stopped_mid_message",
+                action=child.call.action,
+                request_id=child.call.request_id,
+            )
+        elif child.cancelled:
+            header = _exit_header(ExitReason.CANCELLED)
+        elif child.timed_out:
+            header = _exit_header(ExitReason.TIMEOUT)
+        else:
+            reason, detail = exit_reason(exit_code)
+            header = _exit_header(reason, detail)
+            logger.warning(
+                "connector_gateway_child_failed",
+                action=child.call.action,
+                request_id=child.call.request_id,
+                pid=child.pid,
+                reason=str(reason),
+                detail=detail,
+            )
+        if header is not None:
+            self._send_nowait(child.connection, header)
+        self._close_connection(child.connection)
+        if child.status_fd is not None:
+            self._unwatch(child.status_fd)
+            os.close(child.status_fd)
+            child.status_fd = None
+
+    def _kill_orphans(self) -> None:
+        # A descendant that left the child's process group (setsid) survives the group kill. When its parent
+        # exits, it becomes a child of this subreaper, so every child that is not a call's child is an orphan.
+        try:
+            pids = Path(f"/proc/self/task/{os.getpid()}/children").read_text().split()
+        except OSError:
+            return
+        for pid in map(int, pids):
+            if pid not in self._children:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
     def _expire(self) -> None:
         now = time.monotonic()
-        for child in list(self._children.values()):
-            if not child.answered and child.expires_at <= now:
+        for child in self._children.values():
+            if self._killable(child) and child.call.expires_at <= now:
+                child.timed_out = True
                 _kill(child.pid)
-                self._answer_child(child, ExitReason.TIMEOUT)
 
-    def _answer_child(self, child: _Child, reason: ExitReason, *, detail: str = "", body: bytes = b"") -> None:
-        child.answered = True
-        if reason in (ExitReason.CHILD_CRASHED, ExitReason.RESOURCE_LIMIT) and not body:
-            # stderr holds a crash report (faulthandler, a traceback), never the request or the response.
-            logger.warning(
-                "connector_gateway_child_failed",
-                action=child.action,
-                request_id=child.request_id,
-                reason=str(reason),
-                detail=detail,
-                stderr=bytes(child.stderr).decode("utf-8", errors="replace"),
-            )
-        if child.connection.sock.fileno() in self._connections:
-            self._answer(child.connection, reason, detail=detail, body=body)
-
-    def _answer(self, connection: _Connection, reason: ExitReason, *, detail: str = "", body: bytes = b"") -> None:
-        self._send(connection, {"event": EVENT_EXIT, "reason": str(reason), "detail": detail}, body)
+    def _answer(self, connection: _Connection, header: dict[str, Any]) -> None:
+        self._send_nowait(connection, header)
         self._close_connection(connection)
 
-    def _send(self, connection: _Connection, header: dict[str, Any], body: bytes = b"") -> None:
+    @staticmethod
+    def _send_nowait(connection: _Connection, header: dict[str, Any]) -> None:
+        # The forkserver sends only small headers and never waits for a slow reader, so one call cannot stall
+        # the deadlines of the others. A header that does not fit is dropped and the Flight process sees the
+        # end of the stream.
         try:
-            connection.sock.sendall(encode_message(header, body))
+            connection.sock.send(encode_message(header))
         except OSError:
-            child = connection.child
-            if child is not None and not child.answered:
-                child.answered = True
-                _kill(child.pid)
-            self._close_connection(connection)
+            pass
 
     def _close_connection(self, connection: _Connection) -> None:
         fd = connection.sock.fileno()
         if fd < 0 or self._connections.pop(fd, None) is None:
             return
-        self._selector.unregister(connection.sock)
+        self._unwatch(fd)
         connection.sock.close()
 
-    def _close_fd(self, fd: int | None) -> None:
-        """Close a child's pipe. Returns None, so a caller can clear the field in one line."""
-        if fd is not None:
-            self._selector.unregister(fd)
-            os.close(fd)
-        return None
+
+def _exit_header(reason: ExitReason, detail: str = "") -> dict[str, Any]:
+    return {"event": EVENT_EXIT, "reason": str(reason), "detail": detail}
 
 
 def exit_reason(exit_code: int) -> tuple[ExitReason, str]:
@@ -534,8 +584,8 @@ def exit_reason(exit_code: int) -> tuple[ExitReason, str]:
         if sig == signal.SIGXCPU:
             return ExitReason.RESOURCE_LIMIT, "CPU time limit"
         if sig == signal.SIGKILL:
-            # The forkserver answered already when it sent the kill itself. Here the kernel sent it: the hard CPU
-            # limit, or the out-of-memory killer of the pod's cgroup.
+            # The forkserver records its own kills, so here the kernel sent it: the hard CPU limit, or the
+            # out-of-memory killer of the pod's cgroup.
             return ExitReason.RESOURCE_LIMIT, "CPU time or memory limit"
         return ExitReason.CHILD_CRASHED, f"signal {signal.Signals(sig).name}"
     if exit_code == _EXIT_OUT_OF_MEMORY:
@@ -566,40 +616,95 @@ def _prctl(option: int, value: int) -> None:
         raise OSError(errno, os.strerror(errno))
 
 
+def make_undumpable() -> None:
+    """Stop other processes of the same user, connector children included, from reading this process's memory,
+    environment or file descriptors, and stop core dumps. A forked child keeps the setting."""
+    _prctl(_PR_SET_DUMPABLE, 0)
+
+
 def _mapped_bytes() -> int:
     pages = int(Path("/proc/self/statm").read_text().split()[0])
     return pages * resource.getpagesize()
 
 
-def apply_child_limits(*, config: ForkserverConfig, timeout_seconds: float) -> None:
+def _set_limit(kind: int, soft: int, hard: int) -> None:
+    # A limit can only go down, so it stays at or below the limit the process already has.
+    _, current_hard = resource.getrlimit(kind)
+    if current_hard != resource.RLIM_INFINITY:
+        hard = min(hard, current_hard)
+    resource.setrlimit(kind, (min(soft, hard), hard))
+
+
+def _prefer_for_oom_kill() -> None:
+    # A process that is not dumpable cannot write its own oom_score_adj, so the child is dumpable for this write
+    # only, before it reads any call data. The score is a preference, so a runtime that refuses it is not fatal.
+    try:
+        _prctl(_PR_SET_DUMPABLE, 1)
+        try:
+            Path("/proc/self/oom_score_adj").write_text("1000")
+        finally:
+            _prctl(_PR_SET_DUMPABLE, 0)
+    except OSError:
+        pass
+
+
+def apply_child_limits(*, config: ForkserverConfig, expires_at: float) -> None:
     # A child that the forkserver outlives gets SIGKILL from the kernel. `no_new_privs` makes setuid binaries
     # run without their privileges.
     _prctl(_PR_SET_PDEATHSIG, signal.SIGKILL)
     _prctl(_PR_SET_NO_NEW_PRIVS, 1)
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    # When the pod runs out of memory, the kernel kills a child, not the forkserver or the Flight process.
-    Path("/proc/self/oom_score_adj").write_text("1000")
+    _set_limit(resource.RLIMIT_CORE, 0, 0)
+    _prefer_for_oom_kill()
     # The child starts with all the forkserver mapped (Django, every source), so the limit is relative to it.
     address_space = _mapped_bytes() + config.memory_headroom_bytes
-    resource.setrlimit(resource.RLIMIT_AS, (address_space, address_space))
+    _set_limit(resource.RLIMIT_AS, address_space, address_space)
     # CPU time grows faster than wall time only with several threads, so this stops parallel work that the
     # deadline alone would let run.
-    cpu_seconds = math.ceil(timeout_seconds) + 1
-    resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 1))
-    _, hard_files = resource.getrlimit(resource.RLIMIT_NOFILE)
-    files = config.open_files if hard_files == resource.RLIM_INFINITY else min(config.open_files, hard_files)
-    resource.setrlimit(resource.RLIMIT_NOFILE, (files, files))
+    cpu_seconds = math.ceil(max(0.0, expires_at - time.monotonic())) + 1
+    _set_limit(resource.RLIMIT_CPU, cpu_seconds, cpu_seconds + 1)
+    _set_limit(resource.RLIMIT_NOFILE, config.open_files, config.open_files)
+
+
+def check_child_limits(config: ForkserverConfig) -> None:
+    """Apply the child limits once in a throwaway child, so a pod that cannot apply them fails at startup."""
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            apply_child_limits(config=config, expires_at=time.monotonic() + 1)
+            code = 0
+        finally:
+            os._exit(code)
+    _, status = os.waitpid(pid, 0)
+    if os.waitstatus_to_exitcode(status) != 0:
+        raise StartupError("a child cannot apply its resource limits in this environment")
+
+
+def _send_message(connection: socket.socket, status_fd: int, data: bytes, *, final: bool) -> None:
+    os.write(status_fd, bytes([STATUS_WRITING]))
+    connection.sendall(data)
+    os.write(status_fd, bytes([STATUS_DONE if final else STATUS_IDLE]))
+
+
+def _receive_exactly(connection: socket.socket, size: int) -> bytes | None:
+    data = bytearray()
+    while len(data) < size:
+        chunk = connection.recv(min(size - len(data), 256 * 1024))
+        if not chunk:
+            return None
+        data += chunk
+    return bytes(data)
 
 
 def _child_main(
     *,
     registry: ActionRegistry,
-    message: Message,
-    timeout_seconds: float,
-    result_fd: int,
-    stderr_fd: int,
+    call: _CallHeader,
+    connection_fd: int,
+    status_fd: int,
     inherited_fds: Sequence[int],
     parent_pid: int,
+    fork_started: float,
     config: ForkserverConfig,
 ) -> NoReturn:
     code = _EXIT_FAILED
@@ -607,38 +712,44 @@ def _child_main(
         signal.set_wakeup_fd(-1)
         for signum in (signal.SIGCHLD, signal.SIGTERM, signal.SIGINT):
             signal.signal(signum, signal.SIG_DFL)
-        # The forkserver's sockets and pipes carry other calls. A child must not read or write them.
+        # The listening socket, the other calls' connections and the other children's status pipes. The child
+        # keeps only its own connection and status pipe.
         for fd in inherited_fds:
             try:
                 os.close(fd)
             except OSError:
                 pass
-        os.dup2(stderr_fd, 2)
-        os.close(stderr_fd)
         os.setpgid(0, 0)
-        apply_child_limits(config=config, timeout_seconds=timeout_seconds)
+        apply_child_limits(config=config, expires_at=call.expires_at)
         # The forkserver died before the death signal was set, so the kernel will not send it.
         if os.getppid() != parent_pid:
             os._exit(code)
-        data = _run_child(registry, message, timeout_seconds)
-        view = memoryview(data)
-        while view:
-            view = view[os.write(result_fd, view) :]
+        connection = socket.socket(fileno=connection_fd)
+        connection.settimeout(max(0.001, call.expires_at - time.monotonic()))
+        forked = {"event": EVENT_FORKED, "pid": os.getpid(), "fork_seconds": time.perf_counter() - fork_started}
+        _send_message(connection, status_fd, encode_message(forked), final=False)
+        body = _receive_exactly(connection, call.body_bytes)
+        if body is not None:
+            # Log lines go to the pod log, as in the web process, and carry the call's request id.
+            structlog.contextvars.bind_contextvars(request_id=call.request_id, connector_action=call.action)
+            _send_message(connection, status_fd, _run_child(registry, body, call.expires_at), final=True)
         code = 0
     except MemoryError:
         code = _EXIT_OUT_OF_MEMORY
-    except BaseException:
-        traceback.print_exc()
+    except BaseException as error:
+        # The type only: a message can hold a value from the request.
+        logger.warning("connector_gateway_child_error", request_id=call.request_id, error_type=type(error).__name__)
     finally:
         try:
+            sys.stdout.flush()
             sys.stderr.flush()
         finally:
             # `os._exit` skips atexit handlers and finalizers, which belong to the forkserver.
             os._exit(code)
 
 
-def _run_child(registry: ActionRegistry, message: Message, timeout_seconds: float) -> bytes:
-    request = decode_request(message.body)
+def _run_child(registry: ActionRegistry, body: bytes, expires_at: float) -> bytes:
+    request = decode_request(body)
     handler = registry.get(request.action)
     if handler is None:
         response = error_response(
@@ -650,11 +761,13 @@ def _run_child(registry: ActionRegistry, message: Message, timeout_seconds: floa
         )
     else:
         # The forkserver kills the child when the caller goes away, so the child never sees a cancelled call.
-        deadline = Deadline(expires_at=time.monotonic() + timeout_seconds, is_cancelled=lambda: False)
+        deadline = Deadline(expires_at=expires_at, is_cancelled=lambda: False)
         response = run_handler(handler, request, deadline)
     data, response = encode_or_internal(response)
     over_limit = response.error is not None and response.error.kind == GatewayErrorKind.RESOURCE_LIMIT
-    return encode_message({"reason": ExitReason.RESOURCE_LIMIT if over_limit else ExitReason.OK}, data)
+    return encode_message(
+        {"event": EVENT_EXIT, "reason": ExitReason.RESOURCE_LIMIT if over_limit else ExitReason.OK}, data
+    )
 
 
 class ForkserverProcess:
@@ -666,16 +779,24 @@ class ForkserverProcess:
         self._ready_fd: int | None = ready_fd
 
     @classmethod
-    def launch(cls, config: ForkserverConfig, *, module: str = FORKSERVER_MODULE) -> "ForkserverProcess":
-        """Start `python -m <module>`. Call `wait_ready` before the first call. Tests pass a module with test handlers."""
+    def launch(
+        cls, config: ForkserverConfig, *, module: str = FORKSERVER_MODULE, output: IO[bytes] | None = None
+    ) -> "ForkserverProcess":
+        """Start `python -m <module>`. Call `wait_ready` before the first call.
+
+        Tests pass a module with test handlers, and `output` to read the log lines of the forkserver and its children.
+        """
         ready_read, ready_write = os.pipe()
         python_path = [str(_WORKER_ROOT), str(_REPO_ROOT), *filter(None, [os.environ.get("PYTHONPATH")])]
-        env = {**os.environ, **FORKSERVER_ENVIRONMENT, "PYTHONPATH": os.pathsep.join(python_path)}
+        env = {name: value for name, value in os.environ.items() if not name.startswith(_FLIGHT_ONLY_PREFIX)}
+        env.update({**FORKSERVER_ENVIRONMENT, "PYTHONPATH": os.pathsep.join(python_path)})
         try:
             process = subprocess.Popen(
                 [sys.executable, "-m", module, replace(config, ready_fd=ready_write).to_json()],
                 env=env,
                 stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=output,
                 pass_fds=(ready_write,),
             )
         except BaseException:
@@ -688,6 +809,10 @@ class ForkserverProcess:
     @property
     def pid(self) -> int:
         return self._process.pid
+
+    @property
+    def endpoint(self) -> ForkserverEndpoint:
+        return ForkserverEndpoint(socket_path=self.config.socket_path, pid=self.pid)
 
     def wait_ready(self, timeout: float = STARTUP_TIMEOUT_SECONDS) -> None:
         assert self._ready_fd is not None
@@ -712,6 +837,8 @@ class ForkserverProcess:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(timeout)
             sock.connect(self.config.socket_path)
+            if peer_pid(sock) != self.pid:
+                raise StartupError("another process listens on the forkserver socket")
             sock.sendall(encode_message({"op": OP_DESCRIBE}))
             reader = MessageReader()
             while (message := reader.next_message()) is None:
@@ -734,11 +861,14 @@ class ForkserverProcess:
 
 def main(argv: Sequence[str], *, load_registry: Callable[[], ActionRegistry] = load_actions_registry) -> int:
     config = ForkserverConfig.from_json(argv[1])
+    client_pid = os.getppid()
     # The forkserver drains when the Flight process dies, and it reaps the grandchildren that children leave.
     _prctl(_PR_SET_PDEATHSIG, signal.SIGTERM)
     _prctl(_PR_SET_CHILD_SUBREAPER, 1)
+    make_undumpable()
     try:
         registry = bootstrap(config, load_registry)
+        check_child_limits(config)
     except StartupError as error:
         logger.exception("connector_gateway_forkserver_startup_failed", error=str(error))
         sys.stdout.flush()
@@ -753,7 +883,7 @@ def main(argv: Sequence[str], *, load_registry: Callable[[], ActionRegistry] = l
         os.write(config.ready_fd, b"ready\n")
         os.close(config.ready_fd)
     logger.info("connector_gateway_forkserver_started", pid=os.getpid(), actions=len(registry.actions()))
-    Forkserver(registry=registry, listener=listener, config=config).serve()
+    Forkserver(registry=registry, listener=listener, config=config, client_pid=client_pid).serve()
     logger.info("connector_gateway_forkserver_stopped", pid=os.getpid())
     return 0
 

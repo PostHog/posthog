@@ -22,7 +22,7 @@ CHILD_EXIT_TOTAL = Counter(
 )
 FORK_DURATION_SECONDS = Histogram(
     "connector_gateway_fork_duration_seconds",
-    "Time the forkserver took to fork a child.",
+    "Time from the fork to the child being ready for the request body.",
     buckets=(0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25),
 )
 CHILDREN_IN_FLIGHT = Gauge("connector_gateway_children_in_flight", "Child processes that run a call now.")

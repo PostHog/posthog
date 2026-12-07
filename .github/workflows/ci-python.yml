@@ -330,12 +330,14 @@ jobs:
                       # The connector gateway worker and the code its forkserver loads. One test
                       # loads every source and fails when an import starts a thread, as a
                       # module-level `import duckdb` does. warehouse_sources and managed_warehouse
-                      # hold the imports that this has caught.
+                      # hold the imports that this has caught, and the settings select what loads.
                       connector_gateway:
                         - 'services/connector-gateway/**'
                         - 'products/warehouse_sources/**'
                         - 'products/managed_warehouse/**'
                         - 'products/__init__.py'
+                        - 'posthog/settings/**'
+                        - 'posthog/apps.py'
                         - 'pyproject.toml'
                         - 'uv.lock'
                         - 'pytest.ini'

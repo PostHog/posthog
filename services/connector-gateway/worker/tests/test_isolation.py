@@ -8,6 +8,7 @@ import subprocess
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -26,8 +27,8 @@ from products.warehouse_sources.backend.facade.connector_gateway import (
 )
 
 from ..actions import Deadline
-from ..dispatch import CallBounced, ForkserverDispatcher, InlineDispatcher
-from ..framing import EVENT_EXIT, ExitReason, encode_message
+from ..dispatch import CallBounced, ForkserverDispatcher, ForkserverEndpoint, InlineDispatcher
+from ..framing import EVENT_EXIT, MAX_HEADER_BYTES, ExitReason, encode_message
 from ..isolation import ForkserverConfig, ForkserverProcess, StartupError
 from .conftest import ACTION, JWT_KEY, build_request, call_headers
 from .handlers import REGISTRY as HANDLERS
@@ -55,16 +56,21 @@ def _deadline(seconds: float, is_cancelled: Callable[[], bool] = lambda: False) 
 
 
 @pytest.fixture(scope="module")
-def forkserver(tmp_path_factory: pytest.TempPathFactory) -> Iterator[ForkserverProcess]:
+def forkserver_log(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return tmp_path_factory.mktemp("forkserver-log") / "output.log"
+
+
+@pytest.fixture(scope="module")
+def forkserver(tmp_path_factory: pytest.TempPathFactory, forkserver_log: Path) -> Iterator[ForkserverProcess]:
     socket_path = tmp_path_factory.mktemp("forkserver") / "forkserver.sock"
-    process = ForkserverProcess.launch(
-        ForkserverConfig(
-            socket_path=str(socket_path),
-            load_sources=False,
-            memory_headroom_bytes=HEADROOM_BYTES,
-        ),
-        module=TEST_FORKSERVER,
-    )
+    with pytest.MonkeyPatch.context() as patch, forkserver_log.open("wb") as output:
+        # The Flight process has the token keys. The forkserver and its children must not.
+        patch.setenv("CONNECTOR_GATEWAY_JWT_SECRETS", JWT_KEY)
+        process = ForkserverProcess.launch(
+            ForkserverConfig(socket_path=str(socket_path), load_sources=False, memory_headroom_bytes=HEADROOM_BYTES),
+            module=TEST_FORKSERVER,
+            output=output,
+        )
     process.wait_ready(timeout=60)
     yield process
     assert process.stop(timeout=10) == 0
@@ -72,11 +78,28 @@ def forkserver(tmp_path_factory: pytest.TempPathFactory) -> Iterator[ForkserverP
 
 @pytest.fixture(scope="module")
 def dispatcher(forkserver: ForkserverProcess) -> ForkserverDispatcher:
-    return ForkserverDispatcher([forkserver.config.socket_path], [ACTION])
+    return ForkserverDispatcher([forkserver.endpoint], [ACTION])
 
 
 def _run(dispatcher: Any, behaviour: str, *, seconds: float = 10, **args: Any) -> ActionResponse:
     return dispatcher.dispatch(build_request(args={"behaviour": behaviour, **args}), _deadline(seconds))
+
+
+@contextmanager
+def _call_in_flight(dispatcher: ForkserverDispatcher, tmp_path: Path) -> Iterator[int]:
+    """A call whose child waits until the block ends. Yields the child's pid."""
+    pid_file, release_file = tmp_path / "in-flight.pid", tmp_path / "in-flight.release"
+    args = {"pid_file": str(pid_file), "release_file": str(release_file)}
+    responses: list[ActionResponse] = []
+    caller = threading.Thread(target=lambda: responses.append(_run(dispatcher, "wait", **args)))
+    caller.start()
+    try:
+        wait_until(pid_file.exists, message="the call in flight never started")
+        yield int(pid_file.read_text())
+    finally:
+        release_file.touch()
+        caller.join(timeout=10)
+    assert [response.ok for response in responses] == [True]
 
 
 @pytest.mark.parametrize("behaviour", ["ok", "source_error", "internal"])
@@ -111,18 +134,47 @@ def test_child_failures_map_to_error_kinds(
     assert _exits(reason) == before + 1
 
 
-def test_child_runs_with_limits_and_without_the_forkservers_sockets(dispatcher: ForkserverDispatcher) -> None:
-    response = _run(dispatcher, "limits", seconds=4.5)
+def test_child_keeps_only_its_own_descriptors_and_no_gateway_settings(
+    dispatcher: ForkserverDispatcher, tmp_path: Path
+) -> None:
+    # Another call in flight gives the forkserver a second connection and a second status pipe to leak.
+    with _call_in_flight(dispatcher, tmp_path):
+        response = _run(dispatcher, "limits", seconds=4.5)
 
     assert response.ok, response.error
     limits = response.result
     assert limits["no_new_privs"] == "1"
+    assert limits["dumpable"] == 0
     assert limits["oom_score_adj"] == "1000"
     assert limits["core"] == [0, 0]
     assert limits["cpu"] == [6, 7]
     assert limits["open_files"] == [256, 256]
     assert limits["address_space"][0] > HEADROOM_BYTES
-    assert not [target for target in limits["open_fds"].values() if target.startswith("socket:")]
+    assert limits["gateway_settings"] == []
+    descriptors = [target for fd, target in limits["open_fds"].items() if int(fd) > 2]
+    # Its own connection and its own status pipe.
+    assert sorted(target.split(":")[0] for target in descriptors if ":" in target) == ["pipe", "socket"]
+
+
+def test_child_keeps_the_callers_deadline(dispatcher: ForkserverDispatcher) -> None:
+    deadline = _deadline(10)
+
+    response = dispatcher.dispatch(build_request(args={"behaviour": "deadline"}), deadline)
+
+    assert response.result == deadline.expires_at
+
+
+def test_call_past_its_deadline_never_starts_a_child(dispatcher: ForkserverDispatcher, tmp_path: Path) -> None:
+    pid_file = tmp_path / "pid"
+    before = _exits("timeout")
+    request = build_request(args={"behaviour": "wait", "pid_file": str(pid_file)})
+
+    response = dispatcher.dispatch(request, Deadline(expires_at=time.monotonic() - 1, is_cancelled=lambda: False))
+
+    assert response.error is not None
+    assert response.error.kind == GatewayErrorKind.TIMEOUT
+    assert not pid_file.exists()
+    assert _exits("timeout") == before
 
 
 def test_child_past_its_deadline_is_killed(dispatcher: ForkserverDispatcher, tmp_path: Path) -> None:
@@ -136,11 +188,10 @@ def test_child_past_its_deadline_is_killed(dispatcher: ForkserverDispatcher, tmp
     assert response.error is not None
     assert response.error.kind == GatewayErrorKind.TIMEOUT
     assert _exits("timeout") == before + 1
-    pid = int(pid_file.read_text())
-    wait_until(lambda: _gone(pid), message=f"child {pid} is still alive")
+    assert _gone(int(pid_file.read_text()))
 
 
-def test_cancelled_call_kills_the_child(dispatcher: ForkserverDispatcher, tmp_path: Path) -> None:
+def test_cancelled_call_returns_after_its_child_is_gone(dispatcher: ForkserverDispatcher, tmp_path: Path) -> None:
     pid_file = tmp_path / "pid"
     before = _exits("cancelled")
     request = build_request(args={"behaviour": "wait", "pid_file": str(pid_file)})
@@ -151,41 +202,107 @@ def test_cancelled_call_kills_the_child(dispatcher: ForkserverDispatcher, tmp_pa
     assert response.error is not None
     assert response.error.kind == GatewayErrorKind.TIMEOUT
     assert _exits("cancelled") == before + 1
-    pid = int(pid_file.read_text())
-    wait_until(lambda: _gone(pid), message=f"child {pid} is still alive")
+    # The call held its slot until the forkserver reaped the child.
+    assert _gone(int(pid_file.read_text()))
 
 
-def _fake_forkserver(socket_path: Path, reason: ExitReason) -> threading.Thread:
+def test_descendant_in_a_new_session_is_killed(dispatcher: ForkserverDispatcher, tmp_path: Path) -> None:
+    pid_file = tmp_path / "orphan.pid"
+
+    response = _run(dispatcher, "orphan", pid_file=str(pid_file))
+
+    assert response.ok, response.error
+    wait_until(pid_file.exists, message="the orphan never started")
+    orphan = int(pid_file.read_text())
+    wait_until(lambda: _gone(orphan), message=f"orphan {orphan} is still alive")
+
+
+def test_child_log_lines_reach_the_log_with_the_request_id(
+    dispatcher: ForkserverDispatcher, forkserver_log: Path
+) -> None:
+    request = build_request(request_id="req-logs", args={"behaviour": "log"})
+
+    assert dispatcher.dispatch(request, _deadline(10)).ok
+
+    lines = forkserver_log.read_text().splitlines()
+    assert [line for line in lines if "connector_gateway_test_structlog" in line and "req-logs" in line]
+
+
+def test_forkserver_refuses_a_connection_from_another_process(forkserver: ForkserverProcess) -> None:
+    script = (
+        "import socket, sys\n"
+        "from worker.framing import encode_message\n"
+        "sock = socket.socket(socket.AF_UNIX)\n"
+        "sock.connect(sys.argv[1])\n"
+        "sock.sendall(encode_message({'op': 'describe'}))\n"
+        "try:\n"
+        "    print(repr(sock.recv(1024)))\n"
+        "except ConnectionResetError:\n"
+        "    print(repr(b''))\n"
+    )
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(WORKER_ROOT), str(REPO_ROOT)])}
+
+    completed = subprocess.run(
+        [sys.executable, "-c", script, forkserver.config.socket_path],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert completed.stdout.strip() == "b''", completed.stderr[-2000:]
+
+
+def test_forkserver_at_its_child_limit_bounces_as_busy(tmp_path: Path) -> None:
+    process = ForkserverProcess.launch(
+        ForkserverConfig(socket_path=str(tmp_path / "forkserver.sock"), load_sources=False, max_children=1),
+        module=TEST_FORKSERVER,
+    )
+    try:
+        process.wait_ready(timeout=60)
+        dispatcher = ForkserverDispatcher([process.endpoint], [ACTION])
+        with _call_in_flight(dispatcher, tmp_path):
+            with pytest.raises(CallBounced) as bounced:
+                _run(dispatcher, "ok")
+    finally:
+        process.stop(timeout=10)
+
+    assert bounced.value.detail.startswith("busy: ")
+
+
+def _fake_forkserver(socket_path: Path, reason: ExitReason) -> None:
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     listener.bind(str(socket_path))
     listener.listen(1)
 
     def answer() -> None:
         with listener, listener.accept()[0] as connection:
-            connection.recv(1024 * 1024)
+            connection.recv(MAX_HEADER_BYTES)
             connection.sendall(encode_message({"event": EVENT_EXIT, "reason": str(reason), "detail": "EAGAIN"}))
 
-    thread = threading.Thread(target=answer, daemon=True)
-    thread.start()
-    return thread
+    threading.Thread(target=answer, daemon=True).start()
 
 
 @pytest.mark.parametrize(
-    "reason, detail",
+    "reason, pid_offset, detail",
     [
-        (ExitReason.DRAINING, "draining: the forkserver is shutting down"),
-        (ExitReason.FORK_FAILED, "internal: the worker could not start a process for the call: EAGAIN"),
-        (None, "internal: the worker could not reach its forkserver"),
+        (ExitReason.DRAINING, 0, "draining: the forkserver is shutting down"),
+        (ExitReason.FORK_FAILED, 0, "internal: the worker could not start a process for the call: EAGAIN"),
+        (None, 0, "internal: the worker could not reach its forkserver"),
+        (ExitReason.DRAINING, 1, "internal: another process listens on the forkserver socket"),
     ],
-    ids=["forkserver draining", "fork failed", "forkserver unreachable"],
+    ids=["forkserver draining", "fork failed", "forkserver unreachable", "another process on the socket"],
 )
-def test_call_that_no_child_started_bounces(tmp_path: Path, reason: ExitReason | None, detail: str) -> None:
+def test_call_that_no_child_started_bounces(
+    tmp_path: Path, reason: ExitReason | None, pid_offset: int, detail: str
+) -> None:
     socket_path = tmp_path / "forkserver.sock"
     if reason is not None:
         _fake_forkserver(socket_path, reason)
+    endpoint = ForkserverEndpoint(socket_path=str(socket_path), pid=os.getpid() + pid_offset)
 
     with pytest.raises(CallBounced) as bounced:
-        _run(ForkserverDispatcher([str(socket_path)], [ACTION]), "ok")
+        _run(ForkserverDispatcher([endpoint], [ACTION]), "ok")
 
     assert bounced.value.detail.startswith(detail)
 
@@ -209,22 +326,29 @@ def test_full_bootstrap_has_one_thread_and_children_cannot_use_the_orm(
 ) -> None:
     for name in TEST_ONLY_ENV:
         monkeypatch.delenv(name, raising=False)
+    log = tmp_path / "output.log"
     # Django, every source and the default warm-ups load, so a thread from any of them fails startup.
-    process = ForkserverProcess.launch(
-        ForkserverConfig(
-            socket_path=str(tmp_path / "forkserver.sock"),
-            warmups=("http", "postgres"),
-        ),
-        module=TEST_FORKSERVER,
-    )
+    with log.open("wb") as output:
+        process = ForkserverProcess.launch(
+            ForkserverConfig(socket_path=str(tmp_path / "forkserver.sock"), warmups=("http", "postgres")),
+            module=TEST_FORKSERVER,
+            output=output,
+        )
     try:
         process.wait_ready(timeout=300)
-        response = _run(ForkserverDispatcher([process.config.socket_path], [ACTION]), "orm")
+        dispatcher = ForkserverDispatcher([process.endpoint], [ACTION])
+        response = _run(dispatcher, "orm")
+        logged = dispatcher.dispatch(build_request(request_id="req-logs", args={"behaviour": "log"}), _deadline(10))
     finally:
         process.stop(timeout=10)
 
     assert response.error is not None
     assert (response.error.kind, response.error.exception_type) == (GatewayErrorKind.INTERNAL, "ImproperlyConfigured")
+    # The worker's logging config: both structlog and stdlib lines carry the request id.
+    assert logged.ok, logged.error
+    lines = [line for line in log.read_text().splitlines() if "req-logs" in line]
+    assert any("connector_gateway_test_structlog" in line for line in lines), lines
+    assert any("connector_gateway_test_stdlib" in line for line in lines), lines
 
 
 def _free_port() -> int:

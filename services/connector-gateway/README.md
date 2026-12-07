@@ -70,14 +70,28 @@ Flight process (gRPC threads, no Django)
 - A forkserver sets up Django with `posthog.settings.connector_gateway`, imports every source and the handler registry, and runs the warm-ups.
   Then it runs `gc.freeze()` and checks that `/proc/self/task` has exactly 1 thread.
   A fork copies only the calling thread, so a lock that another thread held stays locked in the child.
-  When the check fails, the forkserver exits and the worker does not start.
-- For each call, the forkserver forks a child.
-  The child closes the forkserver's sockets and pipes, applies the limits below, runs the handler, writes the response to a pipe and exits with `os._exit`.
-  The forkserver answers as soon as the response is complete, and reaps children when SIGCHLD arrives.
-- The forkserver kills the child (`SIGKILL` to its process group) at the deadline, or when the Flight process closes the call's socket.
-  The Flight process closes it when the caller cancels the call.
-- A child exits with `os._exit`, so it cannot report to error tracking.
-  It returns the error type and message in the response, and the forkserver logs the end of a crashed child's stderr.
+  It also applies the child limits once in a throwaway child.
+  When a check fails, the forkserver exits and the worker does not start.
+- One call:
+  1. The Flight process sends a header: the action, the request id, the absolute deadline and the body size.
+  2. The forkserver forks a child, or answers `draining`, `busy` (at `CONNECTOR_GATEWAY_CAPACITY` children), `expired` or `fork_failed`.
+  3. The child closes the forkserver's sockets and pipes, applies the limits below and sends `forked`.
+     The Flight process then sends the request body, which only the child reads.
+  4. The child runs the handler, sends `exit` with the response and exits with `os._exit`.
+- The forkserver reads only call headers.
+  Request bodies and responses go between the Flight process and the child, so the forkserver's memory, which every later child copies, never holds another call's data.
+- The forkserver kills the child (`SIGKILL` to its process group) at the deadline, or when the Flight process half-closes the socket because the caller cancelled.
+  It answers `exit` for a child that stopped without a response when it reaps the child, so a call keeps its slot until its child is gone.
+  A status pipe from the child tells the forkserver that the child is not in the middle of a message.
+  After each reap it kills any orphan, a descendant that left the child's process group.
+- The deadline is a `time.monotonic()` value from the Flight process. CLOCK_MONOTONIC is the same clock in every process on the machine, so the deadline never restarts.
+- Both ends check the peer's pid with `SO_PEERCRED`.
+  The forkserver takes calls only from the Flight process, and the Flight process sends a call only to the forkserver it started.
+  A child runs as the same user and could otherwise connect to the socket, or put its own socket at the path.
+- The forkserver gets no `CONNECTOR_GATEWAY_*` variable, the token keys among them.
+  The Flight process and the forkserver are not dumpable (`PR_SET_DUMPABLE` 0), and a child keeps that, so another process of the same user cannot read their memory or environment, and no core dump holds call data.
+- A child's log lines go to the pod log, as in the web process, with the call's `request_id` and `connector_action` bound.
+  A child exits with `os._exit`, so it cannot report to error tracking. It returns the error type and message in the response.
 - The Flight process stays light: it does not set up Django or import sources.
 - With `CONNECTOR_GATEWAY_ISOLATION=inline`, `InlineDispatcher` runs handlers in the Flight process instead, for local runs on a machine without Linux.
 
@@ -103,14 +117,16 @@ The test `test_full_bootstrap_has_one_thread_and_children_cannot_use_the_orm` ca
 | The call's deadline                                                                                  | The forkserver kills the child                                                         | `timeout`        |
 | `RLIMIT_AS`: the forkserver's mapped size at the fork + `CONNECTOR_GATEWAY_CHILD_MEMORY_HEADROOM_MB` | An allocation raises `MemoryError`                                                     | `resource_limit` |
 | `RLIMIT_CPU`: the deadline rounded up to whole seconds, + 1 (soft) and + 2 (hard)                    | `SIGXCPU`, then `SIGKILL`. Only work on several threads gets there before the deadline | `resource_limit` |
-| The pod's memory limit. A child sets `oom_score_adj` to 1000, so the kernel kills a child first      | The kernel's out-of-memory killer sends `SIGKILL`                                      | `resource_limit` |
+| The pod's memory limit. A child sets `oom_score_adj` to 1000 where the runtime allows it             | The kernel's out-of-memory killer sends `SIGKILL`                                      | `resource_limit` |
 | `RLIMIT_NOFILE`: `CONNECTOR_GATEWAY_CHILD_OPEN_FILES`                                                | Opening a file or socket fails, and the handler sees the error                         | the handler's    |
 | `RLIMIT_CORE` 0, `PR_SET_NO_NEW_PRIVS`, `PR_SET_PDEATHSIG`                                           | No core files, no privileges from setuid binaries, the child dies with the forkserver  | none             |
 
 Another signal, an exit without a response, or a response that does not decode returns `child_crashed`.
+A limit above the hard limit that the pod already has is lowered to it.
 A call whose caller went away gets `timeout` with the message "the caller cancelled the call", and the metrics record it as `cancelled`.
 
 `CONNECTOR_GATEWAY_CAPACITY` limits the calls in flight, so it also limits the children in flight.
+The pod's memory limit must hold the Flight process, each forkserver and `CONNECTOR_GATEWAY_CAPACITY` children at their peak: the per-child limits do not protect the other processes in the pod.
 
 ### Draining
 
@@ -192,7 +208,7 @@ The forkserver needs a writable temporary directory (`TMPDIR`, `/tmp` by default
 - `connector_gateway_capacity`: calls that can run at the same time.
 - `connector_gateway_busy_total`: calls refused because every slot was in use.
 - `connector_gateway_child_exit_total{reason}`: child processes by how they ended: `ok`, `timeout`, `child_crashed`, `resource_limit` or `cancelled`. `ok` means the child sent a response, which can hold an error.
-- `connector_gateway_fork_duration_seconds`: the time the forkserver took to fork a child.
+- `connector_gateway_fork_duration_seconds`: the time from the fork to the child being ready for the request body.
 - `connector_gateway_children_in_flight`: child processes that run a call now.
 
 ## Image

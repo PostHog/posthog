@@ -5,6 +5,7 @@ then a body of raw bytes, which can be empty.
 """
 
 import json
+import socket
 import struct
 from dataclasses import dataclass
 from enum import StrEnum
@@ -16,13 +17,19 @@ _LENGTH = struct.Struct(">I")
 MAX_HEADER_BYTES = 64 * 1024
 MAX_BODY_BYTES = MAX_RESPONSE_BYTES + 1024 * 1024
 
-# The header keys and values of the protocol. The Flight process sends `run` or `describe`. For `run`, the
-# forkserver sends `forked` when the child starts, then `exit` with an `ExitReason`. The body of `exit` is the
-# child's encoded `ActionResponse`, or empty when the child did not send one.
+# The header keys and values of the protocol (see `isolation.py`). The body of `exit` is the child's encoded
+# `ActionResponse`, or empty when the forkserver sends the `exit`.
 OP_RUN = "run"
 OP_DESCRIBE = "describe"
 EVENT_FORKED = "forked"
 EVENT_EXIT = "exit"
+
+# The bytes a child writes to its status pipe before a message, after a message and after its last message.
+STATUS_WRITING = ord("<")
+STATUS_IDLE = ord(">")
+STATUS_DONE = ord("!")
+
+_PEER_CREDENTIALS = struct.Struct("3i")
 
 
 class ExitReason(StrEnum):
@@ -31,8 +38,10 @@ class ExitReason(StrEnum):
     CHILD_CRASHED = "child_crashed"
     RESOURCE_LIMIT = "resource_limit"
     CANCELLED = "cancelled"
-    # The forkserver did not start a child for these two.
+    # The forkserver did not start a child for these.
     DRAINING = "draining"
+    BUSY = "busy"
+    EXPIRED = "expired"
     FORK_FAILED = "fork_failed"
 
 
@@ -49,6 +58,14 @@ class FramingError(ValueError):
 class Message:
     header: dict[str, Any]
     body: bytes = b""
+
+
+def peer_pid(sock: socket.socket) -> int:
+    """The pid of the process at the other end of a connected unix socket, from the kernel."""
+    pid, _uid, _gid = _PEER_CREDENTIALS.unpack(
+        sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, _PEER_CREDENTIALS.size)
+    )
+    return pid
 
 
 def encode_message(header: dict[str, Any], body: bytes = b"") -> bytes:
@@ -72,7 +89,10 @@ class MessageReader:
             frame = self._take_frame(MAX_HEADER_BYTES)
             if frame is None:
                 return None
-            header = json.loads(frame)
+            try:
+                header = json.loads(frame)
+            except (ValueError, RecursionError) as error:
+                raise FramingError(f"a message header is not valid JSON: {type(error).__name__}") from error
             if not isinstance(header, dict):
                 raise FramingError("a message header must be a JSON object")
             self._header = header

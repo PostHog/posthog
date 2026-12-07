@@ -1,11 +1,15 @@
 """Handlers that the isolation tests run in forkserver children. `request.args["behaviour"]` picks one."""
 
 import os
+import ctypes
 import signal
+import logging
 import resource
 import threading
 from pathlib import Path
 from typing import Any
+
+import structlog
 
 from products.warehouse_sources.backend.facade.connector_gateway import ActionRequest, ConnectorAction, JsonValue
 
@@ -13,6 +17,7 @@ from ..actions import ActionFailed, ActionRegistry, Deadline
 
 # The forkserver imports this module, so it must not import conftest, which loads the Flight client.
 ACTION = ConnectorAction.SOURCE_VALIDATE_CREDENTIALS
+_PR_GET_DUMPABLE = 3
 
 
 def _wait_for_release(args: dict[str, Any]) -> JsonValue:
@@ -34,6 +39,8 @@ def _limits() -> JsonValue:
         "open_files": list(resource.getrlimit(resource.RLIMIT_NOFILE)),
         "address_space": list(resource.getrlimit(resource.RLIMIT_AS)),
         "open_fds": _open_fds(),
+        "gateway_settings": sorted(name for name in os.environ if name.startswith("CONNECTOR_GATEWAY_")),
+        "dumpable": ctypes.CDLL(None).prctl(_PR_GET_DUMPABLE, 0, 0, 0, 0),
     }
 
 
@@ -53,6 +60,23 @@ def _burn_cpu() -> JsonValue:
     resource.setrlimit(resource.RLIMIT_CPU, (1, hard))
     while True:
         pass
+
+
+def _leave_an_orphan(args: dict[str, Any]) -> JsonValue:
+    pid = os.fork()
+    if pid == 0:
+        # A new session leaves the child's process group, so only the orphan cleanup can stop it.
+        os.setsid()
+        Path(args["pid_file"]).write_text(str(os.getpid()))
+        threading.Event().wait(300)
+        os._exit(0)
+    return {"orphan": pid}
+
+
+def _log() -> JsonValue:
+    structlog.get_logger("connector_gateway_test").warning("connector_gateway_test_structlog")
+    logging.getLogger("connector_gateway_test").warning("connector_gateway_test_stdlib")
+    return None
 
 
 def _use_the_orm() -> JsonValue:
@@ -84,6 +108,12 @@ def handle(request: ActionRequest, deadline: Deadline) -> JsonValue:
             return None
         case "wait":
             return _wait_for_release(args)
+        case "deadline":
+            return deadline.expires_at
+        case "orphan":
+            return _leave_an_orphan(args)
+        case "log":
+            return _log()
         case "orm":
             return _use_the_orm()
     raise AssertionError(f"unknown behaviour {args['behaviour']}")

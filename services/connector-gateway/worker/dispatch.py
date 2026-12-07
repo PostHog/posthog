@@ -11,7 +11,7 @@ import select
 import socket
 import threading
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 import structlog
@@ -40,6 +40,7 @@ from .framing import (
     Message,
     MessageReader,
     encode_message,
+    peer_pid,
 )
 
 logger = structlog.get_logger(__name__)
@@ -229,13 +230,21 @@ class _ForkserverFailed(Exception):
         self.retry_safe = retry_safe
 
 
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ForkserverEndpoint:
+    socket_path: str
+    # The forkserver's pid. A connection whose peer has another pid is refused, because a child runs as the same
+    # user and could put its own socket at the path.
+    pid: int
+
+
 class ForkserverDispatcher:
     """Sends each request to a forkserver, which runs it in a new child process. Forkservers take calls in turn."""
 
-    def __init__(self, socket_paths: Sequence[str], actions: Sequence[ConnectorAction]) -> None:
-        if not socket_paths:
+    def __init__(self, endpoints: Sequence[ForkserverEndpoint], actions: Sequence[ConnectorAction]) -> None:
+        if not endpoints:
             raise ValueError("a forkserver dispatcher needs at least one forkserver")
-        self._socket_paths = list(socket_paths)
+        self._endpoints = list(endpoints)
         self._actions = sorted(actions)
         self._lock = threading.Lock()
         self._next = 0
@@ -248,7 +257,7 @@ class ForkserverDispatcher:
         try:
             reply = self._call(request, deadline)
         except _Cancelled:
-            # Closing the socket made the forkserver kill the child. Nobody reads this response.
+            # The forkserver killed and reaped the child. Nobody reads this response.
             metrics.CHILD_EXIT_TOTAL.labels(reason=ExitReason.CANCELLED).inc()
             return error_response(
                 GatewayErrorKind.TIMEOUT,
@@ -257,6 +266,9 @@ class ForkserverDispatcher:
                 expected=True,
                 duration_ms=_elapsed_ms(started),
             )
+        except _Expired:
+            metrics.CHILD_EXIT_TOTAL.labels(reason=ExitReason.TIMEOUT).inc()
+            return timeout_response(request, duration_ms=_elapsed_ms(started))
         except _ForkserverFailed as failure:
             if failure.retry_safe:
                 raise CallBounced(GatewayErrorKind.INTERNAL, failure.message) from failure
@@ -266,62 +278,96 @@ class ForkserverDispatcher:
             return error_response(
                 GatewayErrorKind.INTERNAL,
                 failure.message,
-                retry_safe=failure.retry_safe,
+                retry_safe=False,
                 expected=False,
                 duration_ms=_elapsed_ms(started),
             )
         return _reply_response(request, reply, _elapsed_ms(started))
 
-    def _socket_path(self) -> str:
+    def _endpoint(self) -> ForkserverEndpoint:
         with self._lock:
-            path = self._socket_paths[self._next % len(self._socket_paths)]
+            endpoint = self._endpoints[self._next % len(self._endpoints)]
             self._next += 1
-        return path
+        return endpoint
 
     def _call(self, request: ActionRequest, deadline: Deadline) -> Message:
+        endpoint = self._endpoint()
+        body = encode_request(request)
         header = {
             "op": OP_RUN,
-            "timeout_seconds": deadline.remaining_seconds(),
+            # Absolute, so the forkserver and the child keep the caller's deadline.
+            "deadline": deadline.expires_at,
+            "body_bytes": len(body),
             "action": str(request.action),
             "request_id": request.request_id,
         }
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             try:
                 sock.settimeout(_CONNECT_TIMEOUT_SECONDS)
-                sock.connect(self._socket_path())
-                sock.sendall(encode_message(header, encode_request(request)))
+                sock.connect(endpoint.socket_path)
+                if peer_pid(sock) != endpoint.pid:
+                    raise _ForkserverFailed("another process listens on the forkserver socket", retry_safe=True)
+                sock.sendall(encode_message(header))
             except OSError as error:
                 raise _ForkserverFailed(
                     f"the worker could not reach its forkserver: {type(error).__name__}", retry_safe=True
                 )
-            return _wait_for_exit(sock, deadline)
+            return _exchange(sock, body, deadline)
 
 
-def _wait_for_exit(sock: socket.socket, deadline: Deadline) -> Message:
+class _Expired(Exception):
+    pass
+
+
+def _exchange(sock: socket.socket, body: bytes, deadline: Deadline) -> Message:
+    """Send the body when the child announces itself, then wait for the `exit` message."""
     poller = select.poll()
     poller.register(sock, select.POLLIN)
     reader = MessageReader()
     give_up_at = deadline.expires_at + _REPLY_GRACE_SECONDS
     forked = False
+    cancelled = False
     try:
         while True:
-            if deadline.is_cancelled():
-                raise _Cancelled()
+            if not cancelled and deadline.is_cancelled():
+                # A half-close makes the forkserver kill the child. The call keeps its slot until the forkserver
+                # reaped the child and closed the connection.
+                cancelled = True
+                give_up_at = min(give_up_at, time.monotonic() + _REPLY_GRACE_SECONDS)
+                try:
+                    sock.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
             wait = min(_CANCEL_POLL_SECONDS, give_up_at - time.monotonic())
             if wait <= 0:
+                if cancelled:
+                    raise _Cancelled()
                 raise _ForkserverFailed("the forkserver did not answer after the deadline", retry_safe=False)
             if not poller.poll(wait * 1000):
                 continue
             chunk = sock.recv(_READ_BYTES)
             if not chunk:
+                if cancelled:
+                    raise _Cancelled()
+                # The child was killed in the middle of its response.
+                if deadline.expired():
+                    raise _Expired()
                 raise _ForkserverFailed("the forkserver closed the call without an answer", retry_safe=False)
             reader.feed(chunk)
             while (message := reader.next_message()) is not None:
                 if message.header.get("event") != EVENT_FORKED:
+                    if cancelled:
+                        raise _Cancelled()
                     return message
                 forked = True
                 metrics.CHILDREN_IN_FLIGHT.inc()
                 metrics.FORK_DURATION_SECONDS.observe(float(message.header["fork_seconds"]))
+                if not cancelled:
+                    try:
+                        sock.sendall(body)
+                    except OSError:
+                        # The child stopped. The forkserver sends the reason when it reaps the child.
+                        pass
     except (OSError, FramingError, ValueError) as error:
         raise _ForkserverFailed(
             f"the worker lost its forkserver connection: {type(error).__name__}", retry_safe=False
@@ -368,8 +414,12 @@ def _reply_response(request: ActionRequest, reply: Message, duration_ms: int) ->
                 expected=False,
                 duration_ms=duration_ms,
             )
+        case ExitReason.EXPIRED:
+            return timeout_response(request, duration_ms=duration_ms)
         case ExitReason.DRAINING:
             raise CallBounced(GatewayErrorKind.DRAINING, "the forkserver is shutting down")
+        case ExitReason.BUSY:
+            raise CallBounced(GatewayErrorKind.BUSY, "the forkserver runs its maximum number of children")
         case ExitReason.FORK_FAILED:
             raise CallBounced(GatewayErrorKind.INTERNAL, f"the worker could not start a process for the call: {detail}")
         case _:
