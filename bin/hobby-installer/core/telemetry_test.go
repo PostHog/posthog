@@ -106,8 +106,8 @@ func TestReadImageCommit(t *testing.T) {
 			defer setupMock(t, m)()
 			m.on(psKey, tc.container, nil)
 			m.on(":docker inspect --format {{.Image}} abc123", "sha256:running\n", nil)
-			m.on(":docker run --rm --pull never --entrypoint cat sha256:running /code/commit.txt", running+"\n", nil)
-			m.on(":docker run --rm --pull never --entrypoint cat posthog/posthog:latest /code/commit.txt", tc.tagged+"\n", nil)
+			m.on(":docker run --rm --pull never --network none --entrypoint cat sha256:running /code/commit.txt", running+"\n", nil)
+			m.on(":docker run --rm --pull never --network none --entrypoint cat posthog/posthog:latest /code/commit.txt", tc.tagged+"\n", nil)
 
 			if got := readImageCommit(); got != tc.want {
 				t.Errorf("readImageCommit() = %q, want %q", got, tc.want)

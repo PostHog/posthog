@@ -150,7 +150,7 @@ running_commit() {
     container=$(sudo -E docker-compose -f docker-compose.yml ps -aq web 2>/dev/null | head -n 1)
     [ -n "$container" ] || return 0
     image=$(sudo docker inspect --format '{{.Image}}' "$container" 2>/dev/null) || return 0
-    sudo docker run --rm --pull never --entrypoint cat "$image" /code/commit.txt 2>/dev/null | hex_only
+    sudo docker run --rm --pull never --network none --entrypoint cat "$image" /code/commit.txt 2>/dev/null | hex_only
 }
 
 if installer_telemetry_enabled; then

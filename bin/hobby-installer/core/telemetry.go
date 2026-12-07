@@ -82,7 +82,7 @@ func readImageCommit() string {
 	if image == "" {
 		image = appImage()
 	}
-	out, err := runCmd("docker", "run", "--rm", "--pull", "never", "--entrypoint", "cat", image, "/code/commit.txt")
+	out, err := runCmd("docker", "run", "--rm", "--pull", "never", "--network", "none", "--entrypoint", "cat", image, "/code/commit.txt")
 	if err != nil {
 		return ""
 	}

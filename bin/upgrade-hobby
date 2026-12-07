@@ -423,7 +423,7 @@ repo_commit_property() (
 # The app image records the commit it was built from. A tag such as latest can point at a newer
 # image than the checkout, so the image commit is the code that runs.
 image_commit() {
-    docker run --rm --pull never --entrypoint cat "${1:-$REGISTRY_URL:$POSTHOG_APP_TAG}" /code/commit.txt 2>/dev/null | hex_only
+    docker run --rm --pull never --network none --entrypoint cat "${1:-$REGISTRY_URL:$POSTHOG_APP_TAG}" /code/commit.txt 2>/dev/null | hex_only
 }
 
 # The web container keeps the image it was created from, so it shows the code that runs even when
