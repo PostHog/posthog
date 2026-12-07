@@ -79,9 +79,10 @@ def mailtrap_budget_key(scope: str, url: str) -> str:
 
 
 def _keys(scope: str, url: str) -> list[str]:
-    # The endpoint's own budget first: it is the smaller one, so a shed call spends nothing from the general budget.
+    # The token's own budget first, so a call it sheds spends nothing from the account's budget, which every token for
+    # that account shares. A call the account's budget sheds still spends from the token's own.
     general = f"{MAILTRAP_DOMAIN}:token:{scope.partition('|')[2]}"
-    return list(dict.fromkeys((mailtrap_budget_key(scope, url), general)))
+    return list(dict.fromkeys((general, mailtrap_budget_key(scope, url))))
 
 
 def consume_mailtrap_sync(scope: str, url: str, *, priority: Priority, source: str) -> bool:
