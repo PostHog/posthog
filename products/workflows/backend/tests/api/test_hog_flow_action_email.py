@@ -231,7 +231,13 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
                         "op": "update_action",
                         "id": "email_1",
                         "patch": {
-                            "config": {"inputs": {"email": {"value": {"design": {"emailDocument": {"doc": new_doc}}}}}}
+                            "config": {
+                                "inputs": {
+                                    "email": {
+                                        "value": {"html": edited["html"], "design": {"emailDocument": {"doc": new_doc}}}
+                                    }
+                                }
+                            }
                         },
                     }
                 ]

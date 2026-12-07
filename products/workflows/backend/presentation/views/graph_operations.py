@@ -37,14 +37,15 @@ def _email_document(action: dict) -> Any:
     return document.get("doc") if isinstance(document, dict) else None
 
 
-def _replace_email_document(action: dict, patch: dict, stored_doc: Any) -> None:
+def _replace_email_document(action: dict, patch: dict, stored_doc: Any, stored_html: Any) -> None:
     doc = _email_document(patch)
-    if doc is None or doc == stored_doc or "html" in _email_value(patch):
+    if doc is None or doc == stored_doc or _email_value(patch).get("html") not in (None, stored_html):
         return
     value = _email_value(action)
     # A merge would keep the html of the old document, so the step would send the old email. A new document
-    # replaces the old one whole, and the server renders html, text and design from it on save. The stored
-    # document sent back unchanged may be stale after an old-editor edit, so it keeps the stored html.
+    # replaces the old one whole, and the server renders html, text and design from it on save. Html sent back
+    # unchanged belongs to the old document. The stored document sent back unchanged may be stale after an
+    # old-editor edit, so it keeps the stored html.
     value.pop("html", None)
     value["design"] = {"emailDocument": {"doc": deepcopy(doc)}}
 
@@ -67,8 +68,9 @@ def apply_graph_operations(
             if action is None:
                 _fail(f"update_action: action '{op['id']}' not found")
             stored_doc = deepcopy(_email_document(action))
+            stored_html = (_email_value(action) or {}).get("html")
             deep_merge(action, op["patch"])
-            _replace_email_document(action, op["patch"], stored_doc)
+            _replace_email_document(action, op["patch"], stored_doc, stored_html)
 
         elif kind == "add_action":
             new_action = op["action"]
